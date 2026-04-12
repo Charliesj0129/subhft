@@ -7,7 +7,7 @@ Tasks:
 4. CBS orthogonality check
 
 Usage:
-    CLICKHOUSE_PASSWORD=REDACTED python -m research.alphas.vr_momentum.validate
+    CLICKHOUSE_PASSWORD=<password> REDACTED -m research.alphas.vr_momentum.validate
 """
 
 from __future__ import annotations
