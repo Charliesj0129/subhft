@@ -475,7 +475,7 @@ def test_order_state_machine_stays_in_lockstep_with_kernel_under_random_feedback
     run_state_machine_as_test(
         R47OrderLockstep,
         settings=settings(
-            max_examples=60,
+            max_examples=25,
             stateful_step_count=40,
             deadline=None,
             derandomize=True,

@@ -247,7 +247,6 @@ class HotPathEngine:
         self.ns_per_tick = 0.0
         self._cal_tsc = 0
         self._cal_mono = 0
-        self._fb_lock = threading.Lock()
         if manual_clock:
             self.ctl[K_CLOCK_MODE] = 1
         else:
@@ -317,7 +316,7 @@ class HotPathEngine:
         v1: int = 0,
     ) -> bool:
         fb = self.feedback
-        with self._fb_lock:
+        with fb.producer_lock:
             return bool(_fb_push(fb.slots, fb.cursors, fb.mask, kind, sym, side, qty, remaining, flags, v0, v1))
 
     def _args(self) -> tuple:
@@ -359,17 +358,20 @@ class HotPathEngine:
 
         At-most-once: a command is handed out exactly one time even if the
         caller fails half way through the list, so a dispatcher error can
-        never resend an order.
+        never resend an order. The flip side: commands after a failure are
+        lost, including cancels whose TRK flag the kernel already cleared, so
+        the consumer must reconcile live orders after a dispatch error.
         """
-        cur = self.cmds.cursors
-        tail = int(cur[TAIL])
-        head = int(_cmd_head(cur))
-        if tail == head:
-            return []
-        slots = self.cmds.slots
-        mask = self.cmds.mask
-        out = [CommandView(*(int(x) for x in slots[i & mask])) for i in range(tail, head)]
-        _cmd_release(cur, head)
+        with self.cmds.consumer_lock:
+            cur = self.cmds.cursors
+            tail = int(cur[TAIL])
+            head = int(_cmd_head(cur))
+            if tail == head:
+                return []
+            slots = self.cmds.slots
+            mask = self.cmds.mask
+            out = [CommandView(*(int(x) for x in slots[i & mask])) for i in range(tail, head)]
+            _cmd_release(cur, head)
         return out
 
     def start(self, cpu: int | None = None, record_latency: bool = True) -> None:

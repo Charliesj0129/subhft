@@ -12,7 +12,14 @@ from __future__ import annotations
 
 from numba import njit
 
-from hft_platform.hotpath._intrinsics import cpu_relax, load_acquire, rdtsc, store_release
+from hft_platform.hotpath._intrinsics import (
+    cpu_relax,
+    fence_acquire,
+    fence_release,
+    load_acquire,
+    rdtsc,
+    store_release,
+)
 from hft_platform.hotpath.layout import (
     BOOK_MID_X2,
     BOOK_SPREAD,
@@ -476,6 +483,7 @@ def clock_now(ctl, clk):
         wall0 = ctl[K_WALL0]
         mono0 = ctl[K_MONO0]
         rate = clk[CLK_NS_PER_TICK]
+        fence_acquire()
         if load_acquire(ctl, K_CLK_SEQ) == seq:
             break
     d = int(float(rdtsc() - tsc0) * rate)
@@ -486,6 +494,7 @@ def clock_now(ctl, clk):
 def clock_reanchor(ctl, clk, tsc, wall, mono, rate):
     seq = ctl[K_CLK_SEQ]
     store_release(ctl, K_CLK_SEQ, seq + 1)
+    fence_release()
     ctl[K_TSC0] = tsc
     ctl[K_WALL0] = wall
     ctl[K_MONO0] = mono

@@ -137,6 +137,8 @@ class RiskPublisher:
         self.positions_from_fills = positions_from_fills
         self.errors = 0
         self._net_sent: dict[int, int] = {}
+        self._net_want: dict[int, int] = {}
+        self._pos_lock = threading.Lock()
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -210,22 +212,30 @@ class RiskPublisher:
         halt = bool(dl.halt_triggered)
         escalate = halt != bool(sg._daily_loss_hold) or (halt and int(sg.state) != SG_HALT)
         ctl[K_DL_ESCALATE] = 1 if escalate else 0
-        if not self.positions_from_fills or not self._net_sent:
+        with self._pos_lock:
             for sym, s in self.hp.symbol_ids.items():
-                self.on_position(s, int(pl._current_position(sym, self.strategy_id)))
+                if not self.positions_from_fills or s not in self._net_want:
+                    self._net_want[s] = int(pl._current_position(sym, self.strategy_id))
+            self._flush_positions()
         ctl[K_DL_BOUNDARY] = boundary
         ctl[K_DL_VALID_UNTIL] = valid_until
         ctl[K_DL_OPEN_OK] = open_ok
         ctl[K_PUBLISH_MONO] = now_mono
 
     def on_position(self, s: int, net: int) -> None:
-        """Send a symbol's net position to the kernel (applied on the kernel thread)."""
-        if self._net_sent.get(s) == net:
-            return
-        if self.hp.push_feedback(FBK_NET_POS, s, v0=net):
-            self._net_sent[s] = net
-        else:
-            self._net_sent.pop(s, None)
+        """Send a symbol's net position to the kernel (applied on the kernel thread).
+
+        The wanted value is remembered first; a push that fails because the
+        feedback ring is full is retried on every publish cycle until it lands.
+        """
+        with self._pos_lock:
+            self._net_want[s] = net
+            self._flush_positions()
+
+    def _flush_positions(self) -> None:
+        for s, net in self._net_want.items():
+            if self._net_sent.get(s) != net and self.hp.push_feedback(FBK_NET_POS, s, v0=net):
+                self._net_sent[s] = net
 
     def on_pnl(self) -> None:
         """Publish at once; call right after RiskEngine.record_pnl / update_unrealized."""

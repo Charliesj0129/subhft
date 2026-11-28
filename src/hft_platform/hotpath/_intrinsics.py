@@ -8,6 +8,8 @@ publish on any architecture, and on x86 they compile to plain moves.
 
 from __future__ import annotations
 
+from typing import Any
+
 from llvmlite import ir
 from numba import njit, types
 from numba.core import cgutils
@@ -71,6 +73,24 @@ def store_release(typingctx, arr, idx, val):
         return context.get_dummy_value()
 
     return sig, codegen
+
+
+def _fence(ordering: str) -> Any:
+    @intrinsic
+    def fence(typingctx):
+        sig = types.void()
+
+        def codegen(context, builder, signature, args):
+            builder.fence(ordering)
+            return context.get_dummy_value()
+
+        return sig, codegen
+
+    return fence
+
+
+fence_acquire = _fence("acquire")
+fence_release = _fence("release")
 
 
 @njit(cache=True)

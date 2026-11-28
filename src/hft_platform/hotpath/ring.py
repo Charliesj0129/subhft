@@ -4,11 +4,16 @@ The producer and the consumer each own one cursor, kept on separate cache
 lines. A slot is written first and published second by a release store of
 the producer cursor; the consumer reads the cursor with an acquire load, so
 it never sees a published slot half written.
+
+Python-side producers hold producer_lock and Python-side consumers hold
+consumer_lock, so several threads (one per broker connection) can share one
+ring; the compiled kernel is the only producer or consumer on its own side.
 """
 
 from __future__ import annotations
 
 import platform
+import threading
 
 import numpy as np
 from numba import njit
@@ -38,7 +43,7 @@ def require_x86() -> None:
 
 
 class SpscRing:
-    __slots__ = ("slots", "cursors", "mask", "capacity", "width")
+    __slots__ = ("slots", "cursors", "mask", "capacity", "width", "producer_lock", "consumer_lock")
 
     def __init__(self, capacity: int, width: int) -> None:
         if capacity <= 0 or capacity & (capacity - 1):
@@ -49,6 +54,8 @@ class SpscRing:
         self.mask = capacity - 1
         self.slots = np.zeros((capacity, width), dtype=np.int64)
         self.cursors = np.zeros(CURSOR_WORDS, dtype=np.int64)
+        self.producer_lock = threading.Lock()
+        self.consumer_lock = threading.Lock()
 
     def head(self) -> int:
         return int(self.cursors[HEAD])

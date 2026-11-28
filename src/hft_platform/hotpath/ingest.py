@@ -8,13 +8,13 @@ does. One struct pack plus one compiled commit per event; no allocation
 beyond the argument tuple.
 
 The ring is single-producer and SDK callbacks arrive on several threads, so
-every commit holds the packer's lock; use one QuotePacker per event ring.
+every commit holds the ring's producer lock, which is shared by every
+packer writing to that ring.
 """
 
 from __future__ import annotations
 
 import struct
-import threading
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -42,7 +42,6 @@ class QuotePacker:
     symbol_ids: dict[str, int]
     scales: Sequence[int]
     counters: IngestCounters = field(default_factory=IngestCounters)
-    lock: threading.Lock = field(default_factory=threading.Lock)
     _view: memoryview = field(init=False)
 
     def __post_init__(self) -> None:
@@ -77,7 +76,7 @@ class QuotePacker:
 
     def _commit(self, values: tuple) -> bool:
         ring = self.ring
-        with self.lock:
+        with ring.producer_lock:
             head = ring_claim(ring.cursors, ring.mask)
             if head < 0:
                 self.counters.ring_full += 1

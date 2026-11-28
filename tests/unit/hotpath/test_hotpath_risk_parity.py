@@ -1122,6 +1122,23 @@ def test_positions_from_fills_publisher_sends_one_snapshot_then_only_what_on_pos
     assert hp.feedback.depth() == 0, "an unchanged position was pushed again"
 
 
+def test_position_push_refused_by_a_full_feedback_ring_lands_on_the_next_publish_cycle(rig, monkeypatch):
+    hp, pub = _fresh_publisher(rig, positions_from_fills=True)
+    s = hp.symbol_ids["TMFI6"]
+    rig.reset_python_state(Case(net=0))
+    pub.publish()
+    hp.drain(0)
+    real_push = hp.push_feedback
+    monkeypatch.setattr(hp, "push_feedback", lambda *a, **k: False)
+    pub.on_position(s, 1)
+    hp.drain(0)
+    assert int(hp.rk[s, hr.RK_NET]) == 0
+    monkeypatch.setattr(hp, "push_feedback", real_push)
+    pub.publish()
+    hp.drain(0)
+    assert int(hp.rk[s, hr.RK_NET]) == 1, "a refused fill-path push was never retried"
+
+
 def test_on_pnl_publishes_a_crossed_loss_limit_without_waiting_for_the_next_cycle(rig):
     hp, pub = _fresh_publisher(rig)
     case = Case()
