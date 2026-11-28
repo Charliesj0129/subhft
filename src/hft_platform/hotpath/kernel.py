@@ -56,6 +56,7 @@ from hft_platform.hotpath.layout import (
     FBF_SKIP_DECREMENT,
     FBF_WAS_APPROVED,
     FBK_CTX_POS,
+    FBK_FEATURE_FLAGS,
     FBK_FILL,
     FBK_GAP,
     FBK_NET_POS,
@@ -70,6 +71,7 @@ from hft_platform.hotpath.layout import (
     OP_NEW,
     OP_REJECT,
     OP_SLOW_INTENT,
+    QUALITY_STATE_RESET,
 )
 from hft_platform.hotpath.lob import STATS_EMIT, lob_apply
 from hft_platform.hotpath.r47 import (
@@ -113,6 +115,8 @@ from hft_platform.hotpath.r47 import (
 )
 from hft_platform.hotpath.ring import HEAD, TAIL
 from hft_platform.hotpath.risk import (
+    K_BATCH,
+    K_CLK_SEQ,
     K_CLOCK_MODE,
     K_CMD_ID_BASE,
     K_INTENT_ID_BASE,
@@ -129,7 +133,6 @@ from hft_platform.hotpath.risk import (
     RK_NET,
     SG_HALT,
     SLOW_FIRST,
-    reduces,
     risk_check_new,
 )
 
@@ -274,7 +277,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
             g[G_CMD_ID] += 1
             cmd_id = ctl[K_CMD_ID_BASE] + g[G_CMD_ID]
             sg = ctl[K_SG_STATE]
-            if sg == SG_HALT and not reduces(side, 1, rk[s, RK_NET]):
+            if sg == SG_HALT:
                 code = R_HALT_POST_APPROVE
             else:
                 deadline = now_mono + cf[CF_TTL_NS]
@@ -326,11 +329,27 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
         )
 
 
+CMD_RESERVE = 8
+
+
 @njit(cache=True, nogil=True, inline="always")
 def is_stale(cf, now_wall, local_ts):
     if local_ts <= 0:
         return False
     return now_wall - local_ts > cf[CF_STALE_EVENT_NS]
+
+
+@njit(cache=True, nogil=True, inline="always")
+def process_tick(ev, books, imb, st, fl, g, cf, cff, s, now_wall):
+    direction = 0
+    if cf[CF_CLS_ENABLED] != 0:
+        direction = classify(st, s, ev[EV_LAST_PX])
+    lob_apply(books, imb, ev)
+    if st[s, ST_ENABLED] != 0:
+        if is_stale(cf, now_wall, ev[EV_LOCAL_TS]):
+            g[G_STALE_SKIP] += 1
+        else:
+            r47_on_tick(st, fl, cff, s, direction, ev[EV_LAST_QTY])
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -360,15 +379,7 @@ def process_event(
     kind = ev[EV_KIND]
     g[G_EVENTS] += 1
     if kind == KIND_TICK:
-        direction = 0
-        if cf[CF_CLS_ENABLED] != 0:
-            direction = classify(st, s, ev[EV_LAST_PX])
-        lob_apply(books, imb, ev)
-        if st[s, ST_ENABLED] != 0:
-            if is_stale(cf, now_wall, ev[EV_LOCAL_TS]):
-                g[G_STALE_SKIP] += 1
-            else:
-                r47_on_tick(st, fl, cff, s, direction, ev[EV_LAST_QTY])
+        process_tick(ev, books, imb, st, fl, g, cf, cff, s, now_wall)
         return
     if kind != KIND_BIDASK:
         return
@@ -384,7 +395,9 @@ def process_event(
         return
     enabled = st[s, ST_ENABLED] != 0
     mid_x2 = books[s, BOOK_MID_X2]
-    if enabled:
+    if enabled and cmd_mask + 1 - (cmd_cur[HEAD] - load_acquire(cmd_cur, TAIL)) < CMD_RESERVE:
+        g[G_CMD_FULL] += 1
+    elif enabled:
         n = r47_on_stats(st, fl, g, cf, cff, s, mid_x2, books[s, BOOK_SPREAD], imb[s], now_wall, ib)
         if n > 0:
             emit_intents(
@@ -440,15 +453,44 @@ def apply_feedback(fb, st, fl, g, pe_q, pe_dq, pe_cnt, rk):
         st[s, ST_ENABLED] = fb[FB_V0]
     elif kind == FBK_NET_POS:
         rk[s, RK_NET] = fb[FB_V0]
+    elif kind == FBK_FEATURE_FLAGS:
+        lo = 0 if s < 0 else s
+        hi = st.shape[0] if s < 0 else s + 1
+        for k in range(lo, hi):
+            if s >= 0 or st[k, ST_FE_HAS_PREV] != 0:
+                st[k, ST_FE_QNEXT] |= fb[FB_V0]
+                if fb[FB_V0] & QUALITY_STATE_RESET:
+                    st[k, ST_FE_HAS_PREV] = 0
 
 
 @njit(cache=True, nogil=True, inline="always")
 def clock_now(ctl, clk):
     if ctl[K_CLOCK_MODE] != 0:
         return ctl[K_NOW_WALL], ctl[K_NOW_MONO]
-    dt = float(rdtsc() - ctl[K_TSC0]) * clk[CLK_NS_PER_TICK]
-    d = int(dt)
-    return ctl[K_WALL0] + d, ctl[K_MONO0] + d
+    while True:
+        seq = load_acquire(ctl, K_CLK_SEQ)
+        if seq & 1:
+            cpu_relax()
+            continue
+        tsc0 = ctl[K_TSC0]
+        wall0 = ctl[K_WALL0]
+        mono0 = ctl[K_MONO0]
+        rate = clk[CLK_NS_PER_TICK]
+        if load_acquire(ctl, K_CLK_SEQ) == seq:
+            break
+    d = int(float(rdtsc() - tsc0) * rate)
+    return wall0 + d, mono0 + d
+
+
+@njit(cache=True, nogil=True)
+def clock_reanchor(ctl, clk, tsc, wall, mono, rate):
+    seq = ctl[K_CLK_SEQ]
+    store_release(ctl, K_CLK_SEQ, seq + 1)
+    ctl[K_TSC0] = tsc
+    ctl[K_WALL0] = wall
+    ctl[K_MONO0] = mono
+    clk[CLK_NS_PER_TICK] = rate
+    store_release(ctl, K_CLK_SEQ, seq + 2)
 
 
 @njit(cache=True, nogil=True)
@@ -629,6 +671,7 @@ def hot_loop(
     lat_mask,
 ):
     total = 0
+    batch = ctl[K_BATCH] if ctl[K_BATCH] > 0 else 256
     while load_acquire(ctl, K_STOP) == 0:
         tail = ring_cur[TAIL]
         if load_acquire(ring_cur, HEAD) == tail:
@@ -692,7 +735,7 @@ def hot_loop(
             cmd_cur,
             cmd_mask,
             clk,
-            256,
+            batch,
             lat,
             svc,
             lat_mask,

@@ -4,16 +4,33 @@ The control plane (risk publisher, order tracker, position store) talks to
 the kernel only through the feedback ring and the ctl/rk arrays; the kernel
 thread is their single reader. Construction refuses configurations whose
 branches the kernel does not implement (fail closed).
+
+Known, deliberate differences from the Python path:
+- A rejected NEW releases R47's pending count at once, instead of through an
+  asynchronous RiskFeedback round trip.
+- Cancels leave the kernel as OP_CANCEL_SIDE ops; the consumer expands them
+  into the strategy's live order ids.
+- Kernel intent and command ids come from their own id space
+  (intent_id_base / cmd_id_base), not from the Python counters.
+- When the command ring has fewer than kernel.CMD_RESERVE free slots, R47 is
+  not run for that update (counted in G_CMD_FULL); Python would run it and
+  escalate StormGuard on the full queue.
+- A book with more than five positive levels a side is dropped at ingest
+  (IngestCounters.too_many_levels); TAIFEX publishes at most five.
+
+Every producer into a ring holds that ring's lock: the rings are
+single-producer, and broker callbacks arrive on several threads.
 """
 
 from __future__ import annotations
 
+import inspect
 import math
 import os
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 from numba import njit
@@ -49,12 +66,9 @@ from hft_platform.hotpath.risk import (
     K_CLOCK_MODE,
     K_CMD_ID_BASE,
     K_INTENT_ID_BASE,
-    K_MONO0,
     K_NOW_MONO,
     K_NOW_WALL,
     K_STOP,
-    K_TSC0,
-    K_WALL0,
     new_control,
 )
 
@@ -100,13 +114,44 @@ def _require(cond: bool, msg: str) -> None:
         raise UnsupportedConfigError(msg)
 
 
+_REQUIRED = (
+    "spread_threshold_pts",
+    "quote_cooldown_ms",
+    "stale_quote_max_ticks",
+    "qi_skew_threshold",
+    "qi_widen_ticks",
+    "max_pos",
+    "pe_danger_threshold",
+    "pe_window",
+    "queue_cancel_threshold",
+    "mfg_skew_z_threshold",
+    "mfg_ema_alpha",
+    "toxicity_max",
+)
+
+
 def _int_param(params: Mapping[str, Any], key: str, default: int) -> int:
     v = params.get(key, default)
     _require(isinstance(v, int) and not isinstance(v, bool), f"{key} must be an int for the compiled path, got {v!r}")
     return int(v)
 
 
+def _python_defaults() -> dict[str, Any]:
+    from hft_platform.strategies.r47_maker import R47MakerStrategy
+
+    sig = inspect.signature(R47MakerStrategy.__init__)
+    return {k: p.default for k, p in sig.parameters.items() if p.default is not inspect.Parameter.empty}
+
+
 def r47_config(params: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
+    defaults = _python_defaults()
+    missing = [k for k in _REQUIRED if k not in params and k not in defaults]
+    _require(not missing, f"R47 params without a Python default: {missing}")
+    params = {**{k: defaults[k] for k in _REQUIRED if k in defaults}, **params}
+    _require(
+        os.getenv("HFT_LOB_LOCAL_TS", "0").lower() in {"0", "false", "no", "off"},
+        "HFT_LOB_LOCAL_TS stale-stats filtering is not implemented",
+    )
     for key in ("tick_size_ratio_pct", "inventory_skew_divisor", "stop_loss_scaled"):
         _require(key not in params, f"{key} is not honoured by R47; refuse rather than diverge")
     _require(str(params.get("trade_symbol", "") or "") == "", "trade_symbol remapping is not implemented")
@@ -200,6 +245,9 @@ class HotPathEngine:
         self.lat = np.zeros(1 << 20, dtype=np.int64)
         self.svc = np.zeros(1 << 20, dtype=np.int64)
         self.ns_per_tick = 0.0
+        self._cal_tsc = 0
+        self._cal_mono = 0
+        self._fb_lock = threading.Lock()
         if manual_clock:
             self.ctl[K_CLOCK_MODE] = 1
         else:
@@ -215,19 +263,43 @@ class HotPathEngine:
         _k.hot_loop(*self._args(), self.lat, self.svc, -1)
         self.ctl[K_STOP] = stop
 
+    @staticmethod
+    def _paired_read() -> tuple[int, int, int]:
+        best: tuple[int, int, int, int] | None = None
+        for _ in range(5):
+            t0 = read_tsc()
+            wall = time.time_ns()
+            mono = time.monotonic_ns()
+            t1 = read_tsc()
+            if best is None or t1 - t0 < best[0]:
+                best = (t1 - t0, (t0 + t1) // 2, wall, mono)
+        assert best is not None
+        return best[1], best[2], best[3]
+
     def calibrate_clock(self, sample_s: float = 0.2) -> float:
         read_tsc()
-        c0 = read_tsc()
-        p0 = time.perf_counter_ns()
+        tsc0, _, mono0 = self._paired_read()
         time.sleep(sample_s)
-        c1 = read_tsc()
-        p1 = time.perf_counter_ns()
-        self.ns_per_tick = (p1 - p0) / (c1 - c0)
-        self.clk[_k.CLK_NS_PER_TICK] = self.ns_per_tick
-        self.ctl[K_WALL0] = time.time_ns()
-        self.ctl[K_MONO0] = time.monotonic_ns()
-        self.ctl[K_TSC0] = read_tsc()
+        tsc1, wall1, mono1 = self._paired_read()
+        self._cal_tsc = tsc0
+        self._cal_mono = mono0
+        self.ns_per_tick = (mono1 - mono0) / (tsc1 - tsc0)
+        _k.clock_reanchor(self.ctl, self.clk, tsc1, wall1, mono1, self.ns_per_tick)
         return self.ns_per_tick
+
+    def reanchor_clock(self) -> None:
+        """Re-pin the kernel clock to time.time_ns/monotonic_ns (call every few ms).
+
+        Between anchors the kernel extrapolates with the TSC rate, which is
+        re-estimated over the whole run, so the error is bounded by the rate
+        error times one anchor period instead of growing for the whole session.
+        """
+        if self.ctl[K_CLOCK_MODE] != 0:
+            return
+        tsc, wall, mono = self._paired_read()
+        if mono - self._cal_mono > 1_000_000_000:
+            self.ns_per_tick = (mono - self._cal_mono) / (tsc - self._cal_tsc)
+        _k.clock_reanchor(self.ctl, self.clk, tsc, wall, mono, self.ns_per_tick)
 
     def set_clock(self, wall_ns: int, mono_ns: int) -> None:
         self.ctl[K_NOW_WALL] = wall_ns
@@ -245,7 +317,8 @@ class HotPathEngine:
         v1: int = 0,
     ) -> bool:
         fb = self.feedback
-        return bool(_fb_push(fb.slots, fb.cursors, fb.mask, kind, sym, side, qty, remaining, flags, v0, v1))
+        with self._fb_lock:
+            return bool(_fb_push(fb.slots, fb.cursors, fb.mask, kind, sym, side, qty, remaining, flags, v0, v1))
 
     def _args(self) -> tuple:
         st = self.state
@@ -281,16 +354,23 @@ class HotPathEngine:
         self.total_events += n
         return n
 
-    def take_commands(self) -> Iterator[CommandView]:
+    def take_commands(self) -> list[CommandView]:
+        """Copy out every published command and release the slots at once.
+
+        At-most-once: a command is handed out exactly one time even if the
+        caller fails half way through the list, so a dispatcher error can
+        never resend an order.
+        """
         cur = self.cmds.cursors
         tail = int(cur[TAIL])
         head = int(_cmd_head(cur))
+        if tail == head:
+            return []
         slots = self.cmds.slots
         mask = self.cmds.mask
-        while tail < head:
-            yield CommandView(*(int(x) for x in slots[tail & mask]))
-            tail += 1
-        _cmd_release(cur, tail)
+        out = [CommandView(*(int(x) for x in slots[i & mask])) for i in range(tail, head)]
+        _cmd_release(cur, head)
+        return out
 
     def start(self, cpu: int | None = None, record_latency: bool = True) -> None:
         if self._thread is not None:

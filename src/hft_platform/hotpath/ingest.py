@@ -6,11 +6,15 @@ reproduces the scaling and timestamp rules of MarketDataNormalizer exactly
 timestamps clamped) so the kernel sees the same integers the Python path
 does. One struct pack plus one compiled commit per event; no allocation
 beyond the argument tuple.
+
+The ring is single-producer and SDK callbacks arrive on several threads, so
+every commit holds the packer's lock; use one QuotePacker per event ring.
 """
 
 from __future__ import annotations
 
 import struct
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -38,6 +42,7 @@ class QuotePacker:
     symbol_ids: dict[str, int]
     scales: Sequence[int]
     counters: IngestCounters = field(default_factory=IngestCounters)
+    lock: threading.Lock = field(default_factory=threading.Lock)
     _view: memoryview = field(init=False)
 
     def __post_init__(self) -> None:
@@ -72,13 +77,14 @@ class QuotePacker:
 
     def _commit(self, values: tuple) -> bool:
         ring = self.ring
-        head = ring_claim(ring.cursors, ring.mask)
-        if head < 0:
-            self.counters.ring_full += 1
-            return False
-        _ROW.pack_into(self._view, (head & ring.mask) * _ROW.size, *values)
-        ring_commit(ring.slots, ring.cursors, ring.mask, head)
-        self.counters.pushed += 1
+        with self.lock:
+            head = ring_claim(ring.cursors, ring.mask)
+            if head < 0:
+                self.counters.ring_full += 1
+                return False
+            _ROW.pack_into(self._view, (head & ring.mask) * _ROW.size, *values)
+            ring_commit(ring.slots, ring.cursors, ring.mask, head)
+            self.counters.pushed += 1
         return True
 
     def push_bidask(self, symbol: str, ts_val: Any, bid_px: Any, bid_qty: Any, ask_px: Any, ask_qty: Any) -> bool:

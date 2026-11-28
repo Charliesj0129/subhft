@@ -6,6 +6,12 @@ PerSymbolNotional, PositionLimit, DailyLossLimit, ExpiringContract). Every
 value that Python caches or mutates is published by the control plane into
 ctl/rk. Anything the kernel cannot decide without a Python-visible mutation
 returns a SLOW code and the intent goes through the real RiskEngine.
+
+The kernel never takes a reduce-only bypass on its own: the checks run as if
+the order did not reduce, and an order that only a bypass would let through
+goes to the slow path, where the RiskEngine reads the live position store.
+The kernel's own net position (RK_NET) can lag a fill by one publish cycle,
+so it is never the reason an order is approved.
 """
 
 from __future__ import annotations
@@ -37,6 +43,8 @@ K_INTENT_ID_BASE = 18
 K_CMD_ID_BASE = 19
 K_PUBLISH_MONO = 20
 K_PUBLISH_MAX_AGE = 21
+K_CLK_SEQ = 22
+K_BATCH = 23
 K_WIDTH = 32
 
 RK_VALID = 0
@@ -74,6 +82,7 @@ S_EXEMPT = 21
 S_OVERFLOW = 22
 S_DAILY_LOSS = 23
 S_STALE_CONTROL = 24
+S_REDUCE_BYPASS = 25
 
 REASON_TEXT = {
     R_STORM_HALT: "STORMGUARD_HALT",
@@ -111,25 +120,22 @@ def reduces(side, qty, net):
 
 
 @njit(cache=True, nogil=True, inline="always")
-def check_storm_guard(ctl, red, exempt, now_mono):
+def check_storm_guard(ctl, exempt, now_mono):
     state = ctl[K_SG_STATE]
     if state == SG_HALT or state == SG_STORM:
-        if not red:
-            if exempt:
-                return S_EXEMPT
-            return R_STORM_HALT if state == SG_HALT else R_STORM_BLOCKED
+        if exempt:
+            return S_EXEMPT
+        return R_STORM_HALT if state == SG_HALT else R_STORM_BLOCKED
     thr_us = ctl[K_BP_THR_US]
     start = ctl[K_BP_START_MONO]
-    if thr_us > 0 and start > 0 and not exempt and not red:
+    if thr_us > 0 and start > 0 and not exempt:
         if max(0, now_mono - start) >= thr_us * 1000:
             return R_BACKPRESSURE
     return R_OK
 
 
 @njit(cache=True, nogil=True, inline="always")
-def check_notional(r, red, price, qty):
-    if red:
-        return R_OK, 0, 0
+def check_notional(r, price, qty):
     mult = r[RK_MULT]
     if price * mult > INT64_MAX // qty:
         return S_OVERFLOW, 0, 0
@@ -142,15 +148,38 @@ def check_notional(r, red, price, qty):
 
 
 @njit(cache=True, nogil=True, inline="always")
-def check_daily_loss(ctl, red, now_wall):
-    if red:
-        return R_OK
+def check_daily_loss(ctl, now_wall):
     boundary = ((now_wall - RESET_OFFSET_NS) // DAY_NS) * DAY_NS + RESET_OFFSET_NS
     if boundary > ctl[K_DL_BOUNDARY]:
         return S_DAILY_LOSS
     if ctl[K_DL_OPEN_OK] == 0 or now_wall >= ctl[K_DL_VALID_UNTIL]:
         return S_DAILY_LOSS
     return R_OK
+
+
+@njit(cache=True, nogil=True, inline="always")
+def check_opening(ctl, r, side, price, qty, now_wall, now_mono):
+    code = check_storm_guard(ctl, ctl[K_HALT_EXEMPT] != 0, now_mono)
+    if code != R_OK:
+        return code, 0, 0
+    if price <= 0:
+        return R_PRICE_ZERO, 0, 0
+    if qty <= 0:
+        return R_QTY_ZERO, 0, 0
+    if price > r[RK_PRICE_CAP]:
+        return R_PRICE_CAP, price, r[RK_PRICE_CAP]
+    code, aux0, aux1 = check_notional(r, price, qty)
+    if code != R_OK:
+        return code, aux0, aux1
+    resulting = r[RK_NET] + (qty if side == SIDE_BUY else -qty)
+    if abs(resulting) > ctl[K_MAX_LOTS]:
+        return R_POSITION_LIMIT, resulting, ctl[K_MAX_LOTS]
+    code = check_daily_loss(ctl, now_wall)
+    if code != R_OK:
+        return code, 0, 0
+    if ctl[K_EXPIRY_ENABLED] != 0 and r[RK_EXP_START] <= now_wall < r[RK_EXP_END]:
+        return R_EXPIRY, 0, 0
+    return R_OK, 0, 0
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -164,26 +193,7 @@ def risk_check_new(ctl, rk, s, side, price, qty, now_wall, now_mono):
     r = rk[s]
     if r[RK_VALID] == 0:
         return S_UNRESOLVED, 0, 0
-    net = r[RK_NET]
-    red = reduces(side, qty, net)
-    code = check_storm_guard(ctl, red, ctl[K_HALT_EXEMPT] != 0, now_mono)
-    if code != R_OK:
-        return code, 0, 0
-    if price <= 0:
-        return R_PRICE_ZERO, 0, 0
-    if qty <= 0:
-        return R_QTY_ZERO, 0, 0
-    if price > r[RK_PRICE_CAP]:
-        return R_PRICE_CAP, price, r[RK_PRICE_CAP]
-    code, aux0, aux1 = check_notional(r, red, price, qty)
-    if code != R_OK:
-        return code, aux0, aux1
-    resulting = net + (qty if side == SIDE_BUY else -qty)
-    if abs(resulting) > ctl[K_MAX_LOTS] and not red:
-        return R_POSITION_LIMIT, resulting, ctl[K_MAX_LOTS]
-    code = check_daily_loss(ctl, red, now_wall)
-    if code != R_OK:
-        return code, 0, 0
-    if ctl[K_EXPIRY_ENABLED] != 0 and r[RK_EXP_START] <= now_wall < r[RK_EXP_END] and not red:
-        return R_EXPIRY, 0, 0
-    return R_OK, 0, 0
+    code, aux0, aux1 = check_opening(ctl, r, side, price, qty, now_wall, now_mono)
+    if code != R_OK and code < SLOW_FIRST and price > 0 and qty > 0 and reduces(side, qty, r[RK_NET]):
+        return S_REDUCE_BYPASS, 0, 0
+    return code, aux0, aux1
