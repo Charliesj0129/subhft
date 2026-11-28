@@ -7,6 +7,17 @@ reader that sees a torn update can only fall to the slow path: the
 daily-loss "open" flag is cleared first and set last, and the publish
 heartbeat is written after everything else. A stale heartbeat sends every
 NEW intent to the Python RiskEngine (risk.S_STALE_CONTROL).
+
+Each cycle (default 10 ms) also re-derives the per-symbol limits, so a
+config reload reaches the kernel within one cycle, and re-anchors the kernel
+clock. Net positions reach the kernel only through the feedback ring, so the
+kernel thread is their single writer, and from one source only: either this
+publisher polls the position store every cycle (default; up to one cycle
+behind a fill), or, with positions_from_fills=True, it sends the first
+snapshot and the fill path calls on_position() after each PositionDelta. Call
+on_pnl() right after RiskEngine.record_pnl so a crossed loss limit is
+seen before the next cycle. A cycle that raises is logged and counted, and
+clears the daily-loss open flag (fail closed).
 """
 
 from __future__ import annotations
@@ -15,8 +26,11 @@ import threading
 import time
 from typing import Any, Callable
 
+import structlog
+
 from hft_platform.core import timebase
 from hft_platform.hotpath.engine import HotPathEngine
+from hft_platform.hotpath.layout import FBK_NET_POS
 from hft_platform.hotpath.risk import (
     DAY_NS,
     K_BP_START_MONO,
@@ -36,7 +50,6 @@ from hft_platform.hotpath.risk import (
     RK_EXP_START,
     RK_MAX_NOTIONAL,
     RK_MULT,
-    RK_NET,
     RK_PER_SYM_NOTIONAL,
     RK_PRICE_CAP,
     RK_VALID,
@@ -60,6 +73,8 @@ _EXPECTED = (
     ExpiringContractValidator,
 )
 NEVER = 2**62
+SG_HALT = 3
+logger = structlog.get_logger(__name__)
 
 
 class UnsupportedRiskConfigError(ValueError):
@@ -107,13 +122,22 @@ class RiskPublisher:
         *,
         broker_silence_ns: Callable[[], int] | None = None,
         max_age_ns: int = 50_000_000,
+        positions_from_fills: bool = False,
     ) -> None:
         self.hp = hp
         self.risk = risk_engine
         self.strategy_id = strategy_id
         self.v = _validators(risk_engine)
+        if broker_silence_ns is None:
+            broker_silence_ns = getattr(risk_engine.storm_guard, "broker_silence_ns", None)
+        if broker_silence_ns is None:
+            raise UnsupportedRiskConfigError("no broker silence source: the back-pressure gate would be dead")
         self.broker_silence_ns = broker_silence_ns
         self.max_age_ns = max_age_ns
+        self.positions_from_fills = positions_from_fills
+        self.errors = 0
+        self._net_sent: dict[int, int] = {}
+        self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -125,7 +149,6 @@ class RiskPublisher:
         sid = self.strategy_id
         rk = self.hp.rk
         for sym, s in self.hp.symbol_ids.items():
-            rk[s, RK_VALID] = 0
             cap = pb._max_price_scaled_cache.get(sym)
             if cap is None:
                 cap = int(pb._resolve_cap_raw(sym) * pb._scale_factor(sym))
@@ -145,12 +168,19 @@ class RiskPublisher:
             window = ex._window_ns_cache.get(sym)
             if window is None:
                 window = expiry_window_ns(sym, now_ns, ex.cutoff_minute)
-            rk[s, RK_PRICE_CAP] = cap
-            rk[s, RK_MAX_NOTIONAL] = mx
-            rk[s, RK_PER_SYM_NOTIONAL] = px
-            rk[s, RK_MULT] = int(mn._contract_multiplier(sym))
-            rk[s, RK_EXP_START] = min(int(window[0]), NEVER)
-            rk[s, RK_EXP_END] = min(int(window[1]), NEVER)
+            row = (
+                (RK_PRICE_CAP, int(cap)),
+                (RK_MAX_NOTIONAL, int(mx)),
+                (RK_PER_SYM_NOTIONAL, int(px)),
+                (RK_MULT, int(mn._contract_multiplier(sym))),
+                (RK_EXP_START, min(int(window[0]), NEVER)),
+                (RK_EXP_END, min(int(window[1]), NEVER)),
+            )
+            if rk[s, RK_VALID] == 1 and all(rk[s, k] == v for k, v in row):
+                continue
+            rk[s, RK_VALID] = 0
+            for k, v in row:
+                rk[s, k] = v
             rk[s, RK_VALID] = 1
         pl = self.v[PositionLimitValidator]
         strat_cfg = pl.strat_configs.get(sid, {})
@@ -166,7 +196,6 @@ class RiskPublisher:
 
     def publish_state(self, now_ns: int, now_mono: int) -> None:
         ctl = self.hp.ctl
-        rk = self.hp.rk
         sg = self.risk.storm_guard
         dl = self.v[DailyLossLimitValidator]
         pl = self.v[PositionLimitValidator]
@@ -178,22 +207,43 @@ class RiskPublisher:
         ctl[K_BP_THR_US] = int(sg.thresholds.broker_backpressure_silence_us)
         silence = int(self.broker_silence_ns()) if self.broker_silence_ns is not None else 0
         ctl[K_BP_START_MONO] = now_mono - silence if silence > 0 else 0
-        escalate = bool(dl.halt_triggered) and (
-            int(sg.state) != 3 or bool(dl.halt_triggered) != bool(sg._daily_loss_hold)
-        )
+        halt = bool(dl.halt_triggered)
+        escalate = halt != bool(sg._daily_loss_hold) or (halt and int(sg.state) != SG_HALT)
         ctl[K_DL_ESCALATE] = 1 if escalate else 0
-        for sym, s in self.hp.symbol_ids.items():
-            rk[s, RK_NET] = int(pl._current_position(sym, self.strategy_id))
+        if not self.positions_from_fills or not self._net_sent:
+            for sym, s in self.hp.symbol_ids.items():
+                self.on_position(s, int(pl._current_position(sym, self.strategy_id)))
         ctl[K_DL_BOUNDARY] = boundary
         ctl[K_DL_VALID_UNTIL] = valid_until
         ctl[K_DL_OPEN_OK] = open_ok
         ctl[K_PUBLISH_MONO] = now_mono
 
+    def on_position(self, s: int, net: int) -> None:
+        """Send a symbol's net position to the kernel (applied on the kernel thread)."""
+        if self._net_sent.get(s) == net:
+            return
+        if self.hp.push_feedback(FBK_NET_POS, s, v0=net):
+            self._net_sent[s] = net
+        else:
+            self._net_sent.pop(s, None)
+
+    def on_pnl(self) -> None:
+        """Publish at once; call right after RiskEngine.record_pnl / update_unrealized."""
+        self.publish()
+
     def publish(self) -> None:
-        self.publish_state(timebase.now_ns(), time.monotonic_ns())
+        with self._lock:
+            try:
+                self.hp.reanchor_clock()
+                now_ns = timebase.now_ns()
+                self.publish_constants(now_ns)
+                self.publish_state(now_ns, time.monotonic_ns())
+            except Exception:
+                self.errors += 1
+                self.hp.ctl[K_DL_OPEN_OK] = 0
+                logger.exception("hotpath_risk_publish_failed", errors=self.errors)
 
     def start(self, period_s: float = 0.01) -> None:
-        self.publish_constants(timebase.now_ns())
         self.publish()
 
         def run() -> None:
