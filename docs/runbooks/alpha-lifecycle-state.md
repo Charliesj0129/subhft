@@ -2,7 +2,7 @@
 
 > Stage 6 of the research-workflow deep consolidation (2026-05-28).
 > Declares the single source of truth for "is alpha X alive, killed, or
-> archived", and names the six derived stores that must agree.
+> archived", and names the derived stores that must agree.
 
 ## Source of truth
 
@@ -15,10 +15,10 @@ either a derived cache, an audit-trail append-only log, or a snapshot.
               └────────────────┬────────────────────────┘
                                │  refresh / drift checks
         ┌──────────────────────┼──────────────────────┐
-        ▼            ▼         ▼           ▼          ▼
-  filesystem    kill_ledger  cluster   paper_index  AlphaRegistry
-   placement    (jsonl + CH) assignments reverse     (in-memory,
-   under         (audit-trail) snapshot  links       rebuilt at
+        ▼            ▼         ▼                      ▼
+  filesystem    kill_ledger  cluster                AlphaRegistry
+   placement    (jsonl + CH) assignments             (in-memory,
+   under         (audit-trail) snapshot              rebuilt at
    alphas/ vs    — append-only)                       process start)
    archive/
 ```
@@ -30,7 +30,6 @@ either a derived cache, an audit-trail append-only log, or a snapshot.
 | Kill ledger (jsonl) | `research/alphas/_kill_ledger.jsonl` | Offline append-only audit trail of every kill. | `hft_platform.alpha.kill_ledger.append_kill()`. |
 | Kill ledger (ClickHouse) | `audit.alpha_kill_ledger` | Durable queryable mirror of the jsonl. | Same `append_kill()` writes both. |
 | Cluster assignments | `research/alphas/_cluster_assignments.json` | Snapshot of last clustering run. | `hft alpha cluster --write-artifact`. |
-| Paper-index reverse links | `research/knowledge/paper_index.json::alphas[]` | Editorial cross-reference from each paper to alphas that cite it. | Operator edit; lifecycle audit warns on orphans. |
 | `AlphaRegistry` | in-memory (`research/registry/alpha_registry.py`) | Process-local registry rebuilt from filesystem at startup. | Recreated each process; no persistent state. |
 
 ## Status values
@@ -64,7 +63,6 @@ every derived store. It surfaces:
 | ERROR | `manifest_parse_error` | YAML can't be parsed. |
 | WARN  | `ledger_orphan` | kill-ledger row references an alpha_id with no manifest anywhere. |
 | WARN  | `cluster_orphan_refs` | cluster snapshot references unknown alphas (snapshot is stale). |
-| WARN  | `paper_index_orphan_refs` | paper-index reverse link points at a missing alpha. |
 
 Exit codes: `0` = no errors (warnings OK), `1` = at least one error, `2` = fatal IO error.
 
@@ -90,7 +88,6 @@ catches operators who skip the move.
 
 * `research/alphas/`,
 * `research/archive/`,
-* `research/knowledge/paper_index.json`,
 * `research/alphas/_cluster_assignments.json`,
 * `research/alphas/_kill_ledger.jsonl`.
 

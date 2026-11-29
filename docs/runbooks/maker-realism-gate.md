@@ -50,24 +50,18 @@ is profile-controlled.
   `inventory_mtm` and `cost_uncertainty` appear in
   `blocking_sub_gates`. `latency_audit` runs in **strict mode** and
   fails closed on missing P95 entries.
-- **Loose** (`config/research/profiles/vm_ul6.yaml`) — both gates are
-  registered but advisory; non-blocking. `latency_audit` runs in
-  legacy advisory mode (warns and returns rather than failing).
+- **Loose** — no shipped profile. `config/research/profiles/` holds only
+  `vm_ul6_strict.yaml` and `vm_ul6_strict_v2.yaml`; `vm_ul6` is a deprecated
+  alias for `vm_ul6_strict` (`research/pipeline.py`), and `hft alpha validate`
+  and `hft alpha promote` refuse a non-strict profile. Loose runs use
+  `hft alpha screen`.
 
 ```bash
 # Strict (promotion-grade)
 uv run hft alpha promote \
   --alpha-id r47_maker --owner <owner> \
   --profile vm_ul6_strict
-
-# Loose (research / exploration)
-uv run hft alpha promote \
-  --alpha-id r47_maker --owner <owner> \
-  --profile vm_ul6
 ```
-
-The two profiles share schema; the only differences are the
-`blocking_sub_gates` list and the strict `latency_audit` toggle.
 
 ## Tuning
 
@@ -87,7 +81,7 @@ in `docs/operations/env-vars-reference.md`:
 
 - `HFT_MAKER_MARK_METHOD` — selects the residual MtM method.
 - `HFT_QUEUE_CALIBRATION_TABLE_PATH` — overrides the `q_hat` parquet
-  used by `QueueDepletionFill`.
+  used by `QueueDepletionFill`. [DRIFT: neither env var is read by any source file; `mark_method` is a `MakerEngine` argument (default `last_mid`) and `QHatTable.load(path)` takes the parquet path (research/backtest/maker_engine.py, research/backtest/q_hat_table.py)]
 
 ## Mark-method choice
 
@@ -108,7 +102,7 @@ provisioning before promotion.
 
 The setting is plumbed through the `MakerEngine.run(mark_method=...)`
 parameter and overridable at the operator boundary via
-`HFT_MAKER_MARK_METHOD`.
+`HFT_MAKER_MARK_METHOD`. [DRIFT: env var not read by any source file; `mark_method` is currently advisory, recorded in daily_pnl rows (research/backtest/maker_engine.py:275)]
 
 ## FORCE_FLAT semantics
 
@@ -179,7 +173,7 @@ verify provenance.
 To use a non-default table at backtest time, set
 `HFT_QUEUE_CALIBRATION_TABLE_PATH` to the parquet path before running
 the backtest. The default resolves to
-`research/backtest/q_hat_data/<HFT_SYMBOLS_PRIMARY>_q_hat.parquet`.
+`research/backtest/q_hat_data/<HFT_SYMBOLS_PRIMARY>_q_hat.parquet`. [DRIFT: `HFT_QUEUE_CALIBRATION_TABLE_PATH` and `HFT_SYMBOLS_PRIMARY` are not read by any source file; pass the parquet to `QHatTable.load(path)` (research/backtest/q_hat_table.py)]
 
 ## Failure modes
 
@@ -193,8 +187,8 @@ The four common failure surfaces, in roughly descending frequency:
 | Replay-parity drift after recalibrating q_hat                       | Fresh `q_hat` fixture changed `QueueDepletionFill` outputs → backtest no longer matches the recorded intent stream. (Slice C gate fires.) |
 
 A FAIL on any of the three sub-gates blocks promotion under
-`vm_ul6_strict`. Under `vm_ul6` the same sub-gates emit advisory
-warnings only — useful for research iteration but not for promotion.
+`vm_ul6_strict`. `vm_ul6` is a deprecated alias for `vm_ul6_strict`;
+`hft alpha promote` refuses a non-strict profile.
 
 ## Recovery
 
@@ -221,7 +215,7 @@ patch on production.
 
 ### `cost_uncertainty` blocks
 
-1. Inspect `daily_pnl_p95_lower_bound_pts` vs the threshold.
+1. Inspect `daily_pnl_p95_lower_bound_pts` [DRIFT: nearest-actual `p95_lower_bound_pts` in src/hft_platform/alpha/_sub_gates/cost_uncertainty.py] vs the threshold.
 2. Plot the daily-P&L distribution — confirm a left-tail / fat-tail
    pathology. Single-day-dominance (one extreme day driving the
    centroid) is a known maker-strategy failure mode (see
@@ -294,18 +288,18 @@ strict latency profile id.
 | Knob                                                  | Effect                                                                          |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `--profile vm_ul6_strict`                             | Slice B sub-gates blocking; `latency_audit` strict.                            |
-| `--profile vm_ul6` (default loose)                    | Slice B sub-gates advisory; `latency_audit` legacy.                            |
+| `--profile vm_ul6` (deprecated alias)                 | Resolves to `vm_ul6_strict` in `research.pipeline`; no `vm_ul6.yaml` exists. |
 | `cost_floor_per_fill_pts` (profile YAML)              | Per-fill cost floor. Anchored to TAIFEX RT.                                    |
 | `cost_uncertainty_p95_lower_bound_min_pts` (profile)  | Minimum P95 lower bound of daily P&L.                                          |
 | `min_inventory_mtm_safety_margin_pct` (PromotionConfig) | Margin required between realized+residual and cost floor (default 5.0%).      |
 | `min_cost_uncertainty_p95_lower_bound_pts` (PromotionConfig) | Cross-profile P95 lower-bound floor.                                       |
-| `HFT_MAKER_MARK_METHOD=last_mid`                      | Default residual mark method.                                                  |
-| `HFT_MAKER_MARK_METHOD=worse_of_mid_last_trade`       | Conservative residual mark method.                                             |
-| `HFT_QUEUE_CALIBRATION_TABLE_PATH=...`                | Override `q_hat` parquet path for the backtest.                                |
+| `HFT_MAKER_MARK_METHOD=last_mid`                      | Default residual mark method. [DRIFT: env var not read by any source file] |
+| `HFT_MAKER_MARK_METHOD=worse_of_mid_last_trade`       | Conservative residual mark method. [DRIFT: env var not read by any source file] |
+| `HFT_QUEUE_CALIBRATION_TABLE_PATH=...`                | Override `q_hat` parquet path for the backtest. [DRIFT: env var not read by any source file] |
 
 | Audit field                                           | Consumer                                                                        |
 | ----------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `BacktestResult.residual_mtm_pts`                     | `InventoryMtMGate.evaluate()` and `inventory_mtm_audit` in Gate D.              |
-| `BacktestResult.daily_pnl_p95_lower_bound_pts`        | `CostUncertaintyGate.evaluate()` and `cost_uncertainty_audit` in Gate D.        |
+| `BacktestResult.daily_pnl_p95_lower_bound_pts` [DRIFT: nearest-actual `p95_lower_bound_pts` in src/hft_platform/alpha/_sub_gates/cost_uncertainty.py]        | `CostUncertaintyGate.evaluate()` and `cost_uncertainty_audit` in Gate D.        |
 | `BacktestResult.mark_method`                          | Audit provenance — recorded for reproducibility.                                |
 | `MakerStrategyBridge.on_session_end()` return value   | Strategy runner FORCE_FLAT branch (`strategy/runner.py:1623`).                  |

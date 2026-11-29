@@ -34,8 +34,8 @@ class RiskPositionSyncer:
         1. Accept a ``RiskPositionSyncer`` instance in ``ReconciliationService.__init__``.
         2. Call ``syncer.update(discrepancies, broker_map)`` at the end of
            ``sync_portfolio()`` after discrepancies are computed.
-        3. Inject the same instance into the relevant ``RustRiskValidator`` or
-           Python risk guard so it can call ``get_broker_qty()`` during evaluation.
+        3. Inject the same instance into the relevant Python risk guard so it can
+            call ``get_broker_qty()`` during evaluation.
 
         Until that integration is implemented, this class serves as scaffolding only.
     """

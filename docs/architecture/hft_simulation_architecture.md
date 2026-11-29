@@ -1,3 +1,5 @@
+> 設計筆記，非現況架構：本文描述的 Rust 模擬器（SimThread、SPSC ring、arena）的程式碼不在本 repo，src/ 內沒有對應實作；Rust 已於 2026-11-23 移除。
+
 # HFT Simulation Architecture: The "Hardened Digital Twin" (Latency-Accurate & Fault-Isolated)
 
 ## 1. Response to Critical Review

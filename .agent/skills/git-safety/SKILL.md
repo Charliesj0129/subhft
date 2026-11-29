@@ -43,7 +43,8 @@ example `.agent/memory/`), with a stated reason.
 Split by theme (feature vs refactor, tests vs prod, formatting vs logic); use
 `git add -p` for mixed files. Review `git diff --cached` for secrets, debug
 output, and unrelated churn. Message: Conventional Commits
-(`type(scope): summary`, then what and why), types listed in `AGENTS.md`. Run
+(`type(scope): summary`, then what and why), types listed in
+`.agent/rules/30-git.md`. Run
 the checks for the blast-radius row in `AGENTS.md` "Done means" first; a commit
 spanning rows takes the strictest. Afterwards `make git-postcheck` and
 `git show --stat` to confirm only intended files landed.

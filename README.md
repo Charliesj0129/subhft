@@ -1,7 +1,7 @@
 # HFT Platform
 
 台灣市場（TAIFEX 期貨／選擇權、TWSE）的事件驅動高頻交易平台：Shioaji／Fubon 雙券商、
-ClickHouse、Prometheus 與 Python 熱路徑。這個 repo 涉及真實資金，也有一個受治理的
+ClickHouse、Prometheus 與 Python 熱路徑（Rust 擴充已於 2026-11-23 移除）。這個 repo 涉及真實資金，也有一個受治理的
 研究計畫（`research/`）：研究產出不會直接啟用實盤，必須經過 Gate、Canary、Shadow。
 
 > 實盤引擎目前凍結在 `r47_tmf_v1`（loop_v1 L11），見
@@ -51,7 +51,7 @@ Shioaji；Fubon 設 `HFT_BROKER=fubon` 與 `HFT_FUBON_*`。
 | 效能 | `make benchmark`、`make hotpath-profile`、`make benchmark-compare` |
 | 演練 | `make drill-ck-down`、`make drill-wal-pressure`、`make drill-recon-mismatch` |
 | 研究 | `make research ALPHA=<id> OWNER=<you> DATA='<path>'`、`make research-scaffold ALPHA=<id>` |
-| Agent 文件檢查 | `make agent-docs-check`、`make roadmap-delivery-check` |
+| Agent 文件檢查 | `make agent-docs-check` |
 
 測試規範：新程式碼 ≥80% 覆蓋率、熱路徑 ≥90%（全域門檻 70%）；命名 `test_<behavior>_<scenario>`；
 每個測試都要有 `assert`；不用固定 sleep。細節見 [AGENTS.md](AGENTS.md)。
@@ -63,7 +63,7 @@ generators -> Gate A -> B -> C -> D -> E -> canary -> shadow -> Live（registry 
 ```
 
 研究流程只有一份手冊：[docs/runbooks/alpha-development-workflow.md](docs/runbooks/alpha-development-workflow.md)，
-內含判定詞彙、Gate A–F 與門檻（依驗證 profile 宣告，Gate F 可標記 NOT_APPLICABLE）、證據根與工廠操作。入口：`make research ALPHA=<id> OWNER=<you> DATA='<path>'`。
+內含判定詞彙、Gate A–F 與門檻（Gate F 依驗證 profile 宣告為 NOT_APPLICABLE）、證據根與工廠操作。入口：`make research ALPHA=<id> OWNER=<you> DATA='<path>'`。
 
 ## 設定與環境變數
 
@@ -95,7 +95,7 @@ Claude Code、Codex、Copilot 共用同一份規則，單一來源是 [AGENTS.md
 |------|------|------|
 | 專案規則 | `AGENTS.md` | 架構、五大法則、紅線、完成標準、回報格式；`CLAUDE.md` 以 `@AGENTS.md` 匯入並補 Claude 專屬說明 |
 | 子樹規則 | `tests/`、`research/` 的 `AGENTS.md` | 只寫該目錄與全域不同之處 |
-| Skills | `.agent/skills/<name>/SKILL.md` | 31 個專案技能；`.claude/skills`、`.agents/skills` 是指向它的連結，兩個工具原生發現 |
+| Skills | `.agent/skills/<name>/SKILL.md` | 32 個專案技能；`.claude/skills`、`.agents/skills` 是指向它的連結，兩個工具原生發現 |
 | 依需讀取的規則 | `.agent/rules/` | git、部署（D1–D10）、並行 agent、無人值守、研究資料 |
 | Subagents | `.claude/agents/` | executor／reviewer／test-writer／docs |
 | 強制層 | `.claude/settings.json` 與 `.claude/hooks/` | 權限的 ask／deny 與 hooks 實際擋下紅線操作 |

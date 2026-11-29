@@ -27,7 +27,7 @@ Feed -> Normalize -> LOB -> EventBus -> Strategy -> Risk -> Order -> Broker
 | `scripts/` | latency、ops、diagnostics 腳本 |
 | `src/hft_platform/` | 主程式碼 |
 | `research/` | 研究工廠與 alpha pipeline |
-| `rust/` | Rust strategy crate |
+| `rust_core/`、`rust/` | 已於 2026-11-23 移除（原 Rust PyO3 擴展與 strategy crate） |
 | `tests/` | unit/integration/benchmark |
 | `outputs/` | runtime 狀態、trace、治理狀態 |
 | `.wal/` | WAL 檔案 |
@@ -35,7 +35,7 @@ Feed -> Normalize -> LOB -> EventBus -> Strategy -> Risk -> Order -> Broker
 ## 3) Runtime 模組地圖（`src/hft_platform/`）
 
 ### 3.1 入口與組裝
-- `cli.py`：CLI 指令入口
+- `cli/`：CLI 指令入口（`hft = hft_platform.cli:main`）
 - `main.py`：啟動 runtime 與 metrics server
 - `services/bootstrap.py`：服務初始化與 queue 容量配置
 - `services/system.py`：系統生命週期協調
@@ -82,11 +82,7 @@ Feed -> Normalize -> LOB -> EventBus -> Strategy -> Risk -> Order -> Broker
 - 雙資料源架構：ClickHouse（歷史）+ Redis（即時）
 
 ### 3.9 其他模組
-- `ipc/`：共享記憶體 SPSC ring buffer（ShmRingBuffer）
-- `portfolio/`：投資組合層級管理
-- `adaptive/`：自適應參數調整
-- `cross_symbol/`：跨標的分析
-- `broker/`：Broker 抽象與翻譯工具
+- `ipc/`：共享記憶體 monitor snapshot（`ShmSnapshotWriter` / `ShmSnapshotReader`，`ipc/shm_snapshot.py`）
 - `utils/`：共用工具函式
 - `scripts/`：延遲基準、運維腳本
 
@@ -94,7 +90,7 @@ Feed -> Normalize -> LOB -> EventBus -> Strategy -> Risk -> Order -> Broker
 
 - `config/base/main.yaml`
 - `config/env/sim|live/main.yaml`
-- `config/env/dev|staging|prod/main.yaml`
+- `config/env/shadow|prod/main.yaml`
 - `config/symbols.list`（來源）
 - `config/symbols.yaml`（產物）
 - `config/contracts.json`（合約快取）
@@ -149,7 +145,6 @@ uv run pytest
 
 CI 主要階段：
 - lint / security / type check
-- Rust build & lint
 - tests & coverage
 - benchmark
 - integration tests
@@ -174,8 +169,6 @@ make research
 常用：
 ```bash
 make research-scaffold ALPHA=<alpha_id>
-make research-fetch-paper ARXIV=<id>
-make research-search-papers QUERY="order flow imbalance"
 ```
 
 ## 11) 產物與資料
@@ -186,9 +179,9 @@ make research-search-papers QUERY="order flow imbalance"
 - `research/experiments/`：研究實驗結果
 
 ## 12) 參考入口
-- `docs/getting_started.md`
-- `docs/cli_reference.md`
-- `docs/config_reference.md`
-- `docs/deployment_guide.md`
-- `docs/runbooks.md`
-- `docs/troubleshooting.md`
+- `docs/guides/getting-started.md`
+- `docs/guides/cli-reference.md`
+- `docs/guides/config-reference.md`
+- `docs/operations/deployment.md`
+- `docs/runbooks/quick-reference.md`
+- `docs/operations/troubleshooting.md`

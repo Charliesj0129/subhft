@@ -89,7 +89,7 @@ Halted → Degraded (after 60s cooldown)
 Degraded → Normal (after 5 consecutive successes)
 ```
 
-Optional Rust acceleration via `RustCircuitBreaker`.
+The optional Rust acceleration (`RustCircuitBreaker`) was removed on 2026-11-23.
 
 ### Timeout Circuit Breaker
 
@@ -119,7 +119,7 @@ strategies:
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `HFT_STRATEGY_CONFIG` | `config/base/strategies.yaml` | Config path |
+| `HFT_STRATEGY_CONFIG` | `config/live/strategies.yaml` | Config path |
 | `HFT_STRATEGY_CIRCUIT_THRESHOLD` | `10` | Failures to halt |
 | `HFT_STRATEGY_CIRCUIT_COOLDOWN_S` | `60` | Cooldown before recovery |
 | `HFT_STRATEGY_TIMEOUT_MS` | `50` | Max handler duration |

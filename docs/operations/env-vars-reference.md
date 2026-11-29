@@ -71,7 +71,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 若實測顯示大量舊循環累積，可用既有 `HFT_GC_GEN2_INTERVAL_TICKS=60` 縮短回收間隔；
 這會從每小時約 1 次完整停頓增加至約 60 次，不能保證降低由存活圖形主導的停頓。
 
-**Runbook 參考**: [Section 9 — Supervisor restart](../runbooks.md#9-service-task-crash-supervisor-restart)
+**Runbook 參考**: [Section 9 — Supervisor restart](../runbooks/quick-reference.md#9-service-task-crash-supervisor-restart)
 
 ---
 
@@ -92,7 +92,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_FEED_SESSION_STALE_TAKEOVER_TTL_S` | `0` | >0 時，TTL 低於此值的 stale lease 可被清除並接管 | 0 = 停用（安全預設） |
 | `HFT_IMAGE` | `hft-platform:latest` | docker-compose 使用的 hft-engine image tag（`docker-compose.yml:13`） | 部署特定版本時設為 image:tag；rollback 時 `unset` 回 latest |
 
-**Runbook 參考**: [Section 12 — Redis Session Lease 衝突](../runbooks.md#12-redis-session-lease-衝突)
+**Runbook 參考**: [Section 12 — Redis Session Lease 衝突](../runbooks/quick-reference.md#12-redis-session-lease-衝突)
 
 ---
 
@@ -110,7 +110,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 
 **告警**: `queue_depth[raw]` 持續 >90% 容量 → 消費者落後，考慮增大或優化消費者。
 
-**Runbook 參考**: [Section 6 — Queue Depth 爆增](../runbooks.md#6-queue-depth-爆增--event-loop-lag)
+**Runbook 參考**: [Section 6 — Queue Depth 爆增](../runbooks/quick-reference.md#6-queue-depth-爆增--event-loop-lag)
 
 ---
 
@@ -145,14 +145,13 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_CH_MAX_CONCURRENT_INSERTS` | `6` | 同時進行 insert 的上限 | CH 不穩時先降至 1-2 |
 | `HFT_CH_INSERT_CHUNK_ROWS` | `0` | >0 時啟用 chunked insert（每批 row 數） | 大批次回補時可設 256/512 |
 
-**Runbook 參考**: [Section 4 — ClickHouse MEMORY_LIMIT_EXCEEDED](../runbooks.md#4-clickhouse-memory_limit_exceeded), [ch-mv-pressure-tuning](../runbooks/ch-mv-pressure-tuning.md)
+**Runbook 參考**: [Section 4 — ClickHouse MEMORY_LIMIT_EXCEEDED](../runbooks/quick-reference.md#4-clickhouse-memory_limit_exceeded), [ch-mv-pressure-tuning](../runbooks/ch-mv-pressure-tuning.md)
 
 ### 6.4 WAL Loader 運作
 
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
 | `HFT_WAL_POLL_INTERVAL_S` | `1.0` | WAL 目錄輪詢間隔（秒） | 降至 0.5s 加速追回堆積 |
-| `HFT_WAL_RETENTION_DAYS` | `7` | WAL 檔案自動清理天數 | 磁碟空間不足時縮短 |
 | `HFT_WAL_SIZE_WARNING_MB` | `100` | WAL 目錄大小告警閾值（MB） | 磁碟小時縮小至 50 |
 | `HFT_WAL_SIZE_CRITICAL_MB` | `500` | WAL 目錄大小緊急閾值（MB） | 磁碟小時縮小至 200 |
 | `HFT_WAL_LOADER_CONCURRENCY` | `4` | 並行 WAL 檔案處理數 | SSD 環境可增至 8 |
@@ -173,7 +172,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_CORRUPT_RETENTION_DAYS` | `30` | 損壞檔案保留天數 | — |
 | `HFT_TS_MAX_FUTURE_S` | `5` | 時間戳未來偏移容許（秒）；超過則拒絕 | — |
 
-**Runbook 參考**: [Section 5 — WAL 堆積](../runbooks.md#5-recorderwal-堆積), [Section 13 — WAL 磁碟滿](../runbooks.md#13-wal-磁碟滿diskpressurelevel--3)
+**Runbook 參考**: [Section 5 — WAL 堆積](../runbooks/quick-reference.md#5-recorderwal-堆積), [Section 13 — WAL 磁碟滿](../runbooks/quick-reference.md#13-wal-磁碟滿disk_pressure_level--3)
 
 ### 6.6 WAL 磁碟壓力保護
 
@@ -191,7 +190,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 > （`recorder/disk_monitor.py`）使用，是唯一會真的**丟行情資料**的那組。調錯那組
 > 不會有任何效果，而且問題會照舊發生。
 
-**Runbook 參考**: [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md), [Section 13 — WAL 磁碟滿](../runbooks.md#13-wal-磁碟滿diskpressurelevel--3)
+**Runbook 參考**: [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md), [Section 13 — WAL 磁碟滿](../runbooks/quick-reference.md#13-wal-磁碟滿disk_pressure_level--3)
 
 ---
 
@@ -226,7 +225,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 
 **Runbook 參考**: [feed-reconnect](../runbooks/feed-reconnect.md)
 
-**Runbook 參考**: [Section 1 — Feed Gap](../runbooks.md#1-feed-gap--無行情), [Section 2 — Shioaji API latency](../runbooks.md#2-shioaji-api-latency-激增), [Section 14 — Quote Schema 不符](../runbooks.md#14-quote-schema-不符version-mismatch), [shioaji-contract-refresh-operations](../runbooks/shioaji-contract-refresh-operations.md)
+**Runbook 參考**: [Section 1 — Feed Gap](../runbooks/quick-reference.md#1-feed-gap--無行情), [Section 2 — Shioaji API latency](../runbooks/quick-reference.md#2-shioaji-api-latency-激增), [Section 15 — Quote Schema 不符](../runbooks/quick-reference.md#15-quote-schema-不符version-mismatch), [shioaji-contract-refresh-operations](../runbooks/shioaji-contract-refresh-operations.md)
 
 ---
 
@@ -239,11 +238,11 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_GATEWAY_LEADER_LEASE_PATH` | `.state/gateway_leader.lock` | Gateway leader lease 檔案路徑 | 主備需共享同一路徑 |
 | `HFT_GATEWAY_LEADER_LEASE_REFRESH_S` | `0.5` | Leader lease heartbeat 週期（秒） | 小於 0.5 可加速切換但增加 I/O |
 | `HFT_FEATURE_ENGINE_ENABLED` | `1` | `1` = 啟用 Feature Engine（v3 預設 27 個 LOB 特徵）；`0` = 停用 | 預設 on；停用請設 `HFT_FEATURE_ENGINE_ENABLED=0` |
-| `HFT_FEATURE_ENGINE_BACKEND` | `python` | FeatureEngine 核心後端。Rust 內核已移除，僅支援 `python`；設其他值只會記錄 `feature_backend_retired` 警告，仍以 `python` 執行 | 不需設定 |
+| `HFT_FEATURE_ENGINE_BACKEND` | `python` | FeatureEngine 核心後端。Rust 內核已於 2026-11-23 移除，僅支援 `python`；設其他值只會記錄 `feature_backend_retired` 警告，仍以 `python` 執行 | 不需設定 |
 | `HFT_FEATURE_ENGINE_EMIT_EVENTS` | `1` | `0` = 停用 FeatureUpdateEvent 發送 | 僅在診斷性能時暫停 |
 | `HFT_FEATURE_PROFILE_ID` | — | 指定 Feature Profile ID | — |
 | `HFT_FEATURE_SHADOW_PARITY` | `0` | `1` = 啟用 primary/shadow parity 比對 | rollout 必開 |
-| `HFT_FEATURE_SHADOW_BACKEND` | 空值 | 明確設為 `python` 可啟用 Python shadow | 用於檢查 shadow 路徑接線 |
+| `HFT_FEATURE_SHADOW_BACKEND` | 空值 | shadow backend。只支援 `python`；`HFT_FEATURE_SHADOW_PARITY=1` 時空值或其他值會記錄 `feature_shadow_engine_unavailable` 並略過 shadow | 啟用 `HFT_FEATURE_SHADOW_PARITY` 時明確設 `python` |
 | `HFT_FEATURE_SHADOW_SAMPLE_EVERY` | `64` | 每 N 筆做一次 shadow parity | 高流量時可調大 |
 | `HFT_FEATURE_SHADOW_WARN_EVERY` | `100` | 每 N 次 mismatch 輸出告警 | 減少 log 噪音 |
 | `HFT_FEATURE_SHADOW_ABS_TOL` | `0` | parity 絕對容忍誤差 | 特徵差異調查時調整 |
@@ -329,7 +328,7 @@ Shadow deployment note:
 | `HFT_ALPHA_AUDIT_ENABLED` | `0` | `1` = 啟用 Alpha 審計模式（release gate 必須設置） | `release-first-ops-gate` 前必須設為 `1` |
 | `HFT_FRONT_MONTH_WATCH_S` | `60` | 近月一致性檢查間隔（秒）：行情是否訂到交易所規則的近月、各策略是否在近月；輸出 `front_month_*` gauge（`ops/front_month_watch.py`） | `0` = 停用（`FrontMonthWatchStalled` 會告警） |
 
-**Runbook 參考**: [Section 8 — 時間偏移](../runbooks.md#8-時間偏移--未來時間資料), [incident-diagnostics](../runbooks/incident-diagnostics.md)
+**Runbook 參考**: [Section 8 — 時間偏移](../runbooks/quick-reference.md#8-時間偏移--未來時間資料), [incident-diagnostics](../runbooks/incident-diagnostics.md)
 
 ---
 
@@ -361,8 +360,7 @@ Shadow deployment note:
 
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
-| `HFT_ENGINE_IMAGE` | `hft-engine:latest` | Docker image for hft-engine（含 tag/SHA） | 部署時指定已知穩定版本 |
-| `HFT_GIT_SHA` | `unknown` | 建置時由 `Dockerfile` 烘進 image 的 commit SHA；標示的是**image**，不是實際執行的原始碼（production 的 `src/` 是 bind mount）。用於 `hft_build_info` metric、config snapshot 與部署驗證 | 由建置流程設定，不要手動覆寫；要確認實際跑的程式碼請看 `code_identity` 的 `running_code_sha` |
+| `HFT_GIT_SHA` | `unknown` | 建置時由 `Dockerfile` 烘進 image 的 commit SHA；標示的是**image**，不是實際執行的原始碼（production 的 `src/` 是 bind mount）。用於 `build_info` metric（`HFT_METRICS_PREFIX` 預設為空，故無 `hft_` 前綴）、config snapshot 與部署驗證 | 由建置流程設定，不要手動覆寫；要確認實際跑的程式碼請看 `code_identity` 的 `running_code_sha` |
 | `HFT_HALT_AUTO_FLATTEN` | `0` | `1`／`true`／`yes`／`on` = 啟用 HALT 自動平倉；預設關閉（`risk/halt_flattener.py`） | 事故排查時確認未啟用；程式不讀 `HFT_AUTO_FLATTEN_DISABLED` |
 | `HFT_LIVE_CONFIRM` | `0` | `1` = 確認 live 模式啟動（防止誤操作） | 生產環境設 `1` |
 | `HFT_SESSION_GOVERNOR_ENABLED` | `0` | `1` = 啟用 session governor 自動管理 | 多帳號場景使用 |
@@ -443,12 +441,10 @@ Shadow deployment note:
 
 ## 17. Maker Realism / Backtest 校準（Slice B）
 
-Slice B 引入 Maker 策略 backtest 的殘餘部位 MtM、佇列校準、成本不確定性 gate 與嚴格延遲 audit；以下兩個變數為 operator 介面的覆寫。
+Slice B 引入 Maker 策略 backtest 的殘餘部位 MtM、佇列校準、成本不確定性 gate 與嚴格延遲 audit；以下兩項目前沒有對應的環境變數（程式不讀 `HFT_MAKER_MARK_METHOD`、`HFT_QUEUE_CALIBRATION_TABLE_PATH`、`HFT_SYMBOLS_PRIMARY`）：
 
-| 變數 | 預設值 | 用途 | 調整建議 |
-|---|---|---|---|
-| `HFT_MAKER_MARK_METHOD` | `last_mid` | `MakerEngine` 對日終未 FIFO 殘餘部位的 mark 方法；Slice B `_compute_residual_mtm` 使用。允許值：`last_mid` / `worse_of_mid_last_trade` | 標準 equity-curve 慣例使用 `last_mid`；最後一筆 trade 與 mid 偏離大時改用 `worse_of_mid_last_trade` 取保守估計 |
-| `HFT_QUEUE_CALIBRATION_TABLE_PATH` | `research/backtest/q_hat_data/<HFT_SYMBOLS_PRIMARY>_q_hat.parquet` | `QueueDepletionFill` 用於 `queue_fraction` 查找的校準 `QHatTable` parquet 路徑；未設置時走 `0.5` 常數 fallback | 校準窗口變更（regime shift / 換約）或非預設標的 mix 跑 backtest 時覆寫 |
+- `MakerEngine` 的 `mark_method` 建構參數（預設 `last_mid`）目前僅供記錄，寫入 daily_pnl rows（`research/backtest/maker_engine.py:261`、`:275`）。
+- `QueueDepletionFill` 使用的校準 parquet 由呼叫端以 `QHatTable.load(path)` 載入（`research/backtest/q_hat_table.py:56`）；表中查不到的格子走 `0.5` 常數 fallback。
 
 **Runbook 參考**: [maker-realism-gate](../runbooks/maker-realism-gate.md)
 
@@ -470,10 +466,10 @@ Slice B 引入 Maker 策略 backtest 的殘餘部位 MtM、佇列校準、成本
 
 | 症狀 | 優先檢查 | Runbook |
 |---|---|---|
-| Feed 停滯 | `HFT_QUOTE_NO_DATA_S`, `HFT_QUOTE_VERSION` | [Section 1](../runbooks.md#1-feed-gap--無行情) |
-| Redis 衝突 | `HFT_FEED_SESSION_OWNER_TTL_S`, `HFT_RUNTIME_INSTANCE_ID` | [Section 12](../runbooks.md#12-redis-session-lease-衝突) |
-| WAL 磁碟滿 | `HFT_ARCHIVE_RETENTION_DAYS`, `HFT_WAL_SIZE_CRITICAL_MB` | [Section 13](../runbooks.md#13-wal-磁碟滿diskpressurelevel--3) |
-| CH INSERT 失敗 | `HFT_INSERT_MAX_RETRIES`, `HFT_INSERT_BASE_DELAY_S` | [Section 4](../runbooks.md#4-clickhouse-memory_limit_exceeded) |
-| Queue 爆滿 | `HFT_RAW_QUEUE_SIZE`, `HFT_RECORDER_QUEUE_SIZE` | [Section 6](../runbooks.md#6-queue-depth-爆增--event-loop-lag) |
-| Supervisor 重啟風暴 | `HFT_TASK_RESTART_BACKOFF_MAX_S` | [Section 9](../runbooks.md#9-service-task-crash-supervisor-restart) |
-| Quote schema 不符 | `HFT_QUOTE_VERSION`, `HFT_QUOTE_VERSION_STRICT` | [Section 14](../runbooks.md#14-quote-schema-不符version-mismatch) |
+| Feed 停滯 | `HFT_QUOTE_NO_DATA_S`, `HFT_QUOTE_VERSION` | [Section 1](../runbooks/quick-reference.md#1-feed-gap--無行情) |
+| Redis 衝突 | `HFT_FEED_SESSION_OWNER_TTL_S`, `HFT_RUNTIME_INSTANCE_ID` | [Section 12](../runbooks/quick-reference.md#12-redis-session-lease-衝突) |
+| WAL 磁碟滿 | `HFT_ARCHIVE_RETENTION_DAYS`, `HFT_WAL_SIZE_CRITICAL_MB` | [Section 13](../runbooks/quick-reference.md#13-wal-磁碟滿disk_pressure_level--3) |
+| CH INSERT 失敗 | `HFT_INSERT_MAX_RETRIES`, `HFT_INSERT_BASE_DELAY_S` | [Section 4](../runbooks/quick-reference.md#4-clickhouse-memory_limit_exceeded) |
+| Queue 爆滿 | `HFT_RAW_QUEUE_SIZE`, `HFT_RECORDER_QUEUE_SIZE` | [Section 6](../runbooks/quick-reference.md#6-queue-depth-爆增--event-loop-lag) |
+| Supervisor 重啟風暴 | `HFT_TASK_RESTART_BACKOFF_MAX_S` | [Section 9](../runbooks/quick-reference.md#9-service-task-crash-supervisor-restart) |
+| Quote schema 不符 | `HFT_QUOTE_VERSION`, `HFT_QUOTE_VERSION_STRICT` | [Section 15](../runbooks/quick-reference.md#15-quote-schema-不符version-mismatch) |

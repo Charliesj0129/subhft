@@ -693,8 +693,8 @@ docker run --rm -it -v "$PWD/.cores:/var/cores:ro" \
   /usr/bin/python3 "/var/cores/$(basename "$CORE")"
 ```
 
-A signature containing `pybind11::error_already_set` or originating in
-`librust_core*.so` goes under `docs/incidents/` and to the rust_core maintainer.
+A signature containing `pybind11::error_already_set` goes under `docs/incidents/`.
+(The Rust layer was removed on 2026-11-23: `librust_core*.so` can only appear in an image built before the removal.)
 
 ### Core dump disk retention
 

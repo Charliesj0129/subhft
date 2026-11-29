@@ -3,10 +3,10 @@
 > Historical snapshot. See the current runtime architecture in `docs/architecture/current-architecture.md`.
 
 Date: 2026-03-14
-Scope: As-built implementation under `src/hft_platform`, `research`, `rust_core`, `rust`, `config`, and `docker-compose.yml`.
-Companion documents that exist only in the author's working tree and are not in the repo: `target-architecture.md`, `c4-model-current.md`, `research_pipeline_execution_plan.md`, `rust_pyo3.md` (all under `.agent/library/`).
+Scope: As-built implementation under `src/hft_platform`, `research`, `config`, and `docker-compose.yml`.
+Companion documents that exist only in the author's working tree and are not in the repo: `target-architecture.md`, `c4-model-current.md`, `research_pipeline_execution_plan.md` (all under `.agent/library/`).
 Companion feature unification spec (implemented, production backlog open): `docs/architecture/feature-engine-lob-research-unification-spec.md`.
-The cluster backlog (`cluster-evolution-backlog.md`) this baseline once pointed to is in neither the repo, its history nor the author's working tree.
+The cluster backlog this baseline points to is `docs/architecture/cluster-evolution-backlog.md`.
 
 ## 1. Architecture Slices (As-Built)
 
@@ -24,8 +24,7 @@ The cluster backlog (`cluster-evolution-backlog.md`) this baseline once pointed 
 
 3. Shared acceleration and infra
 
-- Rust extension: `rust_core` (PyO3) consumed by runtime hot paths.
-- Optional Rust strategy crate: `rust` (`rust_strategy`).
+- Hot-path acceleration: Python/numba.
 - Storage/ops: ClickHouse, WAL, Prometheus/Grafana/Alertmanager, optional Redis.
 
 ## 2. Runtime Trading Planes
@@ -40,7 +39,7 @@ The cluster backlog (`cluster-evolution-backlog.md`) this baseline once pointed 
 
 - `src/hft_platform/feed_adapter/shioaji_client.py`: login, contracts, quote callbacks, watchdog, reconnect, API caches.
 - `src/hft_platform/services/market_data.py`: normalize payloads, update LOB, publish to bus, direct recorder mapping.
-- `src/hft_platform/feed_adapter/normalizer.py`: raw payload -> normalized events (Python/Rust paths).
+- `src/hft_platform/feed_adapter/normalizer.py`: raw payload -> normalized events (Python).
 - `src/hft_platform/feed_adapter/lob_engine.py`: per-symbol LOB + stats.
 - Implemented: `FeatureEngine` (Phase 18) with 16 features (8 stateless + 8 rolling), feature-flagged via `HFT_FEATURE_ENGINE_ENABLED=1` (default off). See `docs/architecture/feature-engine-lob-research-unification-spec.md`.
 
@@ -54,7 +53,7 @@ The cluster backlog (`cluster-evolution-backlog.md`) this baseline once pointed 
 - `src/hft_platform/order/adapter.py`: API queue/coalescing, rate limits, circuit breaker, DLQ.
 - `src/hft_platform/execution/gateway.py`: execution wrapper and liveness/error metrics.
 - `src/hft_platform/execution/router.py`: normalizes order/deal callbacks, updates position store, republishes events.
-- `src/hft_platform/execution/positions.py`: position accounting (Python + optional Rust tracker).
+- `src/hft_platform/execution/positions.py`: position accounting (Python).
 - `src/hft_platform/execution/reconciliation.py`: broker/local reconciliation, can trigger HALT.
 
 5. Persistence plane
@@ -166,8 +165,7 @@ Implemented:
 
 Remaining production backlog:
 
-- Rust transport for feature kernels (zero-copy boundary)
-- Production kernel promotion workflow (Python reference -> Rust kernel migration)
+- Production kernel promotion workflow (Python reference)
 
 ## 5. Module Inventory (Current)
 
@@ -193,29 +191,9 @@ Remaining production backlog:
 | `research.rl`            | removed; was the RL alpha adapter and lifecycle integration                                                     | (removed)                                                                                                              |
 | `backtest`               | runtime backtest runner/adapter/reporting with real-equity-first extraction                                     | `src/hft_platform/backtest/*.py`                                                                                       |
 
-## 6. Rust Boundary (Current)
+## 6. Rust Boundary (removed 2026-11-23)
 
-1. `rust_core` (PyO3, loaded as `hft_platform.rust_core` or `rust_core`)
-
-- `FastRingBuffer`, `EventBus`
-- book scaling/normalization helpers (`scale_book*`, `normalize_*`, `compute_book_stats`)
-- `RustPositionTracker`
-- `FastGate`
-- alpha classes and `AlphaStrategy`
-- shared memory ring buffer (`ShmRingBuffer`)
-
-2. `rust_strategy` crate (`rust/`)
-
-- exports `RLStrategy` and `RLParams`
-- currently no active Python runtime callsite under `src/hft_platform/*`
-
-3. Python call sites currently using Rust paths
-
-- `src/hft_platform/feed_adapter/normalizer.py`
-- `src/hft_platform/feed_adapter/lob_engine.py`
-- `src/hft_platform/engine/event_bus.py`
-- `src/hft_platform/execution/positions.py`
-- `src/hft_platform/strategies/rust_alpha.py`
+Rust was removed on 2026-11-23: `rust_core/` and `rust/` are absent from the tree and no module under `src/hft_platform/` imports `rust_core`. The normalizer, LOB engine, event bus, position store and risk engine run their Python implementations.
 
 ## 7. Persistence Surfaces (Current)
 
@@ -279,12 +257,12 @@ Remaining production backlog:
 
 - FeatureEngine (Phase 18) provides shared feature kernels for research and runtime.
 - Feature set versioning (`FEATURE_SET_VERSION`) and Gate D FSV check enforce parity.
-- Remaining risk: Rust kernel migration not yet done; Python-only kernels are the current baseline.
+- Python-only kernels are the baseline.
 
 ## 10. Cluster Evolution (Vector 2 and 3)
 
 Status: CE-M2 and CE-M3 core modules implemented (2026-02-21). Hardening backlog open.
-Detailed milestone/issue backlog, C4 diagrams and design review artifacts: not in the repo (`cluster-evolution-backlog.md` and `design-review-artifacts.md` are in neither the repo, its history nor the author's working tree; `c4-model-current.md` is local only).
+Detailed milestone/issue backlog, C4 diagrams and design review artifacts: `docs/architecture/cluster-evolution-backlog.md`, `docs/architecture/c4-model-current.md`, `docs/architecture/design-review-artifacts.md` (`.agent/library/c4-model-current.md` is a local-only copy).
 
 ### Vector 2 - Dedicated Order/Risk Gateway (CE-M2) — Core Implemented
 

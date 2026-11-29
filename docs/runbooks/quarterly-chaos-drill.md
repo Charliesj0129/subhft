@@ -7,7 +7,7 @@ Validate system resilience quarterly before production confidence decays. Chaos 
 ## Pre-Drill Checklist
 
 - [ ] Confirm system is in sim mode (`HFT_MODE=sim`) — never run drills against live trading
-- [ ] Back up ClickHouse data (`./scripts/clickhouse_backup.sh` or `./scripts/daily-backup.sh`)
+- [ ] Back up ClickHouse data (`./scripts/clickhouse_backup.sh`)
 - [ ] Notify team of drill window (post in ops channel with expected duration ~30 min)
 - [ ] Verify all services running: `docker compose ps` — all should show `Up (healthy)`
 - [ ] Record baseline metrics: snapshot Prometheus dashboards or run `curl localhost:9090/metrics > /tmp/pre-drill-metrics.txt`
@@ -49,29 +49,29 @@ uv run pytest tests/chaos/test_playbook_disk_full.py -v --no-cov
 
 - **Failure mode**: ClickHouse becomes unreachable (crash, network issue, disk full).
 - **Expected system response**: Recorder falls back to WAL-only mode, trading continues uninterrupted, WAL files accumulate in `.wal/` directory.
-- **Pass criteria**: No data loss (WAL captures all events), trading hot path latency unaffected, recorder emits `recorder_fallback_total` metric.
+- **Pass criteria**: No data loss (WAL captures all events), trading hot path latency unaffected, recorder emits `recorder_fallback_total` metric [DRIFT: metric not found in src/; nearest-actual `recorder_exec_wal_fallback_total` in src/hft_platform/observability/metrics.py].
 - **If it fails**: Check `recorder/wal.py` fallback path, verify `.wal/` directory is writable, review `HFT_RECORDER_MODE` setting.
 
 ### 3. feed_gap
 
 - **Failure mode**: Market data feed goes silent (no ticks for extended period).
 - **Expected system response**: Quote staleness detection triggers, StormGuard transitions to HALT after `HFT_STORMGUARD_FEED_GAP_HALT_S` seconds, flap detection prevents rapid re-subscribe cycling.
-- **Pass criteria**: HALT triggered within configured threshold, `feed_gap_detected_total` metric incremented, system recovers when feed resumes.
+- **Pass criteria**: HALT triggered within configured threshold, `feed_gap_detected_total` metric incremented [DRIFT: metric not found in src/; nearest-actual `feed_gap_by_symbol_seconds` in src/hft_platform/observability/metrics.py], system recovers when feed resumes.
 - **If it fails**: Check `HFT_STORMGUARD_FEED_GAP_HALT_S` threshold, verify quote staleness monitoring in `MarketDataService`, review flap detection settings (`HFT_QUOTE_FLAP_*`).
 
 ### 4. position_drift
 
 - **Failure mode**: Local position state diverges from broker-reported positions (missed fill, duplicate fill).
-- **Expected system response**: Reconciliation detects drift, emits `position_drift_detected_total` metric, logs discrepancy details for manual review.
+- **Expected system response**: Reconciliation detects drift, emits `position_drift_detected_total` metric [DRIFT: metric not found in src/; nearest-actual `position_drift_qty` in src/hft_platform/observability/metrics.py], logs discrepancy details for manual review.
 - **Pass criteria**: Drift detected and reported within one reconciliation cycle, no silent position inaccuracy, alert fires if drift exceeds configured threshold.
 - **If it fails**: Check `execution/positions.py` reconciliation logic, verify broker account query is returning accurate data, review `AccountGateway` implementation.
 
 ### 5. disk_full
 
 - **Failure mode**: WAL directory or ClickHouse data disk reaches capacity.
-- **Expected system response**: WAL writer detects disk pressure, emits `wal_disk_pressure_critical` alert, recorder enters degraded mode (drops non-critical events).
+- **Expected system response**: WAL writer detects disk pressure, emits `wal_disk_pressure_critical` alert [DRIFT: alert/metric not found in src/ or config/; nearest-actual `disk_pressure_level` in src/hft_platform/observability/metrics.py], recorder enters degraded mode (drops non-critical events).
 - **Pass criteria**: System does not crash, trading continues in degraded mode, disk pressure metric and alert fire correctly.
-- **If it fails**: Check `recorder/wal.py` disk pressure detection, verify `HFT_WAL_RETENTION_DAYS` auto-cleanup, review disk monitoring thresholds.
+- **If it fails**: Check `recorder/wal.py` disk pressure detection, verify `HFT_WAL_RETENTION_DAYS` [DRIFT: env var not read by any source file; nearest-actual `HFT_ARCHIVE_RETENTION_DAYS`, `HFT_DLQ_RETENTION_DAYS`, `HFT_CORRUPT_RETENTION_DAYS` in src/hft_platform/recorder/loader.py] auto-cleanup, review disk monitoring thresholds.
 
 ## Post-Drill Checklist
 

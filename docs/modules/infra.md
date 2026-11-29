@@ -6,9 +6,7 @@ Low-level infrastructure utilities. Currently hosts the shared ClickHouse client
 
 ## Contents
 
-- `ch_client.py` — ClickHouse client factory. Centralizes connection config
-  (host, port, user, password, database) so every caller uses the same
-  settings and retry behaviour.
+- `ch_client.py` — ClickHouse client factory: `get_ch_config()` (ch_client.py:116) and `get_ch_client()` (ch_client.py:134). Retry behavior NOT VERIFIED in this pass.
 
 ## Used By
 
@@ -19,5 +17,4 @@ Low-level infrastructure utilities. Currently hosts the shared ClickHouse client
 
 ## Notes
 
-Not latency-critical. Float / Decimal arithmetic acceptable here; scaled-int
-conversion happens at the writer boundary.
+Not latency-critical. The float/Decimal allowance and the writer-boundary conversion claim are NOT VERIFIED; AGENTS.md Law 4 requires scaled-int prices.

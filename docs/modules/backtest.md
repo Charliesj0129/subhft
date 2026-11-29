@@ -2,40 +2,39 @@
 
 > **Package**: `src/hft_platform/backtest/`
 > **Runtime Plane**: Research
-> **Files**: 10
+> **Files**: 13 direct `.py` (incl. `__init__.py`)
 
 ## Overview
 
-HftBacktest integration: JSONL to NPZ conversion, feed/elapse loops, equity tracking, and scorecard reporting.
+HftBacktest integration: JSONL to NPZ conversion, feed/elapse loops, equity tracking, and HTML tearsheet reporting.
 
 ## Files
 
 | File | Key Exports | Purpose |
 |------|-------------|---------|
-| `runner.py` | `BacktestRunner` | Main backtest orchestrator |
-| `adapter.py` | `BacktestAdapter` | HftBacktest library adapter |
-| `equity.py` | `EquityTracker` | PnL and equity curve tracking |
-| `convert.py` | — | JSONL → NPZ data conversion |
-| `scorecard.py` | — | Performance metrics (Sharpe, drawdown, etc.) |
-| + 5 more | — | Feed loops, elapse loops, utilities |
+| `runner.py` | `HftBacktestRunner`, `HftBacktestConfig`, `HftBacktestRunResult` | Main backtest orchestrator |
+| `adapter.py` | `HftBacktestAdapter`, `StrategyHbtAdapter` | HftBacktest library adapter |
+| `equity.py` | `EquitySeries` | PnL and equity series |
+| `convert.py` | `convert_jsonl_to_npz` | JSONL → NPZ data conversion |
+| `reporting.py` | `HTMLReporter` | Report output |
+| `_feed_loop.py`, `_elapse_loop.py`, `_hbt_utils.py`, `ch_data_source.py`, `maker_bridge.py`, `result.py`, `risk_evaluator.py` | — | Feed/elapse loops, ClickHouse data source, maker bridge, results, risk helpers |
 
 ## Usage
 
 ```bash
-uv run hft backtest run --alpha <alpha_id> --data <path>
+uv run hft backtest run --data <npz> [...]
 ```
 
 ## Data Pipeline
 
 ```
-ClickHouse (historical) → JSONL export → NPZ convert → HftBacktest engine
-  → EquityTracker → Scorecard → Gate C evaluation
+ClickHouse (ch_data_source.py) → JSONL → convert_jsonl_to_npz (convert.py)
+  → HftBacktestRunner (runner.py) → EquitySeries (equity.py)
 ```
+
+The ClickHouse → JSONL step is NOT VERIFIED in this pass.
 
 ## Latency Realism
 
-Per Latency Realism Guard:
-- Model place/update/cancel latencies separately
-- Use P95 latency assumptions for promotion
-- Record assumptions in research artifacts
-- Missing latency profile = non-promotion-ready
+- `backtest run` exposes `--latency-entry` and `--latency-resp` (order entry and response latency).
+- Other guidance previously listed here (P95 assumptions, recorded assumptions, non-promotion rule) is NOT VERIFIED in this pass.

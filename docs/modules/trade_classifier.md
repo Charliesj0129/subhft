@@ -2,13 +2,12 @@
 
 ## Purpose
 
-Classifies each tick as `buy`, `sell`, or `neutral` using bid/ask context.
+Classifies each tick by aggressor side using bid/ask context (`TradeClassifier`, `trade_classifier.py:50`; counters for at-quote, inside, tick-rule, and unknown).
 Used by the normalizer to attach aggressor side to `TickEvent`.
 
 ## Contents
 
-- `trade_classifier.py` (single file, lives at package root) — implements
-  the Lee–Ready / tick-test hybrid used in the hot path.
+- `trade_classifier.py` (single file, package root) — `TradeClassifier`. The Lee–Ready label is NOT VERIFIED; the source uses a tick-rule fallback at the midpoint.
 
 ## Used By
 
@@ -16,5 +15,4 @@ Used by the normalizer to attach aggressor side to `TickEvent`.
 
 ## Notes
 
-Must be allocation-free on the hot path. All state is held in pre-allocated
-buffers. See `.agent/memory/module_gotchas.md` for edge-case handling.
+Allocation-free and pre-allocated-buffer claims are NOT VERIFIED in this pass. Edge cases: `.agent/memory/module_gotchas.md`.

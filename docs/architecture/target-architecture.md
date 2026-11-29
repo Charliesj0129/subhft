@@ -2,7 +2,7 @@
 
 Date: 2026-02-21
 Status: Active execution plan (aligned to current codebase)
-Companion cluster backlog: `.agent/library/cluster-evolution-backlog.md`.
+Companion cluster backlog: `docs/architecture/cluster-evolution-backlog.md`.
 
 ## A. Decision Ledger and Current Status
 
@@ -22,7 +22,7 @@ Companion cluster backlog: `.agent/library/cluster-evolution-backlog.md`.
 1. Runtime trading core remains low-latency and bounded
 
 - Event flow remains queue/bus isolated with strict HALT behavior.
-- Hot path keeps Rust acceleration where measurable.
+- Hot path stays Python/Numba; Rust acceleration was removed on 2026-11-23.
 
 2. Broker integration is modular by concern
 
@@ -93,8 +93,8 @@ Status: `equity.py` added for real-equity-first extraction. Research/runtime bac
 ## E. Cluster Evolution Vectors (Implemented — Hardening In Progress)
 
 Status: CE-M2 and CE-M3 core modules implemented 2026-02-21. Hardening backlog open.
-Detailed milestone/issue backlog: `.agent/library/cluster-evolution-backlog.md`.
-Design review artifacts: `.agent/library/design-review-artifacts.md`.
+Detailed milestone/issue backlog: `docs/architecture/cluster-evolution-backlog.md`.
+Design review artifacts: `docs/architecture/design-review-artifacts.md`.
 C4 diagrams: `.agent/library/c4-model-current.md`.
 
 ---
@@ -102,7 +102,7 @@ C4 diagrams: `.agent/library/c4-model-current.md`.
 ### Vector 2 - Dedicated Order/Risk Gateway (CE-M2) — Implemented
 
 **Status**: Core modules live (2026-02-21). Enable with `HFT_GATEWAY_ENABLED=1`.
-**Design review artifacts**: `.agent/library/design-review-artifacts.md` § CE-M2
+**Design review artifacts**: `docs/architecture/design-review-artifacts.md` § CE-M2 [DRIFT: that file is a placeholder with no CE-M2 entry ("Current Entries: None yet")]
 
 **Implemented**:
 
@@ -127,7 +127,7 @@ C4 diagrams: `.agent/library/c4-model-current.md`.
 ### Vector 3 - Asynchronous WAL Separation (CE-M3) — Implemented
 
 **Status**: Core modules live (2026-02-21). Enable with `HFT_RECORDER_MODE=wal_first`.
-**Design review artifacts**: `.agent/library/design-review-artifacts.md` § CE-M3
+**Design review artifacts**: `docs/architecture/design-review-artifacts.md` § CE-M3 [DRIFT: that file is a placeholder with no CE-M3 entry ("Current Entries: None yet")]
 
 **Implemented**:
 

@@ -93,7 +93,6 @@ The CI job installs the newest 3.14t its own uv knows, so its patch level can di
 | --- | --- | --- |
 | `hftbacktest` | No cp314t x86_64 wheel | `strategies/mm_hawkes.py` imports it unguarded, so that strategy is research-only on 3.14t. Three more imports (`backtest/adapter.py`, `backtest/convert.py`) sit inside `try` blocks |
 | `orjson` | No cp314t wheel | 18 import sites in 14 files (execution, gateway, order, recorder, observability, monitor, services) are all inside `try` blocks, so the modules import, but the fallback behaviour is not exercised here. The planned fix replaces orjson with msgspec, on branch `perf/p2-orjson-to-msgspec-20261123` (not part of this change). Until it lands, treat the engine on this image as not ready to take orders |
-| Rust extension (maturin wheel) | The image has no Rust toolchain and builds no wheel | Imports are guarded; `check_gil.py` passes without it. Rust work is paused, see `AGENTS.md` |
 | research, dev, monitor, bot extras | Not engine dependencies (torch, optuna, rich, telegram and similar) | Those images keep using `Dockerfile` |
 
 `check_gil.py` prints the full list of excluded-dependency imports with file and line, and whether

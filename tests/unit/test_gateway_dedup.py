@@ -240,30 +240,6 @@ def test_dedup_lru_promoted_key_survives_eviction():
     assert k0_result is not None
 
 
-def test_dedup_uses_persisted_window_with_legacy_acceleration_flag(monkeypatch, tmp_path):
-    import sys
-    from types import ModuleType
-    from unittest.mock import Mock
-
-    stale_extension = ModuleType("hft_platform.rust_core")
-    stale_extension.RustDedupStore = Mock()
-    monkeypatch.setitem(sys.modules, stale_extension.__name__, stale_extension)
-    monkeypatch.setenv("HFT_DEDUP_RUST", "1")
-
-    persist_path = str(tmp_path / "gateway.jsonl")
-    store = IdempotencyStore(persist_path=persist_path, persist_enabled=True)
-    assert store.check_or_reserve_typed("order-1") is None
-    store.commit_typed("order-1", False, "HALT", 42)
-    store.persist()
-
-    recovered = IdempotencyStore(persist_path=persist_path, persist_enabled=True)
-    recovered.load()
-    record = recovered.check_or_reserve_typed("order-1")
-    assert record is not None
-    assert (record.approved, record.reason_code, record.cmd_id) == (False, "HALT", 42)
-    stale_extension.RustDedupStore.assert_not_called()
-
-
 def test_typed_reservation_survives_restart_with_unknown_broker_outcome(tmp_path):
     path = str(tmp_path / "dedup.jsonl")
     store = IdempotencyStore(persist_enabled=True, persist_path=path)

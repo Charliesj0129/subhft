@@ -1805,13 +1805,13 @@ def _compute_matched_filter_flow(
     """Python/Numba reference implementation of MatchedFilterTradeFlow.
 
     Signal = RollingSum(SignedFlow, fast_w) / RollingMean(Volume, slow_w)
-    Mirrors rust_core.MatchedFilterTradeFlow exactly for parity tests.
+    Pure-Python implementation (the Rust kernel it once mirrored was removed 2026-11-23).
     """
     n = len(trade_vol)
     result = np.zeros(n, dtype=np.float64)
 
     for i in range(n):
-        # Not enough history yet (warmup — mirrors Rust: len < slow_window)
+        # Not enough history yet (warmup: len < slow_window)
         if i < slow_w - 1:
             result[i] = 0.0
             continue

@@ -11,7 +11,7 @@ Internal target is on the order of 200 us from callback to order submission;
 broker RTT (tens of milliseconds) dominates end-to-end time. Per-stage
 Prometheus histograms exist for normalize, LOB, feature engine, strategy, and
 risk (`src/hft_platform/observability/metrics.py` has the exact names); targets
-are defined per stage. Do not trust a copy of a budget table;
+are for the Python path only (Rust removed 2026-11-23). Do not trust a copy of a budget table;
 read the current metric and the baseline in
 `docs/architecture/latency-baseline-shioaji-sim-vs-system.md`.
 
@@ -21,8 +21,9 @@ make hotpath-profile        # per-stage profile
 make benchmark              # regression benchmarks; make benchmark-compare against baseline
 ```
 
-Check which path is active before comparing (fused normalizer, feature backend
-flags in `hft-market-data`); `event_loop_lag_ms` is not literally loop lag (it adds the supervisor's tick body); use
+Check which path is active before comparing (runtime flags in `hft-market-data`;
+the feature engine always runs the Python backend, and a non-python `HFT_FEATURE_ENGINE_BACKEND` only logs
+`feature_backend_retired`); `event_loop_lag_ms` is not literally loop lag (it adds the supervisor's tick body); use
 `event_loop_probe_lag_ms`.
 
 ## Tools

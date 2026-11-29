@@ -1,4 +1,4 @@
-<!-- Generated: 2026-03-30 | Files scanned: 312 | Token estimate: ~950 -->
+<!-- Generated: 2026-03-30 | Counts recounted: 2026-11-29 (origin/main 24dea4b1d) | Files scanned: 407 | Token estimate: ~950 -->
 
 # Data Codemap
 
@@ -59,6 +59,13 @@ ScaledFee = NewType("ScaledFee", int)       # x10000
 | 20260328_001 | (alter market_data) | EMO trade direction classification |
 | 20260330_001 | (alter market_data, orders, fills) | Multi-instrument: instrument_type, underlying, strike, option_right, expiry |
 | 20260401_001 | wal_dedup | WAL replay deduplication tracking |
+
+## Rust Boundary (removed 2026-11-23)
+
+The `rust_core` PyO3 extension (LOB/normalization helpers, ring buffers, feature kernels, risk/exposure/dedup
+validators, alpha signal classes, position tracker, shared-memory tables, fused pipelines and utilities) was
+removed on 2026-11-23. Python is the only supported runtime path, and no `.py` file under `src/hft_platform/`
+imports `rust_core`. Historical boundary map (describes the removed extension): `docs/architecture/rust_pyo3.md`.
 
 ## Persistence Topology
 
