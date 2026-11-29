@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from clickhouse_connect.driver.binding import bind_query
@@ -28,7 +29,7 @@ _RANGE_QUERIES = {
 }
 
 
-def _render(query: str, parameters: dict[str, str] | None) -> str:
+def _render(query: str, parameters: dict[str, Any] | None) -> str:
     """The SQL the server would receive, produced by the binder ``client.query`` really calls."""
     rendered, _ = bind_query(query, parameters)
     return str(rendered)
@@ -199,6 +200,7 @@ class TestQueriesActuallySent:
 
         rows = quality.fetch_official_volume(client, DATE_FROM, DATE_TO, self._official_root(tmp_path))
 
+        assert rows is not None
         assert [row.symbol for row in rows] == ["TXFJ6"]
         ((query, parameters),) = client.calls
         rendered = _render(query, parameters)
