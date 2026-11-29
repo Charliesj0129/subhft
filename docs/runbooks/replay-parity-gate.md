@@ -174,7 +174,7 @@ which fixture supplies the live side.
 
 DoD-C4 is satisfied by the initial Task-1 cold-start subagent run on
 2026-05-04 (commit `c6162cbd`). A fresh subagent executed Task 1 from
-the plan (`docs/superpowers/plans/2026-05-04-slice-c-replay-parity-gate.md`)
+the plan `2026-05-04-slice-c-replay-parity-gate.md`（已於 2026-11-29 刪除，見 git 歷史）
 without prior context and produced a working WAL fixture loader. No
 second subagent run is required because the structural property —
 "the plan is executable starting from a clean session" — has already

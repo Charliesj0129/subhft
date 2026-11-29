@@ -6,23 +6,23 @@ Companion target document: `.agent/library/target-architecture.md`.
 Companion C4 diagrams: `.agent/library/c4-model-current.md`.
 Companion research execution plan: `.agent/library/research_pipeline_execution_plan.md`.
 Companion feature unification spec (implemented, production backlog open): `docs/architecture/feature-engine-lob-research-unification-spec.md`.
-Companion cluster backlog: `.agent/library/cluster-evolution-backlog.md`.
+Companion cluster backlog: `docs/architecture/cluster-evolution-backlog.md`.
 
 ## 1. Architecture Slices (As-Built)
 
 1. Runtime trading system (live/sim)
 
-- Entrypoint: `hft run sim|live` in `src/hft_platform/cli.py`.
+- Entrypoint: `hft run sim|live` in `src/hft_platform/cli/_run.py`.
 - Runtime assembly: `HFTSystem` + `SystemBootstrapper` in `src/hft_platform/services/system.py` and `src/hft_platform/services/bootstrap.py`.
 - Core loop: market data -> strategy -> risk -> order -> execution -> recorder.
 
 2. Research and alpha governance system
 
-- Entrypoints: `hft alpha *` commands in `src/hft_platform/cli.py`.
-- Research packages: `research/registry`, `research/backtest`, `research/combinatorial`, `research/rl`.
+- Entrypoints: `hft alpha *` commands in `src/hft_platform/cli/_alpha.py`.
+- Research packages: `research/registry`, `research/backtest`, `research/combinatorial`.
 - Promotion/governance runtime: `src/hft_platform/alpha/*` (validation, experiments, pool, promotion, canary, audit).
 
-3. Shared acceleration and infra
+3. Shared infra
 
 - Storage/ops: ClickHouse, WAL, Prometheus/Grafana/Alertmanager, optional Redis.
 
@@ -30,7 +30,7 @@ Companion cluster backlog: `.agent/library/cluster-evolution-backlog.md`.
 
 1. Control plane
 
-- `src/hft_platform/cli.py` resolves settings and launches runtime.
+- `src/hft_platform/cli/` (`_run.py`) resolves settings and launches runtime.
 - `src/hft_platform/config/loader.py` merges base/env/settings/env vars/CLI overrides.
 - `src/hft_platform/services/bootstrap.py` creates bounded queues and service graph.
 
@@ -38,11 +38,9 @@ Companion cluster backlog: `.agent/library/cluster-evolution-backlog.md`.
 
 - `src/hft_platform/feed_adapter/shioaji_client.py`: login, contracts, quote callbacks, watchdog, reconnect, API caches.
 - `src/hft_platform/services/market_data.py`: normalize payloads, update LOB, publish to bus, direct recorder mapping. Includes sliding window drop rate detector for `raw_queue` burst backpressure (added 2026-04-12).
-- `src/hft_platform/feed_adapter/normalizer.py`: raw payload -> normalized events using Python.
+- `src/hft_platform/feed_adapter/normalizer.py`: raw payload -> normalized events.
 - `src/hft_platform/feed_adapter/lob_engine.py`: per-symbol LOB + stats.
-- `src/hft_platform/feed_adapter/subscription_state.py`: feed subscription state management, round-robin slot assignment, subscription limit enforcement.
 - ✅ Implemented: `FeatureEngine` (Phase 18→v3) with 27 features across 3 schema versions (`lob_shared_v1`:16, `lob_shared_v2`:22, `lob_shared_v3`:27). Default set: `lob_shared_v3`. Enabled by default (`HFT_FEATURE_ENGINE_ENABLED=1`). See `docs/architecture/feature-engine-lob-research-unification-spec.md`.
-- `BurstDetector` (`feature/burst_detector.py`): intensity-based tick arrival rate surge detection (Christensen 2024). Pre-allocated ring buffer, zero heap allocation on hot path.
 
 3. Decision plane
 
@@ -54,16 +52,12 @@ Companion cluster backlog: `.agent/library/cluster-evolution-backlog.md`.
 - `src/hft_platform/order/adapter.py`: API queue/coalescing, rate limits, circuit breaker, DLQ. Typed-intent identity and adapter rejection feedback added (2026-04-12).
 - `src/hft_platform/execution/gateway.py`: execution wrapper and liveness/error metrics.
 - `src/hft_platform/execution/router.py`: normalizes order/deal callbacks, updates position store, republishes events.
-- `src/hft_platform/execution/positions.py`: position accounting using scaled integers.
+- `src/hft_platform/execution/positions.py`: position accounting.
 - `src/hft_platform/execution/normalizer.py`: execution event field normalization (broker-agnostic).
 - `src/hft_platform/execution/reconciliation.py`: broker/local reconciliation, can trigger HALT.
 - `src/hft_platform/execution/startup_recon.py`: startup position recovery and cross-source reconciliation.
-- `src/hft_platform/execution/eod_recon.py`: end-of-day reconciliation checks.
 - `src/hft_platform/execution/checkpoint.py`: periodic position checkpoint serialization.
-- `src/hft_platform/execution/execution_optimizer.py`: limit vs market order decision based on LOB state (Albers et al. 2025 — fill probability from queue depth).
-- `src/hft_platform/execution/regime_classifier.py`: market regime detection for execution adaptation.
 - `src/hft_platform/execution/fill_dlq.py`: dead-letter queue for failed fill processing.
-- `src/hft_platform/execution/slippage_tracker.py`: slippage monitoring and metrics.
 - `src/hft_platform/execution/mtm.py`: mark-to-market calculation.
 - `src/hft_platform/execution/trigger_executor.py`: conditional/triggered order execution.
 
@@ -90,7 +84,7 @@ Companion cluster backlog: `.agent/library/cluster-evolution-backlog.md`.
 
 - `RingBufferBus`
 - bounded queues: `raw_queue`, `raw_exec_queue`, `risk_queue`, `order_queue`, `recorder_queue`
-- services: `MarketDataService`, `StrategyRunner`, `RiskEngine`, `OrderAdapter`, `ExecutionGateway`, `ExecutionRouter`, `ReconciliationService`, `RecorderService`, `CheckpointWriter`, `StartupVerifier`, `SessionGovernor`, `AutonomyMonitor`, `DailyReportService`
+- services: `MarketDataService`, `StrategyRunner`, `RiskEngine`, `OrderAdapter`, `ExecutionGateway`, `ExecutionRouter`, `ReconciliationService`, `RecorderService`, `PositionCheckpointWriter`, `StartupPositionVerifier`, `SessionGovernor`, `AutonomyMonitor`, `DailyReportService`
 - optional (gateway mode): `GatewayService`, `LocalIntentChannel`, `PlatformDegradeController`
 
 3. Market data:
@@ -135,7 +129,7 @@ Companion cluster backlog: `.agent/library/cluster-evolution-backlog.md`.
 - `hft alpha validate` calls `src/hft_platform/alpha/validation.py`.
 - Gate A: manifest/data-field/complexity checks.
 - Gate B: per-alpha pytest execution.
-- Gate C: standardized research backtest (`research/backtest/hbt_runner.py`) + scorecard write (`research/registry/scorecard.py`) + experiment logging (`src/hft_platform/alpha/experiments.py`).
+- Gate C: standardized research backtest (`research/backtest/gate_c_runtime.py`; maker path `research/backtest/maker_engine.py`, taker path `research/backtest/taker_sim.py`) + scorecard write (`research/registry/scorecard.py`) + experiment logging (`src/hft_platform/alpha/experiments.py`).
 
 3. Pool and search
 
@@ -181,7 +175,7 @@ Status:
 
 | Domain                   | Current functionality                                                                                           | Key files                                                                                                              |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `cli`                    | runtime, backtest, alpha, symbols and diagnostics commands                                                      | `src/hft_platform/cli.py`                                                                                              |
+| `cli`                    | runtime, backtest, alpha, symbols and diagnostics commands                                                      | `src/hft_platform/cli/`                                                                                                |
 | `config`                 | layered settings and symbol DSL/sync                                                                            | `src/hft_platform/config/loader.py`, `src/hft_platform/config/symbols.py`                                              |
 | `services`               | runtime assembly and supervision                                                                                | `src/hft_platform/services/bootstrap.py`, `src/hft_platform/services/system.py`                                        |
 | `feed_adapter`           | broker integration, normalization, LOB, subscription lifecycle                                                  | `src/hft_platform/feed_adapter/shioaji_client.py`, `normalizer.py`, `lob_engine.py`                                    |
@@ -189,7 +183,7 @@ Status:
 | `strategy`/`strategies`  | strategy SDK and implementations                                                                                | `src/hft_platform/strategy/*.py`, `src/hft_platform/strategies/*.py`                                                   |
 | `risk`                   | risk checks, fast gate, StormGuard                                                                              | `src/hft_platform/risk/*.py`                                                                                           |
 | `order`                  | broker dispatch and order-path guardrails                                                                       | `src/hft_platform/order/*.py`                                                                                          |
-| `execution`              | execution normalization, routing, reconciliation, position store, checkpoint, MTM, startup/EOD recon, regime classifier, slippage tracker, fill DLQ, trigger executor | `src/hft_platform/execution/*.py` (14 modules)                                                                         |
+| `execution`              | execution normalization, routing, reconciliation, position store, checkpoint, MTM, startup recon, fill DLQ, trigger executor | `src/hft_platform/execution/*.py` (11 modules)                                                                         |
 | `recorder`               | recorder batching, writer, WAL, replay; WAL-first mode (CE-M3)                                                  | `src/hft_platform/recorder/*.py`; `wal_first.py`, `disk_monitor.py`, `mode.py`, `shard_claim.py`, `replay_contract.py` |
 | `gateway`                | order/risk gateway; ExposureStore, IdempotencyStore, GatewayPolicy (CE-M2, enabled via `HFT_GATEWAY_ENABLED=1`) | `src/hft_platform/gateway/` (channel, dedup, exposure, policy, service)                                                |
 | `observability`          | Prometheus and latency spans                                                                                    | `src/hft_platform/observability/*.py`                                                                                  |
@@ -197,14 +191,17 @@ Status:
 | `research.registry`      | alpha schema/protocol, discovery, scorecards                                                                    | `research/registry/*.py`                                                                                               |
 | `research.backtest`      | standardized research backtest and metrics                                                                      | `research/backtest/*.py`                                                                                               |
 | `research.combinatorial` | expression language + alpha search engine                                                                       | `research/combinatorial/*.py`                                                                                          |
-| `research.rl`            | RL alpha adapter and lifecycle integration                                                                      | `research/rl/*.py`                                                                                                     |
-| `feature`                | Feature Engine v3 (27 features), registry, rollout, profile, compat, burst detection                            | `src/hft_platform/feature/engine.py`, `registry.py`, `rollout.py`, `profile.py`, `boundary.py`, `compat.py`, `burst_detector.py` |
-| `monitor`                | Signal Monitor TUI: multi-source data (ClickHouse historical + Redis live), panels (health, PnL, detail, greeks), enrichment, alpha dispatch | `src/hft_platform/monitor/` (20 modules)                                                                               |
+| `feature`                | Feature Engine v3 (27 features), registry, rollout, profile, compat                            | `src/hft_platform/feature/engine.py`, `registry.py`, `rollout.py`, `profile.py`, `boundary.py`, `compat.py` |
+| `monitor`                | Signal Monitor TUI: multi-source data (ClickHouse historical + Redis live), panels (health, PnL, detail, greeks), enrichment, alpha dispatch | `src/hft_platform/monitor/` (19 modules)                                                                               |
 | `bot`                    | Telegram notification bot for trading alerts                                                                    | `src/hft_platform/bot/`                                                                                                |
 | `ipc`                    | shared memory IPC and cross-process data exchange                                                               | `src/hft_platform/ipc/`                                                                                                |
 | `diagnostics`            | runtime diagnostics and troubleshooting                                                                         | `src/hft_platform/diagnostics/`                                                                                        |
 | `tca`                    | transaction cost analysis                                                                                       | `src/hft_platform/tca/`                                                                                                |
 | `backtest`               | runtime backtest runner/adapter/reporting with real-equity-first extraction                                     | `src/hft_platform/backtest/*.py`                                                                                       |
+
+## 6. Rust (Removed 2026-11-23)
+
+Removed on 2026-11-23 (PR #728); Python is the only runtime path.
 
 ## 7. Persistence Surfaces (Current)
 
@@ -259,7 +256,6 @@ Closes the residual-MtM / queue-calibration / cost-uncertainty / strict-latency 
 | Promotion gate | `src/hft_platform/alpha/_sub_gates/cost_uncertainty.py` | `CostUncertaintyGate` — fail if P95 lower bound of daily P&L ≤ floor (maker + taker) |
 | Latency audit (strict) | `src/hft_platform/alpha/latency_audit.py` | Fail-closed when `place_ns` / `cancel_ns` profile entries are missing under `vm_ul6_strict` |
 | Live FORCE_FLAT | `src/hft_platform/backtest/maker_bridge.py` (`on_session_end`) | Live-side residual close-out via `SessionPhase.FORCE_FLAT` transition |
-| Env vars | `HFT_MAKER_MARK_METHOD`, `HFT_QUEUE_CALIBRATION_TABLE_PATH` | Operator overrides for residual mark method and `q_hat` parquet path |
 
 ### 7C. Slice D — Alpha Factory MVP (2026-05-05)
 
@@ -336,9 +332,9 @@ Adds an offline alpha-factory upstream of promotion: cheap pre-screen, append-on
 ## 10. Cluster Evolution (Vector 2 and 3)
 
 Status: CE-M2 and CE-M3 hardening checklist implemented (latest evidence sync 2026-03-05); periodic drill/ops evidence collection remains ongoing.
-Detailed milestone/issue backlog: `.agent/library/cluster-evolution-backlog.md`.
+Detailed milestone/issue backlog: `docs/architecture/cluster-evolution-backlog.md`.
 C4 diagrams: `.agent/library/c4-model-current.md`.
-Design review artifacts: `.agent/library/design-review-artifacts.md`.
+Design review artifacts: `docs/architecture/design-review-artifacts.md`.
 
 ### Vector 2 - Dedicated Order/Risk Gateway (CE-M2) — Core Implemented
 

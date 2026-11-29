@@ -69,7 +69,6 @@ Triage buckets:
 | `gateway_policy_mode` | Gauge | Current gateway policy mode (NORMAL/DEGRADE/HALT); state panel. |
 | `shadow_mode_active` | Gauge | Shadow order mode status; should be visible to confirm live/shadow state. |
 | `shadow_orders_total` | Counter | Shadow orders intercepted; throughput metric for shadow validation runs. |
-| `strategy_position` | Gauge | Net position per strategy/symbol; primary position panel. |
 | `hft_backup_size_bytes` | Gauge | Backup size; should appear alongside `hft_backup_last_success_ts` in ops dashboard. |
 | `hft_backup_duration_seconds` | Gauge | Backup duration; latency indicator for backup jobs. |
 | `hft_backup_retained_count` | Gauge | Backups currently retained; confirms retention policy is working. |
@@ -87,8 +86,6 @@ Triage buckets:
 | `feed_resubscribe_total` | Counter | Feed resubscribe attempts; low-level companion to `feed_reconnect_total` which is already alerted. |
 | `feed_session_lease_ops_total` | Counter | Redis feed session lease ops by op/result; internal session management detail. |
 | `alpha_signal_events_total` | Counter | Alpha signal decisions by outcome; `alpha_last_signal_ts` is already alerted for signal silence. |
-| `strategy_skew` | Gauge | Price skew adjustment per strategy/symbol; internal MM tuning param, not ops-critical. |
-| `strategy_micro_price` | Gauge | Computed micro-price; internal signal value, research/debug use. |
 | `feature_profile_rollout_state` | Gauge | Feature profile rollout state; low-frequency config state, not ops-critical. |
 | `feature_profile_activations_total` | Counter | Feature profile activate/rollback events; infrequent lifecycle events. |
 | `wal_mode` | Gauge | Current recorder WAL mode (0=direct, 1=wal_first); set at startup, not dynamic. |

@@ -1,4 +1,4 @@
-<!-- Generated: 2026-03-30 | Files scanned: 312 | Token estimate: ~950 -->
+<!-- Generated: 2026-03-30 | Counts recounted: 2026-11-29 (origin/main 24dea4b1d) | Files scanned: 407 | Token estimate: ~950 -->
 
 # Data Codemap
 

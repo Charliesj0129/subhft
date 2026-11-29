@@ -10,6 +10,7 @@
 
 選用：
 - Docker + Docker Compose
+- 不需要 Rust toolchain（Rust 擴充已於 2026-11-23 移除）
 
 檢查：
 ```bash

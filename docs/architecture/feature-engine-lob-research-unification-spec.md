@@ -1,9 +1,11 @@
+> 部分已移除（2026-11-23）：本文件原有的 Rust/PyO3 kernel 設計（含 FE-06 的 Rust 部分）已刪除；現況只有 Python 實作。
+
 # Feature Engine / LOB / Research Unification Spec (Draft)
 
 Date: 2026-02-24
 Status: Draft (prototype partially implemented; FE-01..FE-05 landed, FE-06/FE-07 advanced prototypes landed)
 Owner: Architecture / Research / Runtime
-Scope: Research (`hftbacktest`), runtime market-data/LOB, strategy consumption, Rust/PyO3 boundary
+Scope: Research (`hftbacktest`), runtime market-data/LOB, strategy consumption
 
 ## 1. Problem Statement
 
@@ -20,7 +22,7 @@ However, feature engineering is still fragmented:
 This creates three risks:
 1. Research/live feature drift (different implementations / reset rules / timestamp semantics)
 2. Strategy hot-path CPU waste (shared microstructure features recomputed per strategy)
-3. Low ROI on Rust optimization (optimized LOB state exists, but features stay in Python strategy logic)
+3. Low ROI on LOB-state optimization (optimized LOB state exists, but features stay in Python strategy logic)
 
 ## 2. Decision Summary
 
@@ -33,7 +35,7 @@ Target research/hftbacktest flow (planned):
 - `hftbacktest data/depth -> HftBacktestAdapter(lob_feature mode) -> LOBEngine -> FeatureEngine -> strategy`
 
 Core principle:
-- **Shared microstructure features** move to `LOBEngine`/`FeatureEngine` (Rust-first when stable)
+- **Shared microstructure features** move to `LOBEngine`/`FeatureEngine`
 - **Strategy-specific decision logic** remains in strategy
 - **Research and live use the same feature kernel semantics**
 
@@ -43,7 +45,7 @@ Core principle:
 
 1. Unify feature semantics across research / replay / hftbacktest / live.
 2. Reduce strategy hot-path compute and allocations by moving shared feature computation upstream.
-3. Enable Rust optimization of feature kernels with explicit parity gates.
+3. Enable optimization of feature kernels with explicit parity gates.
 4. Keep rollout incremental and reversible (feature flags + fallback).
 
 ### Non-Goals (v1)
@@ -200,7 +202,7 @@ Rollout rule:
 1. read depth/tick data from `hftbacktest`
 2. convert to platform-normalized tuple/event contract
 3. call `LOBEngine.process_event(...)`
-4. call `FeatureEngine.process_*` / `FeatureEngine.on_lob_update(...)`
+4. call `FeatureEngine.process_lob_stats(...)` / `FeatureEngine.process_lob_update(...)`
 5. strategy reads features (pull) or receives `FeatureUpdate`
 6. `hftbacktest` continues to handle order execution simulation
 
@@ -242,7 +244,7 @@ Outputs:
 Gate:
 - deterministic outputs on replayed sample
 
-## Phase 2 - FeatureEngine Kernel (Python wrapper + Rust-ready contract)
+## Phase 2 - FeatureEngine Kernel (Python)
 
 Outputs:
 1. `FeatureEngine` interface and registry entries
@@ -287,9 +289,8 @@ Gate:
 ### 10.1 Correctness / Parity
 
 1. Python reference vs FeatureEngine (per-event parity)
-2. FeatureEngine Python vs Rust kernel parity
-3. replay vs `hftbacktest` parity (same input snapshot stream where possible)
-4. strategy legacy-path vs feature-consume-path decision parity
+2. replay vs `hftbacktest` parity (same input snapshot stream where possible)
+3. strategy legacy-path vs feature-consume-path decision parity
 
 ### 10.2 Performance
 
@@ -317,7 +318,7 @@ Status legend:
 
 The following items are already implemented in the codebase (prototype scope unless stated otherwise):
 
-1. `FeatureUpdateEvent` runtime event and feature schema metadata/registry (`FeatureRegistry`, default `lob_shared_v1`)
+1. `FeatureUpdateEvent` runtime event and feature schema metadata/registry (`FeatureRegistry`, default `lob_shared_v3`)
 2. `FeatureEngine` prototype with per-symbol state, reset hooks, quality flags, and cache/view APIs
 3. Runtime wiring: `MarketDataService` can run `LOBEngine -> FeatureEngine` under feature flag (`HFT_FEATURE_ENGINE_ENABLED`)
 4. Bootstrap/registry wiring: `SystemBootstrapper` and `ServiceRegistry` can instantiate and hold `feature_engine`
@@ -327,24 +328,23 @@ The following items are already implemented in the codebase (prototype scope unl
 8. Shared feature kernels (prototype): spread/mid/microprice/depth imbalance + L1 OFI (`raw/cum/ema8`) + bounded EMA proxies
 9. Runtime feature observability skeleton: feature-plane latency/update/quality metrics + MarketDataService sampling
 10. Feature parity/perf scaffolding (Python path): unit-test reference parity + perf gate feature benchmarks / mismatch-rate metric
-11. Typed feature boundary (Python prototype): `TypedFeatureFrameV1` pack/unpack helpers for Python/Rust ABI transition
+11. Typed feature boundary (Python prototype): `TypedFeatureFrameV1` pack/unpack helpers
 12. Runtime shadow parity compare path (sampled, feature-flagged) + prototype runbook for canary/reset/gap/schema incidents
 
 Not done yet (still TODO):
 
-1. Production-ready Rust/PyO3 feature kernels for promoted feature families (beyond prototype v1 kernel)
-2. Finalized typed feature frame transport (zero-copy/packed transport path)
-3. Full shadow/canary governance automation (dashboards/alerts/decision enforcement)
+1. Finalized typed feature frame transport (zero-copy/packed transport path)
+2. Full shadow/canary governance automation (dashboards/alerts/decision enforcement)
 
 ### FE-01 Feature ABI v1 and Registry
 - `✅ LANDED` `FeatureUpdateEvent`/ABI-like runtime event landed (Python; v1 prototype contract)
-- `✅ LANDED` `FeatureRegistry` implemented in runtime (default `lob_shared_v1` feature set)
-- `🟡 PROTOTYPE` ABI still uses `symbol: str` and Python tuple payloads (typed Rust frame not yet defined)
+- `✅ LANDED` `FeatureRegistry` implemented in runtime (default `lob_shared_v3` feature set)
+- `🟡 PROTOTYPE` ABI still uses `symbol: str` and Python tuple payloads
 
 ### FE-02 FeatureEngine Skeleton
 - `✅ LANDED` `FeatureEngine` interface (Python) added after `LOBEngine` in runtime path (feature-flagged)
 - `✅ LANDED` Per-symbol feature state store and reset hooks added (basic quality flags + out-of-order handling)
-- `🟡 PROTOTYPE` Python implementation only; no Rust kernel boundary yet
+- `🟡 PROTOTYPE` Python implementation only
 
 ### FE-03 Strategy Consumption (Pull API)
 - `✅ LANDED` `StrategyContext` feature getters added (`get_feature`, `get_feature_view`)
@@ -360,16 +360,14 @@ Not done yet (still TODO):
 - `✅ LANDED` microprice / spread / depth imbalance kernel implemented (FeatureEngine v1 default set)
 - `✅ LANDED` L1 OFI-style kernels added (`ofi_l1_raw/cum/ema8`) using bounded state
 - `✅ LANDED` bounded-state EMA features added (spread/depth-imbalance EMA proxies)
-- `🟡 PROTOTYPE` Python kernels only; promoted feature set not yet Rust-backed
+- `🟡 PROTOTYPE` Python kernels only
 
-### FE-06 Rust/PyO3 Boundary
+### FE-06 Typed Feature Boundary
 - `✅ LANDED` Python reference parity unit-test coverage added for current FeatureEngine kernels
 - `✅ LANDED` perf-gate metrics added (`feature_engine_lob_stats_us_per_event`, `feature_engine_lob_update_us_per_event`, `feature_engine_parity_mismatch_rate`)
 - `✅ LANDED` Typed feature boundary prototype (`TypedFeatureFrameV1` + event/frame pack/unpack helpers) defined on Python side
-- `🟡 PROTOTYPE` Rust `LobFeatureKernelV1` kernel path integrated behind `FeatureEngine(kernel_backend=\"rust\")`
-- `🟡 PROTOTYPE` Optional perf-gate Rust drills added (`--include-feature-rust`) incl. Python-vs-Rust parity mismatch metric
-- `🔄 TODO` Finalize typed feature frame boundary for Python/Rust transport (packed/zero-copy transport path)
-- `🔄 TODO` Promote Rust kernel path from prototype to production-ready for selected feature families
+- `✅ LANDED` A non-python `kernel_backend` (or `HFT_FEATURE_ENGINE_BACKEND`) request logs `feature_backend_retired` and runs the python backend (`src/hft_platform/feature/engine.py`)
+- `🔄 TODO` Finalize typed feature frame boundary (packed/zero-copy transport path)
 
 ### FE-07 Rollout Governance
 - `✅ LANDED` Runtime feature-plane latency/update/quality metrics skeleton added (sampling + counters)
@@ -385,7 +383,7 @@ Not done yet (still TODO):
 3. `FE-03` Strategy pull API
 4. `FE-04` `hftbacktest` `lob_feature` mode
 5. `FE-05` First shared feature kernels (Python reference + runtime)
-6. `FE-06` Rust/PyO3 kernel migration + parity gate
+6. `FE-06` Typed feature boundary + parity gate
 7. `FE-07` shadow/canary rollout and runbook
 
 ## 13. Open Questions (Must Be Resolved Before FE-04/FE-06)
@@ -401,6 +399,6 @@ This initiative is considered delivered when all conditions are true:
 
 1. At least one production strategy consumes shared features without recomputing them locally.
 2. Research replay / `hftbacktest` / live share the same feature kernel semantics for the promoted feature set.
-3. Rust kernel parity gate exists and passes for promoted feature kernels.
+3. A parity gate exists and passes for promoted feature kernels.
 4. Strategy hot-path CPU/latency improves measurably versus legacy local feature computation.
 5. Rollout runbook and parity dashboards exist for operations.

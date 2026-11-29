@@ -46,7 +46,7 @@ make release-converge-mvp CONFIRM=yes     # 真的執行
 
 此模式會使用 `cleanup_profile=mvp_release`，真的執行時的行為：
 - 清理高風險目錄（如 `.wal/`、`data/`、`outputs/`、`reports/`、`.state/`）
-- 對 `research/knowledge/reports/root_reports/` 做 tracked 瘦身（保留最小白名單）
+- 對 tracked root_reports 做瘦身（保留最小白名單）：`make release-converge-mvp` 傳入 `--tracked-slimming-profile root_reports_minimal`（Makefile:478）；profile 與白名單定義於 `scripts/release_converge.py`（`TRACKED_SLIMMING_ROOT_REPORTS_MINIMAL`、`ROOT_REPORTS_MINIMAL_KEEP_PATHS`）。`research/knowledge/reports/root_reports/` 會套用白名單保留，目錄不存在時該瘦身步驟回傳 `skipped: base_dir_missing`。
 - 重建 `research/` 骨架並補種最小 smoke 樣本：
   - `research/data/processed/smoke/smoke_v1.npy`
   - `research/data/processed/smoke/smoke_v1.npy.meta.json`
@@ -62,7 +62,6 @@ HFT_ALPHA_AUDIT_ENABLED=1 make release-first-ops-promote CHANGE_ID=CHG-YYYYMMDD-
 
 此模式不做 cleanup，改以發布準入證據為主：
 - 執行 `release_converge --skip-clean --skip-gate`，先落盤非破壞性盤點快照。
-- strict `roadmap_delivery_executor` / `roadmap_delivery_guard`，`warn` 視為阻擋。
 - release 關鍵 unit tests + `ruff` + `mypy`。
 - `release_channel_guard gate`，確認 pre-sync manifest、canary、drift 證據。
 - strict `reliability_review_pack`，確認月度運營證據可形成 go/no-go 決策。
@@ -73,7 +72,7 @@ HFT_ALPHA_AUDIT_ENABLED=1 make release-first-ops-promote CHANGE_ID=CHG-YYYYMMDD-
 
 - `outputs/release_converge/latest.json`
 - `outputs/release_converge/latest.md`
-- `outputs/release_converge/backups/root_reports_slim_*.json`（tracked 瘦身 manifest）
+- `outputs/release_converge/backups/root_reports_slim_*.json`（tracked 瘦身 manifest，由 `scripts/release_converge.py` 的 `_slim_tracked_root_reports` 寫入）
 - `outputs/release_first_ops/latest.json`
 - `outputs/release_first_ops/latest.md`
 
@@ -95,7 +94,7 @@ HFT_ALPHA_AUDIT_ENABLED=1 make release-first-ops-promote CHANGE_ID=CHG-YYYYMMDD-
 - `release-converge-mvp` 預設是 dry-run；`CONFIRM=yes` 時會刪除部分 tracked 歷史報告（依白名單保留），並可能刪除 `.wal/`、`data/`（需要 `ALLOW_DELETE_WAL=1`、`ALLOW_DELETE_DATA=1`），執行前應確認備份策略。
 - `release-first-ops-gate` 不負責生成 pre-sync 產物；執行前仍需先跑 `make deploy-pre-sync-template CHANGE_ID=...`。
 - `release-first-ops-gate` 會要求 `HFT_ALPHA_AUDIT_ENABLED=1`；若未設置，直接阻擋。
-- `root_reports` 最小保留白名單：
+- `root_reports` 最小保留白名單（定義於 `scripts/release_converge.py` 的 `ROOT_REPORTS_MINIMAL_KEEP_PATHS`）：
   - `README.md`
   - `pyspy_hotspot_triage.md`
   - `e2e_latency.summary.json`

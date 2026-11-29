@@ -2,6 +2,7 @@
 
 ## Status
 Accepted (2026-10-23). Builds on ADR-003 and ADR-004. Changes no gate threshold or floor.
+Note (2026-11-29): Rust was removed on 2026-11-23, so "Gate F while Rust is paused" in section 4 is now historical.
 
 ## Context
 The research program grew several independent programs (paper alphas, combinatorial mining,

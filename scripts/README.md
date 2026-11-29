@@ -34,7 +34,6 @@ not here. Research tooling lives in `research/`.
 | `deploy_drift_guard.py` | Deployment drift checker and pre-sync artifact helper |
 | `rollback_drill.py` | Verifies the rollback procedure works |
 | `soak_acceptance.py` | Daily, weekly and canary soak acceptance reports |
-| `roadmap_delivery_executor.py`, `roadmap_delivery_guard.py` | TODO/ROADMAP delivery execution and guard |
 | `ops/generate_locked_compose.py` | Generates the locked production compose file |
 
 ## Daily / periodic operations

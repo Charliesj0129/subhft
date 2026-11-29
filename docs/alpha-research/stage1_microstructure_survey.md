@@ -252,7 +252,7 @@ This is the time-derivative hierarchy of queue dynamics. QDI captures the *urgen
 
 | Direction | Why rejected |
 |-----------|-------------|
-| Deep learning LOB prediction (DeepLOB, HLOB, T-KAN) | Too complex for sub-ms hot path; our Rust kernel can't run neural inference; signals decay too fast for 36ms latency |
+| Deep learning LOB prediction (DeepLOB, HLOB, T-KAN) | Too complex for sub-ms hot path; signals decay too fast for 36ms latency |
 | Neural HMM regime detection [2603.20456] | Interesting but regime labels are latent -- hard to validate without extensive backtesting infrastructure |
 | Cross-impact / multi-asset propagator [2107.08684] | Requires multi-asset LOB data; TWSE coverage limits applicability |
 | Toxic flow detection via PULSE [2312.05827] | Designed for broker/dealer context, not market-making on exchange |

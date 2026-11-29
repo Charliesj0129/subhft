@@ -15,7 +15,7 @@ Market Data → Normalizer → LOB → FeatureEngine → EventBus → Strategy �
 
 Key goals:
 
-- Low latency (hot paths in Rust/Numba)
+- Low latency (hot paths in Python/Numba; Rust was removed on 2026-11-23)
 - Deterministic timing (minimize blocking I/O)
 - Observability first (Prometheus metrics everywhere)
 
@@ -24,13 +24,13 @@ Key goals:
 ## Canonical Architecture Document
 
 > **The single source of truth for detailed architecture is:**
-> [`docs/architecture/current-architecture.md`](architecture/current-architecture.md)
+> [`docs/architecture/current-architecture.md`](current-architecture.md)
 >
-> It covers: Runtime Planes (7), Module Inventory, Rust Boundary, Persistence Surfaces, Architectural Invariants, Observed Drift, and Cluster Evolution status (CE-M2/M3).
+> It covers: Runtime Planes (7), Module Inventory, Rust removal note, Persistence Surfaces, Architectural Invariants, Observed Drift, and Cluster Evolution status (CE-M2/M3).
 
 Companion documents:
 
-- [Target Architecture](architecture/target-architecture.md)
+- [Target Architecture](target-architecture.md)
 
 ---
 

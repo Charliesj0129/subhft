@@ -2,136 +2,91 @@
 
 > **Package**: `src/hft_platform/order/`
 > **Runtime Plane**: Execution
-> **Hot-Path**: `OrderAdapter._api_queue.put_nowait()`
+> **Hot-Path**: `OrderAdapter._api_queue` (asyncio.Queue, bounded by `HFT_API_QUEUE_MAX`, default 1024; adapter.py:433-435)
 
 ## Overview
 
-Order dispatch and lifecycle management: rate limiting, 5ms coalescing, per-strategy circuit breaker, shadow mode, and dead-letter queue (DLQ).
+Order dispatch and lifecycle: global rate limiting, API-call coalescing, global and per-strategy circuit breakers, shadow mode, phantom-order tracking, the dead-letter queue (DLQ), and a HALT cancel helper.
 
-## Files (6)
+## Files
+
+8 Python files, no `__init__.py` (`ls src/hft_platform/order`).
 
 | File | Key Exports | Purpose |
 |------|-------------|---------|
-| `adapter.py` | `OrderAdapter` | Core order dispatch (53KB, largest module) |
-| `circuit_breaker.py` | `CircuitBreaker` | Per-strategy order circuit breaker |
-| `dead_letter.py` | `DeadLetterQueue` | Failed order DLQ with TTL (30s) |
-| `halt_canceller.py` | `HaltCanceller` | Auto-cancel outstanding orders on HALT |
-| `shadow_sink.py` | `ShadowOrderSink` | Shadow mode order logging |
-| `__init__.py` | — | Package exports |
+| `adapter.py` | `OrderAdapter` | Core dispatch; `_api_queue`; global `RateLimiter` (180 soft / 250 hard per 10 s, adapter.py:418) |
+| `circuit_breaker.py` | `CircuitBreaker` (line 14), `StrategyCircuitBreakerManager` (line 66) | Global breaker and per-strategy breakers |
+| `deadletter.py` | `DeadLetterQueue` (line 94), `BROKER_BACKPRESSURE` reason (line 60) | Failed-order DLQ; directory from `HFT_DLQ_DIR` |
+| `shadow.py` | `ShadowOrderSink` (line 27) | Shadow-mode sink; reads `HFT_ORDER_SHADOW_MODE` (line 36) |
+| `shadow_writer.py` | `ShadowOrderWriter` (line 31) | Writer used by the shadow sink |
+| `explanation.py` | `OrderExplanation` (line 47), `OrderExplanationAssembler` (line 97) | Per-order explanation records |
+| `broker_stall.py` | `BrokerStallTracker` (line 47) | Tracks sent, answered and abandoned broker calls, and silence time |
+| `halt_canceller.py` | `cancel_all_live_orders(order_adapter, storm_guard) -> int` (line 31) | Enqueues CANCEL for live orders when StormGuard state is HALT (line 44) |
+
+`halt_canceller.py` is not wired. No module under `src/hft_platform` imports it, and `cancel_all_live_orders` has no caller outside its own file (only `tests/unit/test_halt_canceller.py` and `tests/unit/test_order_coverage_gaps.py` call it). Whether the HALT path cancels orders by any other route is NOT VERIFIED.
 
 ## OrderAdapter
 
-Core order dispatch engine:
+### Rate limiting
+- Global: `RateLimiter(soft_cap=180, hard_cap=250, window_s=10)` (adapter.py:418).
+- The adapter rejects only on HARD (`order/adapter.py:3512`, see core.md).
+- The per-symbol limiter is `core/rate_limiter.py` (see core.md). Its wiring into this package is NOT VERIFIED.
 
-```python
-adapter = OrderAdapter(client, risk_engine, position_store, ...)
-await adapter.run()  # Consumes from _api_queue
-```
+### API coalescing
+- `HFT_API_COALESCE_WINDOW_S`, default `0.005` (adapter.py:437). The older name `HFT_ORDER_COALESCE_MS` is absent from source.
+- Coalesce key: `_coalesce_key` (adapter.py:4846).
+- Urgent types (CANCEL among them) skip the window (adapter.py:4896-4899).
 
-### Rate Limiting
-- Global: 180 soft / 250 hard per 10-second window
-- Per-symbol: configurable soft/hard caps
-- Violation → order rejected, metric incremented
+### Circuit breakers
+- Global `CircuitBreaker` (circuit_breaker.py:14): `is_open()`, `record_success()`, `record_failure()` (lines 48-56).
+- Per-strategy `StrategyCircuitBreakerManager` (circuit_breaker.py:66): `is_open(strategy_id)`, `record_success(strategy_id)`, `record_failure(strategy_id)` (lines 121-133).
+- Defaults: `HFT_STRATEGY_CB_THRESHOLD` = 5 and `HFT_STRATEGY_CB_TIMEOUT_S` = 60 (circuit_breaker.py:86-87).
 
-### Order Coalescing
-- 5ms window for combining multiple intents to same symbol
-- Reduces broker API calls under burst conditions
-- Configurable via `HFT_ORDER_COALESCE_MS`
+### Shadow mode
+- `HFT_ORDER_SHADOW_MODE` defaults to `"0"` (shadow.py:36). When it is `"1"`, the shadow sink is enabled.
+- `ShadowOrderSink` (shadow.py:27) writes through `ShadowOrderWriter` (shadow_writer.py:31).
+- Where the interception sits in the dispatch path: NOT VERIFIED in this pass.
 
-### Per-Strategy Circuit Breaker
-- Tracks consecutive failures per strategy
-- Threshold → disable strategy's orders temporarily
-- Cooldown before recovery
+### Dead-letter queue
+- `DeadLetterQueue` (deadletter.py:94), `add` (deadletter.py:135).
+- Directory: `HFT_DLQ_DIR`, default `".dlq"` (deadletter.py:105, 112).
+- Metric: `order_dlq_adds_total{reason}` (deadletter.py:127, 172).
+- TTL and retry cadence: NOT VERIFIED in this pass.
 
-### Shadow Mode
-- `HFT_ORDER_SHADOW_MODE=1` → log orders without submitting to broker
-- `ShadowOrderSink` captures full order details
-- Used for paper trading and validation
+## Phantom-order tracking
 
-### DLQ (Dead Letter Queue)
-- Failed orders held for 30s TTL
-- Periodic retry attempts
-- Metrics: `order_dlq_size`, `order_dlq_retries`
+A mutating call (place or update) that times out has an unknown outcome. The broker may still have accepted it.
 
-## Order Flow
+- `_phantom_order_keys: dict[str, tuple[float, str]]` (adapter.py:479). Cap `_phantom_order_max = 1000` (adapter.py:481). Whether the cap gates eviction is NOT VERIFIED.
+- Eviction: `_evict_stale_phantom_records(max_age_s=3600.0)` (adapter.py:1294; called at adapter.py:1180 and 5345).
+- Expired-entry retention: `_EXPIRED_PHANTOM_RETENTION_S = 4 * 3600.0` (adapter.py:40, used at 2175).
+- A NEW-order timeout is an unknown outcome, not a rejection. The comment at adapter.py:1120 says not to inflate `order_reject_total` there. `order_outcome_unknown_total` is referenced in 2 source files.
+- Late-booking names present in source: `_late_place_reporter`, `_bind_late_trade`, `_release_unsent_phantom`, `release_stale_phantom_pendings` (3 files), `resolve_phantom_fill` (2 files), metric `phantom_bound_total` (2 files). The outcome each one books: NOT VERIFIED beyond the names.
 
-```
-OrderCommand → _api_queue (bounded) → OrderAdapter.run()
-  → Rate limit check
-  → Coalescing window
-  → Circuit breaker check
-  → Shadow mode check
-  → Broker API (place_order / cancel_order / update_order)
-  → TCA stamp (arrival_price)
-  → Metrics + recording
-```
+## Dispatch path
 
-## HaltCanceller
+`OrderCommand` → `_api_queue` (bounded, adapter.py:434-435) → API worker (coalescing window, adapter.py:4846-4902).
 
-On StormGuard HALT:
-1. Iterates all outstanding orders
-2. Submits CANCEL for each
-3. Tracks cancellation results
-4. Reports failures via metrics
-
-## Execution Pipeline (10 steps)
-
-```
-1. HALT State Check → blocks NEW unless exempt
-2. Idempotency Dedup (D-01) → skip if CANCEL/FORCE_FLAT
-3. Per-Symbol Rate Limit (WU-06) → HARD → DLQ
-4. Per-Strategy Circuit Breaker (WU-09) → blocks if open
-5. Global Circuit Breaker → blocks if open
-6. Global Rate Limit → blocks if hard cap exceeded
-7. Platform Degrade Check → reduce-only enforcement
-8. Shadow Mode Intercept (WU-10) → log, skip broker
-9. Client Validation → hasattr checks
-10. Queue vs Direct Dispatch → coalescing in _api_worker
-```
-
-## Phantom Order Tracking (D-03)
-
-When a mutating API call (place_order, update_order) times out:
-1. Add to `_phantom_order_keys` — order may have succeeded at broker
-2. Return None (order state unknown)
-3. Reconciliation responsible for confirming resolution
-4. Eviction: entries >1 hour old auto-evicted when dict exceeds 1000
-
-A **NEW** order's timeout is an **unknown outcome, not a failure** (2026-11-02;
-on THESHOW 116 of 120 timed-out place_orders were accepted and answered 5-30 s
-later). At the timeout only `order_outcome_unknown_total{op}` counts: no
-`order_reject_total`, no global or per-strategy circuit-breaker failure, no
-dead letter, and the strategy keeps its pending slot (`was_approved=True`).
-The outcome is booked when known, in `_late_place_reporter` and the TTL sweep:
-
-| What happened | Booked as |
-|---|---|
-| Late Trade with broker ids | bound and cancelled (`_bind_late_trade`, `phantom_bound_total`) |
-| Late answer "not sent" (`_release_unsent_phantom`) | reject + DLQ `connection_error` |
-| No answer within the phantom TTL (`release_stale_phantom_pendings`) | reject + DLQ `outcome_unresolved` |
-
-The "not sent" row also counts a failure on both circuit breakers. A
-FORCE_FLAT or AMEND timeout has no phantom and no later booking, so it still
-counts `order_reject_total` and both breaker failures at the timeout (as well
-as `order_outcome_unknown_total`).
-
-The late call's real duration goes to
-`pipeline_latency_ns{stage="api_place_order_late"}`; `place_order_late_result`
-logs the broker's `order_datetime` beside `sent_at_ns`. The order DLQ counts by
-reason on `order_dlq_adds_total{reason}`. A broker that stops answering is held
-by StormGuard's broker back-pressure (`order/broker_stall.py`), not the breaker;
-a broker that answers every order in 3-10 s trips neither the breaker nor the
-10 s STORM and is surfaced by the `BrokerPathMostlySilent` alert.
+The order of the remaining gates (rate limit, breakers, shadow, platform degrade, TCA stamp) is NOT VERIFIED as a sequence in this pass. The old 10-step list was removed.
 
 ## Configuration
 
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `HFT_ORDER_SHADOW_MODE` | `0` | Enable shadow mode (no real orders) |
-| `HFT_API_COALESCE_WINDOW_S` | `0.005` | 5ms coalescing window |
-| `HFT_API_TIMEOUT_S` | `3.0` | Broker API call timeout |
-| `HFT_API_MAX_INFLIGHT` | `16` | Concurrent API calls |
-| `HFT_API_QUEUE_MAX` | `1024` | Max pending commands |
-| `HFT_STRATEGY_CB_THRESHOLD` | `5` | Per-strategy CB threshold |
-| `HFT_STRATEGY_CB_TIMEOUT_S` | `60` | Per-strategy CB timeout |
-| `HFT_DLQ_DIR` | `.dlq` | Dead letter queue directory |
+| Variable | Default | Source |
+|----------|---------|--------|
+| `HFT_ORDER_SHADOW_MODE` | `0` | shadow.py:36 |
+| `HFT_API_COALESCE_WINDOW_S` | `0.005` | adapter.py:437 |
+| `HFT_API_TIMEOUT_S` | `3.0` | adapter.py:429 |
+| `HFT_API_GUARD_TIMEOUT_S` | `0.005` | adapter.py:430 |
+| `HFT_API_MAX_INFLIGHT` | `16` | adapter.py:431 |
+| `HFT_API_QUEUE_MAX` | `1024` | adapter.py:433 |
+| `HFT_LIVE_ORDERS_TTL_S` | `300` | adapter.py:379 |
+| `HFT_CANCEL_INFLIGHT_TTL_S` | `30` | adapter.py:398 |
+| `HFT_GATEWAY_ENABLED` | `0` | adapter.py:463 |
+| `HFT_STRATEGY_CB_THRESHOLD` | `5` | circuit_breaker.py:86 |
+| `HFT_STRATEGY_CB_TIMEOUT_S` | `60` | circuit_breaker.py:87 |
+| `HFT_DLQ_DIR` | `.dlq` | deadletter.py:105, 112 |
+
+## Alerts
+
+- `BrokerPathMostlySilent` is defined in `config/monitoring/alerts/rules.yaml:337`. Its trigger thresholds are NOT VERIFIED.
+- Broker back-pressure is a StormGuard input (`BROKER_BACKPRESSURE` appears in `deadletter.py`, `adapter.py`, and `risk/storm_guard.py`). Its trigger rule is NOT VERIFIED.

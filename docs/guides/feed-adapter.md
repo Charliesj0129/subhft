@@ -105,7 +105,6 @@ SYMBOLS_CONFIG=config/symbols.yaml
 
 ## 6) Normalizer / LOB
 - `HFT_EVENT_MODE=tuple|event`
-- `HFT_RUST_ACCEL=1|0`
 - `HFT_MD_SYNTHETIC_SIDE=1|0`
 - `HFT_MD_SYNTHETIC_TICKS=<n>`
 

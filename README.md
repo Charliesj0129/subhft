@@ -51,7 +51,7 @@ Shioaji；Fubon 設 `HFT_BROKER=fubon` 與 `HFT_FUBON_*`。
 | 效能 | `make benchmark`、`make hotpath-profile`、`make benchmark-compare` |
 | 演練 | `make drill-ck-down`、`make drill-wal-pressure`、`make drill-recon-mismatch` |
 | 研究 | `make research ALPHA=<id> OWNER=<you> DATA='<path>'`、`make research-scaffold ALPHA=<id>` |
-| Agent 文件檢查 | `make agent-docs-check`、`make roadmap-delivery-check` |
+| Agent 文件檢查 | `make agent-docs-check` |
 
 測試規範：新程式碼 ≥80% 覆蓋率、熱路徑 ≥90%（全域門檻 70%）；命名 `test_<behavior>_<scenario>`；
 每個測試都要有 `assert`；不用固定 sleep。細節見 [AGENTS.md](AGENTS.md)。
@@ -95,7 +95,7 @@ Claude Code、Codex、Copilot 共用同一份規則，單一來源是 [AGENTS.md
 |------|------|------|
 | 專案規則 | `AGENTS.md` | 架構、五大法則、紅線、完成標準、回報格式；`CLAUDE.md` 以 `@AGENTS.md` 匯入並補 Claude 專屬說明 |
 | 子樹規則 | `tests/`、`research/` 的 `AGENTS.md` | 只寫該目錄與全域不同之處 |
-| Skills | `.agent/skills/<name>/SKILL.md` | 31 個專案技能；`.claude/skills`、`.agents/skills` 是指向它的連結，兩個工具原生發現 |
+| Skills | `.agent/skills/<name>/SKILL.md` | 30 個專案技能；`.claude/skills`、`.agents/skills` 是指向它的連結，兩個工具原生發現 |
 | 依需讀取的規則 | `.agent/rules/` | git、部署（D1–D10）、並行 agent、無人值守、研究資料 |
 | Subagents | `.claude/agents/` | executor／reviewer／test-writer／docs |
 | 強制層 | `.claude/settings.json` 與 `.claude/hooks/` | 權限的 ask／deny 與 hooks 實際擋下紅線操作 |

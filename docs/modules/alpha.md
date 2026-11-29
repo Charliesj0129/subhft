@@ -2,7 +2,7 @@
 
 > **Package**: `src/hft_platform/alpha/`
 > **Runtime Plane**: Research/Operations
-> **Files**: 18+
+> **Files**: 37 direct `.py` (57 recursive, incl. `_sub_gates/`)
 
 ## Overview
 
@@ -16,41 +16,41 @@
 | **B** | Per-alpha pytest execution | `validation.py::run_gate_b` |
 | **C** | Standardized backtest + scorecard | `validation.py::run_gate_c` |
 | **D** | Sharpe/drawdown thresholds | `promotion.py::_evaluate_gate_d` |
-| **E** | Shadow session + execution quality | `promotion.py::_evaluate_gate_e` |
-| **Canary** | Hold/escalate/rollback/graduate | `canary.py` |
+| **E** | Shadow session + execution quality; paper-trade governance (see below) | `promotion.py::_evaluate_gate_e` |
+| **Canary** | Canary monitor; state set NOT VERIFIED | `canary.py` (`CanaryMonitor`) |
 
 ## Files
 
 | File | Key Exports | Purpose |
 |------|-------------|---------|
-| `validation.py` | `run_gate_a/b/c` | Gates A-C (57KB) |
-| `promotion.py` | `_evaluate_gate_d/e` | Gates D-E + promotion (39KB) |
-| `canary.py` | `CanaryManager` | Canary deployment management |
-| `experiments.py` | `ExperimentRunner` | A-B experiment framework |
+| `validation.py` | `run_gate_a`, `run_gate_b`, `run_gate_c` | Gates A-C |
+| `promotion.py` | `_evaluate_gate_d`, `_evaluate_gate_e`, `_evaluate_gate_f` | Gates D-F and promotion |
+| `canary.py` | `CanaryMonitor`, `CanaryStatus` | Canary monitoring |
+| `experiments.py` | `ExperimentTracker`, `ExperimentRun`, `PaperTradeSession` | Experiment and paper-session tracking |
 | `pool.py` | `AlphaPool` | Active alpha management |
-| `paper_trade_runner.py` | `PaperTradeRunner` | Paper trading execution |
-| `screener.py` | `AlphaScreener` | Alpha screening tool |
-| `audit.py` | `AlphaAudit` | Audit trail |
-| `latency_audit.py` | `LatencyAudit` | Execution latency profiling |
+| `paper_trade_batch.py` | `batch_record_sessions`, `discover_gate_d_candidates` | Paper-trade batch session management (Gate E governance) |
+| `screener.py` | `ScreenResult` | Alpha screening |
+| `audit.py` | `log_gate_result`, `log_promotion_result` | Gate and promotion audit logging |
+| `latency_audit.py` | `LatencyAuditResult` | Execution latency audit |
 
 ## Usage
 
 ```bash
 uv run hft alpha validate <alpha_id>  # Run gates A-C
 uv run hft alpha promote <alpha_id>   # Run gates D-E
-uv run hft alpha canary <alpha_id>    # Start canary deployment
+uv run hft alpha canary <alpha_id>    # Canary monitor for promoted alphas
 ```
+
+## Paper-Trade Governance (Gate E)
+
+- `make research-record-paper`, `make research-summarize-paper`, `make research-check-paper-governance`
+- `research/tools/paper_autofill.py`, `research/tools/paper_trade.py`
+- `uv run hft alpha paper-trade-batch`
 
 ## Research Artifacts
 
-Located in `research/alphas/<alpha_id>/`:
-- `manifest.yaml` — Alpha metadata
-- `backtest_results/` — Gate C outputs
-- `scorecard.json` — Performance metrics
+Located in `research/alphas/<alpha_id>/` (directory exists). The artifact names previously listed here (`manifest.yaml`, `backtest_results/`, `scorecard.json`) are NOT VERIFIED in this pass.
 
 ## Float Exception
 
-Per Architecture Governance Rule 11:
-- `float` permitted in `alpha/` and `research/` modules
-- These are offline-only (CLI-invoked research pipeline)
-- Precision Law applies exclusively to live trading paths
+Per `AGENTS.md` (research governance): float is for offline metrics only, not live accounting. The Precision Law (Law 4) applies to live trading paths. The "Architecture Governance Rule 11" citation is NOT VERIFIED.

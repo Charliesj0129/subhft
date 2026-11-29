@@ -6,7 +6,7 @@
 
 ## Overview
 
-LMAX Disruptor-pattern event bus with lock-free single-writer ring buffer, multi-reader consumption, and optional Rust acceleration. Routes all events between market data, strategy, and recording planes.
+LMAX Disruptor-pattern event bus with lock-free single-writer ring buffer and multi-reader consumption. Routes all events between market data, strategy, and recording planes.
 
 ## Architecture
 
@@ -27,19 +27,15 @@ async for event in bus.consume():   # Per-consumer async generator
 
 ### Operating Modes
 
-| Mode | Env | Description |
-|------|-----|-------------|
-| `python` | `HFT_BUS_MODE=python` | Pure Python deque (default) |
-| `rust_pyobj` | `HFT_BUS_MODE=rust_pyobj` | Rust ring buffer storing Python objects |
-| `rust_typed` | `HFT_BUS_MODE=rust_typed` | Rust typed ring buffers per event type |
+The bus runs on Python ring buffers only; the Rust ring was removed 2026-11-23. The typed rings below are Python classes in `engine/event_bus.py`.
 
 ### Typed Ring Specializations
 
 | Ring | Env | Purpose |
 |------|-----|---------|
-| `FastTickRingBuffer` | `HFT_BUS_TYPED_TICK_RING=1` | Compact tick tuple storage |
-| `FastBidAskRingBuffer` | `HFT_BUS_TYPED_BOOK_RINGS=1` | Packed bid/ask storage (configurable levels) |
-| `FastLOBStatsRingBuffer` | (auto with typed) | Fixed-width LOB stats |
+| `_PyFastTickRingBuffer` | `HFT_BUS_TYPED_TICK_RING=1` | Compact tick tuple storage |
+| `_PyFastBidAskRingBuffer` | `HFT_BUS_TYPED_BOOK_RINGS=1` | Packed bid/ask storage (configurable levels) |
+| `_PyFastLOBStatsRingBuffer` | `HFT_BUS_TYPED_BOOK_RINGS=1` | Fixed-width LOB stats |
 
 ### Overflow Handling
 
@@ -58,7 +54,6 @@ async for event in bus.consume():   # Per-consumer async generator
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `HFT_BUS_MODE` | `python` | Bus operating mode |
 | `HFT_BUS_WAIT_MODE` | `event` | Consumer notification strategy |
 | `HFT_BUS_SINGLE_WRITER` | `1` | Skip write lock (single-writer fast path) |
 | `HFT_BUS_NOTIFY_EVERY` | `1` | Batch notification frequency |
@@ -72,12 +67,12 @@ async for event in bus.consume():   # Per-consumer async generator
 
 ## Metrics
 
-- `bus_overflow_total` — Total overflow events
-- `bus_gap_events_total` — Total GapEvents injected
+- `bus_overflow_total` — NOT VERIFIED in `engine/event_bus.py`
+- `bus_gap_events_total` — NOT VERIFIED in `engine/event_bus.py`
 
 ## Gotchas
 
 1. **Single-writer assumption**: Default `HFT_BUS_SINGLE_WRITER=1` — multiple async publishers will race unless set to `0`
-2. **GapEvent ts**: Uses `now_ns()` (current time), NOT the missed events' timestamps
-3. **Strategies must re-sync on GapEvent** (e.g., re-request LOB snapshot)
-4. **Consumer signal cleanup**: Per-consumer `asyncio.Event` auto-unregistered on generator close; crash without cleanup = minor leak
+2. **GapEvent ts**: timestamp behavior NOT VERIFIED in this pass (`GapEvent` is imported at `event_bus.py:16`).
+3. **Strategies must re-sync on GapEvent**: NOT VERIFIED in this pass (consumer behavior is outside `engine/`).
+4. **Consumer signal cleanup**: NOT VERIFIED in this pass.
