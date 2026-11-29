@@ -1399,8 +1399,8 @@ _INGEST_RANGE = """
       ingest_ts >= toUnixTimestamp64Nano(toDateTime64(%(date_from)s, 9, 'Asia/Taipei'))
       AND ingest_ts < toUnixTimestamp64Nano(toDateTime64(%(date_to_next)s, 9, 'Asia/Taipei'))
 """
-_EXCH_SECOND_OF_DAY_EXPR = "((intDiv(exch_ts, 1000000000) + 28800) % 86400)"
-_FUTURES_FAMILY_PREDICATE = " OR ".join(f"symbol LIKE '{family}%'" for family in GAP_FAMILIES)
+_EXCH_SECOND_OF_DAY_EXPR = "((intDiv(exch_ts, 1000000000) + 28800) %% 86400)"
+_FUTURES_FAMILY_PREDICATE = " OR ".join(f"symbol LIKE '{family}%%'" for family in GAP_FAMILIES)
 
 # Content key = everything an event is, minus the delivery-specific ``ingest_ts``/``seq_no``.
 CONTENT_DUP_QUERY = f"""
@@ -1423,8 +1423,8 @@ CLAMP_QUERY = f"""
     SELECT
         {_DAY_EXPR} AS day,
         multiIf(
-            symbol LIKE 'TXO%', 'TXO',
-            {_FUTURES_FAMILY_PREDICATE} OR symbol LIKE 'EXF%' OR symbol LIKE 'FXF%', 'FUT',
+            symbol LIKE 'TXO%%', 'TXO',
+            {_FUTURES_FAMILY_PREDICATE} OR symbol LIKE 'EXF%%' OR symbol LIKE 'FXF%%', 'FUT',
             'OTHER'
         ) AS grp,
         count() AS rows,
@@ -1506,7 +1506,7 @@ CHAIN_QUERY = f"""
             ingest_ts, symbol,
             if(strike_scaled > 0, intDiv(strike_scaled, 10000), toUInt32OrZero(substring(symbol, 4, 5))) AS strike
         FROM {SOURCE_TABLE}
-        WHERE type = 'BidAsk' AND symbol LIKE 'TXO%' AND length(symbol) = 10 AND {_INGEST_RANGE}
+        WHERE type = 'BidAsk' AND symbol LIKE 'TXO%%' AND length(symbol) = 10 AND {_INGEST_RANGE}
     )
     WHERE strike > 0
     GROUP BY day, code
@@ -1522,7 +1522,7 @@ FUTURES_REF_QUERY = f"""
             count() AS n,
             median((bids_price[1] + asks_price[1]) / 2) / 1000000 AS mid
         FROM {SOURCE_TABLE}
-        WHERE type = 'BidAsk' AND symbol LIKE 'TXF%' AND length(symbol) = 5
+        WHERE type = 'BidAsk' AND symbol LIKE 'TXF%%' AND length(symbol) = 5
           AND length(bids_price) > 0 AND length(asks_price) > 0
           AND {_EXCH_MINUTE_EXPR} BETWEEN {DAY_SESSION_OPEN_MINUTE} AND {DAY_SESSION_CLOSE_MINUTE}
           AND {_INGEST_RANGE}
