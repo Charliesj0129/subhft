@@ -102,7 +102,7 @@ C4 diagrams: `.agent/library/c4-model-current.md`.
 ### Vector 2 - Dedicated Order/Risk Gateway (CE-M2) — Implemented
 
 **Status**: Core modules live (2026-02-21). Enable with `HFT_GATEWAY_ENABLED=1`.
-**Design review artifacts**: `docs/architecture/design-review-artifacts.md` § CE-M2 [DRIFT: that file is a placeholder with no CE-M2 entry ("Current Entries: None yet")]
+**Design review artifacts**: `docs/architecture/design-review-artifacts.md` § CE-M2 [DRIFT: that file has no CE-M2 entry; it only says "- None yet."]
 
 **Implemented**:
 
@@ -127,7 +127,7 @@ C4 diagrams: `.agent/library/c4-model-current.md`.
 ### Vector 3 - Asynchronous WAL Separation (CE-M3) — Implemented
 
 **Status**: Core modules live (2026-02-21). Enable with `HFT_RECORDER_MODE=wal_first`.
-**Design review artifacts**: `docs/architecture/design-review-artifacts.md` § CE-M3 [DRIFT: that file is a placeholder with no CE-M3 entry ("Current Entries: None yet")]
+**Design review artifacts**: `docs/architecture/design-review-artifacts.md` § CE-M3 [DRIFT: that file has no CE-M3 entry; it only says "- None yet."]
 
 **Implemented**:
 

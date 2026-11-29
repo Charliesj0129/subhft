@@ -35,7 +35,7 @@ ssh -o BatchMode=yes -o ConnectTimeout=8 charl@100.91.176.126 \
 The remote checkout inspected on 2026-04-18 does not include the `C33_TXFD6_SOLO_MAKER` entry nor its runbook/artifacts. A deploy must first bring the remote codebase up to a revision that contains:
 
 - `src/hft_platform/strategies/c33_txfd6_solo_maker.py`
-- `config/live/strategies.yaml` C33 entry [DRIFT: config/live/strategies.yaml (`STRATEGIES_YAML_PATH` in src/hft_platform/config/loader.py) has no C33_TXFD6_SOLO_MAKER entry at HEAD; the entry exists only in config/base/strategy_limits.yaml]
+- `config/base/strategies.yaml` C33 entry
 - `config/base/strategy_limits.yaml` C33 entry
 - `research/alphas/c33_txfd6_solo_passive_maker/`
 
@@ -120,14 +120,14 @@ ssh charl@100.91.176.126 "
 "
 ```
 
-Then manually enable only the C33 strategy in `config/live/strategies.yaml` on the remote host and keep TXF-conflicting strategies disabled.
+Then manually enable only the C33 strategy in `config/base/strategies.yaml` on the remote host and keep TXF-conflicting strategies disabled.
 
 ### 3. If you intentionally run both live after qualification or exception approval
 
 Required remote config target:
 
 ```yaml
-# config/live/strategies.yaml
+# config/base/strategies.yaml
 - id: "R47_MAKER_TMF"
   enabled: true
   params:
@@ -180,8 +180,8 @@ ssh charl@100.91.176.126 "
 Also inspect:
 
 - `docker compose logs --tail=200 hft-engine`
-- `hft_strategy_position_current{strategy_id="R47_MAKER_TMF"}` [DRIFT: metric name not found in src/ or config/monitoring/]
-- `hft_strategy_position_current{strategy_id="C33_TXFD6_SOLO_MAKER"}` [DRIFT: metric name not found in src/ or config/monitoring/]
+- `hft_strategy_position_current{strategy_id="R47_MAKER_TMF"}`
+- `hft_strategy_position_current{strategy_id="C33_TXFD6_SOLO_MAKER"}`
 
 ## Bottom Line
 
