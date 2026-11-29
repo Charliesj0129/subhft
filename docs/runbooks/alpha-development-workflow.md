@@ -32,13 +32,13 @@ The gate tables in sections 6 and 7 are copied from
  Gate D (promotion eligibility) -> Gate E (paper trade, shadow sessions)
       |
       v
- Gate F: NOT_APPLICABLE while Rust is paused (profile not_applicable_gates)
+ Gate F: NOT_APPLICABLE (profile not_applicable_gates)
       |
       v
  canary -> shadow (replay-parity obligation, ADR-003) -> live registry (FROZEN)
 ```
 
-There is no Rust stage. Rust is paused (2026-10-10): no alpha is ported, and
+There is no Rust stage (Rust was removed 2026-11-23).
 `vm_ul6_strict_v2` reports Gate F as NOT_APPLICABLE with reason `rust_paused`.
 Performance work happens in Python/numba.
 
@@ -284,7 +284,7 @@ Each Gate C run is written once by `ExperimentTracker.log_run` to
 `vm_ul6_strict_v2` keeps `vm_ul6_strict`'s thresholds and `blocking_sub_gates`
 unchanged (`tests/unit/alpha/test_research_v2_profile.py`) and only repairs
 references: the measured Shioaji P95 latency id, no maker rebate, Gate F not
-applicable while Rust is paused, and `replay_parity` deferred to Shadow exit.
+applicable, and `replay_parity` deferred to Shadow exit.
 
 <!-- handbook:subgates:begin -->
 | Sub-gate | Module | Applies to | Under `vm_ul6_strict_v2` |

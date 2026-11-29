@@ -5,13 +5,13 @@ description: "Market-data plane: quote callbacks, tick dispatch, normalizer, LOB
 
 # Market-data plane
 
-Hottest path in the system: broker callback to event bus. The laws and flow
-diagram are in `AGENTS.md`; the full trace is `docs/architecture/pipeline-chains.md`.
+Hottest path in the system: broker callback to event bus. The laws are in
+`AGENTS.md`; the full trace is `docs/architecture/pipeline-chains.md`.
 
 ```
-Exchange -> [broker callback thread] QuoteRuntime._on_tick_impl
+Exchange -> [broker callback thread] router.dispatch_tick_cb
  -> TickDispatcher.enqueue_tick (bounded queue) -> [worker thread]
- -> MarketDataService.on_tick -> Normalizer -> LOBEngine -> FeatureEngine -> RingBufferBus
+ -> MarketDataService._process_raw -> Normalizer -> LOBEngine -> FeatureEngine -> RingBufferBus
 ```
 
 ## Where things live

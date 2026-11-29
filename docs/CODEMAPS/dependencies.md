@@ -1,4 +1,4 @@
-<!-- Generated: 2026-03-30 | Files scanned: 312 | Token estimate: ~650 -->
+<!-- Generated: 2026-03-30 | Counts recounted: 2026-11-29 (origin/main 24dea4b1d) | Files scanned: 407 | Token estimate: ~650 -->
 
 # Dependencies Codemap
 
@@ -33,12 +33,12 @@
 ### Performance
 | Package | Version | Purpose |
 |---------|---------|---------|
-| numba | >=0.61 | JIT kernels (IPC, ShmRingBuffer) |
+| numba | >=0.61 | JIT kernels (e.g. `risk/fast_gate.py`) |
 
 ### Trading
 | Package | Version | Purpose |
 |---------|---------|---------|
-| shioaji[speed] | ==1.2.9 (pinned) | SinoPac broker SDK (optional) |
+| shioaji[speed] | ==1.7.11 (pinned) | SinoPac broker SDK (optional) |
 | fubon-neo | (private) | Fubon broker SDK (optional) |
 | hftbacktest | >=2.4 | Backtest simulator |
 | exchange-calendars | >=4.13.1 | Trading hours |
@@ -63,6 +63,10 @@
 |---------|---------|---------|
 | rich | >=13.0 | Signal monitor TUI |
 | python-telegram-bot | >=21.0 | Telegram bot service |
+
+## Build Backend
+
+The build backend is hatchling (`pyproject.toml` `[build-system]`); Rust was removed on 2026-11-23.
 
 ## Broker SDK Import Guards
 

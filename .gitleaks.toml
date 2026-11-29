@@ -24,7 +24,7 @@ regexes = [
     # (generic-api-key). Each entry is an exact fake value, reviewed 2026-07-13;
     # a real credential can never equal these strings.
     '''orphan-test-key-001''',                    # tests/unit/test_order_adapter_dedup.py idempotency-key fixture
-    '''sk-test-12345678''',                       # planted fake for code-review benchmarks (docs/agent-teams, docs/superpowers plans)
+    '''sk-test-12345678''',                       # planted fake for code-review benchmarks (docs/agent-teams)
     '''eyJhbGciOiJIUzI1NiJ9''',                   # bare JWT header {"alg":"HS256"} — scrubber test vector, no payload/signature
     '''abcdef1234567890abcdef1234567890''',       # docs/runbooks/alerting-setup.md example integration key
     '''depth_imbalance_ema8_ppm''',               # feature-key identifier in deleted research/alphas/lob_shape/impl.py (history-only hit)

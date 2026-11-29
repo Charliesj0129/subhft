@@ -1,6 +1,6 @@
 # T1 Regime Partition - t1a
 
-- Spec: `docs/superpowers/specs/2026-05-19-regime-conditioned-t1-revalidation-design.md`
+- Spec: design doc removed with the superpowers directory (not in this repo).
 - Audit CSV: `research/experiments/validations/T1_regime_viability_audit_v0_fixed_20260519/20260519T100217Z_opening_range_events.csv`
 - Regime CSV: `research/data/derived/regime_panels_front_1s/front_month_single_regime_intraday_active_h30s.csv`
 - Regime CSV sha256: `36c4dab242345a177250f1b5c4339cc5053a04855c54364a30d7a9ddf86acbac`

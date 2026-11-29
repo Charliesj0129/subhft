@@ -4,8 +4,6 @@ Covers:
 - greeks_provider import: __init__ greeks_validator init with ImportError (lines 218-223)
 - position_provider: positions dict filters symbol mismatch (line 236)
 - _init_fast_gate with env enabled (lines 258-298)
-- _init_rust_validator: price_scale_provider codec path (lines 313, 321-327)
-- _init_rust_validator: per-strategy config population (lines 334-336)
 - reload_config: storm_guard.reload_thresholds path (line 367)
 - on_config_reload: validator cache clear for dict caches (lines 387-396)
 - run() loop: TTL expiry with rejection_sink full (lines 434-435)
@@ -187,9 +185,6 @@ strategies: {}
     engine.config_path = str(new_cfg)
     engine.reload_config()
     assert engine.config["global_defaults"]["max_price_cap"] == 9999.0
-
-
-# ── _load_rust_risk_validator lazy init ──────────────────────────────────
 
 
 # ── evaluate_typed_frame ─────────────────────────────────────────────────

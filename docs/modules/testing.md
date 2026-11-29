@@ -1,40 +1,23 @@
 # testing — Load & Fault Testing
 
 > **Package**: `src/hft_platform/testing/`
-> **Files**: 3
+> **Files**: 4 direct `.py` (incl. `__init__.py`, `__main__.py`)
 
 ## Overview
 
-Load testing, fault injection, and shadow execution for system validation.
+Load testing (synthetic tick/bid-ask generation) and shadow execution for system validation. No fault-injection module exists in source.
 
 ## Files
 
 | File | Key Exports | Purpose |
 |------|-------------|---------|
-| `load_generator.py` | `LoadGenerator` | Synthetic market data generation |
-| `fault_injector.py` | `FaultInjector` | Controlled fault injection |
-| `shadow_runner.py` | `ShadowRunner` | Shadow execution against live data |
+| `load_generator.py` | `SyntheticTickGenerator` | Synthetic market data generation |
+| `shadow_runner.py` | `run`, `ShadowResult`, `RecordingOrderAdapter` | Shadow execution (records intents) |
 
-## LoadGenerator
+## SyntheticTickGenerator
 
-Generates synthetic tick/bidask events for performance testing:
-
-```python
-gen = LoadGenerator(symbols=["TXFD6"], tick_rate=100)
-async for event in gen.stream():
-    bus.publish_nowait(event)
-```
-
-## FaultInjector
-
-Controlled fault injection for resilience testing:
-- Network disconnection simulation
-- Queue overflow injection
-- ClickHouse failure simulation
+Generates synthetic tick and bid/ask events (`make_tick()`, `make_bidask(levels=5)`) for performance testing. The stream API and constructor arguments are NOT VERIFIED in this pass.
 
 ## ShadowRunner
 
-Runs strategies against live data without real order execution:
-- Mirrors production event flow
-- Records hypothetical intents
-- Measures signal quality
+Shadow execution records hypothetical intents through `RecordingOrderAdapter`. The previously listed behaviors (mirrored event flow, signal-quality measurement) are NOT VERIFIED in this pass.

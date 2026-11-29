@@ -41,7 +41,7 @@ WORKDIR /app
 # docker/build/requirements.txt: a uv release can only fetch the interpreters it knows.
 ARG PYTHON_314T_VERSION=3.14.10
 
-# uv and maturin, pinned with hashes (only uv is used here).
+# uv, pinned with hashes.
 COPY docker/build/requirements.txt /tmp/build-requirements.txt
 RUN pip install --no-cache-dir --require-hashes --timeout 600 --retries 10 \
         -r /tmp/build-requirements.txt

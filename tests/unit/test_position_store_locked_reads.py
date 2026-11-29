@@ -33,7 +33,7 @@ _THREAD_JOIN_S = 5.0
 
 @pytest.fixture()
 def store(monkeypatch: pytest.MonkeyPatch) -> PositionStore:
-    """A pure-Python store (no Rust tracker, no metrics) with multiplier 1."""
+    """A pure-Python store (no metrics) with multiplier 1."""
     monkeypatch.setenv("HFT_RUST_POSITIONS", "0")
     monkeypatch.setattr(
         "hft_platform.observability.metrics.MetricsRegistry.get",

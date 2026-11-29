@@ -26,7 +26,7 @@ broker callback -> raw_exec_queue -> ExecutionRouter
 | `order/shadow*.py` | dry-run sink and ClickHouse writer |
 | `execution/router.py` `ExecutionRouter` | fill ingestion loop |
 | `execution/normalizer.py` | broker callback -> OrderEvent/FillEvent; strategy-id resolution |
-| `execution/positions.py` `PositionStore` | integer-only PnL, Rust O(1) tracker |
+| `execution/positions.py` `PositionStore` | integer-only PnL, O(1) running-delta aggregates |
 | `execution/reconciliation.py`, `startup_recon.py`, `checkpoint.py`, `mtm.py` | 3-way reconciliation, boot recovery, snapshots, mark-to-market |
 | `execution/fill_dlq.py` | fills with `strategy_id="UNKNOWN"`, retried by a resolver |
 | `gateway/` (`HFT_GATEWAY_ENABLED=1`) | `GatewayService` synchronous dispatch, `IdempotencyStore`, `ExposureStore`, `GatewayPolicy`, leader lease |

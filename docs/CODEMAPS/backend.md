@@ -1,4 +1,4 @@
-<!-- Generated: 2026-03-30 | Files scanned: 312 | Token estimate: ~950 -->
+<!-- Generated: 2026-03-30 | Counts recounted: 2026-11-29 (origin/main 24dea4b1d) | Files scanned: 407 | Token estimate: ~950 -->
 
 # Backend Codemap
 
@@ -7,7 +7,7 @@
 ```
 SystemBootstrapper.build()
   ├─ Queues: raw(65536), raw_exec(8192), risk(4096), order(2048), recorder(16384)
-  ├─ RingBufferBus (Python ring)
+  ├─ RingBufferBus
   ├─ MarketDataService ← raw_queue consumer, bus+recorder publisher
   ├─ FeatureEngine (v3, 27 features) ← LOBEngine output, FeatureUpdateEvent publisher
   ├─ StrategyRunner ← bus consumer → OrderIntent → risk_queue
@@ -25,40 +25,40 @@ SystemBootstrapper.build()
 
 | Module | Files | LOC | Key Classes | Responsibility |
 |--------|-------|-----|-------------|----------------|
-| feed_adapter/ | 46 | 11,915 | BrokerFacade, Normalizer, LOBEngine | Multi-broker ingestion, normalize, LOB |
-| feed_adapter/shioaji/ | 20 | ~5,800 | ShioajiFacade, QuoteRuntime, TickDispatcher, ReconnectOrch | Shioaji broker integration |
-| feed_adapter/fubon/ | 14 | ~2,000 | FubonFacade, QuoteRuntime | Fubon broker integration |
-| engine/ | 1 | 710 | RingBufferBus | Lock-free event routing |
-| feature/ | 9 | 2,355 | FeatureEngine, FeatureRegistry, BurstDetector | 27 LOB-derived features (v3) |
-| strategy/ | 4 | 1,368 | StrategyRunner, BaseStrategy, StrategyContext | Strategy SDK + dispatch |
-| risk/ | 8 | 2,357 | RiskEngine, StormGuard | Risk validation + HALT FSM |
-| order/ | 6 | 1,643 | OrderAdapter, CircuitBreaker | Broker dispatch + rate limits |
-| execution/ | 15 | 2,735 | ExecutionRouter, PositionStore, ExecutionOptimizer, ImbalanceTimer, RegimeClassifier | Fill routing, position O(1), smart execution, regime detection |
+| feed_adapter/ | 52 | 21,033 | BrokerClientProtocol, Normalizer, LOBEngine | Multi-broker ingestion, normalize, LOB |
+| feed_adapter/shioaji/ | 28 | 13,811 | ShioajiClientFacade, QuoteRuntime, TickDispatcher, ReconnectOrchestrator | Shioaji broker integration |
+| feed_adapter/fubon/ | 14 | 4,433 | FubonClientFacade, QuoteRuntime | Fubon broker integration |
+| engine/ | 3 | 1,066 | RingBufferBus | Lock-free event routing |
+| feature/ | 8 | 2,416 | FeatureEngine, FeatureRegistry | 27 LOB-derived features (v3) |
+| strategy/ | 5 | 2,579 | StrategyRunner, BaseStrategy, StrategyContext | Strategy SDK + dispatch |
+| risk/ | 15 | 6,136 | RiskEngine, StormGuard | Risk validation + HALT FSM |
+| order/ | 8 | 7,302 | OrderAdapter, CircuitBreaker | Broker dispatch + rate limits |
+| execution/ | 11 | 5,892 | ExecutionRouter, PositionStore | Fill routing, position O(1) |
 
 ### Infrastructure
 
 | Module | Files | LOC | Key Classes | Responsibility |
 |--------|-------|-----|-------------|----------------|
-| services/ | 11 | 5,269 | HFTSystem, SystemBootstrapper, MarketDataService | Lifecycle + orchestration |
-| config/ | 10 | 2,425 | ConfigLoader, SymbolManager | Layered config merge |
-| core/ | 9 | 1,358 | InstrumentRegistry, RateLimiter, Timebase | Shared primitives |
-| recorder/ | 22 | 6,336 | RecorderService, WALWriter, DataWriter | ClickHouse + WAL persistence |
-| observability/ | 5 | 1,469 | MetricsRegistry, LatencyRecorder | Prometheus metrics |
-| gateway/ | 7 | 1,654 | GatewayService, ExposureStore | CE-M2 order gateway (opt-in) |
-| notifications/ | 6 | 1,512 | TelegramNotifier, AlertmanagerBridge, Dispatcher | Multi-channel alerts |
+| services/ | 16 | 11,752 | HFTSystem, SystemBootstrapper, MarketDataService | Lifecycle + orchestration |
+| config/ | 13 | 3,477 | load_settings(), build_symbols() | Layered config merge |
+| core/ | 11 | 1,809 | InstrumentRegistry, RateLimiter, Timebase | Shared primitives |
+| recorder/ | 21 | 8,262 | RecorderService, WALWriter, DataWriter | ClickHouse + WAL persistence |
+| observability/ | 8 | 3,223 | MetricsRegistry, LatencyRecorder | Prometheus metrics |
+| gateway/ | 7 | 2,163 | GatewayService, ExposureStore | CE-M2 order gateway (opt-in) |
+| notifications/ | 10 | 2,648 | TelegramSender, AlertmanagerBridge, NotificationDispatcher | Multi-channel alerts |
 
 ### Application
 
 | Module | Files | LOC | Key Classes | Responsibility |
 |--------|-------|-----|-------------|----------------|
-| strategies/ | 7 | 2,653 | CascadeBounce, OpportunisticMM, SimpleMM | Strategy implementations |
-| alpha/ | 25 | 7,912 | AlphaValidator, PromotionEngine, CanaryManager | Alpha governance (Gate A-E) |
-| reports/ | 10 | 4,121 | FactExtractor, Reasoner, Composer, Distributor | Three-layer market analysis |
-| monitor/ | 19 | 5,599 | MonitorEngine, Renderer | Live TUI monitoring |
-| bot/ | 5 | 522 | TelegramBotService, Handlers, Scheduler | Interactive Telegram bot |
-| backtest/ | 11 | 1,601 | HftBacktestAdapter, BacktestRunner | Research backtest integration |
-| cli/ | 15 | 3,133 | main(), cmd_run, cmd_alpha | CLI entry point |
-| ops/ | 15 | 2,689 | BackupManager, DeployGuard | Ops tooling |
+| strategies/ | 18 | 4,516 | CascadeBounce, OpportunisticMM, SimpleMM | Strategy implementations |
+| alpha/ | 57 | 15,539 | run_alpha_validation(), promote_alpha(), CanaryMonitor | Alpha governance (Gate A-E) |
+| reports/ | 17 | 5,104 | FactExtractor, Reasoner, Composer, Distributor | Three-layer market analysis |
+| monitor/ | 19 | 5,706 | MonitorEngine, Renderer | Live TUI monitoring |
+| bot/ | 5 | 1,015 | create_app(), schedule_jobs() | Interactive Telegram bot |
+| backtest/ | 13 | 2,609 | HftBacktestAdapter, HftBacktestRunner | Research backtest integration |
+| cli/ | 16 | 3,728 | main(), cmd_run, cmd_alpha | CLI entry point |
+| ops/ | 26 | 6,187 | BackupManager | Ops tooling |
 
 ## Strategy Implementations
 
@@ -67,9 +67,9 @@ SystemBootstrapper.build()
 | SimpleMM | simple_mm.py | Basic market-making | Active |
 | OpportunisticMM | opportunistic_mm.py | Reactive MM with spread gate + toxicity filter | Shadow |
 | CascadeBounce | cascade_bounce.py | Contrarian bounce after cascade move | Shadow (TMF) |
-| ElectronicEye | electronic_eye.py | TXO options MM (Guardian/Quoter/Hedger) | Scaffold |
-| VPINRegimeSwitch | vpin_regime_switch.py | VPIN-based regime detection | Research |
 | MMHawkes | mm_hawkes.py | Hawkes-process market-making | Research |
+
+The Rust-backed alpha strategy was removed together with Rust on 2026-11-23.
 
 ## Feature Engine v3 (27 features)
 
@@ -92,15 +92,6 @@ DataCollector → FactExtractor (6 extractors)
   → Reasoner (bias, levels, scenarios, narrative)
     → Composer (tier-aware MessageParts)
       → Distributor (Telegram, file)
-```
-
-## Execution Middleware
-
-```
-OrderIntent
-  → ExecutionOptimizer.decide() → LIMIT|MARKET (Albers 2025, fill probability)
-  → ImbalanceTimer.should_execute() → wait for favorable LOB imbalance
-  → OrderAdapter.place_order()
 ```
 
 ## Queue Overflow Policy

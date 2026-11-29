@@ -15,9 +15,8 @@
 | `CascadeBounce` | `cascade_bounce.py` | Multi-level bounce detection with cascade entry |
 | `MomentumBounce` | `momentum_bounce.py` | Momentum-based bounce trading |
 | `OpportunisticMM` | `opportunistic_mm.py` | Opportunistic market-making (spread capture) |
-| `ElectronicEye` | `electronic_eye.py` | TXO options MM (Guardian/Quoter/Hedger pattern) |
-| `VPINRegimeSwitch` | `vpin_regime_switch.py` | VPIN-based regime detection and switching |
-| `RustAlpha` | `rust_alpha.py` | Rust-native strategy executor bridge |
+
+`RustAlpha` (`rust_alpha.py`) was removed together with Rust on 2026-11-23.
 
 ## Alpha Strategies (in `alpha/` subdir)
 
@@ -31,7 +30,7 @@
 
 ## Strategy Configuration
 
-Strategies are configured in `config/base/strategies.yaml`:
+Strategies are configured in `config/live/strategies.yaml`. `StrategyRunner` and `StrategyRegistry` read that path by default (`strategy/runner.py`, `strategy/registry.py`), and `HFT_STRATEGY_CONFIG` overrides it in `StrategyRunner`. `config/strategies.yaml` is a wizard-generated file (`config/wizard.py`) that the runner does not read:
 
 ```yaml
 strategies:

@@ -301,7 +301,7 @@ def _parse_title_frames(svg_text: str) -> tuple[int | None, list[tuple[str, int,
 def _frame_hint(frame: str) -> str:
     text = frame.lower()
     if "lob_engine.py" in text:
-        return "Optimize LOB hot path (Rust kernel or tighter Python loop)."
+        return "Optimize LOB hot path (tighter Python loop)."
     if "prometheus_client" in text or "metrics.py" in text:
         return "Cache metrics labels/counters and reduce per-event label calls."
     if "importlib" in text or "yaml/" in text:

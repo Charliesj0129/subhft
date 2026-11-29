@@ -40,7 +40,7 @@ _LATENCY_PATCH = "hft_platform.risk.engine.LatencyRecorder"
 
 
 def _make_risk_engine(config_path: str, intent_queue=None, order_queue=None, storm_guard=None):
-    """Construct a RiskEngine with Rust disabled."""
+    """Construct a RiskEngine."""
     from hft_platform.risk.engine import RiskEngine
 
     if intent_queue is None:

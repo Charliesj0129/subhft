@@ -8,8 +8,8 @@ kept aligned with `.agent` architecture/rules documents.
 - `.agent/library/current-architecture.md` <-> `docs/architecture/current-architecture.md`
 - `.agent/library/target-architecture.md` <-> `docs/architecture/target-architecture.md`
 - `.agent/library/c4-model-current.md` <-> `docs/architecture/c4-model-current.md`
-- `.agent/library/cluster-evolution-backlog.md` <-> `docs/architecture/cluster-evolution-backlog.md`
-- `.agent/library/design-review-artifacts.md` <-> `docs/architecture/design-review-artifacts.md`
+- `docs/architecture/cluster-evolution-backlog.md` (no `.agent/library` counterpart)
+- `docs/architecture/design-review-artifacts.md` (no `.agent/library` counterpart)
 - `AGENTS.md` (Laws and architecture invariants) <-> `docs/architecture/architecture-governance-rules.md`
 
 ## Extended Library Mirror

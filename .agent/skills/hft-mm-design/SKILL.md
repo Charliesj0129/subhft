@@ -22,7 +22,8 @@ L3 execution       tick-grid snapping, pending tracking, gap resilience (see hft
 
 - **L1** is the gate that mattered most: PnL tracked average spread. Compute the
   breakeven from current costs (`feedback_taifex_fee_structure`, `feedback_mini_taiex_point_value`:
-  mini-TAIEX is 10 NTD per point; fees and tax are per side), not from a copy in a file.
+  TMF, the micro contract, is 10 NTD per point and MTX, the mini, is 50; fees and tax are
+  per side), not from a copy in a file.
 - **L2** layers (permutation-entropy regime gate, queue-depletion suppression,
   flow-based capitulation widening, L1-imbalance skew) each defaulted to disabled
   in R47 except the imbalance skew, because ablations did not show incremental value.

@@ -64,7 +64,7 @@ def _symbols_cfg(tmp_path):
 
 @pytest.fixture()
 def store():
-    """PositionStore with metrics/Rust tracker disabled for unit testing."""
+    """PositionStore with metrics disabled for unit testing."""
     with patch.dict(os.environ, {}):
         s = PositionStore()
     s.metrics = None

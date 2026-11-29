@@ -27,13 +27,13 @@ and shadow evaluation but cannot replace the active loop. Never edit
 | C | Does it hold under realistic assumptions? | scorecard, latency profile, stress, walk-forward; separate warn-only from true blockers |
 | D | Is it eligible for promotion? | configured thresholds plus feature-set parity with live; strict profile has blocking sub-gates and needs a replay-parity report |
 | E | Is paper-trade execution quality adequate? | recorded shadow sessions, reject rates, governance report |
-| F | not applicable while Rust is paused (`not_applicable_gates: gate_f: rust_paused`) | none |
+| F | not applicable; the profile declares `not_applicable_gates: gate_f: rust_paused` | none |
 | Canary | Controlled exposure | canary config and `hft alpha canary evaluate` |
 
 ## Run and read
 
 ```bash
-uv run hft alpha validate <alpha_id>                 # Gates A-C (add --profile vm_ul6_strict_v2 for promotion eligibility)
+uv run hft alpha validate --alpha-id <alpha_id> --data <file.npy ...>   # Gates A-C; both flags are required
 uv run hft alpha cheap-screen ...                    # pre-Gate-A IC / turnover / cost triage
 uv run hft alpha promote --alpha-id <id> --owner <you>   # Gates D-E, writes the canary config
 uv run hft alpha canary status

@@ -32,7 +32,7 @@ _LATENCY_PATCH = "hft_platform.risk.engine.LatencyRecorder"
 
 
 # ---------------------------------------------------------------------------
-# Helper: build RiskEngine with Rust disabled
+# Helper: build RiskEngine
 # ---------------------------------------------------------------------------
 
 

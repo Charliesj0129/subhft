@@ -14,13 +14,9 @@
 - `outputs/contract_refresh_status.json`
 - `outputs/feature_rollout_state.json`
 - `outputs/decision_traces/*.jsonl`
-- `outputs/roadmap_delivery/latest.json` / `latest.md`（TODO/ROADMAP 治理檢查）
-- `outputs/roadmap_execution/summary/latest.json`（WS-G/WS-H 交付物執行摘要）
-- `outputs/roadmap_execution/ws_g/latest_hotpath_matrix.json`
-- `outputs/roadmap_execution/ws_h/latest_source_catalog.json`
 - `outputs/release_converge/latest.json` / `latest.md`（發行收斂與深度清潔報告）
 - `outputs/release_first_ops/latest.json` / `latest.md`（第一個可長期運營發布 gate 彙總決策）
-- `outputs/release_converge/backups/root_reports_slim_*.json`（tracked root_reports 瘦身 manifest）
+- `outputs/release_converge/backups/root_reports_slim_*.json`（tracked root_reports 瘦身 manifest，由 `scripts/release_converge.py` 的 `_slim_tracked_root_reports` 寫入）
 - `reports/shioaji_api_latency.json` / `.csv`
 - `reports/e2e_latency.summary.json`
 - `reports/*.heatmap.csv`
@@ -32,7 +28,7 @@
 - `research/data` 只保留最小 smoke 樣本：
   - `research/data/processed/smoke/smoke_v1.npy`
   - `research/data/processed/smoke/smoke_v1.npy.meta.json`
-- `research/knowledge/reports/root_reports/` 會套用白名單保留，刪除紀錄寫入 `outputs/release_converge/backups/`。
+- `research/knowledge/reports/root_reports/` 會套用白名單保留，刪除紀錄寫入 `outputs/release_converge/backups/`。`--tracked-slimming-profile root_reports_minimal` 由 `make release-converge-mvp` 傳入（Makefile:478），profile 定義於 `scripts/release_converge.py`（`TRACKED_SLIMMING_ROOT_REPORTS_MINIMAL`）。
 
 ## 管理建議
 1. 產物附上 `metadata`（commit hash、參數、時間）。

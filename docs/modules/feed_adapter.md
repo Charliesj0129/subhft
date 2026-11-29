@@ -6,14 +6,14 @@
 
 ## Overview
 
-Multi-broker ingestion via registry pattern. Normalizes raw broker data to `TickEvent`/`BidAskEvent`, maintains per-symbol LOB state, emits `LOBStatsEvent`. Extensive Rust fast-paths. 20+ files across Shioaji and Fubon sub-packages.
+Multi-broker ingestion via registry pattern. Normalizes raw broker data to `TickEvent`/`BidAskEvent`, maintains per-symbol LOB state, emits `LOBStatsEvent`. The Rust fast-paths were removed on 2026-11-23. 42 files across the Shioaji (28) and Fubon (14) sub-packages (52 under `feed_adapter/` in total).
 
 ## Architecture
 
 ```
 Exchange → BrokerFacade (Shioaji|Fubon)
-  → Normalizer [Rust fast-path]
-  → LOBEngine [Rust fast-path]
+  → Normalizer
+  → LOBEngine
   → RingBufferBus
 ```
 
@@ -60,8 +60,6 @@ bidask_event = normalizer.normalize_bidask(raw_data)  # → BidAskEvent
 ```
 
 - All prices scaled to x10000 at ingestion boundary (MB-07)
-- Rust fast-path: `normalize_tick_tuple()`, `normalize_bidask_tuple_np()`
-- Fused path: `RustNormalizerLobFused` / `RustNormalizerFeatureFusedV1` via `HFT_FUSED_NORMALIZER=1`
 
 ## LOBEngine
 
@@ -73,9 +71,8 @@ l1 = lob_engine.get_l1_scaled(symbol)  # Fast L1 snapshot
 ```
 
 - Computes: mid_price_x2, spread_scaled, imbalance, bid/ask depth
-- Rust fast-path: `scale_book_pair_stats_np()`, `compute_book_stats()`
 
-## Shioaji Sub-Package (20 files)
+## Shioaji Sub-Package (28 files)
 
 | Component | File | Purpose |
 |-----------|------|---------|
@@ -121,7 +118,6 @@ Same structure as Shioaji. Pre-allocated translation buffers, 10s cooldown.
 |----------|---------|---------|
 | `HFT_BROKER` | `shioaji` | Active broker backend |
 | `HFT_QUOTE_VERSION` | `auto` | Shioaji quote protocol version |
-| `HFT_FUSED_NORMALIZER` | `0` | Enable fused Rust normalizer+LOB |
 | `HFT_STRICT_PRICE_MODE` | `0` | Reject float prices with TypeError |
 | `SHIOAJI_API_KEY` | — | Shioaji broker API key |
 | `SHIOAJI_SECRET_KEY` | — | Shioaji broker secret key |

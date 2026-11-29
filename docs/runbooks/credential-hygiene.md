@@ -21,7 +21,7 @@ the whole `.env`, whatever that service's own `environment:` list says.
 ```
 
 `hft-bot` and `hft-monitor` neither import nor read the broker identity (only
-`feed_adapter/shioaji`, `cli/_run`, `config/loader.has_credentials` and ops scripts do).
+`feed_adapter/shioaji`, `cli/_run`, `detect_live_credentials` in `src/hft_platform/config/loader.py` and ops scripts do).
 They now:
 
 - override the six broker variables to empty (`environment` wins over `env_file`);

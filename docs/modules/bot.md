@@ -16,7 +16,7 @@ This module is the **user-facing interface** — it composes commands on top of 
 | File | Key Exports | Purpose |
 |------|-------------|---------|
 | `app.py` | `create_app()`, `owner_only`, `get_report_symbols()`, `LatestReportContext` | Application factory, access control decorator, shared state |
-| `handlers.py` | `cmd_report`, `cmd_report_rule`, `cmd_ask`, `cmd_levels`, `cmd_flow`, `cmd_status`, `cmd_start` | 7 command handler implementations |
+| `handlers.py` | `cmd_start`, `cmd_report`, `cmd_report_rule`, `cmd_ask`, `cmd_levels`, `cmd_flow`, `cmd_stop`, `cmd_status`, `cmd_pos` | 9 command handler functions |
 | `scheduler.py` | `schedule_jobs()` | Scheduled push jobs (day/night report, heartbeat) |
 | `__main__.py` | — | Entry point: `python -m hft_platform.bot` |
 
@@ -31,25 +31,26 @@ This module is the **user-facing interface** — it composes commands on top of 
 | `/levels` | `[symbol]` | Support/resistance levels from 5-day lookback (via `LevelReasoner`) |
 | `/flow` | `[symbol]` | Flow summary: U/D ratio, net flow, strongest buy/sell bars, segment breakdown |
 | `/status` | — | Bot health: uptime, last report timestamps, ClickHouse connectivity |
-| `/stop` | `[reason]` | Writes the engine's kill switch (`.state/kill_switch`, same latch as `hft risk halt`); the engine HALTs on its next supervise tick, cancels resting orders, and closes positions only when a recent reconciliation confirmed them. Replies with the release token; does not claim the HALT took effect |
+| `/stop` | `[reason]` | Writes the kill switch via `kill_switch.activate` (`.state/kill_switch`, `risk/kill_switch.py:36`) and replies with the release token. Downstream engine effect: NOT VERIFIED |
+| `/pos` | — | Handler `cmd_pos` (`bot/handlers.py:418`); description NOT VERIFIED |
 
-Arguments default: symbol = first in `HFT_REPORT_SYMBOLS` (default `TXFR1`, `bot/app.py:93`); session = auto-detected by current hour (day if 07:00-15:00 CST).
+Arguments default: symbol from `HFT_REPORT_SYMBOLS` (default `TXFR1`, `bot/app.py:95`); the session auto-detection rule is NOT VERIFIED in this pass.
 
 ## Scheduled Push
 
-| Job | Time (CST) | Days | Behavior |
+| Job | Time (Asia/Taipei) | Days | Behavior |
 |-----|------------|------|----------|
 | Day report | 13:50 | Mon–Fri | Pushes hybrid report for all configured symbols |
-| Night report | 05:05 | Mon–Sat | Pushes hybrid report for all configured symbols |
+| Night report | 05:05 | Tue–Sat | Pushes hybrid report for all configured symbols |
 | Heartbeat | Every 5 min | All | Logs uptime + last report timestamps |
 
-No-data handling: skips silently (warning log, no message sent).
+No-data handling: NOT VERIFIED in this pass.
 
 Multi-symbol: iterates `HFT_REPORT_SYMBOLS` (comma-separated), sends each symbol's report sequentially with 1.5s pacing between message parts.
 
 ## Access Control
 
-- `@owner_only` decorator on all command handlers
+- `@owner_only` decorator (`bot/app.py:69`) on all 9 command handlers
 - Compares `update.effective_chat.id` against `HFT_TELEGRAM_CHAT_ID`
 - Unauthorized requests receive "未授權" reply
 
@@ -64,26 +65,25 @@ User (Telegram)
         → reports/facts.py (fact extraction)
         → reports/reasoner.py (rule-based) / reports/llm_reasoner.py (LLM)
         → reports/composer.py (HTML + image composition)
-      → Telegram Bot API (send_message / send_photo)
+      → Telegram Bot API (send_message / send_photo: NOT VERIFIED)
 ```
 
 ## Docker
 
 ```yaml
-# docker-compose.yml
+# docker-compose.yml (excerpt; the service is defined in the file)
 hft-bot:
-  command: python -m hft_platform.bot
+  container_name: hft-bot
+  command: ["sh", "-lc", "python -m hft_platform.bot"]
   environment:
-    - HFT_TELEGRAM_BOT_TOKEN=${HFT_TELEGRAM_BOT_TOKEN}
-    - HFT_TELEGRAM_CHAT_ID=${HFT_TELEGRAM_CHAT_ID}
+    - HFT_TELEGRAM_BOT_TOKEN=${HFT_TELEGRAM_BOT_TOKEN:?HFT_TELEGRAM_BOT_TOKEN must be set}
+    - HFT_TELEGRAM_CHAT_ID=${HFT_TELEGRAM_CHAT_ID:?HFT_TELEGRAM_CHAT_ID must be set}
     - HFT_REPORT_SYMBOLS=${HFT_REPORT_SYMBOLS:-TXFR1}
-  depends_on: [clickhouse]
-  deploy:
-    resources:
-      limits: { memory: 512M }
+    - HFT_CLICKHOUSE_HOST=clickhouse
+    - TZ=Asia/Taipei
 ```
 
-Also starts a background `/healthz` HTTP server for container liveness probes.
+Also starts a background `/healthz` HTTP server for container liveness probes. Memory limit and dependency settings: NOT VERIFIED in this pass.
 
 Also hosts the Alertmanager -> Telegram bridge (`AlertmanagerBridge`, port 8081; started from the PTB `post_init` hook on the bot's event loop since 2026-11-13) so alerts are delivered while `hft-engine` is stopped. Alertmanager's webhook url is `http://hft-bot:8081/webhook/alertmanager`; `HFT_ALERTMANAGER_BRIDGE_ENABLED=0` leaves it off. See `docs/modules/notifications.md`.
 

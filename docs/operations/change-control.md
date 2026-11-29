@@ -78,7 +78,6 @@ HFT_ALPHA_AUDIT_ENABLED=1 make release-first-ops-gate CHANGE_ID=CHG-YYYYMMDD-XX
 
 此指令會聚合：
 - `release_converge --skip-clean --skip-gate`
-- strict `roadmap_delivery_executor` / `roadmap_delivery_guard`
 - release 關鍵 unit tests + `ruff` + `mypy`
 - `release_channel_guard gate`
 - `reliability_review_pack`

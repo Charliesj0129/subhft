@@ -24,7 +24,7 @@ Agent teams 已透過 `.claude/settings.local.json` 啟用:
 **模式**: 三角牽制 — Challenger 全程質疑，Execution 驗證可交易性
 **你的角色**: 每個 stage 結束後審查報告，決定是否推進
 **手冊**: `docs/runbooks/alpha-development-workflow.md`
-**詳細設計**: `docs/superpowers/specs/2026-03-22-agent-teams-design.md#team-1-alpha-research`
+**詳細設計**: `2026-03-22-agent-teams-design.md` 的 team-1-alpha-research 一節（已於 2026-11-29 刪除，見 git 歷史）
 
 ### 2. Code Review — 多維度平行審查
 
@@ -38,7 +38,7 @@ Agent teams 已透過 `.claude/settings.local.json` 啟用:
 **團隊**: Team Lead + Security + Performance + Correctness (全 Opus)
 **模式**: 平行分工 — 三人獨立審查，Team Lead 匯總 + 用 skill 修復
 **你的角色**: 審查匯總報告，決定哪些要修
-**詳細設計**: `docs/superpowers/specs/2026-03-22-agent-teams-design.md#team-2-code-review`
+**詳細設計**: `2026-03-22-agent-teams-design.md` 的 team-2-code-review 一節（已於 2026-11-29 刪除，見 git 歷史）
 
 ### 3. Debugging — 跨 Runtime Plane 平行調查
 
@@ -51,7 +51,7 @@ Agent teams 已透過 `.claude/settings.local.json` 啟用:
 **團隊**: Team Lead (Opus) + Data + Decision + Infra (全 Opus)
 **模式**: 平行調查 + 跨邊界對質 — 找到 root cause 的人修復，Team Lead 驗證
 **你的角色**: 確認 root cause 和修復方案
-**詳細設計**: `docs/superpowers/specs/2026-03-22-agent-teams-design.md#team-3-debugging`
+**詳細設計**: `2026-03-22-agent-teams-design.md` 的 team-3-debugging 一節（已於 2026-11-29 刪除，見 git 歷史）
 
 ## 自然語言啟動（進階）
 
@@ -87,7 +87,7 @@ Agent teams 已透過 `.claude/settings.local.json` 啟用:
 
 | 文件 | 路徑 |
 |------|------|
-| 完整設計 spec | `docs/superpowers/specs/2026-03-22-agent-teams-design.md` |
+| 完整設計 spec | `2026-03-22-agent-teams-design.md`（已於 2026-11-29 刪除，見 git 歷史） |
 | Research handbook | `docs/runbooks/alpha-development-workflow.md` |
 | HFT Constitution | `CLAUDE.md` |
 | Agent Rules | `.agent/rules/` |

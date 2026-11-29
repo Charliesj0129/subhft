@@ -77,6 +77,8 @@ _on_shioaji_event()  ───────┼──→ call_soon_threadsafe(_enq
 | 7 | `FeatureEngine.process_lob_stats()` | `feature/engine.py` | LOBStats → `FeatureUpdateEvent` (27 features) | Inline, Python | Sync <20μs |
 | 8 | `RingBufferBus.publish_nowait()` | `engine/event_bus.py` | Event → ring buffer cursor | Lock-free single-writer | Sync O(1) <1μs |
 
+NOT VERIFIED: the Latency column and the "10-100μs" total below were not re-checked against the Python-only path after the Rust removal (2026-11-23).
+
 ### Thread Boundaries
 
 - **Only one crossing**: Broker thread → asyncio event loop via `call_soon_threadsafe()`
@@ -312,7 +314,6 @@ def _on_exec(self, topic, data):
 |------|---------|-------------------|
 | **Periodic** | `ReconciliationService.sync_portfolio()` | Critical → HALT; non-critical → reduce-only after 2 observations |
 | **Startup** | `StartupPositionVerifier.recover()` | Dual-source merge (checkpoint + broker); critical → HALT |
-| **EOD** | `EODReconciliationRunner` at 05:00 UTC | Once-per-day settlement sync |
 | **Checkpoint** | `PositionCheckpointWriter` every N seconds | Atomic JSON + SHA-256 integrity |
 
 ### Position PnL (Scaled Integer)
@@ -508,7 +509,7 @@ SIGHUP (env wins). Metrics: `order_broker_silence_seconds`,
 | `RiskEngine.evaluate()` | `storm_guard.validate(intent)` | Block NEW; allow CANCEL/FORCE_FLAT |
 | `GatewayPolicy.gate()` | `storm_guard.state >= HALT` | Block NEW/AMEND; allow CANCEL + halt-exempt |
 | `OrderAdapter.execute()` | `cmd.storm_guard_state == HALT` | Block unless safety-exempt |
-| `HaltCanceller` | On HALT callback | Auto-cancel all live orders (batches of 20, 5ms delay) |
+| `cancel_all_live_orders()` | Not called anywhere in `src/` (`order/halt_canceller.py`) | None (when invoked: cancels all live orders in batches of 20, 5ms delay) |
 | `HaltFlattener` | Not constructed anywhere (`risk/halt_flattener.py`) | None |
 | `LossExitController` | `HFTSystem._run_loss_exit()`, supervisor tick (1 Hz) | FORCE_FLAT (IOC, marketable limit) into `risk_queue` while the daily-loss stop is latched with a position open, a position's since-entry loss reaches `intraday_pnl.position_loss_limit_ntd`, or the contract is past `expiry_guard.cutoff` on its delivery date |
 

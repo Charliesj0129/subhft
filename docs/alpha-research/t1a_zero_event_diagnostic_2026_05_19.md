@@ -1,6 +1,6 @@
 # T1-A Zero-Event Diagnostic
 
-- Spec: `docs/superpowers/specs/2026-05-19-t1a-zero-event-diagnostic-design.md`
+- Spec: design doc removed with the superpowers directory (not in this repo).
 - Spec sha256: `4d2bf2df832cf66af3160b0cdf349673571588e31950193e9bfef52f72b96802`
 - Commit: `a6af810c162d3e798c59ccb81bfc525a9a992762`
 - Viability event CSV: `research/experiments/validations/T1_regime_viability_audit_v0/20260513T153706Z_opening_range_events.csv`
@@ -92,5 +92,4 @@ whether v0 should emit. The coverage-derived classifier identifies 5 rows as
 Per spec Section 3 V1, the next step is a separate fix plan that reconciles the
 two code paths. Do not modify v0 spec or thresholds.
 
-Spec follow-up plan to be authored:
-`docs/superpowers/plans/2026-05-2X-t1a-detector-bug-fix.md`
+Spec follow-up plan to be authored (plan file not kept in this repo).

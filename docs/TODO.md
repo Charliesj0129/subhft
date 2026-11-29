@@ -5,7 +5,7 @@
 > 本文件只追蹤「尚未落地」項目。已完成事項不再保留於此，請改查 git 歷史與對應 runbook / architecture 文檔。
 
 > WS-G / WS-H 治理欄位標準：`技能`、`RACI`、`Agent 角色`、`KPI`、`風險與緩解`、`依賴`、`Gate 證據`。
-> 固定角色字典：`Rust Lead`、`Tech Lead`、`Strategy Owner`、`Ops Oncall`、`Research Lead`、`Head of Research`、`Data Steward`、`Trading Runtime Owner`。
+> 固定角色字典：`Tech Lead`、`Strategy Owner`、`Ops Oncall`、`Research Lead`、`Head of Research`、`Data Steward`、`Trading Runtime Owner`。
 
 ## 1. 架構與核心路徑
 
@@ -19,8 +19,6 @@
   - ✅ ExecutionOptimizer + ImbalanceTimer middleware (Albers 2025).
   - ✅ Toxicity feature (`toxicity_ema50_x1000`) with EMO trade classification integration.
 - 待辦：
-  - 將 Rust feature kernel 從 prototype 提升到 production-ready（先聚焦已 promoted 的 feature family）。
-  - 定稿 Python/Rust typed feature frame 邊界（packed/zero-copy transport contract）。
   - 完成 CI parity test（research/replay/live feature schema 一致性）。
 - 驗收標準：
   - research/replay/live 三條路徑 feature schema 與 warmup/reset 規則一致。
@@ -64,33 +62,30 @@
   - Gateway: rejection feedback、degrade inputs、HALT drain
   - Recorder: WAL timestamp parsing 修復
 
-### 1.4 熱路徑 Rust 化擴編（P0）
-- 狀態：規劃中（Rust 已退役；以 Python/numba 實作，尚未覆蓋更多 execution hotpath）
-- 追蹤文件：`docs/architecture/rust_pyo3.md`, `docs/architecture/rust_pyo3_typed_ring_migration.md`
-- 技能：`hft-strategy`、`hft-rust`、`hft-latency-profiling`
-- RACI：R=Rust Lead、A=Tech Lead、C=Strategy Owner、I=Ops Oncall
-- Agent 角色：`explorer`（profiling/baseline，輸出 `hotpath_matrix`）→ `worker`（Rust cutover/CI，輸出 `cutover_patch+ci_report`）→ `default`（整合驗收，輸出 `gate_summary`）
+### 1.4 熱路徑擴編（P0）
+- 狀態：規劃中（以 Python/numba 實作，尚未覆蓋更多 execution hotpath）
+- 技能：`hft-strategy`、`hft-latency-profiling`
+- RACI：R/A=Tech Lead、C=Strategy Owner、I=Ops Oncall
+- Agent 角色：`explorer`（profiling/baseline，輸出 `hotpath_matrix`）→ `worker`（hotpath 優化/CI，輸出 `cutover_patch+ci_report`）→ `default`（整合驗收，輸出 `gate_summary`）
 - KPI：
   - end-to-end `p95 latency` 較 2026-03 基線下降 >= 20%。
-  - `FFI copy ratio` <= 5%，`alloc/tick` 較基線下降 >= 30%。
+  - `alloc/tick` 較基線下降 >= 30%。
   - `parity pass rate = 100%`（核心契約：`int x10000`）。
   - 連續 30 天 soak 期間 `parity_critical=0`。
 - 風險與緩解：
-  - 風險：Python↔Rust 邊界產生隱性拷貝，導致尾延遲惡化。
-  - 緩解：先完成 typed frame/zero-copy contract 掃描，再允許 cutover 進 CI gate。
   - 風險：價格精度或事件語義回歸。
   - 緩解：強制 parity test + replay regression，違反即 block promote。
-  - 風險：Rust kernel 佔用 GIL 或引發 CPU 競爭。
+  - 風險：計算 kernel 佔用 GIL 或引發 CPU 競爭。
   - 緩解：在 profiling 報告中納入 GIL 與 core contention 指標，未達標不進 soak。
 - 依賴：
   - 流程依賴：`profiling matrix -> kernel cutover -> CI parity/perf gate -> soak`。
   - 工作流依賴：依賴 WS-A 的 burn-in 量測輸出與 WS-B 的 recorder 吞吐基線。
 - Gate 證據：
-  - `hotpath_matrix`、before/after latency 報表、FFI/alloc 指標、parity 測試報告、30 天 soak 摘要、RACI owner 簽核紀錄。
+  - `hotpath_matrix`、before/after latency 報表、alloc 指標、parity 測試報告、30 天 soak 摘要、RACI owner 簽核紀錄。
 - 待辦：
-  - 建立 tick→intent→order→fill 全鏈路 hotpath profiling matrix，定義分批 Rust 化優先序。
-  - 第一批切分 `strategy/risk/order/execution` 純計算熱點為 Rust kernels，並保留 typed binding 邊界一致性。
-  - 增設 Python↔Rust FFI latency/alloc guardrail 與 parity gate（CI + soak 測試）。
+  - 建立 tick→intent→order→fill 全鏈路 hotpath profiling matrix，定義分批優化優先序。
+  - 第一批針對 `strategy/risk/order/execution` 純計算熱點以 Python/numba 優化。
+  - 增設 latency/alloc guardrail 與 parity gate（CI + soak 測試）。
 - 驗收標準：
   - 目標熱路徑的 end-to-end p95 latency 較基線下降 >= 20%。
   - 連續 soak 期間無價格精度/事件語義回歸（`int x10000` 契約不破壞）。

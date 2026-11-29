@@ -1,9 +1,9 @@
-<!-- Generated: 2026-03-30 | Files scanned: 312 | Token estimate: ~900 -->
+<!-- Generated: 2026-03-30 | Counts recounted: 2026-11-29 (origin/main 24dea4b1d) | Files scanned: 407 | Token estimate: ~900 -->
 
 # Architecture Codemap
 
 ## System Type
-Event-driven HFT platform. Python 3.12 + ClickHouse + Prometheus.
+Event-driven HFT platform. Python 3.12 + ClickHouse + Prometheus. Rust (`rust_core`, PyO3) was removed on 2026-11-23; Python is the only runtime path.
 
 ## Runtime Pipeline (Hot Path)
 
@@ -14,7 +14,7 @@ Exchange
       → Normalizer                    [feed_adapter/normalizer.py]
         → LOBEngine                   [feed_adapter/lob_engine.py]
           → FeatureEngine (27 feat)   [feature/engine.py]
-            → RingBufferBus           [engine/event_bus.py, Python ring]
+            → RingBufferBus           [engine/event_bus.py]
               → StrategyRunner        [strategy/runner.py]
                 → OrderIntent
                   → risk_queue (4096)
@@ -36,7 +36,7 @@ MarketDataService → recorder_queue (16384, drop-on-full)
 ## Execution Path (Separate Thread)
 
 ```
-Broker callbacks → raw_exec_queue (4096)
+Broker callbacks → raw_exec_queue (8192)
   → ExecutionRouter → ExecutionNormalizer → PositionStore
                     → FillEvent/PositionDelta → bus
 ```
@@ -45,13 +45,13 @@ Broker callbacks → raw_exec_queue (4096)
 
 | Plane         | Key Modules                              | LOC    |
 |---------------|------------------------------------------|--------|
-| Control       | services/bootstrap, services/system      | 5,269  |
-| Market Data   | feed_adapter/ (normalizer, lob_engine)   | 11,915 |
-| Feature       | feature/ (engine, registry, burst)       | 2,355  |
-| Decision      | strategy/, strategies/, risk/            | 6,378  |
-| Execution     | order/, execution/                       | 4,378  |
-| Persistence   | recorder/                                | 6,336  |
-| Observability | observability/, risk/storm_guard         | ~1,469 |
+| Control       | services/bootstrap, services/system      | 11,752 |
+| Market Data   | feed_adapter/ (normalizer, lob_engine)   | 21,033 |
+| Feature       | feature/ (engine, registry, rollout)     | 2,416  |
+| Decision      | strategy/, strategies/, risk/            | 13,231 |
+| Execution     | order/, execution/                       | 13,194 |
+| Persistence   | recorder/                                | 8,262  |
+| Observability | observability/, risk/storm_guard         | 3,223  |
 
 ## Package Dependency Layers
 

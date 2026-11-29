@@ -290,7 +290,7 @@ def test_try_fast_extract_exchange_from_kwargs():
 
 @pytest.fixture(autouse=True)
 def _patch_lob_engine(monkeypatch):
-    """Prevent LOBEngine init from requiring Rust."""
+    """Replace LOBEngine with a mock so service init does not construct a real one."""
     with patch("hft_platform.services.market_data.LOBEngine") as MockLOB:
         MockLOB.return_value = MagicMock()
         with patch("hft_platform.services.market_data.FeatureEngine") as MockFE:

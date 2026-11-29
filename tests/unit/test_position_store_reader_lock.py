@@ -33,7 +33,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 def _disable_rust(monkeypatch: pytest.MonkeyPatch) -> None:
     """Force the pure-Python tracker so writers exercise self.positions[].
 
-    Race tests need writes to land in self.positions (not the Rust tracker)
+    Race tests need writes to land in self.positions
     so that concurrent dict-iteration races are reproducible.
     """
     monkeypatch.setattr(
@@ -58,7 +58,6 @@ def store(monkeypatch: pytest.MonkeyPatch) -> PositionStore:
         lambda *a, **kw: mock_provider,
     )
     s = PositionStore()
-    # Hard-disable any rust tracker that may have leaked in.
     return s
 
 

@@ -6,7 +6,7 @@ Derived from OpenAI's guidance for GPT-6 Astra prompts and skills, the Codex
 plugin. Check new and revised prompts against it.
 
 1. **Assume capability.** Write only what changes a decision: project facts,
-   traps, commands, paths, invariants. Delete generic Python, Rust, testing,
+   traps, commands, paths, invariants. Delete generic Python, testing,
    or git tutorials.
 2. **Situational pointers.** "When you do X, read Y", never "before every
    edit read A, B, C". Mandatory pre-reading taxes every task, including a typo fix.

@@ -6,22 +6,27 @@
 
 ## Overview
 
-Synchronous validation chain with 5 validators, StormGuard FSM (circuit breaker), Greeks limit validation, and liquidity gate. Supports Rust FFI fast-path and hot-reload via SIGHUP.
+Synchronous validation chain with 5 validators, StormGuard FSM (circuit breaker), Greeks limit validation, and liquidity gate. Supports hot-reload via SIGHUP. The Rust validator was removed on 2026-11-23; the validators are Python only (`risk/validators.py`).
 
-## Files (10)
+## Files (15)
 
 | File | Key Exports | Purpose |
 |------|-------------|---------|
 | `engine.py` | `RiskEngine` | Synchronous validator chain orchestrator |
 | `storm_guard.py` | `StormGuard` | NORMAL→WARM→HALT FSM (circuit breaker) |
-| `validators.py` | `PriceBandValidator`, `MaxNotionalValidator`, `PositionLimitValidator`, `DailyLossValidator` | 4 core risk validators |
-| `greeks_limit.py` | `GreeksLimitValidator` | Options Greeks exposure limits |
+| `validators.py` | `PriceBandValidator`, `MaxNotionalValidator`, `PositionLimitValidator`, `DailyLossLimitValidator`, `ExpiringContractValidator`, `PerSymbolNotionalValidator` | Core risk validators (6 classes) |
+| `greeks_limit_validator.py` | `GreeksLimitValidator` | Options Greeks exposure limits |
 | `liquidity_gate.py` | `LiquidityGate` | Spread/depth-based order rejection |
 | `fast_gate.py` | `FastGate` | Numba-accelerated shared-memory risk check |
 | `halt_flattener.py` | `HaltFlattener` | Auto-cancel and flatten on HALT |
 | `drift_burst_detector.py` | `DriftBurstDetector` | Price drift detection for risk |
-| `_rust_accel.py` | — | Rust FFI integration helpers |
-| `__init__.py` | — | Package exports |
+| `daily_loss_state.py` | `state_path`, `load`, `save` | Persist `DailyLossLimitValidator` state across a restart |
+| `expiry.py` | `expiry_cutoff_passed`, `expiry_window_ns`, `monthly_delivery_date` | Last-trading-day facts for TAIFEX monthly futures |
+| `kill_switch.py` | `activate`, `deactivate`, `is_active` | File-backed emergency halt latch |
+| `loss_exit.py` | `LossExitController`, `OpenPosition`, `is_platform_exit` | Close positions the platform's own stops would otherwise freeze |
+| `manual_latches.py` | `activate`, `release`, `active` | Durable latches that survive a restart and end on evidence |
+| `position_sync.py` | `RiskPositionSyncer` | Broker position sync data holder for the risk engine |
+| `stress_test.py` | `run_stress_test`, `ScenarioConfig`, `ScenarioResult` | Scenario-based portfolio stress test (Greeks-based P&L approximation) |
 
 ## RiskEngine
 
@@ -35,12 +40,12 @@ command = engine.create_command(intent)  # Returns OrderCommand
 
 | Validator | Check | Rejection Reason |
 |-----------|-------|-----------------|
-| `PriceBandValidator` | Price within band from reference | `PRICE_BAND` |
+| `PriceBandValidator` | Price within band from reference | `PRICE_OUTSIDE_BAND` |
 | `MaxNotionalValidator` | `price * qty * point value` <= `max_notional` (plain NTD); reducing orders exempt | `MAX_NOTIONAL_EXCEEDED` |
 | `PerSymbolNotionalValidator` | Same, against `per_symbol_max_notional` or a `symbol_limits` override | `PER_SYMBOL_NOTIONAL_EXCEEDED` |
-| `PositionLimitValidator` | Resulting position within `max_position_lots` (this also bounds order size) | `POSITION_LIMIT` |
-| `DailyLossValidator` | Daily realized PnL > loss limit | `DAILY_LOSS` |
-| `GreeksLimitValidator` | Delta/gamma/vega within limits | `GREEKS_LIMIT` |
+| `PositionLimitValidator` | Resulting position within `max_position_lots` (this also bounds order size) | `POSITION_LIMIT_EXCEEDED` |
+| `DailyLossLimitValidator` | Daily realized PnL > loss limit | `DAILY_LOSS_LIMIT_EXCEEDED` |
+| `GreeksLimitValidator` | Delta/gamma/vega within limits | `GREEKS_DELTA_LIMIT`, `GREEKS_GAMMA_LIMIT`, `GREEKS_VEGA_LIMIT`, `GREEKS_THETA_LIMIT` (`risk/greeks_limit_validator.py`) |
 
 All validators return `(approved: bool, reason: str)`. Chain short-circuits on first rejection.
 
@@ -164,15 +169,9 @@ Microstructure toxicity scoring based on Christensen, Oomen, Reno (2022):
 | `HFT_RECON_LATCH_RELEASE_AFTER_CLEAN` | `2` | Consecutive clean reconciliations that end a `reconciliation_mismatch` latch |
 | `HFT_STORMGUARD_HALT_EXEMPT_STRATEGIES` | — | Comma-separated exempt strategy IDs |
 | `HFT_RISK_FAST_GATE` | `0` | Enable Numba FastGate (skipped for CANCEL, FORCE_FLAT and position-reducing orders) |
-| `HFT_RISK_RUST_VALIDATOR` | `0` | Enable Rust validator FFI (same exemptions; a Rust approval still runs the Python price band, position, daily-loss, per-symbol notional and expiry validators) |
 | `HFT_RISK_DLQ_TTL_S` | `30` | Risk DLQ entry TTL |
 
-## Rust FFI
+## Rejection Reasons
 
-Rust validators were retired; risk checks run in Python only.
-Error codes: 0=OK, 1=PRICE_ZERO_OR_NEG, 2=PRICE_EXCEEDS_CAP, 3=PRICE_OUTSIDE_BAND, 4=MAX_NOTIONAL.
-Fallback to Python implementations if unavailable.
-`RiskEngine` gives the Rust validator an unbounded notional limit, so code 4
-never fires: the kernel has no point value and no reduce exemption, and it
-returns before the Python validators run. Both notional caps are always
-enforced in Python.
+Python validators are the only risk path. A rejection returns a reason string from `risk/validators.py`, for example
+`PRICE_ZERO_OR_NEG` (line 228), `PRICE_EXCEEDS_CAP(<symbol>)` (line 243), `PRICE_OUTSIDE_BAND` (line 266), or `MAX_NOTIONAL_EXCEEDED` (line 348).

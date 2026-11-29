@@ -4,7 +4,8 @@
 # Builds an ISOLATED throwaway venv under /tmp containing the repo's locked
 # dependency set with shioaji bumped 1.3.3 -> 1.5.3[speed], so the held PR #367
 # can be exercised at runtime WITHOUT touching the project .venv / pyproject.toml
-# pin / uv.lock. PYTHONPATH points directly at the in-tree hft_platform source.
+# pin / uv.lock. The in-tree `hft_platform` source is reused via PYTHONPATH
+# (the Rust extension was removed 2026-11-23).
 #
 # Invariants enforced (fail-closed):
 #   * pyproject.toml / uv.lock / .venv/pyvenv.cfg sha256 unchanged across the run.

@@ -22,11 +22,11 @@ MarketDataService → recorder_queue (bounded, drop on full)
 
 | File | Key Exports | Purpose |
 |------|-------------|---------|
-| `service.py` | `RecorderService` | Main recording loop |
+| `worker.py` | `RecorderService` | Main recording loop |
 | `batcher.py` | `Batcher` | Columnar double-buffer batching |
 | `writer.py` | `DataWriter` | ClickHouse insert with retry |
 | `wal.py` | `WALWriter`, `WALReader` | Write-ahead log for durability |
-| `wal_loader.py` | `WALLoaderService` | WAL replay with dedup |
+| `loader.py` | `WALLoaderService` | WAL replay with dedup |
 | `disk_monitor.py` | `DiskPressureMonitor` | Disk usage monitoring |
 | `shard_claim.py` | `ShardClaimManager` | Multi-instance shard coordination |
 | + 15 more | — | Record mapping, schema, utilities |
@@ -63,7 +63,7 @@ if batcher.check_flush():
 ```
 
 - Double-buffer: write to buffer A while flushing buffer B
-- Columnar format: `RustColumnarBuffer` for efficient ClickHouse insert
+- Columnar format: Python `ColumnarBuffer` (`recorder/batcher.py`) for ClickHouse insert; the Rust `RustColumnarBuffer` was removed on 2026-11-23
 - Flush triggers: count threshold OR time interval
 
 ## WAL (Write-Ahead Log)

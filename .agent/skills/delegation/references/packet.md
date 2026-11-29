@@ -30,7 +30,7 @@ NO git commands. NO edits outside ALLOWED FILE(S).
 
 A short packet that turns out multi-file or high-risk: stop and upgrade to the full one.
 
-## Full packet (Tier 3, Do-NOT-Edit, multi-file, or any design choice)
+## Full packet (Tier 3, protected edits, multi-file, or any design choice)
 
 ```
 GOAL: <1-3 sentences> · TASK TYPE · TIER · MODEL
@@ -38,7 +38,7 @@ BUDGET: <scope/time bound; exceeding it = stop and report>
 BASELINE: branch <name>; expected `git status --porcelain`: <paste>;
   baseline facts: <e.g. "target test file: 19 passed / 1 skipped">
 ALLOWED FILES: <exact paths>
-OFF-LIMITS: <paste the Do-NOT-Edit list from AGENTS.md>
+OFF-LIMITS: <paste the "Protected edits" list from AGENTS.md>
 VENUE: <worktree | main tree + allowlist + snapshots + rollback>
 GOTCHAS (pasted, applicable only): <entries from module_gotchas.md>
 CONSTRAINTS: <laws that apply to these files>

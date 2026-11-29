@@ -6,7 +6,6 @@ Scan Summary
 ────────────
 Python files scanned:  312
 Python LOC:            74,790
-Rust files scanned:    47
 Test files:            580
 Subpackages:           33
 

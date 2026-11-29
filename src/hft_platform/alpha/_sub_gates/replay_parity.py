@@ -5,8 +5,7 @@ matches the original within a configurable tolerance. This is a pure
 sub-gate: it consumes a precomputed ``replay_parity_report`` attached to
 the backtest result and applies the threshold check. No I/O, no state.
 
-Slice C of the replay-parity gate hardening; see
-``docs/superpowers/plans/2026-05-04-slice-c-replay-parity-gate.md``.
+Slice C of the replay-parity gate hardening.
 """
 
 from __future__ import annotations

@@ -2,6 +2,7 @@
 
 Date: 2026-02-21
 Scope: As-built architecture from `src/hft_platform`, `research`, and `docker-compose.yml`.
+Rust note: the Rust nodes of this 2026-02-21 snapshot (`rust_core`, `rust`) were deleted from the diagrams; Rust was removed on 2026-11-23.
 Note: CE-M2 (GatewayService) and CE-M3 (WALFirstWriter, DiskPressureMonitor) are implemented as of 2026-02-21.
 
 ## 1. C1 - System Context
@@ -29,13 +30,13 @@ flowchart LR
 ```mermaid
 flowchart TB
   subgraph hftsys[Software System: HFT Platform]
-    cli[CLI and Config Layer\nsrc/hft_platform/cli.py\nsrc/hft_platform/config/*]
+    cli[CLI and Config Layer\nsrc/hft_platform/cli/\nsrc/hft_platform/config/*]
     engine[Runtime Engine\nsrc/hft_platform/services/system.py]
     gateway[GatewayService - CE-M2\nsrc/hft_platform/gateway/\nenabled via HFT_GATEWAY_ENABLED=1]
     rec[Recorder and WAL Path\nsrc/hft_platform/recorder/*\nmode=direct or wal_first - CE-M3]
     loader[WAL Loader\nsrc/hft_platform/recorder/loader.py]
     alpha[Alpha Governance Pipeline - Offline\nsrc/hft_platform/alpha/*\nvalidation, promotion, canary,\npool, experiments, audit]
-    research[Research Toolchain\nresearch/registry\nresearch/backtest\nresearch/combinatorial\nresearch/rl]
+    research[Research Toolchain\nresearch/registry\nresearch/backtest\nresearch/combinatorial]
     monitor[Runtime Monitor Script\nscripts/monitor_runtime_health.py]
     wal[(WAL .wal/\nDiskPressureMonitor)]
     exp[(Research Experiments\nresearch/experiments/runs)]
@@ -166,10 +167,9 @@ flowchart LR
 
   subgraph research[Container: Research Toolchain]
     registry[AlphaRegistry\nresearch/registry/alpha_registry.py]
-    backtest[ResearchBacktestRunner\nresearch/backtest/hbt_runner.py]
+    backtest[Research Backtest Runner\nresearch/backtest/hft_native_runner.py]
     scorecard[Scorecard Builder\nresearch/registry/scorecard.py]
     search[Combinatorial Search Engine\nresearch/combinatorial/search_engine.py]
-    rl[RL Lifecycle\nresearch/rl/lifecycle.py]
   end
 
   alphas[(research/alphas/<alpha_id>/)]
@@ -192,8 +192,6 @@ flowchart LR
   promote --> audit
   canary --> promos
   canary --> audit
-  rl --> exptracker
-  rl --> promote
   audit --> clickhouse
 ```
 
@@ -242,9 +240,8 @@ flowchart LR
   subgraph research_code[Research code paths]
     registry[research/registry/alpha_registry.py]
     scorecard[research/registry/scorecard.py]
-    hbt[research/backtest/hbt_runner.py]
+    hbt[research/backtest/hft_native_runner.py]
     search[research/combinatorial/search_engine.py]
-    rl[research/rl/lifecycle.py]
   end
 
   hftsystem --> bootstrap
@@ -275,15 +272,13 @@ flowchart LR
   promote --> alphaaudit
   pool --> experiments
   search --> validate
-  rl --> experiments
-  rl --> promote
   canary --> alphaaudit
 ```
 
 ## 7. Hardening Backlog: CE-M2 (Gateway)
 
 CE-M2 core implemented 2026-02-21. Enabled via `HFT_GATEWAY_ENABLED=1`.
-Issue backlog: `.agent/library/cluster-evolution-backlog.md` § 2.
+Issue backlog: `docs/architecture/cluster-evolution-backlog.md` § 2.
 
 **Hardening checklist**:
 
@@ -303,7 +298,7 @@ Issue backlog: `.agent/library/cluster-evolution-backlog.md` § 2.
 ## 8. Hardening Backlog: CE-M3 (WAL-First)
 
 CE-M3 core implemented 2026-02-21. Enabled via `HFT_RECORDER_MODE=wal_first`.
-Issue backlog: `.agent/library/cluster-evolution-backlog.md` § 3.
+Issue backlog: `docs/architecture/cluster-evolution-backlog.md` § 3.
 
 **Hardening checklist**:
 
@@ -359,10 +354,9 @@ Issue backlog: `.agent/library/cluster-evolution-backlog.md` § 3.
 **Research toolchain**:
 
 - Registry and scorecards: `research/registry/alpha_registry.py`, `research/registry/scorecard.py`
-- Research backtest: `research/backtest/hbt_runner.py`
+- Research backtest: `research/backtest/hft_native_runner.py`
 - Combinatorial search: `research/combinatorial/search_engine.py`
-- RL lifecycle: `research/rl/lifecycle.py`
 
 **Design reviews**:
 
-- hft-architect evolution: `.agent/library/cluster-evolution-backlog.md`
+- hft-architect evolution: `docs/architecture/cluster-evolution-backlog.md`
