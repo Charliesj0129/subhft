@@ -237,7 +237,7 @@ Small serial work is done directly. Procedure, packet template, and venues:
 |---|---|---|---|
 | 1 Low | docs, comments, test-only, scratch analysis | Haiku/Sonnet | Sonnet |
 | 2 Medium | non-hot-path src, CLI, reports, ops scripts | Sonnet | Sonnet + orchestrator spot-check |
-| 3 High | hot path, contracts, pricing/timebase, broker adapters, risk/order/gateway, recorder/WAL, Rust, migrations, alpha governance, Do-NOT-Edit paths | tight packet, or orchestrator directly | orchestrator-class, mandatory |
+| 3 High | hot path, contracts, pricing/timebase, broker adapters, risk/order/gateway, recorder/WAL, migrations, alpha governance, Do-NOT-Edit paths | tight packet, or orchestrator directly | orchestrator-class, mandatory |
 | X | live/prod ops, history surgery, secrets, pins, frozen registry | orchestrator + explicit user confirmation | user |
 
 Roles: Coding Executor (one packet, listed files only, no git), Reviewer

@@ -7,13 +7,13 @@ indices 0-26) checked against the rule in `.agent/rules/70-research-data.md` ("B
 > Futures and equities may be treated as full depth; options may not.
 
 Source: `origin/main` `53f8b815`. Read-only audit; no code or test was changed. Line numbers are `file:line` at that commit.
-Not covered: the research-side feature code under `research/`, and the Rust fused feature pipeline beyond the point noted in F4.
+Not covered: the research-side feature code under `research/`.
 
 ## 1. Classification
 
 "Depth" here means how many priced levels a feature reads. The live book event carries 0 to 5 levels per side
 (`len(event.bids)`); the totals the engine receives (`bid_depth`, `ask_depth`) are sums over however many levels exist
-(`feed_adapter/lob_engine.py:245-275` in Python, `rust_core/src/fast_lob/stats.rs:18-30` in Rust).
+(`feed_adapter/lob_engine.py:245-275`).
 
 Indices follow `feature/registry.py`: v1 is 0-15, v2 adds 16-21, v3 adds 22-26.
 
@@ -62,9 +62,8 @@ divides by the average **L1** quantity. Neither violates the rule (L1 exists whe
 literally will assume they react to deeper levels. A docstring note in `registry.py` would be enough; renaming a feature id changes
 the schema and the parity fixtures, so it is not proposed.
 
-**F4 - with `HFT_FEATURE_ENGINE_BACKEND=rust` every feature after index 15 is zero.** `feature/engine.py:1236-1240` pads the
-16-feature Rust output with zeros, and the constructor logs `rust_feature_backend_v1_gap` once (`engine.py:306-316`). Under the
-Rust backend ISS and MLDM are constant 0, so the findings above do not apply to it. The default backend is `python`.
+**F4 - retired.** The Rust feature backend was removed 2026-11-23; `HFT_FEATURE_ENGINE_BACKEND` now always runs the `python` backend
+and logs `feature_backend_retired` for any other value (`feature/engine.py:300-302`).
 
 **F5 - MLDM treats an absent level as 0 lots.** The `thin_book` guard (`engine.py:1111`) already zeroes the signal for fewer than
 2 levels per side and is pinned by `tests/unit/test_feature_engine_v2.py:225`. What is not guarded is a level count that changes
@@ -90,7 +89,7 @@ filtered; level counts come from the padded array, not from live `len(event.bids
 | F1 | none now; record the precondition for option features; optionally add a `quality_flags` bit when `len(bids) != len(asks)` | your decision (changes schema) |
 | F2 | count the fallback (a new counter, e.g. `feature_l1_qty_fallback_total`) before deciding anything | a small code change, Tier 3 |
 | F3 | docstring note in `registry.py` | trivial, optional |
-| F4 | none; already warned | n/a |
+| F4 | none; backend removed | n/a |
 | F5 | none now; if MLDM is ever consumed, count only levels present in both consecutive snapshots | your decision (changes feature values and parity) |
 
 ## 4. Reproducing the code reading

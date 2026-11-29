@@ -64,14 +64,9 @@
 | rich | >=13.0 | Signal monitor TUI |
 | python-telegram-bot | >=21.0 | Telegram bot service |
 
-## Rust Extension (removed 2026-11-23)
+## Build Backend
 
-Rust was removed on 2026-11-23: there is no `rust_core/` source tree, the build backend is hatchling
-(`pyproject.toml` `[build-system]`), and `hft_platform.rust_core` is no longer a supported import. The former
-counts ("48+ PyO3 classes/functions", "47 .rs files") no longer apply.
-
-`pyproject.toml` has no `maturin` dependency and no `[tool.maturin]` table, the repository root has no `Cargo.toml` or
-`Cargo.lock`, and `src/hft_platform/` holds no `rust_core` build artifact (`*.so`).
+The build backend is hatchling (`pyproject.toml` `[build-system]`); Rust was removed on 2026-11-23.
 
 ## Broker SDK Import Guards
 

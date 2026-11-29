@@ -17,7 +17,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 # "hft alpha validate/promote/canary" lists several subcommands; each one must exist.
 _USAGE = re.compile(r"\bhft alpha ([a-z][a-z0-9-]*(?:/[a-z][a-z0-9-]*)*)")
 # Historical plans record what was run at the time; they are not instructions.
-_EXCLUDED_PREFIXES = ("docs/superpowers/", "docs/archive/")
+_EXCLUDED_PREFIXES = ("docs/archive/",)
 
 
 def _alpha_subcommands() -> set[str]:

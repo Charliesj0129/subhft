@@ -1,4 +1,4 @@
-> 設計筆記，非現況架構：本文描述的 Rust 模擬器（SimThread、SPSC ring、arena）的程式碼不在本 repo，src/ 內沒有對應實作；Rust 已於 2026-11-23 移除。
+> 設計筆記，非現況架構：本文描述的模擬器（SimThread、SPSC ring、arena）的程式碼不在本 repo，src/ 內沒有對應實作；原設計以 Rust 實作，Rust 已於 2026-11-23 移除。
 
 # HFT Simulation Architecture: The "Hardened Digital Twin" (Latency-Accurate & Fault-Isolated)
 
@@ -8,11 +8,11 @@ We acknowledge the weaknesses in the "Embedded" design. This validated architect
 
 | Risk                     | Mitigation Strategy                                                                                                                                         |
 | :----------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **No Fault Isolation**   | **Thread Isolation**: Simulator runs in a dedicated Rust thread. Strategy & Sim communicate **only** via SPSC Lock-Free Ring Buffers (mimicking NIC RX/TX). |
+| **No Fault Isolation**   | **Thread Isolation**: Simulator runs in a dedicated thread. Strategy & Sim communicate **only** via SPSC Lock-Free Ring Buffers (mimicking NIC RX/TX).      |
 | **Hot-Path Allocations** | **Arena Allocation**: `Slab<Order>` + `FixedSizeVec` for LOB levels. **Zero Malloc** in the tick loop.                                                      |
 | **Cache Locality**       | **SoA Layout**: LOB and Queue state are packed in Structure-of-Arrays (SoA) for SIMD-friendly traversal.                                                    |
-| **Time Indeterminism**   | **Causal Clock**: Time advances **only** on Market Data events. No `std::time::Instant::now()`.                                                             |
-| **GIL Overhead**         | **Rust-Native Loop**: The Physics Engine runs 100% in Rust. Python receives batched asynchronous reports.                                                   |
+| **Time Indeterminism**   | **Causal Clock**: Time advances **only** on Market Data events. No wall-clock reads.                                                                        |
+| **GIL Overhead**         | **Native Loop**: The Physics Engine runs entirely outside the Python interpreter. Python receives batched asynchronous reports.                             |
 | **Optimistic Matching**  | **Volume-Time Priority**: Explicit $Q_{pos}$ tracking. Cancels decay queue position conservatively (Worst-Case).                                            |
 | **Single-Binary Bias**   | **Artificial Friction**: The Ring Buffer explicitly injects "Serialization Cost" (CPU Burn) and "Network Jitter".                                           |
 
@@ -21,13 +21,13 @@ We acknowledge the weaknesses in the "Embedded" design. This validated architect
 ```mermaid
 graph TD
     subgraph "Process Memory Space"
-        subgraph "Strategy Thread (Python/Rust)"
+        subgraph "Strategy Thread (Python)"
             Strategy[Alpha Strategy]
             GW[Execution Gateway]
             GW -->|Push Order| TX_Ring[SPSC RingBuffer (TX)]
         end
 
-        subgraph "Simulation Thread (Rust)"
+        subgraph "Simulation Thread"
             RX_Ring[SPSC RingBuffer (RX)] -->|Pop Event| PhysEngine[Physics Engine]
 
             PhysEngine -->|Update| Matcher[Matching Core]
@@ -41,7 +41,7 @@ graph TD
     end
 ```
 
-## 3. Component Details (Rust)
+## 3. Component Details
 
 ### A. The Physics Engine (`SimThread`)
 

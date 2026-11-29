@@ -79,9 +79,7 @@ Required updates when changing flow, contracts, or persistence:
 
 ## 8. Rust/Python Boundary (removed 2026-11-23)
 
-Rust was removed on 2026-11-23 (PR #728); Python is the only runtime path. The former rules (prefer Rust for
-CPU-heavy hot-path transforms, avoid copies across the Python<->Rust interface, make the Rust-unavailable
-fallback explicit and observable) no longer apply. Historical boundary map: `docs/architecture/rust_pyo3.md`.
+Rust was removed on 2026-11-23 (PR #728); Python is the only runtime path.
 
 ## 9. Broker Adapter Decomposition
 

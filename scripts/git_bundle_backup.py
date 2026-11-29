@@ -3,8 +3,7 @@
 Why: pushing is a per-operation human approval, so new local commits sit on a
 single disk between approved pushes. A dated `git bundle` written to a second
 location outside the repository covers that window without touching any
-remote. Institutionalization point #11
-(docs/superpowers/specs/2026-07-10-agent-system-institutionalization-design.md).
+remote. Institutionalization point #11.
 
 Fail-closed rules (refuse rather than guess):
   - the destination is REQUIRED and must already exist — never silently created;

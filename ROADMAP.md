@@ -4,7 +4,7 @@
 >
 > Rust 已於 2026-11-23 移除（記憶：rust_core_removed_and_ruleset_check_dropped_2026_11_23）；本路線圖沒有 Rust 工作項。
 >
-> **量化基準**：[`docs/roadmap/metrics-spec-t3.md`](docs/roadmap/metrics-spec-t3.md)（SUBHFT T3 Extreme：P0–P6 共 40 個工作單元、462 項原始指標）。規格是規劃目標，不是實測；各單元目前基準見 §0。
+> **量化基準**：`docs/roadmap/metrics-spec-t3.md`（SUBHFT T3 Extreme：P0–P6 共 40 個工作單元、462 項原始指標）。規格是規劃目標，不是實測；各單元目前基準見 §0。（規格未收錄於本 repo）
 >
 > **起步 LOC（舊指標）**：2026-04 起步，核心代碼 ~95K 行（Python 88K + Rust 7.5K，Rust 已於 2026-11-23 移除），測試 175K 行，研究 176K 行，總計 ~67.6 萬行。
 > 2026-10-10 重新量測見〈LOC 成長曲線〉。

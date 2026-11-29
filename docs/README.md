@@ -51,7 +51,6 @@
 | [Pipeline Chains](architecture/pipeline-chains.md) | End-to-end data flow (6 chains, hop-by-hop) |
 | [Multi-Broker Support](architecture/multi-broker-support.md) | Multi-broker ADR (Shioaji + Fubon) |
 | [Signal Monitor Design](architecture/signal-monitor-design.md) | Signal Monitor TUI design |
-| [Rust/PyO3](architecture/rust_pyo3.md) | Historical Rust/PyO3 boundary spec；Rust 已於 2026-11-23 移除 |
 | [Latency Baseline](architecture/latency-baseline-shioaji-sim-vs-system.md) | Latency realism baseline |
 | [Feature Engine Spec](architecture/feature-engine-lob-research-unification-spec.md) | Feature engine unification spec |
 | [Shioaji Resilience](architecture/shioaji-client-resilience-decoupling-plan.md) | Shioaji 韌性補強與解耦 |

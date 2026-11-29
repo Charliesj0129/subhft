@@ -17,7 +17,7 @@ generator (paper | mining | candidate_loop | manual) -> data -> Gates A-C -> Gat
 
 Single entrance: `make research ALPHA=<id> OWNER=<you> DATA='<path.npy>'`, a
 governed strict run on `vm_ul6_strict_v2` that needs `HFT_RESEARCH_EVIDENCE_ROOT`
-and a clean tree. There is no Rust stage (Rust was removed 2026-11-23). Preflight: the read-only
+and a clean tree. Preflight: the read-only
 factory audit; finalization: the factory index.
 
 ## Commands

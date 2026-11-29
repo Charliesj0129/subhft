@@ -11,7 +11,7 @@ Internal target is on the order of 200 us from callback to order submission;
 broker RTT (tens of milliseconds) dominates end-to-end time. Per-stage
 Prometheus histograms exist for normalize, LOB, feature engine, strategy, and
 risk (`src/hft_platform/observability/metrics.py` has the exact names); targets
-are for the Python path only (Rust removed 2026-11-23). Do not trust a copy of a budget table;
+are for the Python path only. Do not trust a copy of a budget table;
 read the current metric and the baseline in
 `docs/architecture/latency-baseline-shioaji-sim-vs-system.md`.
 

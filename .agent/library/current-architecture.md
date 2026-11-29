@@ -191,9 +191,9 @@ Remaining production backlog:
 | `research.rl`            | removed; was the RL alpha adapter and lifecycle integration                                                     | (removed)                                                                                                              |
 | `backtest`               | runtime backtest runner/adapter/reporting with real-equity-first extraction                                     | `src/hft_platform/backtest/*.py`                                                                                       |
 
-## 6. Rust Boundary (removed 2026-11-23)
+## 6. Runtime Implementations
 
-Rust was removed on 2026-11-23: `rust_core/` and `rust/` are absent from the tree and no module under `src/hft_platform/` imports `rust_core`. The normalizer, LOB engine, event bus, position store and risk engine run their Python implementations.
+Rust was removed on 2026-11-23. The normalizer, LOB engine, event bus, position store and risk engine run their Python implementations.
 
 ## 7. Persistence Surfaces (Current)
 

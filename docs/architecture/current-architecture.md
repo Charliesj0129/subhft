@@ -201,7 +201,7 @@ Status:
 
 ## 6. Rust (Removed 2026-11-23)
 
-Removed on 2026-11-23 (PR #728); Python is the only runtime path. Historical boundary map: `docs/architecture/rust_pyo3.md`.
+Removed on 2026-11-23 (PR #728); Python is the only runtime path.
 
 ## 7. Persistence Surfaces (Current)
 
