@@ -14,7 +14,6 @@ that ``equity_curve[-1]`` reflects the residual MtM.
 Scale convention: matches `MakerEngine._compute_fifo_pnl` which uses
 ``scale = 1_000_000`` (golden parquet x1M scale, see CLAUDE.md / memory file
 ``feedback_golden_data_scale``). The plan code sketch
-(``docs/superpowers/plans/2026-05-05-slice-b-maker-realism.md`` Section 6 Task 2)
 illustratively wrote ``/10000.0`` - that is the platform-wide CLAUDE.md
 convention, but inside this engine prices are x1M to match the data source.
 The static helper accepts a ``scale`` parameter (default ``1_000_000``) so

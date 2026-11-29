@@ -34,7 +34,7 @@ Then paste the entries below (adjust paths as needed for your deployment root).
 
 # --- ClickHouse Daily Backup ---
 # Backup ClickHouse database daily at 14:30 TST (after market close).
-# Design spec: docs/superpowers/specs/2026-03-25-clickhouse-backup-safety-design.md
+# Design spec: 2026-03-25-clickhouse-backup-safety-design.md（已於 2026-11-29 刪除，見 git 歷史）
 30 14 * * * cd /home/charl/subhft && bash scripts/clickhouse_backup.sh >> /tmp/ch_backup.log 2>&1
 
 # --- Docker Build Cache ---

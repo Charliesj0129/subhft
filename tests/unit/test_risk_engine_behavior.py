@@ -1,10 +1,10 @@
 """Behavior tests for RiskEngine (risk/engine.py).
 
-Targets: _load_rust_risk_validator caching/fallback/fail, _obs_policy,
+Targets: _obs_policy,
 _get_trace_sampler ImportError, _init_fast_gate disabled/ValueError/risk sources,
-_init_rust_validator disabled/None/per-strategy config/raises, reload_config,
+reload_config,
 run() async loop (approved/rejected/exception/CancelledError), evaluate fast gate
-OSError/unknown code, evaluate rust validator with LOB, typed frame view/create command,
+OSError/unknown code, typed frame view/create command,
 monotonic cmd_id, emit reject metric edge cases, audit risk decision, emit trace,
 notify fill pnl no validator, shared scale cache.
 """
@@ -142,9 +142,6 @@ def test_init_fast_gate_invalid_scale(cfg_path, monkeypatch):
         if mock_gate_cls.called:
             call_kwargs = mock_gate_cls.call_args[1]
             assert call_kwargs.get("price_scale", 10_000) == 10_000
-
-
-# ── _init_rust_validator ───────────────────────────────────────────────────
 
 
 # ── reload_config ──────────────────────────────────────────────────────────
@@ -379,9 +376,6 @@ def test_evaluate_cancel_intent_skips_fast_gate(engine):
 
     decision = engine.evaluate(_intent(intent_type=IntentType.CANCEL))
     assert decision.approved
-
-
-# ── evaluate: rust validator with LOB ─────────────────────────────────────
 
 
 # ── typed_frame_view / create_command ─────────────────────────────────────

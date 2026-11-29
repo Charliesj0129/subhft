@@ -53,13 +53,14 @@ Here are the terminal commands you'll use 95% of the time:
 - **Lint & Format**: `uv run ruff check src/ tests/ --fix` (Always run this before committing)
 - **Run the Engine (Sim Mode)**: `uv run hft run sim`
 - **Check DB Status**: `uv run hft recorder status`
+- **Rust Extension**: removed on 2026-11-23; there is nothing to compile (Python only)
 
 ## 🔎 6. The Core Hotpath (For Debugging)
 
 If an order isn't flowing, check the sequence:
 `ShioajiClient (callback)` → `MarketDataService` → `LOBEngine (Feature Update)` → `EventBus` → `StrategyRunner` → `RiskEngine` → `OrderAdapter` (or `GatewayService` if enabled) → `Broker API`.
 
-_For more detailed architecture, see `docs/ARCHITECTURE.md` or `CLAUDE.md`._
+_For more detailed architecture, see `docs/architecture/current-architecture.md` or `CLAUDE.md`._
 
 ## 🔌 7. MCP Servers & Hooks
 
@@ -67,4 +68,3 @@ The repository comes pre-wired with MCP servers (`clickhouse`, `arxiv`, `git`, `
 These are automatically picked up by your IDE or AI Host because we already generated `.cursor/mcp.json`, `.cline/mcp_settings.json`, and `claude.json` in the project root.
 
 - **Do not** manually redefine these servers.
-- **Do not** complain about missing `.agent/mcp/mcp-servers.json` since they are already merged into the root dot-files.

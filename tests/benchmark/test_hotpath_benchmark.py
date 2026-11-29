@@ -1,11 +1,10 @@
 """Python hot-path micro-benchmarks compared by the Darwin gate.
 
 The Rust (rust_core) counterparts were removed from this suite on
-2026-10-23: Rust work is paused (AGENTS.md), and the ~10 us PyO3-bound
+2026-10-23 (Rust itself was removed on 2026-11-23); the ~10 us PyO3-bound
 ``position_update`` case scaled with runner hardware differently from its
 peers, so the gate's shared runner-speed factor flagged it as a +14-18%
 regression on every slow runner, including PRs that changed no code.
-Rust kernel correctness stays covered by the parity tests.
 """
 
 import numpy as np

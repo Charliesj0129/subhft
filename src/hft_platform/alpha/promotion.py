@@ -1,10 +1,10 @@
-"""Alpha promotion pipeline — Gate D (backtest) + Gate E (paper-trade) + Gate F (Rust readiness).
+"""Alpha promotion pipeline — Gate D (backtest) + Gate E (paper-trade) + Gate F (readiness).
 
 ``promote_alpha`` is the single entry point.  It:
   1. Loads the backtest scorecard produced by Gate C.
   2. Evaluates Gate D (quantitative thresholds: Sharpe, drawdown, turnover, correlation).
   3. Evaluates Gate E (paper-trade governance: 1-week span, drift, rejection quality).
-  4. Evaluates Gate F (Rust readiness: manifest + parity tests [+ optional perf gate]).
+  4. Evaluates Gate F (readiness: manifest + parity tests [+ optional perf gate]).
   5. Writes ``integration_report.json``, ``paper_governance_report.json``, and
      ``promotion_decision.json`` under experiments promotions.
   6. On approval, writes a YAML promotion config under ``config/strategy_promotions/``.
@@ -1012,7 +1012,7 @@ def _evaluate_gate_f(config: PromotionConfig, root: Path) -> tuple[bool, dict[st
     profile = getattr(config, "validation_profile", None)
     na_reason = (getattr(profile, "not_applicable_gates", None) or {}).get("gate_f")
     if na_reason:
-        # The profile declares Gate F not applicable (Rust is paused): it
+        # The profile declares Gate F not applicable (Rust removed 2026-11-23): it
         # does not block, and it is recorded as NOT_APPLICABLE, not as a PASS.
         return True, {
             "skipped": True,
@@ -1241,7 +1241,7 @@ def build_promotion_checklist(
             ]
         )
     if (gate_f_checks or {}).get("outcome") == Outcome.NOT_APPLICABLE.value:
-        # The profile declared Gate F not applicable; there are no Rust checks to list.
+        # The profile declared Gate F not applicable; there are no readiness checks to list.
         items.append(
             PromotionChecklistItem(
                 label="Gate F: not applicable",

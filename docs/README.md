@@ -16,7 +16,7 @@
 | Doc | Description |
 |-----|-------------|
 | [agent-teams/README.md](agent-teams/README.md) | Quick launch guide for 3 agent teams |
-| [superpowers/specs/2026-03-22-agent-teams-design.md](superpowers/specs/2026-03-22-agent-teams-design.md) | Full design spec (teams, protocols, benchmarks) |
+| Agent teams design spec (`2026-03-22-agent-teams-design.md`) | Full design spec (teams, protocols, benchmarks)（已於 2026-11-29 刪除，見 git 歷史） |
 | [agent-teams/benchmarks/](agent-teams/benchmarks/) | Benchmark scenarios for quality validation |
 
 ## Research & Alpha Pipeline
@@ -51,14 +51,12 @@
 | [Pipeline Chains](architecture/pipeline-chains.md) | End-to-end data flow (6 chains, hop-by-hop) |
 | [Multi-Broker Support](architecture/multi-broker-support.md) | Multi-broker ADR (Shioaji + Fubon) |
 | [Signal Monitor Design](architecture/signal-monitor-design.md) | Signal Monitor TUI design |
-| [Rust/PyO3](architecture/rust_pyo3.md) | Rust/PyO3 boundary spec |
 | [Latency Baseline](architecture/latency-baseline-shioaji-sim-vs-system.md) | Latency realism baseline |
 | [Feature Engine Spec](architecture/feature-engine-lob-research-unification-spec.md) | Feature engine unification spec |
 | [Shioaji Resilience](architecture/shioaji-client-resilience-decoupling-plan.md) | Shioaji 韌性補強與解耦 |
 | [Naming Conventions](guides/naming-conventions.md) | File/code/metric naming rules |
-| [Performance Report](reports/performance-report.md) | Latency benchmarks |
-| [Modules Reference](MODULES_REFERENCE.md) | Consolidated codebase map (37 packages, ~210 files) |
-| [Module Deep-Dives](modules/README.md) | Per-module documentation (32 packages) |
+| [Modules Reference](MODULES_REFERENCE.md) | Consolidated codebase map (33 top-level packages with Python code, 403 Python files) |
+| [Module Deep-Dives](modules/README.md) | Per-module documentation (33 packages with Python files under `src/hft_platform/`) |
 | [CODEMAPS/](CODEMAPS/) | Quick-reference codemaps (architecture, backend, data, dependencies) |
 | [ADRs](adr/) | Architecture decision records |
 
@@ -66,11 +64,10 @@
 
 | Doc | Description |
 |-----|-------------|
-| [Specs & Plans](superpowers/README.md) | Dated design specs and implementation plans |
-| [Alpha Research Reports](alpha-research/README.md) | Point-in-time research reports and round summaries |
-| [Research Notes](research/README.md) | Literature searches and exploration write-ups |
+| Specs & Plans | Dated design specs and implementation plans（已於 2026-11-29 刪除，見 git 歷史） |
+| Alpha Research Reports | Point-in-time research reports and round summaries（已於 2026-11-29 刪除，見 git 歷史） |
+| Research Notes | Literature searches and exploration write-ups（已於 2026-11-29 刪除，見 git 歷史） |
 | [Incidents & Audits](incidents/README.md) | Post-incident write-ups and audits |
-| [Research Goals](goals/candidate_research_refinement_loop.md) | Candidate research refinement loop goal |
 | [HFTBacktest Reference](reference/hftbacktest/README.md) | Vendored notes on API, queue models, TAIFEX calibration |
 | [Loop_v1 Charter](loop_v1_stabilization_charter.md) / [Log](loop_v1_stabilization_log.md) | Stabilization freeze charter and log |
 

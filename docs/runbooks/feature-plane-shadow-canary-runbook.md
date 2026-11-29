@@ -1,7 +1,7 @@
 # Feature Plane Shadow / Canary Runbook (Prototype)
 
 Date: 2026-02-24  
-Status: Prototype runbook (supports current `FeatureEngine` Python/Rust shadow parity scaffolding)
+Status: Prototype runbook (supports the `FeatureEngine` Python shadow parity scaffolding; the Rust backend was removed on 2026-11-23)
 
 ## 1. Scope
 
@@ -24,7 +24,7 @@ Current runtime support (prototype):
 
 ### Shadow parity compare
 - `HFT_FEATURE_SHADOW_PARITY=1`
-- `HFT_FEATURE_SHADOW_BACKEND=python|rust`
+- `HFT_FEATURE_SHADOW_BACKEND=python` (only `python` is available; any other value logs `feature_shadow_engine_unavailable` and skips shadow)
 - `HFT_FEATURE_SHADOW_SAMPLE_EVERY=<N>`
 - `HFT_FEATURE_SHADOW_WARN_EVERY=<N>`
 - `HFT_FEATURE_SHADOW_ABS_TOL=<float>`
@@ -54,7 +54,7 @@ Current runtime support (prototype):
 ## Phase A: Shadow (No Trading Behavior Change)
 
 1. Enable primary FeatureEngine with current stable backend (usually `python`)
-2. Enable shadow parity compare with alternate backend (e.g. `rust`)
+2. Enable shadow parity compare with the Python shadow backend (`HFT_FEATURE_SHADOW_BACKEND=python`; no alternate backend exists)
 3. Start with sparse sampling:
    - `HFT_FEATURE_SHADOW_SAMPLE_EVERY=256` (or higher in busy markets)
 4. Observe for at least one session segment (open, mid, close if possible)

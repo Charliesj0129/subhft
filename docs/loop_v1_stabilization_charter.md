@@ -90,7 +90,7 @@ During stabilization the loop is **frozen**:
 
 ### Freeze-Allowed PRs
 
-The roadmap-delivery-check (`.github/workflows/ci.yml`) tolerates these PR types during freeze:
+The freeze policy tolerates these PR types (the `roadmap-delivery-check` CI job that once referenced this was removed 2026-11-29):
 
 - Bug fixes touching frozen surfaces (must include `bugfix:` prefix in title).
 - Security CVE patches (Dependabot security branch).

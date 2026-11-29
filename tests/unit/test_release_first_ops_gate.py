@@ -62,16 +62,6 @@ def test_main_passes_and_writes_latest_report(monkeypatch, tmp_path: Path):
                 cwd / "outputs" / "release_converge" / "latest.json",
                 {"result": {"overall": "pass"}},
             )
-        elif "roadmap_delivery_executor.py" in command:
-            _write_json(
-                cwd / "outputs" / "roadmap_execution" / "summary" / "latest.json",
-                {"result": {"overall": "pass"}},
-            )
-        elif "roadmap_delivery_guard.py" in command:
-            _write_json(
-                cwd / "outputs" / "roadmap_delivery" / "latest.json",
-                {"result": {"overall": "pass"}},
-            )
         elif "release_channel_guard.py gate" in command:
             _write_json(
                 cwd
@@ -125,8 +115,6 @@ def test_main_passes_and_writes_latest_report(monkeypatch, tmp_path: Path):
     assert [row["step"] for row in payload["steps"]] == [
         "alpha_audit_enabled",
         "release_converge_no_clean",
-        "roadmap_delivery_execute_strict",
-        "roadmap_delivery_guard_strict",
         "release_operational_unit_tests",
         "release_operational_ruff",
         "release_operational_typecheck",
@@ -197,14 +185,6 @@ _REPORTS = {
     "release_converge_no_clean": (
         "scripts/release_converge.py",
         "outputs/release_converge/latest.json",
-    ),
-    "roadmap_delivery_execute_strict": (
-        "scripts/roadmap_delivery_executor.py",
-        "outputs/roadmap_execution/summary/latest.json",
-    ),
-    "roadmap_delivery_guard_strict": (
-        "scripts/roadmap_delivery_guard.py",
-        "outputs/roadmap_delivery/latest.json",
     ),
     "release_channel_gate": (
         "scripts/release_channel_guard.py gate",
@@ -295,7 +275,7 @@ def test_steps_with_a_passing_report_are_not_flagged(monkeypatch, tmp_path: Path
 
     assert rc == 0
     assert report["result"]["overall"] == "pass"
-    assert [row["report_violation"] for row in report["steps"]] == [False] * 9
+    assert [row["report_violation"] for row in report["steps"]] == [False] * 7
     reported = {row["step"]: row["report_overall"] for row in report["steps"] if row["report_path"]}
     assert reported == {step: "pass" for step in _REPORTS}
 
@@ -317,7 +297,7 @@ def test_step_commands_use_one_interpreter_and_have_no_second_attempt(tmp_path: 
 
     commands = [s["command"] for s in mod._build_steps(args) if s["command"] != "__check_alpha_audit__"]
 
-    assert len(commands) == 8
+    assert len(commands) == 6
     for command in commands:
         assert "||" not in command, command
         assert "2>/dev/null" not in command, command
@@ -352,8 +332,8 @@ def test_interpreter_path_with_a_space_stays_one_shell_word(tmp_path: Path) -> N
 
     commands = [s["command"] for s in mod._build_steps(args) if s["command"] != "__check_alpha_audit__"]
 
-    assert len(commands) == 8
-    assert [shlex.split(command)[0] for command in commands] == [str(venv_python)] * 8
+    assert len(commands) == 6
+    assert [shlex.split(command)[0] for command in commands] == [str(venv_python)] * 6
 
 
 def test_failing_step_is_not_rerun_and_keeps_its_own_stderr(monkeypatch, tmp_path: Path) -> None:

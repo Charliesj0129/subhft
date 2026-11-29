@@ -13,7 +13,7 @@ Codex adversarial-review 2026-05-06 finding 5 (HIGH).
   emits only L1 quotes, so MLDM collapses to zero in Gate C — i.e. the
   3-term backtest was secretly scoring a 2-term strategy. Either fix the
   adapter (D1) or drop the term (D2). D2 chosen for scope discipline; D1
-  is filed as deferred follow-up under `docs/superpowers/specs/`.
+  is filed as deferred follow-up.
 - **Weights renormalised from 0.6 / 0.3 to 0.667 / 0.333** (preserves the
   original 6:3 short/long-window ratio).
 - `manifest.yaml::dsl_formula`, `manifest.yaml::parameters.weights`,

@@ -19,7 +19,7 @@ logger = structlog.get_logger("alpha.validation_profile")
 
 # Later stages a deferred gate can be owed to (ADR-003: parity at Shadow exit).
 DEFERRAL_STAGES = frozenset({"shadow_exit"})
-# Promotion gates a profile may declare not applicable (Rust paused 2026-10-10).
+# Promotion gates a profile may declare not applicable (Rust removed 2026-11-23).
 NOT_APPLICABLE_GATES = frozenset({"gate_f"})
 
 

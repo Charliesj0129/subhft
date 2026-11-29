@@ -2,100 +2,87 @@
 
 > **Package**: `src/hft_platform/gateway/`
 > **Runtime Plane**: Decision/Execution boundary
-> **Hot-Path**: 7-step dispatch pipeline
-> **Default**: Disabled (`HFT_GATEWAY_ENABLED=0`). `docker-compose.yml` and the locked
-> compose pin it to `0` (not a `${...:-}` default) until every order type passes one
-> enforcement gate: with the gateway on, `risk_queue` has no consumer, so the loss exit
-> never reaches the broker, and reduce-only and rate limits in `OrderAdapter.execute()` are skipped.
+> **Default**: disabled. `HFT_GATEWAY_ENABLED` defaults to `0` in `services/bootstrap.py:329` and `:1157`. `docker-compose.yml:61` and `docker-compose.prod.locked.yml` (lines 211, 457, 963, 1118) set the literal `HFT_GATEWAY_ENABLED=0`.
+> The compose comment's reason for keeping it off (risk_queue consumer, reduce-only path) is NOT VERIFIED in this pass.
 
 ## Overview
 
-Optional gateway service providing idempotency, exposure tracking, policy-based gating, and leader election for high-availability. Serializes all intent processing through a 7-step synchronous pipeline.
+Optional gateway: idempotency, exposure tracking, mode-based policy gating, and file-lock leader election for active/standby.
 
-## 7-Step Dispatch Pipeline
+## Dispatch pipeline
+
+Steps 1-3 as documented in the `service.py` docstring (lines 8-10); step 4's synchronous call is at line 5.
 
 ```
-1. Dedup Check    → IdempotencyStore.check_or_reserve(key)
-2. Policy Gate    → GatewayPolicy.gate(intent, storm_state)
-3. Exposure Check → ExposureStore.check_and_update(key, intent)
-4. Risk Evaluate  → RiskEngine.evaluate(intent)
-5. Command Create → RiskEngine.create_command(intent)
-6. Broker Dispatch→ OrderAdapter._api_queue.put_nowait(cmd)
-7. Dedup Commit   → IdempotencyStore.commit(key, approved, reason)
+1. Dedup         IdempotencyStore.check_or_reserve(key)     (service.py:8)
+2. Policy gate   GatewayPolicy.gate(intent, storm_state)    (service.py:9)
+3. Exposure      ExposureStore.check_and_update(key, intent) (service.py:10)
+4. Risk          RiskEngine.evaluate(intent), synchronous   (service.py:5)
+5-7. Command create, broker dispatch, dedup commit: NOT VERIFIED in this pass
 ```
 
 ## Files
 
 | File | Key Exports | Purpose |
 |------|-------------|---------|
-| `service.py` | `GatewayService` | 7-step orchestrator with HA support |
-| `exposure.py` | `ExposureStore`, `ExposureLimitError` | Per-account/strategy/symbol notional tracking |
-| `dedup.py` | `IdempotencyStore`, `IdempotencyRecord` | LRU-bounded deduplication with disk persistence |
-| `policy.py` | `GatewayPolicy`, `GatewayPolicyMode` | NORMAL/DEGRADE/HALT FSM |
-| `leader_lease.py` | `FileLeaderLease` | fcntl-based single-host leader election |
-| `channel.py` | `LocalIntentChannel`, `TypedIntentFrame` | Intent queuing with TTL and DLQ |
+| `service.py` | `GatewayService` (line 74) | Orchestrator; leader-lease wiring at line 129-133 |
+| `exposure.py` | `ExposureLimitError` (31), `ExposureKey` (36), `ExposureLimits` (85), `ExposureStore` (90) | Notional tracking per key |
+| `dedup.py` | `IdempotencyRecord` (27), `IdempotencyStore` (36) | Dedup window with optional persistence |
+| `policy.py` | `GatewayPolicyMode` (26), `GatewayPolicy` (41) | Mode gating |
+| `channel.py` | `IntentEnvelope` (49), `TypedIntentEnvelope` (58), `TypedIntentView` (67), `IntentChannelProtocol` (89), `LocalIntentChannel` (100) | Intent queue with TTL and DLQ |
+| `leader_lease.py` | `FileLeaderLease` (23) | fcntl `LOCK_EX` lease file (line 4, 11, 24) |
+
+`TypedIntentFrame` is a type alias for an 18-element tuple (channel.py:26). `TypedIntentEnvelope` (channel.py:58) carries it as `payload` with `enqueued_ns` and `ack_token`; `TypedIntentView` (channel.py:67) is an attribute view over the frame.
 
 ## ExposureStore
 
-Thread-safe per-(account, strategy, symbol) notional tracker:
-
-- Atomic CAS: check + update in ~200ns (lock scope = dict + integer only)
-- CANCEL intents bypass tracking
-- Zero-balance eviction (CE2-12) when at cardinality limit
-- Max 10,000 entries (env `HFT_EXPOSURE_MAX_SYMBOLS`)
-- Optional Rust fast-path (`HFT_EXPOSURE_RUST=1`)
+- Thread lock: `threading.Lock` (exposure.py:118). The old "atomic CAS in ~200 ns" claim is removed (NOT VERIFIED).
+- Capacity: `HFT_EXPOSURE_MAX_SYMBOLS`, default `10000` (exposure.py:111). At the cap, `ExposureLimitError` is raised (eviction rules: AGENTS.md laws; code path NOT VERIFIED).
 
 ## IdempotencyStore
 
-LRU-bounded dedup window with optional disk persistence:
+- Window: `HFT_DEDUP_WINDOW_SIZE`, default `10000` (dedup.py:51).
+- Persistence: `HFT_DEDUP_PERSIST_ENABLED`, default `"1"` (dedup.py:55).
 
-- O(1) check/commit via OrderedDict
-- Window size: `HFT_DEDUP_WINDOW_SIZE` (default 10,000)
-- Persistence: JSONL atomic write (temp+fsync+rename)
-- Rust fast-path optional (`HFT_DEDUP_RUST=1`)
+## GatewayPolicy (mode FSM)
 
-## GatewayPolicy (Mode FSM)
+Docstring (policy.py:1-7):
 
-| Mode | NEW/AMEND | CANCEL | FORCE_FLAT | Halt-Exempt |
-|------|-----------|--------|------------|-------------|
-| NORMAL | Allow | Allow | Allow | N/A |
-| DEGRADE | Block | Allow | Allow | Allow |
-| HALT | Block | Allow* | Allow | Allow |
+| Mode | NEW / AMEND | CANCEL | FORCE_FLAT | Halt-exempt strategies |
+|------|-------------|--------|------------|------------------------|
+| NORMAL | allowed | allowed | allowed | n/a |
+| DEGRADE | blocked | allowed | allowed | allowed |
+| HALT | blocked | allowed | allowed | allowed |
 
-*CANCEL in HALT requires `HFT_GATEWAY_HALT_CANCEL=1` (default)
-
-Auto-transitions: NORMAL → DEGRADE on StormGuard STORM; DEGRADE → NORMAL on recovery.
+- CANCEL in HALT is governed by `HFT_GATEWAY_HALT_CANCEL`, default `"1"` (policy.py:56).
+- `HFT_GATEWAY_DEGRADE_ON_STORM`, default `"1"` (policy.py:57), controls NORMAL to DEGRADE on StormGuard STORM. Recovery path NOT VERIFIED.
 
 ## LocalIntentChannel
 
-```python
-channel = LocalIntentChannel(maxsize=4096, ttl_ms=500)
-channel.submit_nowait(intent)  # Hot-path entry
-envelope = await channel.receive()
-```
+- `HFT_INTENT_CHANNEL_SIZE` default `4096` (channel.py:116).
+- `HFT_INTENT_TTL_MS` default `500` (channel.py:117).
+- `HFT_INTENT_DLQ_SIZE` default `1000` (channel.py:118).
+- Expired envelopes go to the bounded DLQ (behavior per the class; NOT VERIFIED beyond the defaults).
 
-- TTL expiry: expired envelopes routed to bounded DLQ
-- Typed fast-path: `TypedIntentFrame` avoids OrderIntent allocation
-- DLQ size: `HFT_INTENT_DLQ_SIZE` (default 1,000)
+## Leader lease (HA)
 
-## Leader Lease (HA)
-
-- File-lock based (`fcntl.LOCK_EX | LOCK_NB`)
-- Non-blocking acquire prevents event loop stalls
-- Heartbeat JSON on each successful tick
-- Standby rejection: reason "NOT_LEADER"
-- Prototype: single-host only
+- `HFT_GATEWAY_HA_ENABLED`, default `"0"` (leader_lease.py:40; service.py:129).
+- Lease path: `HFT_GATEWAY_LEADER_LEASE_PATH`, default `.state/gateway_leader.lock` (service.py:133).
+- Single host only (leader_lease.py:4).
+- `LOCK_NB` and "NOT_LEADER" rejection: NOT VERIFIED in this pass.
 
 ## Configuration
 
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `HFT_GATEWAY_ENABLED` | `0` | Enable CE-M2 gateway |
-| `HFT_EXPOSURE_MAX_SYMBOLS` | `10000` | Max exposure entries |
-| `HFT_DEDUP_WINDOW_SIZE` | `10000` | Dedup LRU capacity |
-| `HFT_DEDUP_PERSIST_ENABLED` | `1` | Persist dedup on commit |
-| `HFT_INTENT_CHANNEL_SIZE` | `4096` | Intent queue capacity |
-| `HFT_INTENT_TTL_MS` | `500` | Intent envelope TTL |
-| `HFT_GATEWAY_HA_ENABLED` | `0` | Enable leader election |
-| `HFT_GATEWAY_HALT_CANCEL` | `1` | Allow CANCEL in HALT |
-| `HFT_GATEWAY_DEGRADE_ON_STORM` | `1` | Auto-degrade on STORM |
+| Variable | Default | Source |
+|----------|---------|--------|
+| `HFT_GATEWAY_ENABLED` | `0` | services/bootstrap.py:329 |
+| `HFT_EXPOSURE_MAX_SYMBOLS` | `10000` | exposure.py:111 |
+| `HFT_DEDUP_WINDOW_SIZE` | `10000` | dedup.py:51 |
+| `HFT_DEDUP_PERSIST_ENABLED` | `1` | dedup.py:55 |
+| `HFT_INTENT_CHANNEL_SIZE` | `4096` | channel.py:116 |
+| `HFT_INTENT_TTL_MS` | `500` | channel.py:117 |
+| `HFT_INTENT_DLQ_SIZE` | `1000` | channel.py:118 |
+| `HFT_GATEWAY_HA_ENABLED` | `0` | leader_lease.py:40 |
+| `HFT_GATEWAY_HALT_CANCEL` | `1` | policy.py:56 |
+| `HFT_GATEWAY_DEGRADE_ON_STORM` | `1` | policy.py:57 |
+| `HFT_GATEWAY_LEADER_LEASE_PATH` | `.state/gateway_leader.lock` | service.py:133 |

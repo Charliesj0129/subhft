@@ -218,31 +218,11 @@ def _release_converge_command(*, py: str, tree_depth: int, output_dir: str) -> s
     )
 
 
-def _roadmap_execute_command(*, py: str, output_dir: str) -> str:
-    return (
-        f"{py} scripts/roadmap_delivery_executor.py "
-        "--project-root . --todo docs/TODO.md --roadmap ROADMAP.md "
-        "--benchmark benchmark.json --paper-index research/knowledge/paper_index.json "
-        f"--output-dir {output_dir}"
-    )
-
-
-def _roadmap_guard_command(*, py: str, execution_dir: str, output_dir: str, max_artifact_age_hours: float) -> str:
-    return (
-        f"{py} scripts/roadmap_delivery_guard.py "
-        "--todo docs/TODO.md --roadmap ROADMAP.md "
-        f"--execution-dir {execution_dir} --max-artifact-age-hours {max_artifact_age_hours} "
-        f"--output-dir {output_dir}"
-    )
-
-
 def _release_unit_tests_command(*, py: str) -> str:
     return (
         f"{py} -m pytest --no-cov "
         "tests/unit/test_release_converge.py "
         "tests/unit/test_release_channel_guard.py "
-        "tests/unit/test_roadmap_delivery_guard.py "
-        "tests/unit/test_roadmap_delivery_executor.py "
         "tests/unit/test_reliability_review_pack.py "
         "tests/unit/test_release_first_ops_gate.py "
         "-q"
@@ -312,8 +292,6 @@ def _reliability_pack_command(
 def _build_steps(args: argparse.Namespace) -> list[dict[str, Any]]:
     py = _python_for(Path(args.project_root).resolve())
     release_converge_dir = str(Path(args.release_converge_dir))
-    roadmap_execution_dir = str(Path(args.roadmap_execution_dir))
-    roadmap_guard_dir = str(Path(args.roadmap_guard_dir))
     deploy_dir = str(Path(args.deploy_dir))
     soak_dir = str(Path(args.soak_dir))
     reliability_dir = str(Path(args.reliability_dir))
@@ -336,23 +314,6 @@ def _build_steps(args: argparse.Namespace) -> list[dict[str, Any]]:
             ),
             "allowed_tracked_change_prefixes": [],
             "report_path": Path(release_converge_dir) / "latest.json",
-        },
-        {
-            "step": "roadmap_delivery_execute_strict",
-            "command": _roadmap_execute_command(py=py, output_dir=roadmap_execution_dir),
-            "allowed_tracked_change_prefixes": [],
-            "report_path": Path(roadmap_execution_dir) / "summary" / "latest.json",
-        },
-        {
-            "step": "roadmap_delivery_guard_strict",
-            "command": _roadmap_guard_command(
-                py=py,
-                execution_dir=roadmap_execution_dir,
-                output_dir=roadmap_guard_dir,
-                max_artifact_age_hours=float(args.max_report_age_hours),
-            ),
-            "allowed_tracked_change_prefixes": [],
-            "report_path": Path(roadmap_guard_dir) / "latest.json",
         },
         {
             "step": "release_operational_unit_tests",
@@ -473,16 +434,6 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--project-root", default=".", help="Project root")
     parser.add_argument("--output-dir", default="outputs/release_first_ops", help="Aggregate report output dir")
     parser.add_argument("--release-converge-dir", default="outputs/release_converge", help="release_converge output dir")
-    parser.add_argument(
-        "--roadmap-execution-dir",
-        default="outputs/roadmap_execution",
-        help="roadmap delivery executor output dir",
-    )
-    parser.add_argument(
-        "--roadmap-guard-dir",
-        default="outputs/roadmap_delivery",
-        help="roadmap delivery guard output dir",
-    )
     parser.add_argument("--deploy-dir", default="outputs/deploy_guard", help="deploy guard output dir")
     parser.add_argument("--soak-dir", default="outputs/soak_reports", help="soak report dir")
     parser.add_argument("--query-guard-dir", default="outputs/query_guard", help="query guard dir")

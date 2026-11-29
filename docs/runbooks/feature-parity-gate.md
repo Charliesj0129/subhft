@@ -1,7 +1,7 @@
 # Feature Plane Parity Gate
 
 Guards against **promoted-family feature drift** across the two compute paths that
-share the platform's `FeatureEngine`:
+share the platform's `FeatureEngine` (a third, the Rust path, was removed on 2026-11-23):
 
 1. **Python** — live/research path (`FeatureEngine(kernel_backend="python")`).
 2. **hftbacktest** — research/backtest path (`HftBacktestAdapter(feature_mode="lob_feature")`).
@@ -50,7 +50,11 @@ expected/actual values — the starting point for any investigation.
 
 ## When it fails
 
-1. Compare how `LOBEngine` and `_hbt_utils.build_lob_event` derive `LOBStatsEvent` fields for the divergent frame.
+1. **Identify the seam** from `pair`. The only pair is `python vs hftbacktest_shared` →
+   input derivation. Check how `LOBEngine` / `_hbt_utils.build_lob_event` derive
+   `LOBStatsEvent` fields vs the live wiring. EMA features may need a wider `parity_atol`
+   only if the rounding model genuinely changed; a >1 diff usually means a real formula
+   divergence — fix the kernel, don't widen tolerance.
 2. **Reproduce** with the unit suite: `uv run pytest tests/unit/test_feature_promoted_parity.py -v`.
 3. **Do not** promote a feature family to live/shadow while this gate is red — the whole
    point is that research/replay/live agree before promotion.

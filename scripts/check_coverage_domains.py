@@ -11,7 +11,7 @@ Aspirational long-term targets (AGENTS.md states the hot-path target as >= 90%):
 - recorder: 90%
 - alpha governance: 80%
 
-Each floor is the line rate measured on a run with the Rust extension built,
+Each floor is the line rate measured on a run,
 minus 2 points, rounded down, so a drop of more than 2 points in a package
 fails the gate instead of hiding under a floor 12-21 points below the
 measurement. Re-measure with `make test-unit-ci && make coverage-domain` and
@@ -33,7 +33,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 # Per-package line-rate floors (percent): measured minus 2 points, rounded
-# down (measured 2026-10-15, main tree with the Rust extension built; the
+# down (measured 2026-10-15, main tree; the
 # measured rate is in each comment). Bump these up as coverage improves; do
 # not lower them without an architecture review.
 PACKAGE_FLOORS: dict[str, float] = {

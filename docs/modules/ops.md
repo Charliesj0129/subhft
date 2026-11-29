@@ -6,7 +6,7 @@
 
 ## Overview
 
-Operational automation for session governance, autonomy monitoring, strategy health, position flattening, margin monitoring, and backup management. 14 files.
+Operational automation for session governance, autonomy monitoring, strategy health, position flattening, margin monitoring, and backup management. 26 files.
 
 ## Files
 

@@ -75,13 +75,11 @@ Required updates when changing flow, contracts, or persistence:
 2. update `.agent/library/current-architecture.md` if boundaries or responsibilities changed
 3. add/adjust tests for behavior at the affected boundary
 4. validate metrics and recorder ingestion after change
-5. for any new component that touches the hot path: create a 5-gate design review entry in `.agent/library/design-review-artifacts.md`
+5. for any new component that touches the hot path: create a 5-gate design review entry in `docs/architecture/design-review-artifacts.md`
 
-## 8. Rust/Python Boundary
+## 8. Rust/Python Boundary (removed 2026-11-23)
 
-1. Prefer Rust for CPU-heavy deterministic transforms in hot path.
-2. Python<->Rust interfaces should avoid unnecessary copies.
-3. Fallback behavior (when Rust module unavailable) must be explicit and observable.
+Rust was removed on 2026-11-23 (PR #728); Python is the only runtime path.
 
 ## 9. Broker Adapter Decomposition
 

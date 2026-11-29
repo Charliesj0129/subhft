@@ -560,17 +560,7 @@ def _guard_untracked_state_rows(
 
 
 def _gate_steps(*, gate_profile: str) -> list[tuple[str, str]]:
-    steps: list[tuple[str, str]] = [
-        ("roadmap_delivery_check", "make roadmap-delivery-check ALLOW_WARN=1"),
-        (
-            "roadmap_unit_tests",
-            "(.venv/bin/python -m pytest --no-cov tests/unit/test_roadmap_delivery_guard.py tests/unit/test_roadmap_delivery_executor.py -q 2>/dev/null || python3 -m pytest --no-cov tests/unit/test_roadmap_delivery_guard.py tests/unit/test_roadmap_delivery_executor.py -q)",
-        ),
-        (
-            "roadmap_ruff",
-            "(.venv/bin/python -m ruff check scripts/roadmap_delivery_guard.py scripts/roadmap_delivery_executor.py 2>/dev/null || python3 -m ruff check scripts/roadmap_delivery_guard.py scripts/roadmap_delivery_executor.py)",
-        ),
-    ]
+    steps: list[tuple[str, str]] = []
     if gate_profile in {"smoke", "full"}:
         steps.extend(
             [
@@ -724,8 +714,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--gate-profile",
-        choices=("roadmap", "smoke", "full"),
-        default="roadmap",
+        choices=("smoke", "full"),
+        default="smoke",
         help="Gate profile",
     )
     p.add_argument("--continue-on-error", action="store_true", help="Continue executing steps after failures")

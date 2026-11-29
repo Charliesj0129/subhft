@@ -1,6 +1,6 @@
 # T1-A Zero-Event Diagnostic
 
-- Spec: `docs/superpowers/specs/2026-05-19-t1a-zero-event-diagnostic-design.md`
+- Spec: design doc removed with the superpowers directory (not in this repo).
 - Spec sha256: `4d2bf2df832cf66af3160b0cdf349673571588e31950193e9bfef52f72b96802`
 - Commit: `f4deecd31f583ce38fc2b44ae1a16d9802ef1928`
 - Viability event CSV: `research/experiments/validations/T1_regime_viability_audit_v0_fixed_20260519/20260519T100217Z_opening_range_events.csv`

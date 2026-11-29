@@ -45,7 +45,7 @@ ROOT = Path(__file__).resolve().parents[1]
 QUARANTINE_FILE = ROOT / "tests" / "research" / "quarantine.yaml"
 
 # Branch coverage measured 2026-10-26 on main (tracked files, archive and
-# experiments omitted, Rust extension not built, as in CI): 40.13. The floor is
+# experiments omitted, as in CI): 40.13. The floor is
 # that minus 2 points, rounded down, as in scripts/check_coverage_domains.py.
 # Raise it as coverage grows; tests/unit/test_research_check.py fails if it is lowered.
 COVERAGE_FLOOR = 38.0

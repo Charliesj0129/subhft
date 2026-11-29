@@ -9,7 +9,7 @@
 | 5 | Gates D-E (promotion, paper trade) | evidence root `promotions/` | `make research-record-paper`, `research-summarize-paper`, `research-check-paper-governance`; `uv run hft alpha promote --alpha-id <id> --owner <you>` |
 | 6 | Canary, shadow, live | promotion YAML, `config/loops/` | user-driven; replay-parity obligation at Shadow exit; live registry frozen |
 
-There is no Rust stage: Rust is paused and `vm_ul6_strict_v2` reports Gate F as
+`vm_ul6_strict_v2` reports Gate F as
 NOT_APPLICABLE. Gate checks, thresholds and the verdict vocabulary are in the
 handbook, `docs/runbooks/alpha-development-workflow.md` (sections 2, 6 and 7).
 
@@ -20,7 +20,7 @@ handbook, `docs/runbooks/alpha-development-workflow.md` (sections 2, 6 and 7).
 | C | backtest scorecard and sub-gates (20 blocking under `vm_ul6_strict_v2`); strict: tightened latency and cost |
 | D | Sharpe, drawdown, turnover, correlation, latency profile, equity source, replay-parity audit |
 | E | shadow sessions, execution quality, paper governance report |
-| F | not applicable while Rust is paused |
+| F | not applicable |
 
 Stage 7: record each shadow session (`--trading-day`, start/end, reject rates,
 regime), summarize, then run the strict governance check. Minimum sessions come

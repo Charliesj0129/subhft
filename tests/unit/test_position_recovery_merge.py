@@ -50,7 +50,7 @@ def _make_fill(
 
 
 def _make_store() -> PositionStore:
-    """Create a PositionStore with Rust tracker disabled for Python-path tests."""
+    """Create a PositionStore for Python-path tests."""
     with patch.dict(os.environ, {}):
         store = PositionStore()
     store.metadata = MagicMock()
@@ -268,11 +268,6 @@ class TestRecoveryMergePythonPath:
         pos = store.positions["acc1:strat_a:2330"]
         assert pos.realized_pnl_scaled == 10 * 5 * SCALE + 20 * 5 * SCALE
         assert pos.net_qty == 0
-
-
-# ---------------------------------------------------------------------------
-# Tests: Rust (mock) path
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
