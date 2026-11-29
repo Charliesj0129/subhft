@@ -74,7 +74,7 @@ Contract chain — every stage crosses one of these, nothing else:
 | Quality | `make lint`, `make format-check`, `make typecheck`, `make discipline`, `make dependency-boundary` |
 | Everything quality / full local CI | `make check` / `make ci` |
 | Shioaji SDK surface guard | `make shioaji-guard` |
-| Agent docs / roadmap guards | `make agent-docs-check`, `make roadmap-delivery-check` |
+| Agent docs guard | `make agent-docs-check` |
 | Sim run / local stack | `uv run hft run sim` / `make start`, `make stop`, `make logs` |
 
 Fail-closed gates: pre-commit (`ruff`, `ruff-format`, `hft-discipline`), CI

@@ -468,7 +468,7 @@ release-channel-promote: ## Apply stable promotion record when release gate pass
 release-converge-scan: ## Generate deep inventory snapshot only (ls/tree/git/du) for release convergence
 	$(PY) scripts/release_converge.py --project-root . --output-dir outputs/release_converge --tree-depth "$${TREE_DEPTH:-3}" --skip-clean --skip-gate
 
-release-converge-clean: ## Deep clean caches/artifacts then run release gates (roadmap + targeted tests/lint)
+release-converge-clean: ## Deep clean caches/artifacts then run release gates (smoke: ruff + mypy)
 	$(PY) scripts/release_converge.py --project-root . --output-dir outputs/release_converge --tree-depth "$${TREE_DEPTH:-3}"
 
 release-converge: release-converge-clean ## Alias: converge repository to release-ready state

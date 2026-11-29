@@ -2,6 +2,7 @@
 
 # Claude Code notes
 # annotation is not allowed in this codebase.Use lint rule instead.
+
 Project rules, including the laws (Law 4 / Precision Law), red lines, and the
 report template, live in `AGENTS.md` (imported above). It is the single source;
 edit it there, not here.
@@ -19,7 +20,7 @@ edit it there, not here.
 
 - `scope_guard` — during a delegation window, writes outside the packet allowlist are denied.
 - `git_guard` — subagents' non-read-only git is denied.
-- `codex_review_gate` — merging a PR (`gh pr merge`) that changes `src/`, `config/`, `.claude/hooks/`, or `.claude/settings.json` needs a Codex review attestation and `--match-head-commit`. Pushes and PR creation are not gated. The hook's prefix list still names the retired Rust crate path; it matches no file now.
+- `codex_review_gate` — merging a PR (`gh pr merge`) that changes `src/`, `config/`, `.claude/hooks/`, or `.claude/settings.json` needs a Codex review attestation and `--match-head-commit`. Pushes and PR creation are not gated.
 - `discipline_feedback` — advisory `check_discipline` on the edited platform file.
 - `commit_audit` — advisory: HEAD vs the declared allowlist marker.
 

@@ -20,7 +20,8 @@ cp .env.example .env       # edit with your credentials
 # 3. Start infrastructure
 docker compose up -d clickhouse redis
 
-# 4. Run in sim mode
+
+# 5. Run in sim mode
 uv run hft run sim
 ```
 
@@ -49,7 +50,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/):
 ```
 feat(strategy): add Hawkes-process MM strategy
 fix(normalizer): handle one-sided LOB snapshots
-perf(lob): reduce compute_stats allocations
+perf(lob): reuse book statistics buffers
 test(risk): add StormGuard state transition tests
 ```
 
