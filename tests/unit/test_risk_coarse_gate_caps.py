@@ -1,4 +1,4 @@
-"""Tests for FastGate + RustValidator using max(all configured caps) (S2)."""
+"""Tests for FastGate using max(all configured caps) (S2)."""
 
 from __future__ import annotations
 

@@ -58,7 +58,7 @@ def risk_engine(risk_config_path: str) -> RiskEngine:
     """Minimal RiskEngine for benchmarking evaluate()."""
     intent_q: asyncio.Queue[Any] = asyncio.Queue()
     order_q: asyncio.Queue[Any] = asyncio.Queue()
-    # Disable optional Rust/FastGate paths for deterministic benchmarking
+    # Disable the optional FastGate path for deterministic benchmarking
     os.environ["HFT_RISK_FAST_GATE"] = "0"
     os.environ["HFT_RISK_RUST_VALIDATOR"] = "0"
     engine = RiskEngine(

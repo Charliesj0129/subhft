@@ -135,7 +135,7 @@ def _make_engine(tmp_path, monkeypatch, extra_config=None):
 
 
 def _make_position_store(monkeypatch):
-    """Create PositionStore with Rust and metrics disabled."""
+    """Create PositionStore with metrics disabled."""
     with patch("hft_platform.execution.positions.MetricsRegistry") as mock_mr:
         mock_mr.get.return_value = None
         from hft_platform.execution.positions import PositionStore

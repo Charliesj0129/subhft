@@ -6,8 +6,8 @@ on, ``GatewayService`` used to put commands straight onto ``_api_queue`` and
 skip all of them. These tests run the same guard through both paths and
 require the same outcome.
 
-The risk-engine fast paths (FastGate, the Rust validator) are covered here too:
-neither may block an exit, and a Rust approval may not skip a Python cap.
+The risk-engine fast path (FastGate) is covered here too:
+it may not block an exit, and the Python price cap still applies.
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 
 Every test in this file fails against the pre-fix tree. They cover the
 boundary between the three places that each hold a piece of position state --
-the Python dicts, the Rust tracker, and the on-disk checkpoint -- because each
+the Python dicts, the Rust tracker (removed 2026-11-23), and the on-disk checkpoint -- because each
 defect was a disagreement between two of them rather than a fault inside one.
 """
 
