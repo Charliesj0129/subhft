@@ -29,6 +29,8 @@ from tests.unit.hotpath._r47_lockstep import (
     make_tick,
 )
 
+pytestmark = [pytest.mark.usefixtures("compiled_kernels"), pytest.mark.timeout(30, func_only=True)]
+
 N_EVENTS = 5000
 STALE_LAG_NS = 600 * MS  # past the 500 ms staleness guard of the runner and the kernel
 

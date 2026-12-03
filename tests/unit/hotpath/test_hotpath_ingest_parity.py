@@ -32,6 +32,8 @@ from tests.unit.hotpath._r47_lockstep import (
     install_clock,
 )
 
+pytestmark = [pytest.mark.usefixtures("compiled_kernels"), pytest.mark.timeout(30, func_only=True)]
+
 CODES = ["TMFL6", "TXFL6"]
 PRICE_SCALE = 10_000
 SECOND = 1_000_000_000

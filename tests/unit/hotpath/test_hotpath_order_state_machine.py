@@ -48,6 +48,8 @@ from tests.unit.hotpath._r47_lockstep import (
     make_tick,
 )
 
+pytestmark = [pytest.mark.usefixtures("compiled_kernels"), pytest.mark.timeout(30, func_only=True)]
+
 STALE_LAG_NS = 600 * MS
 TTL_REASON = "live_order_ttl_expired"
 CORRUPT_BITS = QUALITY_GAP | QUALITY_STATE_RESET
