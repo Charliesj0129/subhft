@@ -6,9 +6,8 @@ compiled side is HotPathEngine fed by QuotePacker with a manual clock. Both see
 the same payloads, the same clock and the same broker feedback, so any
 difference in a decision or in the compared state is a parity break.
 
-Importing this module compiles the kernels. numba's cold-cache JIT takes over a
-minute, which would be charged to whichever test first built an engine and trip
-the 30 s per-test timeout; collection is not timed, so the warm-up runs here.
+numba's cold-cache JIT takes over a minute, so the conftest fixture
+compiled_kernels calls warm_kernels() outside the 30 s per-test timeout.
 """
 
 from __future__ import annotations
@@ -161,7 +160,7 @@ class StepOutcome:
     new_orders: list[SimOrder] = field(default_factory=list)
 
 
-def _warm_kernels() -> None:
+def warm_kernels() -> None:
     """Build one throwaway engine so every compiled function is in numba's cache."""
     HotPathEngine(
         [SYMBOL],
@@ -178,9 +177,6 @@ def _warm_kernels() -> None:
         command_capacity=1 << 4,
         feedback_capacity=1 << 4,
     )
-
-
-_warm_kernels()
 
 
 def open_risk(eng: HotPathEngine) -> None:

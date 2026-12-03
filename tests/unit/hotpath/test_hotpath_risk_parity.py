@@ -73,6 +73,8 @@ from hft_platform.risk.validators import (
     PriceBandValidator,
 )
 
+pytestmark = pytest.mark.timeout(30, func_only=True)
+
 ROOT = Path(__file__).resolve().parents[3]
 SYMBOLS_FILE = ROOT / "config" / "symbols.yaml"
 
@@ -580,14 +582,12 @@ def hermetic_env(mp: pytest.MonkeyPatch) -> None:
     mp.setenv("HFT_STALE_EVENT_THRESHOLD_MS", "500")
 
 
+@pytest.fixture(scope="module", autouse=True)
 def _warm_kernels() -> None:
-    """Compile the kernels at collection time: a cold numba build is ~80 s, over the 30 s per-test timeout."""
+    """Compile the kernels outside the 30 s per-test timeout: a cold numba build is ~80 s."""
     with pytest.MonkeyPatch.context() as mp:
         hermetic_env(mp)
         make_hot_path()
-
-
-_warm_kernels()
 
 
 def config_for(kind: str, tmp_dir: Path) -> Path:
