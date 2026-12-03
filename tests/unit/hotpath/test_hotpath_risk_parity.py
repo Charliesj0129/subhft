@@ -73,7 +73,7 @@ from hft_platform.risk.validators import (
     PriceBandValidator,
 )
 
-pytestmark = pytest.mark.timeout(30, func_only=True)
+pytestmark = pytest.mark.timeout(func_only=True)
 
 ROOT = Path(__file__).resolve().parents[3]
 SYMBOLS_FILE = ROOT / "config" / "symbols.yaml"

@@ -14,10 +14,15 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import functools
+import pickle
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from unittest import mock
+
+import yaml
 
 import hft_platform.strategies.r47_maker as r47mod
 from hft_platform.contracts.execution import FillEvent, OrderEvent, OrderStatus
@@ -199,9 +204,26 @@ def open_risk(eng: HotPathEngine) -> None:
     eng.push_feedback(L.FBK_SYMBOL_ENABLE, 0, v0=1)
 
 
+_yaml_safe_load = yaml.safe_load
+
+
+@functools.lru_cache(maxsize=None)
+def _parsed_yaml(path: str) -> bytes:
+    with open(path, encoding="utf-8") as f:
+        return pickle.dumps(_yaml_safe_load(f))
+
+
+def _cached_safe_load(stream: Any) -> Any:
+    """Parse each config file once per process; every caller still gets its own copy."""
+    name = getattr(stream, "name", None)
+    return pickle.loads(_parsed_yaml(name)) if isinstance(name, str) else _yaml_safe_load(stream)
+
+
 class LockstepRig:
     """Python R47 pipeline and HotPathEngine driven by the same inputs."""
 
+    # Parsing symbols.yaml is ~0.2 s and one rig does it three times; hypothesis builds one rig per example.
+    @mock.patch.object(yaml, "safe_load", _cached_safe_load)
     def __init__(
         self,
         clock: ManualClock,
