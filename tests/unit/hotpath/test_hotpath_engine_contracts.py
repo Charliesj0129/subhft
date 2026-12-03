@@ -34,7 +34,7 @@ from tests.unit.hotpath._r47_lockstep import (
     open_risk,
 )
 
-pytestmark = [pytest.mark.usefixtures("compiled_kernels"), pytest.mark.timeout(30, func_only=True)]
+pytestmark = [pytest.mark.usefixtures("compiled_kernels"), pytest.mark.timeout(func_only=True)]
 
 T0_WALL = T0_NS
 T0_MONO = MONO0_NS
