@@ -358,6 +358,8 @@ class ExecutionNormalizer:
                 side = action
             elif action == -1:
                 side = Side.SELL
+            elif type(action) is int and action == 1:
+                side = Side.BUY
             else:
                 action_name = str(action).rsplit(".", 1)[-1].strip().lower()
                 if action_name == "buy":
