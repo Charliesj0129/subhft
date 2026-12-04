@@ -127,4 +127,6 @@ async def test_gateway_corrupt_snapshot_blocks_new_but_allows_cancel(tmp_path):
         )
         await service._process_envelope(IntentEnvelope(intent=intent, enqueued_ns=0, ack_token="test"))
     assert dispatched == [IntentType.CANCEL, IntentType.FORCE_FLAT]
-    assert service._rejection_sink.empty()
+    assert service._rejection_sink.qsize() == 1
+    released = service._rejection_sink.get_nowait()
+    assert (released.intent_id, released.reason_code, released.side) == (1, "DEDUP_CAPACITY", Side.BUY)

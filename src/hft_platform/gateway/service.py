@@ -297,7 +297,7 @@ class GatewayService:
                 else:
                     self._rejected += 1
                     self._emit_reject("DEDUP_CAPACITY")
-
+                    self._feed_back_capacity_refusal(intent, key)
                     self._record_latency(t0)
                     return
         else:
@@ -703,6 +703,25 @@ class GatewayService:
                     metrics.rejection_sink_overflow_total.inc()
             except Exception:  # noqa: BLE001
                 pass
+
+    def _feed_back_capacity_refusal(self, intent: Any, key: str) -> None:
+        """Release the strategy pending slot for a NEW the full dedup window refused.
+
+        The window holds no record for the refused key, so nothing was reserved,
+        committed or dispatched: the strategy incremented its pending counter at
+        submit and only this feedback decrements it. Without it R47 keeps
+        pending_buy counted after capacity returns and never quotes the cover
+        again.
+
+        The evidence that tells a fresh refusal from a duplicate of a live order
+        is the exposure store, not the refusal text. A key whose committed
+        record was evicted from the window can still own a live reservation;
+        that order's slot belongs to the live order, so no feedback is sent.
+        """
+        has_order = getattr(self._exposure, "has_order", None)
+        if callable(has_order) and has_order(key):
+            return
+        self._send_rejection_feedback(intent, "DEDUP_CAPACITY")
 
     def set_rejection_sink(self, sink: asyncio.Queue | None) -> None:
         """Public setter for rejection feedback queue (bootstrap wiring)."""

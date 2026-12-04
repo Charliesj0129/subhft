@@ -80,7 +80,7 @@ async def test_inflight_dedup_capacity_prevents_duplicate_dispatch(second_type: 
 
 
 @pytest.mark.asyncio
-async def test_capacity_refusal_does_not_repeat_pending_feedback():
+async def test_capacity_refusal_releases_pending_once_per_refusal():
     adapter = PausedAdapter()
     dedup = IdempotencyStore(window_size=1, persist_enabled=False)
     assert dedup.check_or_reserve_protected("original") is None
@@ -109,9 +109,12 @@ async def test_capacity_refusal_does_not_repeat_pending_feedback():
         idempotency_key="other",
     )
     envelope = IntentEnvelope(intent=intent, enqueued_ns=0, ack_token="other")
-    await service._process_envelope(envelope)
-    await service._process_envelope(envelope)
-    assert feedback.empty()
+    for refusals_so_far in (1, 2):
+        await service._process_envelope(envelope)
+        assert feedback.qsize() == refusals_so_far
+    released = feedback.get_nowait()
+    assert (released.intent_id, released.strategy_id, released.symbol) == (2, "s", "TX")
+    assert (released.side, released.reason_code, released.was_approved) == (Side.BUY, "DEDUP_CAPACITY", False)
     assert dedup.check_or_reserve_protected("original").approved is None
 
 
