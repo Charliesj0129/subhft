@@ -58,7 +58,7 @@ scrape_configs:
     # without a job matcher.
     metric_relabel_configs:
       - source_labels: [__name__]
-        regex: "(wal|dlq)_.*"
+        regex: "(wal|dlq)_.*|hft_metrics_partial_scrape"
         action: keep
 
   - job_name: "node"

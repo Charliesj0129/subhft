@@ -24,6 +24,15 @@ groups:
       summary: "Scrape target {{ $labels.job }} is down"
       description: "{{ $labels.instance }} (job {{ $labels.job }}) has been unscrapable for >10m; every alert on its metrics is silently empty until it is back."
 
+  - alert: MetricsPartialScrape
+    expr: max_over_time(hft_metrics_partial_scrape[1m]) == 1
+    for: 0s
+    labels:
+      severity: critical
+    annotations:
+      summary: "Metrics scrape is incomplete"
+      description: "{{ $labels.job }} at {{ $labels.instance }} returned partial metrics in the last minute; one or more collectors may be missing."
+
   # Feed Health
   - alert: FeedGapCritical
     expr: rate(feed_events_total[30s]) == 0 and market_trading_hours_active == 1
@@ -1794,13 +1803,15 @@ groups:
 
   # ── WAL Integrity (M-12) ─────────────────────────────────────
   - alert: WALCorruptionDetected
-    expr: increase(wal_corrupt_files_total[1h]) > 0
+
+
+    expr: wal_corrupt_files_total{job="wal-loader"} > 0
     for: 0s
     labels:
       severity: critical
     annotations:
       summary: "Corrupt WAL files detected"
-      description: "{{ $value }} corrupt WAL file(s) quarantined in the last hour."
+      description: "{{ $value }} corrupt WAL file(s) quarantined since this loader started; inspect the quarantine before restarting it."
 
   - alert: WALReplayErrorsDetected
     expr: increase(wal_replay_errors_total[1h]) > 0

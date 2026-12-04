@@ -175,13 +175,13 @@ strategy.handle_event() → List[OrderIntent]
   │    4. Risk → 5. Command → 6. Dispatch          ││
   │    7. Commit                                   ││
   │    ↓                                           ││
-  │  await OrderAdapter.execute(cmd)  ─────────┐   ││
+  │  await OrderAdapter.execute_with_outcome(cmd) ││
   └────────────────────────────────────────────┼───┘│
                                                │    │
   OrderAdapter.run() → execute(cmd) ←──────────┴────┘
     ↓ the single order gate (B2): order mode, HALT, dedup,
     │   rate limits, CBs, platform reduce-only, shadow,
-    │   client validate; returns False on a refusal
+    │   client validate; execute() returns False on refusal
     ↓
   _api_queue → _api_worker
     ↓ re-checks HALT, then broker back-pressure (NEW/AMEND
@@ -201,8 +201,9 @@ strategy.handle_event() → List[OrderIntent]
 | 3b | `channel.submit_nowait()` | `gateway/channel.py` | OrderIntent → IntentEnvelope | `LocalIntentChannel` (with gateway) |
 | 4a | `RiskEngine.evaluate()` | `risk/engine.py` | OrderIntent → `RiskDecision` | Sync validator chain |
 | 4b | `GatewayService._process_envelope()` | `gateway/service.py` | Envelope → 7-step pipeline | Dedup→Policy→Exposure→Risk→Cmd→Dispatch→Commit |
+| 4c | `OrderAdapter.execute_with_outcome()` | `order/adapter.py` | OrderCommand → dispatch outcome | Proven local refusals release gateway exposure; unknown outcomes retain it |
 | 5 | `RiskEngine.create_command()` | `risk/engine.py` | OrderIntent → `OrderCommand` | Attach deadline_ns, storm_guard_state |
-| 6 | `order_queue.put_nowait()` | — | OrderCommand | `asyncio.Queue` (no gateway; the gateway awaits `execute()` directly) |
+| 6 | `order_queue.put_nowait()` | — | OrderCommand | `asyncio.Queue` (no gateway; the gateway awaits `execute_with_outcome()` directly) |
 | 7 | `OrderAdapter.execute()` | `order/adapter.py` | OrderCommand → `_api_queue`, or False | The single order gate on both paths |
 | 8 | `_dispatch_to_api()` | `order/adapter.py` | → `broker.place_order()` | Thread pool via `asyncio.to_thread()` |
 
@@ -364,7 +365,7 @@ Mode B: WAL-First (HFT_RECORDER_MODE=wal_first)
        ↓
   Shard claim (fcntl LOCK_EX) → ClickHouse INSERT
        ↓ (on failure)
-  DLQ for failed rows
+  original WAL retained for retry (no additional DLQ copy)
 ```
 
 ### Backpressure Cascade

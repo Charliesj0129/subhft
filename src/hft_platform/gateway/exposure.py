@@ -7,7 +7,7 @@ Architecture (D2):
 - AMEND intents compute delta exposure against the original order's reservation.
 - Symbol cardinality is bounded by _max_symbols (CE2-12); zero-balance eviction
   runs before rejecting new symbols.
-- Per-order tracking enables lifecycle-based release and TTL expiry.
+- Per-order tracking enables identity-based release after confirmation.
 """
 
 from __future__ import annotations
@@ -93,6 +93,7 @@ class ExposureStore:
     Env vars:
         HFT_EXPOSURE_GLOBAL_MAX_NOTIONAL: global max notional (scaled int; 0=disabled)
         HFT_EXPOSURE_MAX_SYMBOLS: max unique (acct, strategy, symbol) entries (default 10_000)
+        HFT_EXPOSURE_MAX_ORDERS: max outstanding tracked orders (default 10_000)
     """
 
     def __init__(
@@ -110,6 +111,7 @@ class ExposureStore:
         self._max_symbols: int = (
             max_symbols if max_symbols is not None else int(os.getenv("HFT_EXPOSURE_MAX_SYMBOLS", "10000"))
         )
+        self._max_orders: int = max(1, int(os.getenv("HFT_EXPOSURE_MAX_ORDERS", "10000")))
         # acct → strategy_id → symbol → notional_scaled
         self._exposure: dict[str, dict[str, dict[str, int]]] = {}
         self._symbol_count: int = 0  # tracks total leaf entries
@@ -117,11 +119,14 @@ class ExposureStore:
         self._strategy_notional = dict[tuple[str, str], int]()
         self._lock = threading.Lock()
         self._limits: dict[str, ExposureLimits] = limits or {}
-        # Per-order tracking: hold reservations until fill/cancel/TTL (Bug #6+#7 fix)
+
         self._order_notionals: dict[str, int] = {}  # order_key → reserved notional
         self._order_ts: dict[str, float] = {}  # order_key → monotonic timestamp
         self._order_exp_keys: dict[str, tuple[str, str, str]] = {}  # order_key → (acct, strat, sym)
-        self._pending_amend_deltas: dict[str, int] = {}  # target_key → last delta (for rollback)
+        self._order_commands: dict[str, Any] = {}
+        self._pending_amend_deltas: dict[str, int] = {}
+        self._pending_amend_keys: dict[str, Any] = {}
+        self._pending_amend_commands: dict[str, Any] = {}
 
     # ── Hot path ──────────────────────────────────────────────────────────
 
@@ -171,6 +176,7 @@ class ExposureStore:
         intent: OrderIntent,
         *,
         order_key: str = "",
+        reservation_id: object | None = None,
     ) -> tuple[bool, str]:
         """Atomic check-and-update with per-order tracking.
 
@@ -192,7 +198,9 @@ class ExposureStore:
             price=intent.price,
             qty=intent.qty,
             order_key=order_key,
+            reservation_id=reservation_id,
             target_order_key=intent.target_order_id or "",
+            price_type=getattr(intent, "price_type", "LMT"),
         )
 
     def _adjust_notional(self, account, strategy, symbol, delta):
@@ -214,20 +222,26 @@ class ExposureStore:
         self,
         key: ExposureKey,
         target_key: str,
+        amend_key: object,
         new_notional: int,
     ) -> tuple[bool, str]:
         """Check AMEND delta exposure against limits.
 
         Computes delta = new_notional - old_notional (from per-order tracking).
-        If target_key is unknown, treats full new_notional as the delta (conservative).
+        An untracked original reserves the full new notional, as on main.
         """
         with self._lock:
             bucket = (key.account, key.strategy_id, key.symbol)
             reserved_bucket = self._order_exp_keys.get(target_key)
+            if reserved_bucket is None:
+                if len(self._order_notionals) >= self._max_orders:
+                    return False, "ORDER_RESERVATION_CAPACITY"
             if reserved_bucket is not None and reserved_bucket != bucket:
                 return False, "AMEND_EXPOSURE_KEY_MISMATCH"
 
             old_notional = self._order_notionals.get(target_key, 0)
+
+            new_notional = max(old_notional, new_notional)
             delta = new_notional - old_notional
 
             if delta > 0:
@@ -247,10 +261,12 @@ class ExposureStore:
 
             # Update per-order record and save delta for possible rollback
             if target_key:
-                self._order_notionals[target_key] = new_notional
+                self._order_notionals[target_key] = old_notional + delta
                 self._order_ts[target_key] = time.monotonic()
                 self._order_exp_keys.setdefault(target_key, bucket)
                 self._pending_amend_deltas[target_key] = delta
+                self._pending_amend_keys[target_key] = amend_key
+                self._pending_amend_commands.pop(target_key, None)
 
         return True, "OK"
 
@@ -263,19 +279,37 @@ class ExposureStore:
         qty: int,
         order_key: str = "",
         target_order_key: str = "",
+        price_type: str = "LMT",
+        reservation_id: object | None = None,
     ) -> tuple[bool, str]:
         """Typed fast-path variant using primitive fields (avoids OrderIntent materialization)."""
         if int(intent_type) in (int(IntentType.CANCEL), int(IntentType.FORCE_FLAT)):
             return True, "OK"
 
+        if int(price) < 0 or int(qty) < 0:
+            return False, "EXPOSURE_INVALID_PRICE_OR_QTY"
+
+        if int(price) == 0:
+            return False, "EXPOSURE_UNPRICED_ORDER"
+        if int(intent_type) == int(IntentType.NEW):
+            if price_type != "LMT" and str(price_type).strip().upper() in ("MKT", "MKP"):
+                return False, "EXPOSURE_UNBOUNDED_MARKET_NEW"
+
         if int(intent_type) == int(IntentType.AMEND):
             target_key = target_order_key or order_key
             new_notional = int(price) * int(qty)
-            return self._check_amend_impl(key, target_key, new_notional)
+            return self._check_amend_impl(key, target_key, reservation_id or order_key or object(), new_notional)
 
+        if price <= 0 or qty <= 0:
+            return False, "INVALID_EXPOSURE_ORDER"
         notional = int(price) * int(qty)
 
         with self._lock:
+            if order_key:
+                if order_key in self._order_notionals:
+                    return False, "ORDER_ALREADY_RESERVED"
+                if len(self._order_notionals) >= self._max_orders:
+                    return False, "ORDER_RESERVATION_CAPACITY"
             if self._global_max > 0 and self._global_notional + notional > self._global_max:
                 return False, "GLOBAL_EXPOSURE_LIMIT"
 
@@ -302,6 +336,7 @@ class ExposureStore:
         intent: OrderIntent,
         *,
         order_key: str = "",
+        reservation_id: object | None = None,
     ) -> None:
         """Reduce exposure on rejection.  Uses per-order tracking when available.
 
@@ -316,12 +351,11 @@ class ExposureStore:
         if intent.intent_type == IntentType.AMEND:
             target_key = intent.target_order_id or order_key
             if target_key:
-                self._rollback_amend(key, target_key)
+                self._rollback_amend(key, target_key, reservation_id or order_key or intent.idempotency_key)
             return
 
-        # NEW path — prefer per-order release
         _ok = order_key or intent.idempotency_key
-        if _ok and _ok in self._order_notionals:
+        if _ok:
             self.release_by_order(_ok)
             return
 
@@ -340,6 +374,7 @@ class ExposureStore:
         qty: int,
         order_key: str = "",
         target_order_key: str = "",
+        reservation_id: object | None = None,
     ) -> None:
         if int(intent_type) in (int(IntentType.CANCEL), int(IntentType.FORCE_FLAT)):
             return
@@ -347,11 +382,11 @@ class ExposureStore:
         if int(intent_type) == int(IntentType.AMEND):
             target_key = target_order_key or order_key
             if target_key:
-                self._rollback_amend(key, target_key)
+                self._rollback_amend(key, target_key, reservation_id or order_key)
             return
 
         # NEW path — prefer per-order release
-        if order_key and order_key in self._order_notionals:
+        if order_key:
             self.release_by_order(order_key)
             return
 
@@ -363,46 +398,97 @@ class ExposureStore:
 
     # ── Per-order lifecycle ──────────────────────────────────────────────
 
+    def has_order(self, order_key: str) -> bool:
+        """Check whether a NEW key is still reserved, under the store lock."""
+        with self._lock:
+            return order_key in self._order_notionals
+
     def release_by_order(self, order_key: str) -> int:
         """Release exposure for a specific order.  Returns released notional."""
         with self._lock:
-            notional = self._order_notionals.pop(order_key, 0)
-            self._order_ts.pop(order_key, None)
-            exp_tuple = self._order_exp_keys.pop(order_key, None)
-            self._pending_amend_deltas.pop(order_key, None)
-            if notional > 0 and exp_tuple:
-                acct, strat, sym = exp_tuple
-                if sym in self._exposure.get(acct, {}).get(strat, {}):
-                    self._adjust_notional(acct, strat, sym, -notional)
+            return self._release_by_order_locked(order_key)
+
+    def _release_by_order_locked(self, order_key: str) -> int:
+        notional = self._order_notionals.pop(order_key, 0)
+        self._order_ts.pop(order_key, None)
+        exp_tuple = self._order_exp_keys.pop(order_key, None)
+        self._order_commands.pop(order_key, None)
+        self._pending_amend_deltas.pop(order_key, None)
+        self._pending_amend_keys.pop(order_key, None)
+        self._pending_amend_commands.pop(order_key, None)
+        if notional > 0 and exp_tuple:
+            acct, strat, sym = exp_tuple
+            if sym in self._exposure.get(acct, {}).get(strat, {}):
+                self._adjust_notional(acct, strat, sym, -notional)
         return notional
 
-    def _rollback_amend(self, key: ExposureKey, target_key: str) -> None:
+    def bind_order_command(self, order_key: str, command: Any) -> None:
+        """Associate a gateway NEW reservation with its actual adapter command."""
+        with self._lock:
+            if order_key in self._order_notionals:
+                self._order_commands[order_key] = command
+
+    def release_by_command(self, order_key: str, command: Any) -> int:
+        """Release only the reservation owned by this locally rejected command."""
+        with self._lock:
+            if self._order_commands.get(order_key) is not command:
+                return 0
+            return self._release_by_order_locked(order_key)
+
+    def bind_amend_command(self, target_key: str, reservation_id: object, command: Any) -> None:
+        """Carry the reservation identity to the command without changing its contract."""
+        with self._lock:
+            if self._pending_amend_keys.get(target_key) is reservation_id:
+                self._pending_amend_commands[target_key] = command
+
+    def release_amend_command(self, key: ExposureKey, target_key: str, command: Any) -> None:
+        with self._lock:
+            if self._pending_amend_commands.get(target_key) is not command:
+                return
+            reservation_id = self._pending_amend_keys.get(target_key)
+        self._rollback_amend(key, target_key, reservation_id)
+
+    def _rollback_amend(self, key: ExposureKey, target_key: str, amend_key: object) -> None:
         """Undo the delta committed by a rejected AMEND."""
         with self._lock:
+            if not amend_key or self._pending_amend_keys.get(target_key) != amend_key:
+                return
+            if self._order_exp_keys.get(target_key) != (key.account, key.strategy_id, key.symbol):
+                return
+            self._pending_amend_keys.pop(target_key, None)
+            self._pending_amend_commands.pop(target_key, None)
             delta = self._pending_amend_deltas.pop(target_key, 0)
             if delta == 0:
+                if self._order_notionals.get(target_key) == 0:
+                    self._release_by_order_locked(target_key)
                 return
             # Reverse the delta
             if key.symbol in self._exposure.get(key.account, {}).get(key.strategy_id, {}):
                 self._adjust_notional(key.account, key.strategy_id, key.symbol, -delta)
             # Restore per-order notional to pre-amend value
             if target_key in self._order_notionals:
-                self._order_notionals[target_key] = max(0, self._order_notionals[target_key] - delta)
+                remaining = max(0, self._order_notionals[target_key] - delta)
+                if remaining:
+                    self._order_notionals[target_key] = remaining
+                else:
+                    self._order_notionals[target_key] = 0
+                    self._release_by_order_locked(target_key)
 
     def expire_stale_orders(self, max_age_s: float) -> int:
-        """Expire per-order reservations older than *max_age_s*.  Returns count expired."""
+        """Release reservations by age, even though age does not prove terminal state."""
         now = time.monotonic()
-        expired_keys: list[str] = []
         with self._lock:
-            for ok, ts in self._order_ts.items():
-                if now - ts > max_age_s:
-                    expired_keys.append(ok)
+            expired = [key for key, ts in self._order_ts.items() if now - ts > max_age_s]
         count = 0
-        for ok in expired_keys:
-            released = self.release_by_order(ok)
-            if released > 0:
+        for key in expired:
+            with self._lock:
+                timestamp = self._order_ts.get(key)
+                if timestamp is None or now - timestamp <= max_age_s:
+                    continue
+                notional = self._release_by_order_locked(key)
+            if notional > 0:
                 count += 1
-                logger.info("exposure_order_expired", order_key=ok, notional=released)
+                logger.info("exposure_order_expired", order_key=key, notional=notional)
         return count
 
     def get_exposure(self, account: str, strategy_id: str, symbol: str) -> int:

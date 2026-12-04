@@ -167,7 +167,7 @@ class MarkToMarketCalculator:
                     continue
 
                 mid = self._mid_price_fn(pos.symbol) if pos.avg_price_scaled >= 0 else None
-                if mid is None:
+                if mid is None or mid <= 0:
                     unpriced += 1
                     if pos.symbol not in unpriced_symbols:
                         unpriced_symbols.append(pos.symbol)

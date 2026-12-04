@@ -99,8 +99,8 @@ async def test_mismatch_detected() -> None:
 
 
 @pytest.mark.asyncio
-async def test_verify_dedupes_duplicate_code_across_broker_position_types() -> None:
-    """Startup verification must not inflate broker_qty on mixed account snapshots."""
+async def test_verify_rejects_duplicate_code_across_broker_position_types() -> None:
+    """Startup verification cannot trust ambiguous mixed account snapshots."""
     client = FakeBrokerClient(
         [
             FakeBrokerPosition("2330", 100, "Long"),
@@ -113,7 +113,7 @@ async def test_verify_dedupes_duplicate_code_across_broker_position_types() -> N
     result = await verifier.verify()
 
     assert result == []
-    assert verifier.status == 1
+    assert verifier.status == 3
 
 
 @pytest.mark.asyncio
@@ -326,8 +326,8 @@ async def test_broker_only_recovery_uses_wildcard_strategy_id() -> None:
 
 
 @pytest.mark.asyncio
-async def test_dual_recovery_broker_only_symbol_uses_wildcard() -> None:
-    """In dual mode, a symbol found only in broker (not in checkpoint) gets '*'."""
+async def test_dual_recovery_broker_only_symbol_halts_without_proof() -> None:
+    """In dual mode, an unexplained broker-only symbol prevents recovery."""
     # Checkpoint has TXFD6 for strat_a
     ckpt = {
         "ACC1:strat_a:TXFD6": {
@@ -361,9 +361,6 @@ async def test_dual_recovery_broker_only_symbol_uses_wildcard() -> None:
         result = await verifier.recover(trading_date="20260414", account_id="ACC1")
 
     assert result.source == "dual"
-    recovery = store._recovery_positions
-    # MXFJ6 should have strategy_id=MANUAL_STRATEGY_ID
-    mxfj_entries = {k: v for k, v in recovery.items() if "MXFJ6" in k}
-    assert len(mxfj_entries) == 1
-    mxfj_data = next(iter(mxfj_entries.values()))
-    assert mxfj_data["strategy_id"] == MANUAL_STRATEGY_ID
+    assert result.halted
+    assert store._recovery_positions == {}
+    assert any(row["symbol"] == "MXFJ6" and row["action"] == "halt" for row in result.mismatches)

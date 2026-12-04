@@ -1,8 +1,7 @@
-"""Tests for P0-A: Exposure release and dedup ordering correctness on QueueFull.
+"""Tests for P0-A: Exposure and dedup ordering on adapter refusal.
 
-Covers two bugs fixed in gateway/service.py:
-  C1: Exposure was not released when api_queue raised QueueFull.
-  C2: Dedup was committed approved=True before dispatch, causing TOCTOU corruption.
+The adapter's boolean refusal does not prove that no broker dispatch happened;
+the gateway must retain exposure and commit the dedup decision as rejected.
 """
 
 import asyncio
@@ -25,6 +24,7 @@ from hft_platform.gateway.dedup import IdempotencyStore
 from hft_platform.gateway.exposure import ExposureKey, ExposureStore
 from hft_platform.gateway.policy import GatewayPolicy
 from hft_platform.gateway.service import GatewayService
+from hft_platform.order.dispatch_outcome import DispatchOutcome
 
 
 def _queue_gate(api_queue):
@@ -120,13 +120,9 @@ async def _run_one_intent(svc: GatewayService, ch: LocalIntentChannel, intent: O
         await task
 
 
-# ── C1: Exposure release on QueueFull ────────────────────────────────────────
-
-
 @pytest.mark.asyncio
-async def test_queuefull_releases_exposure():
-    """C1: Exposure reserved in Step 3 must be released when api_queue raises QueueFull."""
-    # Use a tight notional cap so we can verify re-admission after release
+async def test_queuefull_adapter_refusal_retains_exposure():
+    """False from the gate does not establish an authoritative no-send outcome."""
     exposure = ExposureStore(global_max_notional=1_000_000)
     ch = LocalIntentChannel(maxsize=64, ttl_ms=0)
     svc, _ = _make_service(channel=ch, queue_full=True, exposure_store=exposure)
@@ -138,13 +134,10 @@ async def test_queuefull_releases_exposure():
     assert svc._rejected == 1
     assert svc._dispatched == 0
 
-    # After the failed dispatch, exposure must have been released so that the
-    # *same* notional can be reserved again on a retry.
+    assert exposure.global_notional == 1_000_000
     exp_key = ExposureKey(account="default", strategy_id="s1", symbol="TSE:2330")
-    ok, reason = exposure.check_and_update(exp_key, intent)
-    assert ok is True, (
-        f"Exposure was not released on QueueFull: second check_and_update returned ok={ok}, reason={reason}"
-    )
+    other = _make_intent(intent_id=2, key="other", price=1_000_000, qty=1)
+    assert exposure.check_and_update(exp_key, other) == (False, "GLOBAL_EXPOSURE_LIMIT")
 
 
 @pytest.mark.asyncio
@@ -170,6 +163,7 @@ async def test_queuefull_commits_dedup_as_rejected():
     dedup = IdempotencyStore(persist_enabled=False)
     ch = LocalIntentChannel(maxsize=64, ttl_ms=0)
     svc, _ = _make_service(channel=ch, queue_full=True, dedup_store=dedup)
+    svc._order_adapter.execute = AsyncMock(return_value=DispatchOutcome.NOT_SENT)
 
     intent = _make_intent(key="k_dedup_full")
     await _run_one_intent(svc, ch, intent)

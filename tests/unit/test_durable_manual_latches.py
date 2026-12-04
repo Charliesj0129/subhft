@@ -150,7 +150,7 @@ class TestKillSwitchDurability:
 
         assert kill_switch.active_path() == ".runtime/kill_switch"
         assert kill_switch.read_reason() == "written before the move"
-        assert kill_switch.deactivate() is True
+        assert kill_switch.release(token=kill_switch.current_token(), reason="test", actor="test") is True
         assert not legacy.exists()
         assert kill_switch.is_active() is False
 

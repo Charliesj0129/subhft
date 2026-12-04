@@ -25,6 +25,54 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  - interval: 1m
+    name: wal corruption before first scrape fires without a baseline
+    input_series:
+      - series: 'wal_corrupt_files_total{job="wal-loader",instance="loader:9090"}'
+        values: "1+0x1"
+      - series: 'wal_corrupt_files_total{job="hft-engine",instance="engine:9090"}'
+        values: "10+0x1"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: WALCorruptionDetected
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: wal-loader
+              instance: "loader:9090"
+            exp_annotations:
+              summary: "Corrupt WAL files detected"
+              description: "1 corrupt WAL file(s) quarantined since this loader started; inspect the quarantine before restarting it."
+  - interval: 1m
+    name: wal corruption alert stays quiet for an uncorrupted loader
+    input_series:
+      - series: 'wal_corrupt_files_total{job="wal-loader",instance="loader:9090"}'
+        values: "0+0x1"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: WALCorruptionDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: partial scrape is critical immediately and clears after recovery
+    input_series:
+      - series: 'hft_metrics_partial_scrape{job="wal-loader",instance="loader:9090"}'
+        values: "1 stale"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: MetricsPartialScrape
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: wal-loader
+              instance: "loader:9090"
+            exp_annotations:
+              summary: "Metrics scrape is incomplete"
+              description: "wal-loader at loader:9090 returned partial metrics in the last minute; one or more collectors may be missing."
+      - eval_time: 1m
+        alertname: MetricsPartialScrape
+        exp_alerts: []
+
   # ── StrategyBoundToNoLiveSymbols ────────────────────────────────
   - interval: 1m
     name: bound-to-no-live-symbols fires during the session

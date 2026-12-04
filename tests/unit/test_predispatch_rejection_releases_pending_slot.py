@@ -255,6 +255,11 @@ class TestEveryPreDispatchGuardReleases:
         _assert_released(_drain(sink), "client_validation_failed")
 
     @pytest.mark.asyncio
+    @pytest.mark.xfail(
+        strict=True,
+        reason="Unit 03 keeps a duplicate key's slot (releasing it could free the original in-flight order). "
+        "Correct release needs the per-order-id pending ledger of owner decision 1B.",
+    )
     async def test_a_duplicate_idempotency_key_releases_the_pending_slot(self, tmp_config):
         adapter, sink = _armed(tmp_config)
         existing = MagicMock()
@@ -323,7 +328,10 @@ class TestTheLeakCannotBeReintroduced:
         that calls ``_add_to_dlq`` and returns -- which no behavioural test
         for today's guards would catch.
         """
-        source = inspect.getsource(OrderAdapter.execute)
+        wrapper = inspect.getsource(OrderAdapter.execute)
+        source = inspect.getsource(OrderAdapter.execute_with_outcome)
+        assert "execute_with_outcome" in wrapper
+        assert "_add_to_dlq" not in wrapper
         assert "_reject_before_dispatch" in source
         assert "_add_to_dlq" not in source, (
             "execute() must route rejections through _reject_before_dispatch so "

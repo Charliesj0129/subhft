@@ -88,14 +88,15 @@ class TestWALWriterWriteDiskCheck:
 
 class TestWriteSyncAtomicCleanup:
     def test_temp_file_cleaned_on_rename_failure(self, tmp_path: Path, wal_writer: WALWriter) -> None:
-        """If rename fails, temp file is cleaned up."""
+        """If exclusive publication fails, the temp file is cleaned up."""
         filename = str(tmp_path / "test_table_123.jsonl")
-        with patch("os.rename", side_effect=OSError("rename failed")):
-            with pytest.raises(OSError, match="rename failed"):
+        with patch("os.link", side_effect=OSError("publication failed")):
+            with pytest.raises(OSError, match="publication failed"):
                 wal_writer._write_sync_atomic(filename, [{"x": 1}])
         # Temp files should be cleaned up
         tmp_files = list(tmp_path.glob("*.tmp"))
         assert len(tmp_files) == 0
+        assert not Path(filename).exists()
 
     def test_atomic_write_produces_complete_file(self, tmp_path: Path, wal_writer: WALWriter) -> None:
         """Atomic write creates a complete, readable JSONL file."""
@@ -181,8 +182,8 @@ class TestBatchWriterFlushFailureMergeBack:
 
 
 class TestBatchWriterTimerLoopCircuitBreaker:
-    def test_timer_loop_drops_data_after_max_failures(self, tmp_path: Path, monkeypatch) -> None:
-        """After N consecutive failures, data is dropped instead of merged back."""
+    def test_timer_loop_retains_data_after_max_failures(self, tmp_path: Path, monkeypatch) -> None:
+        """After repeated failures, the data remains available for retry."""
         monkeypatch.setenv("HFT_WAL_BATCH_INTERVAL_MS", "10")
         with patch("hft_platform.recorder.wal.MetricsRegistry") as cls:
             cls.get.return_value = MagicMock()
@@ -220,9 +221,8 @@ class TestBatchWriterTimerLoopCircuitBreaker:
             writer._timer_running = False
             timer.join(timeout=1.0)
 
-            # After circuit breaker trips, data is dropped (buffer_rows stays 0)
-            # because merge-back is skipped
             assert writer._write_batch_sync.call_count >= 1
+            assert writer._buffer_rows == 1
         finally:
             writer._timer_running = False
 

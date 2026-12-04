@@ -13,7 +13,7 @@ from structlog import get_logger
 from hft_platform.core import timebase
 from hft_platform.infra.ch_client import get_ch_config
 from hft_platform.recorder.schema import apply_schema, ensure_price_scaled_views
-from hft_platform.recorder.wal import WALWriter
+from hft_platform.recorder.wal import WAL_RETAINED, WALWriter
 
 # import clickhouse_connect # Mocked for now if not available in env
 try:
@@ -28,6 +28,10 @@ class WriterDoubleFaultError(Exception):
     """Both ClickHouse and WAL failed — raised to signal batcher of data loss risk."""
 
     pass
+
+
+class WriterRetainedError(Exception):
+    """The WAL batch retained the rows in memory after a failed flush."""
 
 
 class L7PartialMigrationError(RuntimeError):
@@ -188,6 +192,8 @@ class DataWriter:
 
         # EC-5: Health tracker reference
         self._health_tracker: Any = None
+        self._wal_failure_callback: Any = None
+        self._wal_success_callback: Any = None
 
         # Exponential backoff settings (configurable via env)
         self._max_retries = int(os.getenv("HFT_CH_MAX_RETRIES", str(self.DEFAULT_MAX_RETRIES)))
@@ -293,6 +299,23 @@ class DataWriter:
     def set_health_tracker(self, tracker: Any) -> None:
         self._health_tracker = tracker
 
+    def _report_retained_wal_failure(self, table: str, count: int) -> None:
+        if self._health_tracker:
+            try:
+                self._health_tracker.record_event("wal_failure", table=table, count=count)
+            except Exception as exc:
+                logger.error("wal_retained_health_event_failed", error_type=type(exc).__name__)
+        if self._wal_failure_callback is not None:
+            try:
+                self._wal_failure_callback()
+            except Exception as exc:
+                logger.error("wal_retained_failure_notification_failed", error_type=type(exc).__name__)
+
+    def _configure_wal_callbacks(self, writer: Any) -> None:
+        if self._wal_failure_callback is not None:
+            writer._timer_failure_callback = lambda: self._report_retained_wal_failure("batch", 0)
+            writer._timer_success_callback = self._wal_success_callback
+
     def _get_wal_batch_writer(self) -> Any:
         """Lazy-init WAL batch writer (CC-4).
 
@@ -308,6 +331,7 @@ class DataWriter:
         # First check (lock-free fast path)
         writer = self._wal_batch_writer
         if writer is not None:
+            self._configure_wal_callbacks(writer)
             return writer
         # Slow path: serialise initialisation
         with self._wal_batch_writer_init_lock:
@@ -321,6 +345,8 @@ class DataWriter:
                 except Exception as _exc:  # noqa: BLE001
                     # Leave as None; subsequent calls will retry under the lock.
                     self._wal_batch_writer = None
+            if self._wal_batch_writer is not None:
+                self._configure_wal_callbacks(self._wal_batch_writer)
             return self._wal_batch_writer
 
     def _get_table_lock(self, table: str) -> threading.Lock:
@@ -720,6 +746,9 @@ class DataWriter:
                 row_dicts = self._columnar_to_row_dicts(column_names, column_data, row_count)
                 wal_ok = await self.wal.write(table, row_dicts)
 
+            if wal_ok is WAL_RETAINED:
+                self._report_retained_wal_failure(table, row_count)
+                raise WriterRetainedError(f"WAL flush failed; rows retained for table={table}, rows={row_count}")
             if not wal_ok:
                 logger.critical(
                     "Data loss: both ClickHouse and WAL failed",
@@ -879,6 +908,9 @@ class DataWriter:
             else:
                 wal_ok = await self.wal.write(table, data)
 
+            if wal_ok is WAL_RETAINED:
+                self._report_retained_wal_failure(table, len(data))
+                raise WriterRetainedError(f"WAL flush failed; rows retained for table={table}, rows={len(data)}")
             if not wal_ok:
                 logger.critical(
                     "Data loss: both ClickHouse and WAL failed",
