@@ -71,6 +71,16 @@ tests:
               description: "wal-loader at loader:9090 returned partial metrics in the last minute; one or more collectors may be missing."
       - eval_time: 1m
         alertname: MetricsPartialScrape
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: wal-loader
+              instance: "loader:9090"
+            exp_annotations:
+              summary: "Metrics scrape is incomplete"
+              description: "wal-loader at loader:9090 returned partial metrics in the last minute; one or more collectors may be missing."
+      - eval_time: 2m
+        alertname: MetricsPartialScrape
         exp_alerts: []
 
   # ── StrategyBoundToNoLiveSymbols ────────────────────────────────

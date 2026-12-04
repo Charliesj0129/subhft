@@ -113,3 +113,55 @@ async def test_capacity_refusal_does_not_repeat_pending_feedback():
     await service._process_envelope(envelope)
     assert feedback.empty()
     assert dedup.check_or_reserve_protected("original").approved is None
+
+
+@pytest.mark.asyncio
+async def test_active_reservation_replay_commits_refusal_after_dedup_eviction():
+    adapter = PausedAdapter()
+    adapter.resume.set()
+    dedup = IdempotencyStore(window_size=1, persist_enabled=False)
+    exposure = ExposureStore()
+    feedback = asyncio.Queue()
+    policy = GatewayPolicy()
+    policy._startup_holdoff_until = 0
+    service = GatewayService(
+        channel=LocalIntentChannel(maxsize=3),
+        risk_engine=Risk(),
+        order_adapter=adapter,
+        exposure_store=exposure,
+        dedup_store=dedup,
+        storm_guard=SimpleNamespace(state=StormGuardState.NORMAL),
+        policy=policy,
+        rejection_sink=feedback,
+    )
+    service._metrics_enabled = False
+
+    def envelope(key, intent_id):
+        intent = OrderIntent(
+            intent_id=intent_id,
+            strategy_id="s",
+            symbol="TX",
+            intent_type=IntentType.NEW,
+            side=Side.BUY,
+            price=1_000_000,
+            qty=1,
+            idempotency_key=key,
+        )
+        return IntentEnvelope(intent=intent, enqueued_ns=0, ack_token=key)
+
+    first = envelope("first", 1)
+    await service._process_envelope(first)
+    await service._process_envelope(envelope("second", 2))
+    assert "first" not in dedup._records
+    assert exposure.global_notional == 2_000_000
+
+    await service._process_envelope(first)
+    assert dedup._records["first"].approved is False
+    assert dedup._records["first"].reason_code == "ORDER_ALREADY_RESERVED"
+    await service._process_envelope(first)
+
+    assert adapter.keys == ["first", "second"]
+    assert service._dedup_hits == 1
+    assert service._rejected == 2
+    assert exposure.global_notional == 2_000_000
+    assert feedback.empty()
