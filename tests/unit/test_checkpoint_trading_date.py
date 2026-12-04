@@ -8,6 +8,11 @@ from unittest.mock import MagicMock
 def _make_store(positions=None):
     """Create a mock PositionStore."""
     store = MagicMock()
+    store.snapshot_checkpoint_state.side_effect = lambda: (
+        *store.snapshot_positions_with_recovery(),
+        store._peak_equity_scaled,
+        store._total_realized_pnl_scaled,
+    )
     pos_dict = positions or {}
     store.positions = pos_dict
     store.snapshot_positions.return_value = pos_dict
@@ -108,6 +113,11 @@ def test_checkpoint_default_trading_date_provider(tmp_path):
 def _make_store_with_positions(positions=None):
     """Create a mock PositionStore with snapshot_positions support."""
     store = MagicMock()
+    store.snapshot_checkpoint_state.side_effect = lambda: (
+        *store.snapshot_positions_with_recovery(),
+        store._peak_equity_scaled,
+        store._total_realized_pnl_scaled,
+    )
     pos_dict = positions or {}
     store.positions = pos_dict
     store.snapshot_positions.return_value = pos_dict
@@ -229,7 +239,7 @@ def test_checkpoint_takes_both_views_in_one_lock_acquisition(tmp_path):
     writer = PositionCheckpointWriter(store=store, path=path, trading_date_provider=lambda: "20260405")
     writer.write_checkpoint()
 
-    store.snapshot_positions_with_recovery.assert_called_once()
+    store.snapshot_checkpoint_state.assert_called_once()
     store.snapshot_positions.assert_not_called()
 
 

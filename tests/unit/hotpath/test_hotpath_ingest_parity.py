@@ -159,7 +159,7 @@ def test_bidask_one_sided_and_empty_books_are_packed_as_such(clock: ManualClock)
     assert world.packer.counters.pushed == 3
 
 
-def test_bidask_with_more_than_five_positive_levels_is_refused_and_counted_unlike_the_normalizer(
+def test_bidask_with_more_than_five_positive_levels_is_refused_and_counted_by_both_paths(
     clock: ManualClock,
 ) -> None:
     world = World()
@@ -170,7 +170,7 @@ def test_bidask_with_more_than_five_positive_levels_is_refused_and_counted_unlik
     assert world.packer.counters.too_many_levels == 1
     assert world.packer.counters.pushed == 0 and world.pushed == 0, "a refused book must not touch the ring"
     event = world.norm.normalize_bidask(payload)
-    assert event is not None and len(event.bids) == 6
+    assert event is None
     assert world.packer.push_payload(ns_payload("TMFL6", clock.wall, **bidask_fields(ok, six))) is False
     assert world.packer.counters.too_many_levels == 2
     assert world.pushed == 0

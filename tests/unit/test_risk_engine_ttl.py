@@ -44,7 +44,7 @@ def engine(tmp_path):
     q_in = asyncio.Queue()
     q_out = asyncio.Queue(maxsize=4096)
     rejection_sink = asyncio.Queue(maxsize=64)
-    eng = RiskEngine(str(cfg), q_in, q_out, rejection_sink=rejection_sink)
+    eng = RiskEngine(str(cfg), q_in, q_out, rejection_sink=rejection_sink, position_provider=lambda *_: 0)
     return eng
 
 

@@ -1,7 +1,7 @@
 """Tests for G4: Cold-path fill gap recovery via ExecutionRouter.recover_fill_gaps().
 
 Covers:
-- DLQ orphaned fills resolved via checkpoint fallback when order_id_map is empty
+- DLQ orphaned fills remain unresolved when only a position checkpoint exists
 - Dedup skip for fills already processed
 - Empty DLQ short-circuits
 - Unresolvable fills remain in DLQ
@@ -80,9 +80,8 @@ class TestRecoverFillGaps:
         assert result == {"resolved": 0, "unresolved": 0, "skipped_dedup": 0}
 
     @pytest.mark.asyncio
-    async def test_checkpoint_fallback_resolves_orphaned_fill(self, tmp_path):
-        """When order_id_map is empty (post-crash), checkpoint provides
-        symbol→strategy mapping to resolve orphaned fills."""
+    async def test_checkpoint_alone_does_not_prove_orphaned_fill_owner(self, tmp_path):
+        """A checkpoint position is not evidence of an individual fill's owner."""
         # Prepare checkpoint with TXFD6 → strat_maker mapping
         from hft_platform.utils import jsonfast
 
@@ -120,9 +119,9 @@ class TestRecoverFillGaps:
         router = _make_router()
         result = await router.recover_fill_gaps(checkpoint_path=ckpt_path)
 
-        assert result["resolved"] == 1
-        assert result["unresolved"] == 0
-        assert dlq.count == 0  # DLQ drained
+        assert result["resolved"] == 0
+        assert result["unresolved"] == 1
+        assert dlq.count == 1
 
     @pytest.mark.asyncio
     async def test_unresolvable_fills_remain_in_dlq(self):
@@ -172,6 +171,7 @@ class TestRecoverFillGaps:
         dlq.add(fill)
 
         router = _make_router()
+        router._order_id_map["ORD1"] = "strat_a:1"
         # Pre-seed dedup window with the deal's key
         router._seen_fill_ids[fill_dedup_key(fill)] = None
 

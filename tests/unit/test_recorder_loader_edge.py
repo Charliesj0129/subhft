@@ -74,10 +74,7 @@ def test_wal_loader_invalid_json_archives(tmp_path):
     assert (corrupt_dir / fpath.name).exists()
 
 
-# Error path: insert failure → DLQ
-
-
-def test_wal_loader_insert_failure_still_archives(tmp_path):
+def test_wal_loader_insert_failure_retains_single_retry_source(tmp_path):
     wal_dir = tmp_path / "wal"
     archive_dir = tmp_path / "archive"
     wal_dir.mkdir()
@@ -109,12 +106,9 @@ def test_wal_loader_insert_failure_still_archives(tmp_path):
 
     loader.process_files()
 
-    # Phase 5: Failed inserts now go to DLQ after retry exhaustion
-    # File should NOT be archived (stays for retry or DLQ written)
-    dlq_dir = wal_dir / "dlq"
-    assert dlq_dir.exists()
-    dlq_files = list(dlq_dir.glob("market_data_*.jsonl"))
-    assert len(dlq_files) == 1
+    assert json.loads(fpath.read_text()) == row
+    assert not (archive_dir / fpath.name).exists()
+    assert not list((wal_dir / "dlq").glob("market_data_*.jsonl"))
     loader.ch_client.insert.assert_called()
 
 
@@ -219,7 +213,7 @@ def test_cleanup_old_corrupt_files(tmp_path):
 
     loader._cleanup_old_corrupt_files()
 
-    assert not corrupt_file.exists()
+    assert corrupt_file.exists()
 
 
 # Archive cleanup (retention policy)

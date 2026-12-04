@@ -59,7 +59,7 @@ strategies:
 def engine(risk_config):
     q_in = asyncio.Queue()
     q_out = asyncio.Queue()
-    return RiskEngine(risk_config, q_in, q_out)
+    return RiskEngine(risk_config, q_in, q_out, position_provider=lambda *_: 0)
 
 
 def _make_intent(**kwargs):
@@ -206,8 +206,9 @@ def test_position_provider_with_positions_dict_filters_strategy(risk_config):
 
 
 def test_position_provider_none(engine):
-    result = engine._current_strategy_symbol_net_position("2330", "s1")
-    assert result == 0
+    engine._position_provider = None
+    with pytest.raises(RuntimeError, match="position provider unavailable"):
+        engine._current_strategy_symbol_net_position("2330", "s1")
 
 
 # ---------------------------------------------------------------------------
@@ -539,7 +540,7 @@ async def test_run_order_queue_full_triggers_storm(risk_config):
     q_in = asyncio.Queue()
     q_out = asyncio.Queue(maxsize=1)
     q_out.put_nowait("filler")
-    eng = RiskEngine(risk_config, q_in, q_out)
+    eng = RiskEngine(risk_config, q_in, q_out, position_provider=lambda *_: 0)
     eng._rejection_sink = asyncio.Queue(maxsize=100)
     eng._dlq_drain_interval = 999  # Prevent drain during test
 

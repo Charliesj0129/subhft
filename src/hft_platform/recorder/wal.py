@@ -1,11 +1,12 @@
 import asyncio
 import fcntl
+import hashlib
 import itertools
 import os
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from structlog import get_logger
 
@@ -24,6 +25,23 @@ _loads = jsonfast.loads
 
 
 _file_seq = itertools.count()
+
+
+class _RetainedAfterFlushFailure:
+    """The batch remains buffered, but it is not yet durable."""
+
+    def __bool__(self) -> bool:
+        return False
+
+
+WAL_RETAINED = _RetainedAfterFlushFailure()
+
+
+class _BufferedBeforeFlush:
+    """Rows were accepted but no durability attempt has completed yet."""
+
+
+WAL_BUFFERED = _BufferedBeforeFlush()
 
 
 class WALWriter:
@@ -112,18 +130,22 @@ class WALWriter:
         self._record_fsync_latency(writer, "file", (time.monotonic() - t0) * 1000.0)
 
     def _maybe_fsync_dir(self, dir_path: str, *, writer: str) -> None:
-        now = time.monotonic()
         with self._fsync_state_lock:
-            if self._dir_fsync_min_ms > 0 and (now - self._last_dir_fsync_ts) * 1000.0 < self._dir_fsync_min_ms:
+            now = time.monotonic()
+            if (
+                self._last_dir_fsync_ts > 0
+                and self._dir_fsync_min_ms > 0
+                and (now - self._last_dir_fsync_ts) * 1000.0 < self._dir_fsync_min_ms
+            ):
                 return
-            self._last_dir_fsync_ts = now
-        dir_fd = os.open(dir_path, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            t0 = time.monotonic()
-            os.fsync(dir_fd)
-            self._record_fsync_latency(writer, "dir", (time.monotonic() - t0) * 1000.0)
-        finally:
-            os.close(dir_fd)
+            dir_fd = os.open(dir_path, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                t0 = time.monotonic()
+                os.fsync(dir_fd)
+                self._last_dir_fsync_ts = time.monotonic()
+                self._record_fsync_latency(writer, "dir", (self._last_dir_fsync_ts - t0) * 1000.0)
+            finally:
+                os.close(dir_fd)
 
     def _check_disk_space(self) -> bool:
         """Check available disk space; return True if sufficient."""
@@ -180,16 +202,15 @@ class WALWriter:
 
     def _write_sync_atomic(self, filename: str, data: list):
         """
-        Atomic write: write to temp file, then rename.
+        Atomic write: write to a temp file, then publish without replacement.
         This prevents partial reads by the loader.
 
         M2 (2026-04-25): cleanup uses ``finally:`` instead of ``except:`` so
-        orphan tmpfiles are removed even when the worker thread is killed by
-        SIGKILL or interpreter shutdown between fsync and rename. After a
-        successful rename the tmp_path no longer exists so the cleanup is a
-        no-op; on failure it removes the partial file and bumps a metric.
+        orphan tmpfiles are removed when Python unwinds on a write failure.
+        A process killed before cleanup can still leave a temporary file for
+        the startup sweep.
         """
-        # Write to temp file in same directory (for atomic rename)
+
         dir_path = os.path.dirname(filename)
         fd, tmp_path = tempfile.mkstemp(suffix=".tmp", dir=dir_path)
         try:
@@ -203,13 +224,12 @@ class WALWriter:
                     self._maybe_fsync_file(f.fileno(), writer="wal")
                 finally:
                     fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-            # Atomic rename (on POSIX systems)
-            os.rename(tmp_path, filename)
-            # fsync directory to ensure rename is durable on disk (coalesced when configured)
+
+            os.link(tmp_path, filename)
+            os.unlink(tmp_path)
+
             self._maybe_fsync_dir(dir_path, writer="wal")
         finally:
-            # If rename succeeded tmp_path no longer exists; if it failed (or
-            # this thread is dying) we remove the orphan partial file.
             if os.path.exists(tmp_path):
                 try:
                     os.unlink(tmp_path)
@@ -246,6 +266,8 @@ class WALBatchWriter:
         # Coalescing configuration
         self._batch_interval_ms = int(os.getenv("HFT_WAL_BATCH_INTERVAL_MS", "1000"))
         self._batch_max_rows = int(os.getenv("HFT_WAL_BATCH_MAX_ROWS", "5000"))
+
+        self._failure_max_rows = max(100_000, self._batch_max_rows * 20)
         self._file_max_bytes = int(float(os.getenv("HFT_WAL_FILE_MAX_MB", "50")) * 1024 * 1024)
 
         # Internal state
@@ -283,6 +305,15 @@ class WALBatchWriter:
         # Circuit breaker for merge-back retry in _flush_timer_loop
         self._merge_back_consecutive_failures: int = 0
         self._merge_back_max_failures: int = 3
+
+        self._admission_stopped = False
+        self._write_failing = False
+        self._failure_generation = 0
+        self._flush_in_progress = False
+        self._inflight_rows = 0
+        self._pending_dir_fsync = False
+        self._timer_failure_callback: Callable[[], None] | None = None
+        self._timer_success_callback: Callable[[int], None] | None = None
 
         # Background flush timer
         self._timer_running = True
@@ -355,18 +386,22 @@ class WALBatchWriter:
         self._record_fsync_latency("file", (time.monotonic() - t0) * 1000.0)
 
     def _maybe_fsync_dir(self, dir_path: str) -> None:
-        now = time.monotonic()
         with self._fsync_state_lock:
-            if self._dir_fsync_min_ms > 0 and (now - self._last_dir_fsync_ts) * 1000.0 < self._dir_fsync_min_ms:
+            now = time.monotonic()
+            if (
+                self._last_dir_fsync_ts > 0
+                and self._dir_fsync_min_ms > 0
+                and (now - self._last_dir_fsync_ts) * 1000.0 < self._dir_fsync_min_ms
+            ):
                 return
-            self._last_dir_fsync_ts = now
-        dir_fd = os.open(dir_path, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            t0 = time.monotonic()
-            os.fsync(dir_fd)
-            self._record_fsync_latency("dir", (time.monotonic() - t0) * 1000.0)
-        finally:
-            os.close(dir_fd)
+            dir_fd = os.open(dir_path, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                t0 = time.monotonic()
+                os.fsync(dir_fd)
+                self._last_dir_fsync_ts = time.monotonic()
+                self._record_fsync_latency("dir", (self._last_dir_fsync_ts - t0) * 1000.0)
+            finally:
+                os.close(dir_fd)
 
     def _check_disk_space(self) -> bool:
         now = time.monotonic()
@@ -391,28 +426,39 @@ class WALBatchWriter:
             self._set_disk_pressure_metrics(None, False)
             return True
 
-    async def add(self, table: str, rows: list[dict[str, Any]]) -> bool:
-        """Add rows to the coalescing buffer. Returns False if disk full."""
+    async def add(
+        self, table: str, rows: list[dict[str, Any]], *, _report_buffered: bool = False
+    ) -> bool | _RetainedAfterFlushFailure | _BufferedBeforeFlush:
+        """Add rows to the bounded buffer, or refuse on disk pressure or capacity."""
         if not self._check_disk_space():
             return self._handle_disk_pressure_skip(table, len(rows))
-
         should_flush = False
         with self._lock:
-            if table not in self._buffer:
-                self._buffer[table] = []
-            self._buffer[table].extend(rows)
+            if self._write_failing and self._buffer_rows + self._inflight_rows + len(rows) > self._failure_max_rows:
+                return self._reject_after_write_failure(table, len(rows))
+            if table in self._columnar_buffer:
+                self._columnar_buffer[table].append(([], [list(rows)], len(rows)))
+            else:
+                self._buffer.setdefault(table, []).extend(rows)
             self._buffer_rows += len(rows)
             # Approximate size tracking for EC-3 without serializing every row in hot path.
             # Real split sizing is enforced during _write_batch_sync.
             self._buffer_bytes += max(64, 96 * len(rows))
 
-            if self._buffer_rows >= self._batch_max_rows:
+            if (
+                self._buffer_rows >= self._batch_max_rows
+                and not self._flush_in_progress
+                and not self._admission_stopped
+            ) or (self._buffer_rows + self._inflight_rows > self._failure_max_rows and not self._write_failing):
                 should_flush = True
+            retained = self._admission_stopped
 
         if should_flush:
-            return await self.flush()
+            return True if await self.flush() else WAL_RETAINED
 
-        return True
+        if retained:
+            return WAL_RETAINED
+        return WAL_BUFFERED if _report_buffered else True
 
     async def add_columnar(
         self,
@@ -420,51 +466,98 @@ class WALBatchWriter:
         column_names: list[str],
         column_data: list[list[Any]],
         row_count: int,
-    ) -> bool:
+    ) -> bool | _RetainedAfterFlushFailure:
         """Add columnar rows to buffer without reconstructing row dicts in hot path."""
         if row_count <= 0 or not column_names or not column_data:
             return True
         if not self._check_disk_space():
             return self._handle_disk_pressure_skip(table, row_count)
-
         should_flush = False
         with self._lock:
+            if self._write_failing and self._buffer_rows + self._inflight_rows + row_count > self._failure_max_rows:
+                return self._reject_after_write_failure(table, row_count)
             self._columnar_buffer.setdefault(table, []).append((list(column_names), column_data, int(row_count)))
             self._buffer_rows += int(row_count)
             self._buffer_bytes += max(128, 64 * int(row_count))
-            if self._buffer_rows >= self._batch_max_rows:
+            if (
+                self._buffer_rows >= self._batch_max_rows
+                and not self._flush_in_progress
+                and not self._admission_stopped
+            ) or (self._buffer_rows + self._inflight_rows > self._failure_max_rows and not self._write_failing):
                 should_flush = True
+            retained = self._admission_stopped
 
         if should_flush:
-            return await self.flush()
-        return True
+            return True if await self.flush() else WAL_RETAINED
+        return WAL_RETAINED if retained else True
+
+    def _reject_after_write_failure(self, table: str, rows: int) -> bool:
+        logger.error("WAL batch buffer full; refusing rows", table=table, rows=rows)
+        if self._metrics:
+            try:
+                self._metrics.recorder_wal_skipped_rows_total.labels(
+                    writer="wal_batch", table=table, reason="write_failure"
+                ).inc(rows)
+            except Exception as exc:
+                logger.debug("operation_fallback", error=str(exc))
+        return False
 
     async def flush(self) -> bool:
         """Flush coalesced buffer to disk."""
-        with self._lock:
-            if (not self._buffer and not self._columnar_buffer) or self._buffer_rows == 0:
-                return True
-            # Grab buffer, reset
-            flush_data = self._buffer
-            flush_columnar = self._columnar_buffer
-            self._buffer = {}
-            self._columnar_buffer = {}
-            flush_rows = self._buffer_rows
-            flush_bytes = self._buffer_bytes
-            self._buffer_rows = 0
-            self._buffer_bytes = 0
-            self._last_flush_ts = time.monotonic()
+        while True:
+            with self._lock:
+                if not self._flush_in_progress:
+                    if self._buffer_rows == 0 and not self._pending_dir_fsync:
+                        return True
+                    self._flush_in_progress = True
+                    # Grab buffer, reset
+                    flush_data = self._buffer
+                    flush_columnar = self._columnar_buffer
+                    self._buffer = {}
+                    self._columnar_buffer = {}
+                    flush_rows = self._buffer_rows
+                    self._inflight_rows = flush_rows
+                    flush_bytes = self._buffer_bytes
+                    failure_generation = self._failure_generation
+                    self._buffer_rows = 0
+                    self._buffer_bytes = 0
+                    self._last_flush_ts = time.monotonic()
+                    break
+
+            await asyncio.sleep(0.001)
 
         loop = asyncio.get_running_loop()
+        cancelled = False
         try:
             t0 = time.monotonic()
-            await loop.run_in_executor(
+            write_future = loop.run_in_executor(
                 None,
                 self._write_batch_sync,
                 flush_data,
                 flush_bytes,
                 flush_columnar,
             )
+
+            while True:
+                try:
+                    await asyncio.shield(write_future)
+                    break
+                except asyncio.CancelledError:
+                    cancelled = True
+            with self._lock:
+                self._flush_in_progress = False
+                self._inflight_rows = 0
+                if self._failure_generation == failure_generation:
+                    self._write_failing = False
+                if self._failure_generation == failure_generation and self._buffer_rows == 0:
+                    self._admission_stopped = False
+                    self._merge_back_consecutive_failures = 0
+            callback = self._timer_success_callback
+            if callback is not None:
+                try:
+                    callback(timebase.now_ns())
+                except Exception as exc:
+                    logger.error("WAL flush success notification failed", error=str(exc))
             self._record_wal_write_latency("batch_flush", (time.monotonic() - t0) * 1000.0)
             logger.info(
                 "WAL batch flush",
@@ -477,8 +570,10 @@ class WALBatchWriter:
                 except Exception as exc:
                     logger.debug("operation_fallback", error=str(exc))
                     pass
-            return True
         except Exception as e:
+            flush_rows = sum(map(len, flush_data.values())) + sum(
+                count for segments in flush_columnar.values() for _, _, count in segments
+            )
             logger.critical(
                 "WAL batch write failed — merging data back for retry",
                 error=str(e),
@@ -487,10 +582,17 @@ class WALBatchWriter:
             # Merge failed data back into the active buffer so it can be retried
             # on the next flush cycle (same pattern as _flush_timer_loop).
             with self._lock:
+                self._flush_in_progress = False
+                self._inflight_rows = 0
+                self._failure_generation += 1
+                self._admission_stopped = True
+                self._write_failing = True
+                self._last_flush_ts = 0.0
+                self._preserve_retry_order(flush_columnar)
                 for table, rows_list in flush_data.items():
-                    self._buffer.setdefault(table, []).extend(rows_list)
+                    self._buffer[table] = rows_list + self._buffer.get(table, [])
                 for table, cols_list in flush_columnar.items():
-                    self._columnar_buffer.setdefault(table, []).extend(cols_list)
+                    self._columnar_buffer[table] = cols_list + self._columnar_buffer.get(table, [])
                 self._buffer_rows += flush_rows
                 self._buffer_bytes += flush_bytes
             if self._metrics:
@@ -499,7 +601,20 @@ class WALBatchWriter:
                 except Exception as exc:
                     logger.debug("operation_fallback", error=str(exc))
                     pass
+            if cancelled:
+                raise asyncio.CancelledError from e
             return False
+
+        if cancelled:
+            raise asyncio.CancelledError
+        return True
+
+    def _preserve_retry_order(self, failed_columnar: dict[str, list[tuple[list[str], list[list[Any]], int]]]) -> None:
+        """Place rows received during a failed columnar write after that write."""
+        for table in failed_columnar:
+            newer_rows = self._buffer.pop(table, [])
+            if newer_rows:
+                self._columnar_buffer.setdefault(table, []).insert(0, ([], [newer_rows], len(newer_rows)))
 
     def _write_batch_sync(
         self,
@@ -512,7 +627,7 @@ class WALBatchWriter:
         P0-I2: ``_write_lock`` serialises all physical writes so the background
         timer thread and the async ``flush()`` path (executor-scheduled) cannot
         enter this section concurrently. Lock is held for the entire write
-        phase including tempfile create → fsync → rename.
+        phase including tempfile create, fsync and publication.
         """
         with self._write_lock:
             self._write_batch_sync_locked(data, _approx_bytes, columnar_data)
@@ -523,24 +638,85 @@ class WALBatchWriter:
         _approx_bytes: int,
         columnar_data: dict[str, list[tuple[list[str], list[list[Any]], int]]] | None = None,
     ) -> None:
+        """Remove published rows from a failed batch before it is retried."""
+        published: dict[tuple[str, str, int], int] = {}
+        try:
+            if self._pending_dir_fsync:
+                self._maybe_fsync_dir(self._wal_dir)
+                self._pending_dir_fsync = False
+            self._write_batch_sync_impl(data, columnar_data, published)
+        except Exception:
+            for (kind, table, index), count in published.items():
+                if kind == "row":
+                    del data[table][:count]
+                else:
+                    assert columnar_data is not None
+                    names, columns, row_count = columnar_data[table][index]
+                    columnar_data[table][index] = (names, [col[count:] for col in columns], row_count - count)
+            raise
+
+    def _write_batch_sync_impl(
+        self,
+        data: dict[str, list[dict[str, Any]]],
+        columnar_data: dict[str, list[tuple[list[str], list[list[Any]], int]]] | None,
+        published: dict[tuple[str, str, int], int],
+    ) -> None:
         """Actual write implementation. MUST be called with ``_write_lock`` held."""
         dir_path = self._wal_dir
         current_bytes = 0
         current_lines: list[bytes] = []
+        section_headers: list[tuple[int, str]] = []
         file_count = 0
+        current_counts: dict[tuple[str, str, int], int] = {}
         columnar_data = columnar_data or {}
 
+        def _header(table: str, count: int) -> bytes:
+            return (
+                _dumps_bytes(
+                    {
+                        "__wal_table__": table,
+                        "__row_count__": count,
+                        "__wal_version__": 2,
+                        "__sha256__": "0" * 64,
+                        "__wal_file_sections__": 9223372036854775807,
+                        "__wal_file_sha256__": "0" * 64,
+                    }
+                )
+                + b"\n"
+            )
+
         def _flush_file() -> None:
-            nonlocal current_bytes, current_lines, file_count
+            nonlocal current_bytes, current_lines, section_headers, file_count, current_counts
             if not current_lines:
                 return
+            sections = []
+            for index, (header_index, table) in enumerate(section_headers):
+                end = section_headers[index + 1][0] if index + 1 < len(section_headers) else len(current_lines)
+                count = end - header_index - 1
+                digest = hashlib.sha256(_dumps_bytes([table, count]) + b"\n")
+                for line in current_lines[header_index + 1 : end]:
+                    digest.update(line)
+                sections.append([table, count, digest.hexdigest()])
+            file_hash = hashlib.sha256(_dumps_bytes(sections)).hexdigest()
+            for (header_index, table), (_, count, section_hash) in zip(section_headers, sections, strict=True):
+                current_lines[header_index] = (
+                    _dumps_bytes(
+                        {
+                            "__wal_table__": table,
+                            "__row_count__": count,
+                            "__wal_version__": 2,
+                            "__sha256__": section_hash,
+                            "__wal_file_sections__": len(sections),
+                            "__wal_file_sha256__": file_hash,
+                        }
+                    )
+                    + b"\n"
+                )
             ts = int(timebase.now_ns())
             seq = next(_file_seq)
             filename = f"{dir_path}/batch_{ts}_{seq}.jsonl"
             fd, tmp_path = tempfile.mkstemp(suffix=".tmp", dir=dir_path)
-            # M2: ``finally`` cleanup so SIGKILL between fsync and rename does
-            # not leave orphan tmp*.tmp files (production evidence: 8 such
-            # files aged 5–13 days in /app/.wal/).
+
             try:
                 with os.fdopen(fd, "wb") as f:
                     fcntl.flock(f.fileno(), fcntl.LOCK_EX)
@@ -551,8 +727,14 @@ class WALBatchWriter:
                         self._maybe_fsync_file(f.fileno())
                     finally:
                         fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-                os.rename(tmp_path, filename)
+                os.link(tmp_path, filename)
+                self._pending_dir_fsync = True
+
+                for key, count in current_counts.items():
+                    published[key] = published.get(key, 0) + count
+                os.unlink(tmp_path)
                 self._maybe_fsync_dir(dir_path)
+                self._pending_dir_fsync = False
             finally:
                 if os.path.exists(tmp_path):
                     try:
@@ -566,20 +748,23 @@ class WALBatchWriter:
                         logger.warning("wal_orphan_tmp_unlink_failed", path=tmp_path, error=str(exc))
             file_count += 1
             current_lines = []
+            section_headers = []
             current_bytes = 0
+            current_counts = {}
 
         for table, rows in data.items():
             if not rows:
                 continue
 
             # Write table header
-            header = _dumps_bytes({"__wal_table__": table, "__row_count__": len(rows)}) + b"\n"
+            header = _header(table, len(rows))
             header_bytes = len(header)
 
             # EC-3: Check if adding this table would exceed file limit
             if current_bytes > 0 and current_bytes + header_bytes > self._file_max_bytes:
                 _flush_file()
 
+            section_headers.append((len(current_lines), table))
             current_lines.append(header)
             current_bytes += header_bytes
 
@@ -593,36 +778,47 @@ class WALBatchWriter:
                     # Re-add header for continuation
                     # (loader will see multiple headers for same table — that's fine)
                     remaining = len(rows) - idx
-                    cont_header = _dumps_bytes({"__wal_table__": table, "__row_count__": remaining}) + b"\n"
+                    cont_header = _header(table, remaining)
+                    section_headers.append((len(current_lines), table))
                     current_lines.append(cont_header)
                     current_bytes += len(cont_header)
 
                 current_lines.append(line)
                 current_bytes += line_bytes
+                key = ("row", table, 0)
+                current_counts[key] = current_counts.get(key, 0) + 1
 
         for table, segments in columnar_data.items():
-            for column_names, column_values, row_count in segments:
+            for segment_index, (column_names, column_values, row_count) in enumerate(segments):
                 if row_count <= 0:
                     continue
-                header = _dumps_bytes({"__wal_table__": table, "__row_count__": row_count}) + b"\n"
+                header = _header(table, row_count)
                 header_bytes = len(header)
                 if current_bytes > 0 and current_bytes + header_bytes > self._file_max_bytes:
                     _flush_file()
+                section_headers.append((len(current_lines), table))
                 current_lines.append(header)
                 current_bytes += header_bytes
                 col_names = tuple(column_names)
                 for idx in range(row_count):
-                    row = {name: column_values[col_i][idx] for col_i, name in enumerate(col_names)}
+                    row = (
+                        {name: column_values[col_i][idx] for col_i, name in enumerate(col_names)}
+                        if col_names
+                        else column_values[0][idx]
+                    )
                     line = _dumps_bytes(row) + b"\n"
                     line_bytes = len(line)
                     if current_bytes + line_bytes > self._file_max_bytes and current_bytes > 0:
                         _flush_file()
                         remaining = row_count - idx
-                        cont_header = _dumps_bytes({"__wal_table__": table, "__row_count__": remaining}) + b"\n"
+                        cont_header = _header(table, remaining)
+                        section_headers.append((len(current_lines), table))
                         current_lines.append(cont_header)
                         current_bytes += len(cont_header)
                     current_lines.append(line)
                     current_bytes += line_bytes
+                    key = ("columnar", table, segment_index)
+                    current_counts[key] = current_counts.get(key, 0) + 1
 
         # Flush remaining
         _flush_file()
@@ -635,23 +831,31 @@ class WALBatchWriter:
                 break
             with self._lock:
                 elapsed_ms = (time.monotonic() - self._last_flush_ts) * 1000
-                if self._buffer_rows == 0 or elapsed_ms < self._batch_interval_ms:
+                if (
+                    getattr(self, "_flush_in_progress", False)
+                    or (self._buffer_rows == 0 and not getattr(self, "_pending_dir_fsync", False))
+                    or elapsed_ms < self._batch_interval_ms
+                ):
                     continue
+                self._flush_in_progress = True
                 # Swap to new empty dicts — new writers go to fresh buffers
                 flush_data = self._buffer
                 flush_columnar = self._columnar_buffer
                 self._buffer = {}
                 self._columnar_buffer = {}
                 flush_rows = self._buffer_rows
+                self._inflight_rows = flush_rows
                 flush_bytes = self._buffer_bytes
+                failure_generation = self._failure_generation
                 self._buffer_rows = 0
                 self._buffer_bytes = 0
                 self._last_flush_ts = time.monotonic()
 
-            if flush_data or flush_columnar:
+            if flush_data or flush_columnar or getattr(self, "_pending_dir_fsync", False):
                 try:
                     t0 = time.monotonic()
                     self._write_batch_sync(flush_data, 0, flush_columnar)
+                    written_at = timebase.now_ns()
                     self._record_wal_write_latency("batch_timer_flush", (time.monotonic() - t0) * 1000.0)
                     logger.info(
                         "WAL batch timer flush",
@@ -664,53 +868,57 @@ class WALBatchWriter:
                         except Exception as exc:
                             logger.debug("operation_fallback", error=str(exc))
                             pass
-                    self._merge_back_consecutive_failures = 0
+                    with self._lock:
+                        self._flush_in_progress = False
+                        self._inflight_rows = 0
+                        if self._failure_generation == failure_generation:
+                            self._write_failing = False
+                        if self._failure_generation == failure_generation and self._buffer_rows == 0:
+                            self._merge_back_consecutive_failures = 0
+                            self._admission_stopped = False
+                    if self._timer_success_callback is not None:
+                        try:
+                            self._timer_success_callback(written_at)
+                        except Exception as exc:
+                            logger.error("WAL timer success notification failed", error=str(exc))
                 except Exception as e:
-                    self._merge_back_consecutive_failures += 1
-                    if self._merge_back_consecutive_failures >= self._merge_back_max_failures:
-                        # P1 fix: compute the ACTUAL dropped-row count including
-                        # anything that may have re-accumulated in flush_data /
-                        # flush_columnar (the snapshot taken under lock is the
-                        # authoritative drop size).
-                        _dropped_rows = sum(len(v) for v in flush_data.values()) + sum(
-                            seg[2] for segs in flush_columnar.values() for seg in segs
-                        )
-                        logger.warning(
-                            "WAL merge-back circuit breaker tripped — dropping data",
-                            rows=_dropped_rows,
-                            flush_rows=flush_rows,
-                            consecutive_failures=self._merge_back_consecutive_failures,
-                            error=str(e),
-                        )
-                        self._merge_back_consecutive_failures = 0
-                        if self._metrics:
-                            try:
-                                # Count per-row so disk-pressure alerts fire on the
-                                # true data-loss volume, not once per circuit-breaker trip.
-                                self._metrics.wal_batch_flush_total.labels(result="dropped").inc(max(1, _dropped_rows))
-                            except Exception as exc:
-                                logger.debug("operation_fallback", error=str(exc))
-                    else:
-                        logger.error(
-                            "WAL batch timer flush failed — merging data back for retry",
-                            error=str(e),
+                    flush_rows = sum(map(len, flush_data.values())) + sum(
+                        count for segments in flush_columnar.values() for _, _, count in segments
+                    )
+                    with self._lock:
+                        self._flush_in_progress = False
+                        self._inflight_rows = 0
+                        self._failure_generation += 1
+                        self._merge_back_consecutive_failures += 1
+                        failures = self._merge_back_consecutive_failures
+                        self._admission_stopped = True
+                        self._write_failing = True
+                        self._preserve_retry_order(flush_columnar)
+                        for table, rows_list in flush_data.items():
+                            self._buffer[table] = rows_list + self._buffer.get(table, [])
+                        for table, cols_list in flush_columnar.items():
+                            self._columnar_buffer[table] = cols_list + self._columnar_buffer.get(table, [])
+                        self._buffer_rows += flush_rows
+                        self._buffer_bytes += flush_bytes
+                    if self._timer_failure_callback is not None:
+                        try:
+                            self._timer_failure_callback()
+                        except Exception as exc:
+                            logger.error("WAL timer failure notification failed", error=str(exc))
+                    if failures >= self._merge_back_max_failures:
+                        logger.critical(
+                            "WAL write failures: retaining buffered data for retry",
                             rows=flush_rows,
-                            consecutive_failures=self._merge_back_consecutive_failures,
+                            consecutive_failures=failures,
+                            error=str(e),
                         )
-                        # Merge failed data back into active buffer for retry
-                        with self._lock:
-                            for table, rows_list in flush_data.items():
-                                self._buffer.setdefault(table, []).extend(rows_list)
-                            for table, cols_list in flush_columnar.items():
-                                self._columnar_buffer.setdefault(table, []).extend(cols_list)
-                            self._buffer_rows += flush_rows
-                            self._buffer_bytes += flush_bytes
-                        if self._metrics:
-                            try:
-                                self._metrics.wal_batch_flush_total.labels(result="error").inc()
-                            except Exception as exc:
-                                logger.debug("operation_fallback", error=str(exc))
-                                pass
+                    else:
+                        logger.error("WAL batch timer flush failed; retaining data", error=str(e), rows=flush_rows)
+                    if self._metrics:
+                        try:
+                            self._metrics.wal_batch_flush_total.labels(result="error").inc()
+                        except Exception as exc:
+                            logger.debug("operation_fallback", error=str(exc))
 
     def stop(self) -> None:
         """Stop the background timer and flush remaining data."""
@@ -719,7 +927,7 @@ class WALBatchWriter:
             self._timer_thread.join(timeout=5.0)
         # Final sync flush
         with self._lock:
-            if (self._buffer or self._columnar_buffer) and self._buffer_rows > 0:
+            if self._buffer_rows > 0 or self._pending_dir_fsync:
                 flush_data = self._buffer
                 flush_columnar = self._columnar_buffer
                 flush_rows = self._buffer_rows
@@ -733,12 +941,15 @@ class WALBatchWriter:
                 flush_columnar = {}
                 flush_rows = 0
                 flush_bytes = 0
-        if flush_data or flush_columnar:
+        if flush_data or flush_columnar or self._pending_dir_fsync:
             try:
                 t0 = time.monotonic()
                 self._write_batch_sync(flush_data, 0, flush_columnar)
                 self._record_wal_write_latency("batch_stop_flush", (time.monotonic() - t0) * 1000.0)
             except Exception as e:
+                flush_rows = sum(map(len, flush_data.values())) + sum(
+                    count for segments in flush_columnar.values() for _, _, count in segments
+                )
                 logger.error(
                     "WAL batch final flush failed — merging data back",
                     error=str(e),
@@ -746,10 +957,11 @@ class WALBatchWriter:
                 )
                 # Merge failed data back so caller can inspect/retry
                 with self._lock:
+                    self._preserve_retry_order(flush_columnar)
                     for table, rows_list in flush_data.items():
-                        self._buffer.setdefault(table, []).extend(rows_list)
+                        self._buffer[table] = rows_list + self._buffer.get(table, [])
                     for table, cols_list in flush_columnar.items():
-                        self._columnar_buffer.setdefault(table, []).extend(cols_list)
+                        self._columnar_buffer[table] = cols_list + self._columnar_buffer.get(table, [])
                     self._buffer_rows += flush_rows
                     self._buffer_bytes += flush_bytes
 

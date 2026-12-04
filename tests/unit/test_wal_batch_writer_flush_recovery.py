@@ -136,52 +136,26 @@ async def test_flush_recovers_columnar_data_on_failure(
 
 
 def _run_timer_flush_once(writer: WALBatchWriter) -> None:
-    """Force a single timer-loop flush iteration by bypassing the sleep/interval guards.
+    """Run the actual timer loop once without waiting for the timer."""
+    writer._last_flush_ts = time.monotonic() - 9999.0
+    writer._timer_running = True
+    original_write = writer._write_batch_sync
 
-    Sets _last_flush_ts to a time far in the past and temporarily drops
-    _batch_interval_ms to 0 so the elapsed_ms check passes, then executes
-    one iteration of the flush logic directly.
-    """
-    with writer._lock:
-        writer._last_flush_ts = time.monotonic() - 9999.0
-        flush_data = writer._buffer
-        flush_columnar = writer._columnar_buffer
-        writer._buffer = {}
-        writer._columnar_buffer = {}
-        flush_rows = writer._buffer_rows
-        flush_bytes = writer._buffer_bytes
-        writer._buffer_rows = 0
-        writer._buffer_bytes = 0
-        writer._last_flush_ts = time.monotonic()
+    def write_once(*args):
+        writer._timer_running = False
+        return original_write(*args)
 
-    if not (flush_data or flush_columnar):
-        return
-
-    try:
-        writer._write_batch_sync(flush_data, 0, flush_columnar)
-        writer._merge_back_consecutive_failures = 0
-    except Exception as e:
-        writer._merge_back_consecutive_failures += 1
-        if writer._merge_back_consecutive_failures >= writer._merge_back_max_failures:
-            writer._merge_back_consecutive_failures = 0
-            # circuit breaker open — do NOT merge back
-        else:
-            with writer._lock:
-                for table, rows_list in flush_data.items():
-                    writer._buffer.setdefault(table, []).extend(rows_list)
-                for table, cols_list in flush_columnar.items():
-                    writer._columnar_buffer.setdefault(table, []).extend(cols_list)
-                writer._buffer_rows += flush_rows
-                writer._buffer_bytes += flush_bytes
+    with patch.object(writer, "_write_batch_sync", side_effect=write_once):
+        with patch("hft_platform.recorder.wal.time.sleep", return_value=None):
+            writer._flush_timer_loop()
 
 
 @pytest.mark.asyncio
-async def test_circuit_breaker_drops_data_after_max_failures(
+async def test_circuit_breaker_retains_data_after_max_failures(
     batch_writer: WALBatchWriter,
     tmp_path: Path,
 ) -> None:
-    """After _merge_back_max_failures consecutive timer-loop failures, data is
-    dropped instead of merged back to prevent unbounded buffer growth (OOM)."""
+    """Repeated failures retain buffered rows and mark the retry state."""
     max_failures = batch_writer._merge_back_max_failures  # default 3
 
     with patch.object(batch_writer, "_write_batch_sync", side_effect=OSError("disk full")):
@@ -191,14 +165,11 @@ async def test_circuit_breaker_drops_data_after_max_failures(
                 await batch_writer.add("orders", [{"order_id": f"O{attempt}"}])
             _run_timer_flush_once(batch_writer)
 
-        # At this point the circuit breaker should be tripped — rows dropped
         rows_after_trip = batch_writer._buffer_rows
 
-    assert rows_after_trip == 0, (
-        f"Circuit breaker must drop data after {max_failures} consecutive failures; "
-        f"got {rows_after_trip} rows still buffered"
-    )
-    assert batch_writer._merge_back_consecutive_failures == 0, "Failure counter must reset after circuit breaker trips"
+    assert rows_after_trip == 1
+    assert batch_writer._merge_back_consecutive_failures == max_failures
+    assert batch_writer._admission_stopped is True
 
 
 @pytest.mark.asyncio

@@ -59,3 +59,7 @@ the 30 second timeout before reporting a divergence. The shared fixture warms
 compiled kernels outside individual test timeouts and delays heavy imports
 until fixture execution. The lockstep rig caches YAML parsing because each
 Hypothesis example constructs a rig that otherwise parses symbols repeatedly.
+
+## Integration safety rationale
+
+The integer order gate uses division before multiplication when checking notional limits to avoid signed overflow. The risk publisher treats stale unrealized values conservatively while maintaining the reviewed publication expiry boundary.

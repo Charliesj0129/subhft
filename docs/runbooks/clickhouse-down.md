@@ -161,9 +161,10 @@ docker compose stop clickhouse
 2. **Check for DLQ files** (failed inserts):
    ```bash
    ls -la .wal/dlq/ 2>/dev/null
-   # If present, replay them
+   # Reconcile legacy DLQ files with pending/archived WAL and ClickHouse first;
+   # DLQ replay bypasses WAL dedup and can otherwise insert duplicates.
    make wal-dlq-replay-dry-run
-   make wal-dlq-replay
+   # After reconciliation: make wal-dlq-replay
    ```
 
 3. **Check WAL archive disk usage**:

@@ -30,10 +30,10 @@ class BadCollector:
 def test_partial_metrics_uses_sample_names_without_duplication(monkeypatch):
     monkeypatch.setattr(
         metrics_server.REGISTRY,
-        "_names_to_collectors",
+        "_collector_to_names",
         {
-            "platform_reduce_only_active": GoodCollector(),
-            "broken_metric": BadCollector(),
+            GoodCollector(): [],
+            BadCollector(): [],
         },
     )
     status_headers = []

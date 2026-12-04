@@ -30,6 +30,11 @@ from hft_platform.execution.checkpoint import PositionCheckpointWriter
 
 def _make_store():
     store = MagicMock()
+    store.snapshot_checkpoint_state.side_effect = lambda: (
+        *store.snapshot_positions_with_recovery(),
+        store._peak_equity_scaled,
+        store._total_realized_pnl_scaled,
+    )
     store._peak_equity_scaled = 1000
     store._total_realized_pnl_scaled = 500
     store.snapshot_positions.return_value = {}

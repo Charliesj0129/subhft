@@ -175,3 +175,6 @@ Microstructure toxicity scoring based on Christensen, Oomen, Reno (2022):
 
 Python validators are the only risk path. A rejection returns a reason string from `risk/validators.py`, for example
 `PRICE_ZERO_OR_NEG` (line 228), `PRICE_EXCEEDS_CAP(<symbol>)` (line 243), `PRICE_OUTSIDE_BAND` (line 266), or `MAX_NOTIONAL_EXCEEDED` (line 348).
+## Integration safety rationale
+
+Position and pending snapshots must be consistent before they establish a reduction exemption. Provider failures cannot prove a reduction; a position-reducing bypass must move toward flat without crossing it. A monotonic clock bounds stale-snapshot grace even if wall time jumps. Durable latch generations prevent an old release token from removing a newer stop. StormGuard performs safety callbacks before potentially slow metrics and audit publication, outside its state lock.

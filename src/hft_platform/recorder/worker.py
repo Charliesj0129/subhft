@@ -668,6 +668,8 @@ def _sweep_wal_orphan_tmpfiles(wal_dir: str, max_age_s: float = 300.0) -> int:
 
 
 class RecorderService:
+    _wal_retry_unhealthy = False
+
     def __init__(self, queue: asyncio.Queue, _clickhouse_client=None):
         self.queue = queue
         self.running = False
@@ -678,6 +680,7 @@ class RecorderService:
         # Health attributes for health endpoint probes
         self.healthy: bool = True
         self.last_write_ok: int = 0  # nanosecond timestamp of last successful write
+        self._direct_wal_failure = False
 
         # CE3-01: Recorder mode
         self._mode = get_recorder_mode()
@@ -891,9 +894,19 @@ class RecorderService:
             _disk_monitor = DiskPressureMonitor(wal_dir=_wal_dir)
             _disk_monitor.start()
             _batch_writer = WALBatchWriter(wal_dir=_wal_dir)
+            _batch_writer._timer_failure_callback = lambda: self._record_shutdown_wal_failure(retained=True)
+            _loop = asyncio.get_running_loop()
+            _batch_writer._timer_success_callback = lambda ts: _loop.call_soon_threadsafe(
+                self._record_wal_timer_success, ts
+            )
             self._wal_first_writer = WALFirstWriter(_batch_writer, _disk_monitor)
 
         if self._mode != RecorderMode.WAL_FIRST:
+            loop = asyncio.get_running_loop()
+            self.writer._wal_failure_callback = self._record_direct_wal_failure
+            self.writer._wal_success_callback = lambda ts: loop.call_soon_threadsafe(
+                self._record_direct_wal_success, ts
+            )
             await self.writer.connect_async()
 
         # Attempt recovery
@@ -926,10 +939,18 @@ class RecorderService:
                         else:
                             rows = [data]
                         ok = await self._wal_first_writer.write(topic, rows)
-                        if ok:
+                        from hft_platform.recorder.wal import WAL_BUFFERED, WAL_RETAINED
+
+                        if ok is WAL_RETAINED:
+                            self._record_shutdown_wal_failure(retained=True)
+                        elif ok is WAL_BUFFERED:
+                            pass
+                        elif ok:
                             self.last_write_ok = timebase.now_ns()
+                            self._restore_health_after_wal_retry()
                         else:
                             self.healthy = False
+                            self._wal_retry_unhealthy = False
                             self.health_tracker.record_event("data_loss")
                             try:
                                 from hft_platform.observability.metrics import MetricsRegistry
@@ -939,7 +960,14 @@ class RecorderService:
                                 logger.debug("operation_failed", error=str(exc))
                     elif topic in self.batchers:
                         await self.batchers[topic].add(data)
-                        self.last_write_ok = timebase.now_ns()
+                        wal_batch = getattr(self.writer, "_wal_batch_writer", None)
+                        pending = getattr(wal_batch, "_buffer_rows", 0)
+                        inflight = getattr(wal_batch, "_inflight_rows", 0)
+                        wal_pending = (isinstance(pending, int) and pending > 0) or (
+                            isinstance(inflight, int) and inflight > 0
+                        )
+                        if not self._direct_wal_failure and not wal_pending:
+                            self.last_write_ok = timebase.now_ns()
                     else:
                         self._unknown_topic_drops += 1
                         try:
@@ -957,6 +985,7 @@ class RecorderService:
                 except Exception as exc:
                     self._process_errors += 1
                     self.healthy = False
+                    self._wal_retry_unhealthy = False
                     try:
                         from hft_platform.observability.metrics import MetricsRegistry
 
@@ -1015,12 +1044,23 @@ class RecorderService:
                         continue
                     if self._mode == RecorderMode.WAL_FIRST and self._wal_first_writer is not None:
                         rows = [data] if not isinstance(data, list) else data
-                        await self._wal_first_writer.write(topic, rows)
-                        drained += 1
+                        from hft_platform.recorder.wal import WAL_RETAINED
+
+                        result = await self._wal_first_writer.write(topic, rows)
+                        if result is WAL_RETAINED:
+                            drained += 1
+                            self._record_shutdown_wal_failure(retained=True)
+                        elif result:
+                            drained += 1
+                        else:
+                            self._record_shutdown_wal_failure()
+                            logger.error("recorder_shutdown_wal_write_failed", topic=topic)
                     elif topic in self.batchers:
                         await self.batchers[topic].add(data)
                         drained += 1
                 except Exception as exc:  # noqa: BLE001
+                    if self._mode == RecorderMode.WAL_FIRST and self._wal_first_writer is not None:
+                        self._record_shutdown_wal_failure()
                     logger.error(
                         "recorder_shutdown_drain_item_error",
                         error=str(exc),
@@ -1032,6 +1072,48 @@ class RecorderService:
         if drained:
             logger.info("recorder_shutdown_drained", items=drained)
         return drained
+
+    def _mark_wal_retry_unhealthy(self) -> None:
+        if self.healthy:
+            self._wal_retry_unhealthy = True
+        self.healthy = False
+
+    def _restore_health_after_wal_retry(self) -> None:
+        """Healthy again once the retried rows are on disk, unless something else failed too."""
+        if self._wal_retry_unhealthy:
+            self._wal_retry_unhealthy = False
+            self.healthy = True
+
+    def _record_shutdown_wal_failure(self, *, retained: bool = False) -> None:
+        if retained:
+            self._mark_wal_retry_unhealthy()
+        else:
+            self.healthy = False
+            self._wal_retry_unhealthy = False
+        self.health_tracker.record_event("wal_failure" if retained else "data_loss")
+        try:
+            from hft_platform.observability.metrics import MetricsRegistry
+
+            MetricsRegistry.get().recorder_failures_total.inc()
+        except Exception as exc:
+            logger.debug("operation_failed", error=str(exc))
+
+    def _record_direct_wal_failure(self) -> None:
+        self._mark_wal_retry_unhealthy()
+        self._direct_wal_failure = True
+
+    def _record_direct_wal_success(self, written_at: int) -> None:
+        batch = self.writer._wal_batch_writer
+        if batch is not None and not batch._admission_stopped:
+            self._direct_wal_failure = False
+            self.last_write_ok = max(self.last_write_ok, written_at)
+            self._restore_health_after_wal_retry()
+
+    def _record_wal_timer_success(self, written_at: int) -> None:
+        batch = self._wal_first_writer._wal
+        if not batch._admission_stopped:
+            self.last_write_ok = max(self.last_write_ok, written_at)
+            self._restore_health_after_wal_retry()
 
     async def _shutdown_flush(self) -> None:
         """Flush all batchers and shut down writer. Called during graceful shutdown.
@@ -1093,10 +1175,17 @@ class RecorderService:
         _wfw = getattr(self, "_wal_first_writer", None)
         if _wfw is not None:
             try:
-                await _wfw.flush()
-                logger.info("WAL-first writer flushed during shutdown")
+                wal_flushed = await _wfw.flush()
             except Exception as exc:
+                self._record_shutdown_wal_failure()
                 logger.warning("wal_first_writer_flush_error_shutdown", error=str(exc))
+            else:
+                if wal_flushed is False:
+                    pending = getattr(getattr(_wfw, "_wal", None), "_buffer_rows", 0)
+                    self._record_shutdown_wal_failure(retained=isinstance(pending, int) and pending > 0)
+                    logger.error("wal_first_writer_flush_failed_shutdown")
+                else:
+                    logger.info("WAL-first writer flushed during shutdown")
 
         try:
             await self.writer.shutdown()

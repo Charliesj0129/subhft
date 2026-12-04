@@ -14,12 +14,19 @@ packer writing to that ring.
 
 from __future__ import annotations
 
+import math
 import struct
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 from hft_platform.core import timebase
-from hft_platform.feed_adapter.normalizer import _TS_MAX_LAG_NS, _clamp_future_ts
+from hft_platform.feed_adapter.normalizer import (
+    _MAX_EVENT_INT,
+    _TS_MAX_LAG_NS,
+    _clamp_future_ts,
+    _extract_ts_ns,
+    _nonnegative_quantity,
+)
 from hft_platform.hotpath.layout import EVENT_WIDTH, KIND_BIDASK, KIND_TICK, MAX_LEVELS
 from hft_platform.hotpath.ring import SpscRing, ring_claim, ring_commit
 
@@ -34,6 +41,7 @@ class IngestCounters:
     unknown_symbol: int = 0
     too_many_levels: int = 0
     bad_price: int = 0
+    invalid_input: int = 0
 
 
 @dataclass(slots=True)
@@ -52,11 +60,16 @@ class QuotePacker:
     def _scale_side(self, prices: Any, volumes: Any, scale: int) -> tuple[int, tuple, tuple] | None:
         px: list[int] = []
         qty: list[int] = []
-        for raw_price, volume in zip(prices, volumes, strict=False):
+        for raw_price, volume in zip(prices, volumes, strict=True):
             price = float(raw_price)
+            if not math.isfinite(price):
+                raise ValueError("non-finite book price")
             if price > 0:
-                px.append(int(round(price * scale)))
-                qty.append(int(volume))
+                scaled_price = int(round(price * scale))
+                if scaled_price <= 0 or scaled_price > _MAX_EVENT_INT:
+                    raise ValueError("book price outside int64 range")
+                px.append(scaled_price)
+                qty.append(_nonnegative_quantity(volume))
         n = len(px)
         if n > MAX_LEVELS:
             return None
@@ -64,7 +77,7 @@ class QuotePacker:
         return n, tuple(px) + _ZERO_LEVELS[:pad], tuple(qty) + _ZERO_LEVELS[:pad]
 
     def _sync_ts(self, ts_val: Any, symbol: str, topic: str) -> tuple[int, int]:
-        exch_ts = timebase.coerce_ns(ts_val)
+        exch_ts = _extract_ts_ns(ts_val)
         local_ts = timebase.now_ns()
         if exch_ts:
             exch_ts = _clamp_future_ts(exch_ts, local_ts, topic, symbol)
@@ -92,12 +105,20 @@ class QuotePacker:
             self.counters.unknown_symbol += 1
             return False
         scale = self.scales[sym]
-        bids = self._scale_side(bid_px or (), bid_qty or (), scale)
-        asks = self._scale_side(ask_px or (), ask_qty or (), scale)
+        try:
+            bids = self._scale_side(bid_px or (), bid_qty or (), scale)
+            asks = self._scale_side(ask_px or (), ask_qty or (), scale)
+        except (TypeError, ValueError, OverflowError):
+            self.counters.invalid_input += 1
+            return False
         if bids is None or asks is None:
             self.counters.too_many_levels += 1
             return False
-        exch_ts, local_ts = self._sync_ts(ts_val, symbol, "bidask")
+        try:
+            exch_ts, local_ts = self._sync_ts(ts_val, symbol, "bidask")
+        except ValueError:
+            self.counters.invalid_input += 1
+            return False
         values = (
             0,
             KIND_BIDASK,
@@ -123,12 +144,22 @@ class QuotePacker:
         if sym is None:
             self.counters.unknown_symbol += 1
             return False
-        price = int(round(float(close) * self.scales[sym])) if close is not None else 0
+        try:
+            price = int(round(float(close) * self.scales[sym])) if close is not None else 0
+            vol = _nonnegative_quantity(volume) if volume is not None else 0
+            if price > _MAX_EVENT_INT:
+                raise ValueError("tick price outside int64 range")
+        except (TypeError, ValueError, OverflowError):
+            self.counters.invalid_input += 1
+            return False
         if price <= 0:
             self.counters.bad_price += 1
             return False
-        vol = int(volume) if volume is not None else 0
-        exch_ts, local_ts = self._sync_ts(ts_val, symbol, "tick")
+        try:
+            exch_ts, local_ts = self._sync_ts(ts_val, symbol, "tick")
+        except ValueError:
+            self.counters.invalid_input += 1
+            return False
         values = (
             0,
             KIND_TICK,

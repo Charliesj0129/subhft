@@ -4,6 +4,7 @@ import os
 import tempfile
 from collections import deque
 from dataclasses import asdict
+from itertools import islice
 from typing import Any
 
 from structlog import get_logger
@@ -16,6 +17,7 @@ logger = get_logger("execution.fill_dlq")
 
 _DEFAULT_PERSIST_PATH = ".state/fill_dlq.jsonl"
 _MAX_QUARANTINE_TRACKED = 10_000
+_RETRY_BATCH_SIZE = 128
 
 
 class OrphanedFillDLQ:
@@ -26,10 +28,17 @@ class OrphanedFillDLQ:
         "_overflow_evicted",
         "_quarantined_ids",
         "_sidecar_unsynced",
+        "_sidecar_append_unsafe",
+        "_sidecar_tail_checked",
+        "_unparsed_rows",
+        "_load_failed",
+        "_append_unsafe",
         "last_unrecovered",
     )
 
     def __init__(self, max_size: int = 1000, persist_path: str | None = None) -> None:
+        if max_size <= 0:
+            raise ValueError("max_size must be positive")
         self._queue: deque[Any] = deque(maxlen=max_size)
         self._max_size = max_size
         self._persist_path: str = persist_path or os.getenv("HFT_FILL_DLQ_PERSIST_PATH") or _DEFAULT_PERSIST_PATH
@@ -42,6 +51,11 @@ class OrphanedFillDLQ:
         self._quarantined_ids: dict[int, Any] = {}
         # True once the sidecar took a flush-only write (event-loop path); the next persist() fsyncs it.
         self._sidecar_unsynced = False
+        self._sidecar_append_unsafe = False
+        self._sidecar_tail_checked = False
+        self._unparsed_rows: list[bytes] = []
+        self._load_failed = False
+        self._append_unsafe = False
         # Fills the last persist() could neither write to the main file nor keep durably in the sidecar.
         self.last_unrecovered = 0
 
@@ -68,16 +82,27 @@ class OrphanedFillDLQ:
 
     def _persist_single(self, fill_event: Any) -> None:
         """Append a single fill to the DLQ file (best-effort, no fsync)."""
+        if self._load_failed or self._unparsed_rows or self._append_unsafe:
+            self._quarantine([fill_event], durable=False)
+            return
         try:
             row = asdict(fill_event)
             path = self._persist_path
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             with open(path, "ab") as f:
-                f.write(jsonfast.dumps(row) + b"\n")
+                line = jsonfast.dumps(row) + b"\n"
+                if f.write(line) != len(line):
+                    raise OSError("short DLQ append")
         except Exception as exc:
+            self._append_unsafe = True
             logger.error("fill_dlq_persist_single_failed", error=str(exc))
             # add() runs on the event loop: flush only, like the main-file append above.
             self._quarantine([fill_event], durable=False)
+
+    @staticmethod
+    def _write_complete(file: Any, data: Any) -> None:
+        if file.write(data) != len(data):
+            raise OSError("short DLQ write")
 
     @staticmethod
     def _fsync_dir(directory: str) -> None:
@@ -114,11 +139,17 @@ class OrphanedFillDLQ:
             except Exception as exc:  # noqa: BLE001 -- a metrics fault must not stop the sidecar write
                 logger.error("fill_dlq_quarantine_metric_failed", error=str(exc))
             sidecar = self._persist_path + ".unserializable"
+            append_unsafe = self._sidecar_append_unsafe
+
+            self._sidecar_append_unsafe = True
             try:
                 os.makedirs(os.path.dirname(sidecar) or ".", exist_ok=True)
                 with open(sidecar, "a", encoding="utf-8") as f:
+                    if append_unsafe or (not self._sidecar_tail_checked and f.tell()):
+                        self._write_complete(f, "\n")
                     for fill in fresh:
-                        f.write(repr(fill) + "\n")
+                        line = repr(fill) + "\n"
+                        self._write_complete(f, line)
                     f.flush()
                     if durable:
                         os.fsync(f.fileno())
@@ -129,9 +160,12 @@ class OrphanedFillDLQ:
                 self._sidecar_unsynced = not durable
                 written_durably = durable
             except OSError as exc:
+                self._sidecar_append_unsafe = True
                 logger.error("fill_dlq_quarantine_failed", error=str(exc), path=sidecar, count=len(fresh))
                 written_durably = False
             else:
+                self._sidecar_append_unsafe = False
+                self._sidecar_tail_checked = True
                 for fill in fresh:
                     self._quarantined_ids[id(fill)] = fill
                 while len(self._quarantined_ids) > _MAX_QUARANTINE_TRACKED:
@@ -174,28 +208,35 @@ class OrphanedFillDLQ:
         return items
 
     def retry(self, resolver_fn: Any) -> tuple[list[Any], list[Any]]:
-        """Attempt to re-resolve orphaned fills.
-
-        Args:
-            resolver_fn: Callable that takes a fill event and returns a strategy_id str.
-
-        Returns:
-            (resolved, still_orphaned) — resolved fills have strategy_id set.
-        """
-        items = list(self._queue)
-        self._queue.clear()
+        """Resolve at most 128 fills, rotating unresolved fills behind the backlog."""
+        initial_count = len(self._queue)
+        items = list(islice(self._queue, _RETRY_BATCH_SIZE))
+        strategies = [resolver_fn(fill) for fill in items]
+        if len(self._queue) != initial_count or any(
+            current is not original for current, original in zip(islice(self._queue, len(items)), items, strict=True)
+        ):
+            raise RuntimeError("fill DLQ changed during resolution")
         resolved = []
-        still_orphaned = []
-        for fill in items:
-            new_strategy_id = resolver_fn(fill)
+        unresolved = []
+        for fill, new_strategy_id in zip(items, strategies, strict=True):
             if new_strategy_id and new_strategy_id != "UNKNOWN":
                 fill.strategy_id = new_strategy_id
                 resolved.append(fill)
             else:
-                still_orphaned.append(fill)
-        for f in still_orphaned:
-            self._queue.append(f)
-        return resolved, still_orphaned
+                unresolved.append(fill)
+        for _ in items:
+            self._queue.popleft()
+        self._queue.extend(unresolved)
+        return resolved, list(self._queue)
+
+    def _persist_after_failed_load(self) -> tuple[int, int]:
+        self._sync_sidecar()
+        snapshot = list(self._overflow_evicted) + list(self._queue)
+        if snapshot:
+            self._quarantine(snapshot)
+        self.last_unrecovered = max(1, len(snapshot))
+        logger.error("fill_dlq_persist_blocked_incomplete_load", path=self._persist_path)
+        return (0, self.last_unrecovered)
 
     def persist(self) -> tuple[int, int]:
         """Persist DLQ to disk atomically (temp+fsync+rename).
@@ -203,13 +244,16 @@ class OrphanedFillDLQ:
         Called during graceful shutdown so orphaned fills survive restart.
         Includes overflow-evicted fills that were too old for the in-memory deque.
 
-        Returns ``(written, failed)``. A fill that cannot be serialised is not
-        written to the main file but is quarantined (see :meth:`_quarantine`).
+        Returns ``(written, failed)``. Unparsed rows are retained verbatim and
+        counted as failed until an operator can interpret them. A fill that
+        cannot be serialised is quarantined (see :meth:`_quarantine`).
         """
+        if self._load_failed:
+            return self._persist_after_failed_load()
         path = self._persist_path
         self._sync_sidecar()
         snapshot = list(self._overflow_evicted) + list(self._queue)
-        if not snapshot:
+        if not snapshot and not self._unparsed_rows:
             # Remove stale file if queue is empty
             if os.path.exists(path):
                 os.unlink(path)
@@ -228,6 +272,9 @@ class OrphanedFillDLQ:
             # accumulate when the worker dies between fsync and rename.
             try:
                 with os.fdopen(fd, "wb") as f:
+                    for raw in self._unparsed_rows:
+                        line = raw if raw.endswith(b"\n") else raw + b"\n"
+                        self._write_complete(f, line)
                     for fill in snapshot:
                         try:
                             row = asdict(fill)
@@ -236,7 +283,7 @@ class OrphanedFillDLQ:
                         except Exception:
                             failed.append(fill)
                             continue
-                        f.write(line)
+                        self._write_complete(f, line)
                         written += 1
                     f.flush()
                     os.fsync(f.fileno())
@@ -254,20 +301,21 @@ class OrphanedFillDLQ:
                         raise OSError("could not preserve the previous DLQ file; leaving it in place")
                 os.rename(tmp_path, path)
                 renamed = True
+                self._append_unsafe = False
                 try:
                     self._fsync_dir(persist_dir)
                 except OSError as exc:
                     # The rename may not survive a power cut: report these fills as not durable
                     # so shutdown logs it, instead of a clean (written, 0).
                     logger.error("fill_dlq_dir_sync_failed", error=str(exc), path=persist_dir)
-                    unrecovered = max(unrecovered, written)
+                    unrecovered = max(unrecovered, written + len(self._unparsed_rows))
             finally:
                 if not keep_tmp and os.path.exists(tmp_path):
                     try:
                         os.unlink(tmp_path)
                     except OSError:
                         pass
-            logger.info("fill_dlq_persisted", written=written, failed=len(failed), path=path)
+            logger.info("fill_dlq_persisted", written=written, failed=len(failed) + len(self._unparsed_rows), path=path)
         except Exception as exc:
             logger.warning("fill_dlq_persist_failed", error=str(exc), path=path)
         if not renamed:
@@ -276,9 +324,9 @@ class OrphanedFillDLQ:
             if not self._quarantine(snapshot):
                 unrecovered = len(snapshot)
             self.last_unrecovered = unrecovered
-            return (0, len(snapshot))
+            return (0, len(snapshot) + len(self._unparsed_rows))
         self.last_unrecovered = unrecovered
-        return (written, len(failed))
+        return (written, len(failed) + len(self._unparsed_rows))
 
     @classmethod
     def _keep_previous_main_file(cls, path: str) -> bool:
@@ -308,35 +356,42 @@ class OrphanedFillDLQ:
     def load(self) -> tuple[int, int]:
         """Load DLQ from disk on startup. Returns ``(loaded, skipped)``."""
         path = self._persist_path
-        if not os.path.exists(path):
-            return (0, 0)
         loaded = 0
         skipped = 0
         try:
             from hft_platform.contracts.execution import FillEvent
             from hft_platform.contracts.strategy import Side
 
-            with open(path, "rb") as f:
+            try:
+                source = open(path, "rb")
+            except FileNotFoundError:
+                return (0, 0)
+            with source as f:
                 for raw in f:
-                    raw = raw.strip()
-                    if not raw:
+                    if not raw.endswith(b"\n"):
+                        self._append_unsafe = True
+                    line = raw.strip()
+                    if not line:
                         continue
                     try:
-                        obj = jsonfast.loads(raw)
+                        obj = jsonfast.loads(line)
                         if not isinstance(obj, dict):
-                            skipped += 1
-                            continue
+                            raise ValueError("fill record is not an object")
                         obj["side"] = Side(obj["side"])
                         fill = FillEvent(**obj)
+                        if len(self._queue) == self._max_size:
+                            self._overflow_evicted.append(self._queue[0])
                         self._queue.append(fill)
                         loaded += 1
                     except Exception:
+                        self._unparsed_rows.append(raw)
                         skipped += 1
                         continue
             if skipped:
                 logger.error("fill_dlq_load_skipped_lines", loaded=loaded, skipped=skipped, path=path)
             logger.info("fill_dlq_loaded", count=loaded, skipped=skipped, path=path)
         except Exception as exc:
+            self._load_failed = True
             logger.warning("fill_dlq_load_failed", error=str(exc), path=path)
         return (loaded, skipped)
 

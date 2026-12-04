@@ -35,6 +35,7 @@ from hft_platform.gateway.dedup import IdempotencyStore
 from hft_platform.gateway.exposure import ExposureKey, ExposureLimitError, ExposureStore
 from hft_platform.gateway.policy import GatewayPolicy
 from hft_platform.observability.metrics import cap_reject_reason
+from hft_platform.order.dispatch_outcome import DispatchOutcome
 
 logger = get_logger("gateway.service")
 
@@ -99,8 +100,14 @@ class GatewayService:
         self._channel = channel
         self._risk_engine = risk_engine
         self._order_adapter = order_adapter
+
+        self._execute_with_outcome = vars(type(order_adapter)).get("execute_with_outcome")
         self._exposure = exposure_store
+        if self._execute_with_outcome is not None and hasattr(order_adapter, "_gateway_exposure"):
+            order_adapter._gateway_exposure = exposure_store
         self._dedup = dedup_store
+        if self._execute_with_outcome is not None and hasattr(order_adapter, "_gateway_dedup"):
+            order_adapter._gateway_dedup = dedup_store
         self._storm_guard = storm_guard
         self._policy = policy
         self._rejection_sink: asyncio.Queue | None = rejection_sink
@@ -261,12 +268,36 @@ class GatewayService:
         intent_type_value = int(intent.intent_type)
         t0 = time.perf_counter_ns()
 
+        has_order = getattr(self._exposure, "has_order", None)
+        if key and intent_type_value == int(IntentType.NEW) and callable(has_order) and has_order(key):
+            self._rejected += 1
+            self._emit_reject("ORDER_ALREADY_RESERVED")
+            self._record_latency(t0)
+            return
+
         # Step 1: Dedup check
         if key:
-            if is_typed_view and hasattr(self._dedup, "check_or_reserve_typed"):
+            protected_check = getattr(type(self._dedup), "check_or_reserve_protected", None)
+            if protected_check is not None:
+                existing = protected_check(self._dedup, key)
+            elif is_typed_view and hasattr(self._dedup, "check_or_reserve_typed"):
                 existing = self._dedup.check_or_reserve_typed(key)
             else:
                 existing = self._dedup.check_or_reserve(key)
+            if (
+                existing is not None
+                and getattr(existing, "key", None) == ""
+                and existing.reason_code == "DEDUP_CAPACITY"
+            ):
+                if intent_type_value in (int(IntentType.CANCEL), int(IntentType.FORCE_FLAT)):
+                    key = ""
+                    existing = None
+                else:
+                    self._rejected += 1
+                    self._emit_reject("DEDUP_CAPACITY")
+
+                    self._record_latency(t0)
+                    return
         else:
             existing = None
         if existing is not None:
@@ -303,7 +334,7 @@ class GatewayService:
             )
             self._rejected += 1
             self._emit_reject("DEDUP_IN_FLIGHT")
-            self._send_rejection_feedback(intent, "DEDUP_IN_FLIGHT")
+
             self._record_latency(t0)
             return
 
@@ -371,6 +402,8 @@ class GatewayService:
         exp_key = ExposureKey.from_intent(intent, account="default")
         _order_key = key  # idempotency_key — used for per-order exposure tracking
         _target_order_key = getattr(intent, "target_order_id", "") or ""
+        _reservation_id = object() if intent_type_value == int(IntentType.AMEND) else None
+        _reservation_arg = {"reservation_id": _reservation_id} if _reservation_id is not None else {}
         if intent_type_value not in (int(IntentType.CANCEL), int(IntentType.FORCE_FLAT)):
             try:
                 if is_typed_view and hasattr(self._exposure, "check_and_update_typed"):
@@ -381,12 +414,15 @@ class GatewayService:
                         qty=int(intent.qty),
                         order_key=_order_key,
                         target_order_key=_target_order_key,
+                        price_type=getattr(intent, "price_type", "LMT"),
+                        **_reservation_arg,
                     )
                 else:
                     exp_ok, exp_reason = self._exposure.check_and_update(
                         exp_key,
                         intent,
                         order_key=_order_key,
+                        **_reservation_arg,
                     )
             except ExposureLimitError as exc:
                 # Symbol-cardinality hard limit reached; reject and commit dedup so
@@ -427,7 +463,8 @@ class GatewayService:
                     reason=exp_reason,
                     ack_token=envelope.ack_token,
                 )
-                self._send_rejection_feedback(intent, exp_reason)
+                if exp_reason != "ORDER_ALREADY_RESERVED":
+                    self._send_rejection_feedback(intent, exp_reason)
                 self._record_latency(t0)
                 return
 
@@ -439,23 +476,22 @@ class GatewayService:
                 decision = self._risk_engine.evaluate(intent)
         except Exception:
             # Release exposure reserved in step 3 before re-raising
-            if intent_type_value != int(IntentType.CANCEL):
-                if is_typed_view and hasattr(self._exposure, "release_exposure_typed"):
-                    self._exposure.release_exposure_typed(
-                        exp_key,
-                        intent_type=intent_type_value,
-                        price=int(intent.price),
-                        qty=int(intent.qty),
-                    )
-                else:
-                    self._exposure.release_exposure(exp_key, intent)
-            # CF-1: Release dedup slot reserved in step 1 so the same
-            # idempotency_key can be retried after a transient error.
+            self._release_exposure(
+                is_typed_view, intent_type_value, exp_key, intent, _order_key, _target_order_key, _reservation_id
+            )
+
             if key:
-                if is_typed_view and hasattr(self._dedup, "release_typed"):
+                if intent_type_value == int(IntentType.NEW):
+                    if is_typed_view and hasattr(self._dedup, "commit_typed"):
+                        self._dedup.commit_typed(key, False, "risk_evaluation_failed", 0)
+                    else:
+                        self._dedup.commit(key, False, "risk_evaluation_failed", 0)
+                elif is_typed_view and hasattr(self._dedup, "release_typed"):
                     self._dedup.release_typed(key)
                 else:
                     self._dedup.release(key)
+            if intent_type_value == int(IntentType.NEW):
+                self._send_rejection_feedback(intent, "risk_evaluation_failed")
             raise
 
         if decision.approved and not self._is_dispatch_leader():
@@ -470,16 +506,9 @@ class GatewayService:
                 getattr(intent, "trace_id", ""),
                 {"reason": "NOT_LEADER", "stage": "ha_lease", "ack_token": envelope.ack_token},
             )
-            if intent_type_value != int(IntentType.CANCEL):
-                if is_typed_view and hasattr(self._exposure, "release_exposure_typed"):
-                    self._exposure.release_exposure_typed(
-                        exp_key,
-                        intent_type=intent_type_value,
-                        price=int(intent.price),
-                        qty=int(intent.qty),
-                    )
-                else:
-                    self._exposure.release_exposure(exp_key, intent)
+            self._release_exposure(
+                is_typed_view, intent_type_value, exp_key, intent, _order_key, _target_order_key, _reservation_id
+            )
             logger.debug("Gateway standby suppressed broker dispatch (not leader)", ack_token=envelope.ack_token)
             self._send_rejection_feedback(intent, "NOT_LEADER")
             self._record_latency(t0)
@@ -488,35 +517,60 @@ class GatewayService:
 
         # Step 5: Create command
         if decision.approved:
-            if typed_frame is not None and hasattr(self._risk_engine, "create_command_from_typed_frame"):
-                # Materialize only after passing policy/exposure/risk checks.
-                cmd = self._risk_engine.create_command_from_typed_frame(typed_frame, intent_view=intent)
-            else:
-                cmd = self._risk_engine.create_command(decision.intent)
+            try:
+                if typed_frame is not None and hasattr(self._risk_engine, "create_command_from_typed_frame"):
+                    # Materialize only after passing policy/exposure/risk checks.
+                    cmd = self._risk_engine.create_command_from_typed_frame(typed_frame, intent_view=intent)
+                else:
+                    cmd = self._risk_engine.create_command(decision.intent)
+            except Exception:
+                self._release_exposure(
+                    is_typed_view, intent_type_value, exp_key, intent, _order_key, _target_order_key, _reservation_id
+                )
+                if key:
+                    if intent_type_value == int(IntentType.NEW):
+                        if is_typed_view and hasattr(self._dedup, "commit_typed"):
+                            self._dedup.commit_typed(key, False, "command_build_failed", 0)
+                        else:
+                            self._dedup.commit(key, False, "command_build_failed", 0)
+                    elif is_typed_view and hasattr(self._dedup, "release_typed"):
+                        self._dedup.release_typed(key)
+                    else:
+                        self._dedup.release(key)
+                if intent_type_value == int(IntentType.NEW):
+                    self._send_rejection_feedback(intent, "command_build_failed")
+                raise
             # Step 6: Hand the command to the order gate (``OrderAdapter.execute``).
             # It used to go straight onto ``_api_queue``, which skipped every
             # guard ``execute`` runs -- platform reduce-only, the circuit
             # breakers, the rate limits, the order-mode check -- so with the
             # gateway on those controls existed on one path only.
+            if intent_type_value == int(IntentType.NEW) and self._execute_with_outcome is not None:
+                self._exposure.bind_order_command(_order_key, cmd)
+            elif _reservation_id is not None and self._execute_with_outcome is not None:
+                self._exposure.bind_amend_command(_target_order_key or _order_key, _reservation_id, cmd)
             try:
-                accepted = await self._order_adapter.execute(cmd)
-            except Exception:
-                self._release_exposure(is_typed_view, intent_type_value, exp_key, intent, _order_key, _target_order_key)
-                if key:
-                    if is_typed_view and hasattr(self._dedup, "release_typed"):
-                        self._dedup.release_typed(key)
-                    else:
-                        self._dedup.release(key)
-                raise
-            if accepted:
-                self._dispatched += 1
-                # Exposure is held post-dispatch until fill/cancel/TTL expiry.
-                # Per-order tracking + periodic expire_stale_orders() prevents leaks.
-                # Commit dedup as approved only after successful dispatch
-                if is_typed_view and hasattr(self._dedup, "commit_typed"):
-                    self._dedup.commit_typed(key, True, "OK", int(cmd.cmd_id))
+                execute_with_outcome = self._execute_with_outcome
+                if execute_with_outcome is None or "execute" in getattr(self._order_adapter, "__dict__", {}):
+                    accepted = await self._order_adapter.execute(cmd)
                 else:
-                    self._dedup.commit(key, True, "OK", int(cmd.cmd_id))
+                    accepted = await execute_with_outcome(self._order_adapter, cmd)
+            except Exception:
+                raise
+            if accepted is True:
+                self._dispatched += 1
+                # Commit dedup as approved only after successful dispatch
+                queued = (
+                    self._execute_with_outcome is not None
+                    and hasattr(self._order_adapter, "_gateway_dedup")
+                    and "execute" not in getattr(self._order_adapter, "__dict__", {})
+                    and self._order_adapter.running
+                )
+                if not queued:
+                    if is_typed_view and hasattr(self._dedup, "commit_typed"):
+                        self._dedup.commit_typed(key, True, "OK", int(cmd.cmd_id))
+                    else:
+                        self._dedup.commit(key, True, "OK", int(cmd.cmd_id))
                 self._emit_trace(
                     "gateway_dispatch",
                     getattr(intent, "trace_id", ""),
@@ -531,17 +585,28 @@ class GatewayService:
                 # for a NEW, fed it back to the strategy; feeding back again
                 # here would release the strategy's pending slot twice.
                 self._rejected += 1
-                if is_typed_view and hasattr(self._dedup, "commit_typed"):
-                    self._dedup.commit_typed(key, False, "ORDER_GATE_REJECT", 0)
-                else:
-                    self._dedup.commit(key, False, "ORDER_GATE_REJECT", 0)
+                if accepted is DispatchOutcome.NOT_SENT:
+                    if is_typed_view and hasattr(self._dedup, "commit_typed"):
+                        self._dedup.commit_typed(key, False, "ORDER_GATE_REJECT", 0)
+                    else:
+                        self._dedup.commit(key, False, "ORDER_GATE_REJECT", 0)
                 self._emit_reject("ORDER_GATE_REJECT")
                 self._emit_trace(
                     "gateway_reject",
                     getattr(intent, "trace_id", ""),
                     {"reason": "ORDER_GATE_REJECT", "stage": "order_gate", "ack_token": envelope.ack_token},
                 )
-                self._release_exposure(is_typed_view, intent_type_value, exp_key, intent, _order_key, _target_order_key)
+                if accepted is DispatchOutcome.NOT_SENT:
+                    self._release_exposure(
+                        is_typed_view,
+                        intent_type_value,
+                        exp_key,
+                        intent,
+                        _order_key,
+                        _target_order_key,
+                        _reservation_id,
+                    )
+
         else:
             self._rejected += 1
             if is_typed_view and hasattr(self._dedup, "commit_typed"):
@@ -555,18 +620,9 @@ class GatewayService:
                 {"reason": decision.reason_code, "stage": "risk", "ack_token": envelope.ack_token},
             )
             # Release exposure on rejection (was reserved in step 3)
-            if intent_type_value != int(IntentType.CANCEL):
-                if is_typed_view and hasattr(self._exposure, "release_exposure_typed"):
-                    self._exposure.release_exposure_typed(
-                        exp_key,
-                        intent_type=intent_type_value,
-                        price=int(intent.price),
-                        qty=int(intent.qty),
-                        order_key=_order_key,
-                        target_order_key=_target_order_key,
-                    )
-                else:
-                    self._exposure.release_exposure(exp_key, intent, order_key=_order_key)
+            self._release_exposure(
+                is_typed_view, intent_type_value, exp_key, intent, _order_key, _target_order_key, _reservation_id
+            )
             logger.debug(
                 "Risk rejected intent",
                 reason=decision.reason_code,
@@ -587,10 +643,12 @@ class GatewayService:
         intent: Any,
         order_key: str,
         target_order_key: str,
+        reservation_id: object | None,
     ) -> None:
         """Release the exposure step 3 reserved for an intent that was not dispatched."""
         if intent_type_value == int(IntentType.CANCEL):
             return
+        reservation_arg = {"reservation_id": reservation_id} if reservation_id is not None else {}
         if is_typed_view and hasattr(self._exposure, "release_exposure_typed"):
             self._exposure.release_exposure_typed(
                 exp_key,
@@ -599,9 +657,10 @@ class GatewayService:
                 qty=int(intent.qty),
                 order_key=order_key,
                 target_order_key=target_order_key,
+                **reservation_arg,
             )
         else:
-            self._exposure.release_exposure(exp_key, intent, order_key=order_key)
+            self._exposure.release_exposure(exp_key, intent, order_key=order_key, **reservation_arg)
 
     def _send_rejection_feedback(self, intent: Any, reason_code: str) -> None:
         """Send RiskFeedback to strategy via shared rejection queue.
@@ -609,7 +668,8 @@ class GatewayService:
         Mirrors the pattern in RiskEngine.run() so strategies receive
         on_risk_feedback() callbacks regardless of gateway vs legacy path.
         """
-        if self._rejection_sink is None:
+
+        if self._rejection_sink is None or getattr(intent, "intent_type", None) != IntentType.NEW:
             return
         try:
             self._rejection_sink.put_nowait(
@@ -645,7 +705,9 @@ class GatewayService:
         if intent is None:
             # TypedIntentEnvelope — extract from payload tuple
             payload = getattr(envelope, "payload", None)
-            if payload and len(payload) >= 15:
+            if payload and len(payload) >= 15 and payload[4] == int(IntentType.NEW):
+                if not self._claim_expired_new(str(payload[14] or "")):
+                    return
                 self._send_rejection_feedback_fields(
                     intent_id=int(payload[1]),
                     strategy_id=str(payload[2]),
@@ -654,8 +716,22 @@ class GatewayService:
                     reason_code="CHANNEL_TTL_EXPIRED",
                 )
                 return
-        if intent is not None:
+        if intent is not None and getattr(intent, "intent_type", None) == IntentType.NEW:
+            if not self._claim_expired_new(getattr(intent, "idempotency_key", "")):
+                return
             self._send_rejection_feedback(intent, "CHANNEL_TTL_EXPIRED")
+
+    def _claim_expired_new(self, key: str) -> bool:
+        """Record a keyed expiry once, without disturbing an existing order."""
+        if not key:
+            return False
+        has_order = getattr(self._exposure, "has_order", None)
+        if callable(has_order) and has_order(key):
+            return False
+        if self._dedup.check_or_reserve_protected(key) is not None:
+            return False
+        self._dedup.commit(key, False, "CHANNEL_TTL_EXPIRED", 0)
+        return True
 
     def _send_rejection_feedback_fields(
         self, intent_id: int, strategy_id: str, symbol: str, side: int | None, reason_code: str

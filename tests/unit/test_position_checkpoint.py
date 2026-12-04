@@ -29,6 +29,11 @@ def _make_position(symbol: str, net_qty: int, avg_price: int, pnl: int) -> Magic
 
 def _make_store(positions: dict | None = None) -> MagicMock:
     store = MagicMock()
+    store.snapshot_checkpoint_state.side_effect = lambda: (
+        *store.snapshot_positions_with_recovery(),
+        store._peak_equity_scaled,
+        store._total_realized_pnl_scaled,
+    )
     snapshot = positions or {}
     store.positions = snapshot
     store.snapshot_positions.return_value = snapshot

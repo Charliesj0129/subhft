@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import operator
 import os
 import random
 import time
@@ -216,19 +217,18 @@ class ReconciliationService:
         self._consecutive_failures: int = 0
         self._halt_triggered: bool = False
         self._critical_drift_streak: int = 0
+        self._auto_correct_streak: int = 0
+        self._auto_correct_signature: tuple[tuple[str, int, int], ...] = ()
         self._critical_drift_debounce: int = int(os.environ.get("HFT_RECON_CRITICAL_DEBOUNCE_OBSERVATIONS", "3"))
-        # Auto-correct: after N consecutive observations of the SAME persistent
-        # critical drift, adopt broker state to break the drift loop.
-        # Default 5 = ~25s at 5s interval (conservative: gives time for fills).
+
         self._auto_correct_after: int = int(os.environ.get("HFT_RECON_AUTO_CORRECT_AFTER", "5"))
         self._auto_correct_enabled: bool = os.environ.get("HFT_RECON_AUTO_CORRECT_ENABLED", "1") == "1"
         # Futures auto-correct threshold: only auto-correct if abs(diff) <= this
         self._auto_correct_futures_max_qty: int = int(os.environ.get("HFT_RECON_AUTO_CORRECT_FUTURES_MAX_QTY", "2"))
         # Stock auto-correct threshold
         self._auto_correct_stock_max_qty: int = int(os.environ.get("HFT_RECON_AUTO_CORRECT_STOCK_MAX_QTY", "10"))
-        # Platform-managed symbols: derived dynamically from client at sync time.
-        # Non-platform symbols (e.g. manually traded via broker app) get relaxed
-        # treatment: phantom positions are auto-resolved without triggering HALT.
+        if self._auto_correct_enabled:
+            logger.warning("reconciliation_auto_correction_suspended", reason="independent evidence required")
 
     @property
     def positions_verified_mono_ns(self) -> int:
@@ -533,6 +533,11 @@ class ReconciliationService:
                 for pos in snapshot.values()
             }
             live_account_symbols = {(acct, symbol) for acct, _strat, symbol in live_keys if acct and symbol}
+            local_accounts = {
+                str(getattr(pos, "account_id"))
+                for pos in snapshot.values()
+                if pos.net_qty and getattr(pos, "account_id", None)
+            }
 
             if recovery:
                 for rkey, rdata in recovery.items():
@@ -561,9 +566,14 @@ class ReconciliationService:
                         )
                         continue
                     local_map[symbol] = local_map.get(symbol, 0) + qty
+                    if account_id:
+                        local_accounts.add(account_id)
                     strat = strategy_id or "*"
                     strat_positions = per_strategy_map.setdefault(strat, {})
                     strat_positions[symbol] = strat_positions.get(symbol, 0) + qty
+
+            if len(local_accounts) > 1 and untrusted is None:
+                untrusted = "multiple_local_accounts_without_broker_attribution"
 
             # Per-strategy breakdown + local state at DEBUG to cut 34k INFO
             # lines/day. Discrepancy path below still emits at WARNING with
@@ -591,9 +601,9 @@ class ReconciliationService:
             # reality while fills keep landing. So it updates first, and only
             # the DECISIONS below are skipped.
             if untrusted is not None:
-                # Preserve every latch, streak and hold: assert nothing, clear
-                # nothing, escalate nothing, auto-correct nothing. Retry on the
-                # next cycle with a fresh sample.
+                self._auto_correct_streak = 0
+                self._auto_correct_signature = ()
+
                 self._untrusted_sample_streak += 1
                 self._set_untrusted_sample_streak(self._untrusted_sample_streak)
                 # Skipping is correct per-sample and dangerous in aggregate: a
@@ -644,6 +654,8 @@ class ReconciliationService:
             if local_has_positions and not broker_has_positions:
                 self._broker_zero_streak += 1
                 if self._broker_zero_streak < self.broker_zero_debounce_observations:
+                    self._auto_correct_streak = 0
+                    self._auto_correct_signature = ()
                     self._last_discrepancies = []
                     self._last_noncritical_drift_signature = {}
                     self._noncritical_drift_streak = 0
@@ -671,26 +683,12 @@ class ReconciliationService:
             # 4. Compute discrepancies
             discrepancies = self._compute_discrepancies(local_map, broker_map)
 
-            # 4b. Auto-resolve non-platform symbol phantoms immediately.
-            # Symbols not in the client's subscribed set were placed externally
-            # (e.g. manual broker app trade).  If broker reports 0 for such a
-            # symbol, clear the phantom position without entering the HALT path.
-            #
-            # This path DELETES the platform's local position record, so every
-            # guard below narrows it and none widens it. On 2026-09-02 it
-            # cleared R47_MAKER_TMF's live TMFI6 position 19 times in one
-            # session: the loop's configured universe is the continuous
-            # front-month ALIAS set {TMFR1, TXFR1}, the resolved contract that
-            # actually trades is TMFI6, and the alias map that reconciles the
-            # two lives on the quote client while this service was handed the
-            # order client. See ``_get_platform_symbols``.
-
             # Under a paper/sim order path the platform's orders are routed to
             # a simulation venue while ``get_positions()`` reads the real
             # account. That makes exactly ONE direction undefined: a position
             # the platform holds locally and the broker reports as 0. It is not
             # drift -- it is the configured routing -- and it is precisely the
-            # shape the auto-resolve below deletes on.
+
             #
             # The opposite direction stays fully meaningful and is deliberately
             # NOT suppressed: a position the BROKER reports and the platform
@@ -719,61 +717,12 @@ class ReconciliationService:
                     )
             self._set_not_comparable(bool(_sim_unverifiable))
 
-            # Snapshot for the discrepancy gauge: AFTER the not-comparable
-            # split, BEFORE auto-resolution.
-            #
-            # "Before auto-resolution" is P0-c and stays: counting the kept
-            # list let the deletion path guarantee its own alert read zero.
-            #
-            # "After the not-comparable split" is the correction. Taking the
-            # snapshot ahead of it made the same cycle log
-            # ``reconciliation_not_comparable_under_sim_order_mode ... "not
-            # drift"`` and then set the drift gauge to the count of exactly
-            # those entries. Under a paper order mode the platform's own
-            # positions read as ``broker_qty == 0`` on every cycle forever, so
-            # the gauge latched non-zero and the critical
-            # ``ReconciliationDiscrepancyDetected`` rule fired continuously
-            # from 2026-09-04T20:04:56Z with nothing wrong -- three days of a
-            # crying-wolf page on the one rule that watches position truth.
             discrepancies_before_resolution = discrepancies
-
-            platform_codes = self._get_platform_symbols()
-            # Never delete under a mode where broker_qty == 0 carries no
-            # information about the platform's own positions.
-            if platform_codes and self._order_mode not in _NON_COMPARABLE_ORDER_MODES:
-                # A position the platform's own book attributes to a named
-                # strategy was opened by this platform, whatever the symbol
-                # universe says. Calling it externally placed is a category
-                # error -- and the breakdown logged seconds earlier in this
-                # same cycle already named the owner.
-                protected = platform_codes | self._strategy_owned_symbols(per_strategy_map)
-                resolved: list[PositionDiscrepancy] = []
-                kept: list[PositionDiscrepancy] = []
-                for d in discrepancies:
-                    if d.symbol not in protected and d.broker_qty == 0 and d.local_qty != 0:
-                        self.store.clear_symbol_positions(d.symbol)
-                        resolved.append(d)
-                    else:
-                        kept.append(d)
-                if resolved:
-                    logger.warning(
-                        "non_platform_phantom_auto_resolved",
-                        resolved=[{"symbol": d.symbol, "local_qty": d.local_qty} for d in resolved],
-                    )
-                    try:
-                        for d in resolved:
-                            self._metrics().reconciliation_auto_corrected_total.labels(
-                                symbol=d.symbol,
-                            ).inc()
-                    except Exception:
-                        pass
-                discrepancies = kept
 
             self._last_discrepancies = discrepancies
 
             # 5. Update reconciliation discrepancy metric (legacy)
-            # Comparable drift only, counted before auto-resolution -- see the
-            # snapshot above for why each half of that is load-bearing.
+
             self._metrics().reconciliation_discrepancy_count.set(len(discrepancies_before_resolution))
 
             # 6. Record per-severity discrepancy metrics (WU-18)
@@ -833,6 +782,15 @@ class ReconciliationService:
                     # a window with no reason active at all, so reduce-only could
                     # exit while the drift was getting WORSE.
                     self._critical_drift_streak += 1
+                    if _sim_unverifiable:
+                        self._auto_correct_streak = 0
+                        self._auto_correct_signature = ()
+                    else:
+                        critical_signature = tuple(sorted((d.symbol, d.local_qty, d.broker_qty) for d in critical))
+                        self._auto_correct_streak = (
+                            self._auto_correct_streak + 1 if critical_signature == self._auto_correct_signature else 1
+                        )
+                        self._auto_correct_signature = critical_signature
                     if not self._drift_reduce_only:
                         # Critical drift is the more severe condition and had
                         # the weaker response: noncritical asserted reduce-only
@@ -852,12 +810,6 @@ class ReconciliationService:
                             streak=self._critical_drift_streak,
                             symbols=[d.symbol for d in critical],
                         )
-                        # Auto-correct: after sufficient consecutive observations
-                        # of the same persistent drift, adopt broker state.
-                        if self._auto_correct_enabled and self._critical_drift_streak >= self._auto_correct_after:
-                            correctable = self._filter_auto_correctable(critical)
-                            if correctable:
-                                await self._auto_correct_drift(correctable, broker_map)
                     elif self._critical_drift_streak >= self._critical_drift_debounce:
                         self._halt_triggered = True
                         await self._trigger_halt(critical)
@@ -870,6 +822,8 @@ class ReconciliationService:
                         )
                 else:
                     self._critical_drift_streak = 0
+                    self._auto_correct_streak = 0
+                    self._auto_correct_signature = ()
                     signature = self._noncritical_drift_signature_for(discrepancies)
                     persists_or_grows = self._noncritical_drift_persists_or_grows(signature)
                     self._noncritical_drift_streak = self._noncritical_drift_streak + 1 if persists_or_grows else 1
@@ -896,6 +850,10 @@ class ReconciliationService:
                         # on the path that reacts to position drift.
                         self._drift_reduce_only = True
                         await self.platform_degrade_controller.enter_reduce_only_async(reason="reconciliation_drift")
+            elif _sim_unverifiable:
+                self._not_verified()
+                self._auto_correct_streak = 0
+                self._auto_correct_signature = ()
             else:
                 # Drift resolved -- stop asserting the reason so auto-recovery
                 # can legitimately clear it, and clear streak gauges.
@@ -920,17 +878,14 @@ class ReconciliationService:
                 self._last_noncritical_drift_signature = {}
                 self._noncritical_drift_streak = 0
                 self._critical_drift_streak = 0
+                self._auto_correct_streak = 0
+                self._auto_correct_signature = ()
                 if self._halt_triggered:
                     # Drift resolved -- release reconciliation hold so
                     # StormGuard can de-escalate from HALT.
                     self.storm_guard.set_reconciliation_hold(False)
                 self._halt_triggered = False
-                # Under a paper order mode a local position the broker cannot
-                # hold was set aside above, not confirmed: no drift, no proof.
-                if _sim_unverifiable:
-                    self._not_verified()
-                else:
-                    await self._verified()
+                await self._verified()
                 if sync_log_due:
                     logger.info(
                         "Portfolio Sync Complete - No discrepancies",
@@ -939,6 +894,8 @@ class ReconciliationService:
                     )
 
         except Exception as e:
+            self._auto_correct_streak = 0
+            self._auto_correct_signature = ()
             self._last_noncritical_drift_signature = {}
             self._noncritical_drift_streak = 0
             self._not_verified()
@@ -1026,8 +983,8 @@ class ReconciliationService:
 
         Runtime reconciliation is symbol-scoped. If Shioaji returns the same
         literal ``code`` from heterogeneous position types (for example stock
-        and futopt snapshots), summing them inflates ``broker_qty``. We treat
-        heterogeneous duplicates as ambiguous and keep the first-seen row.
+        and futopt snapshots), summing them inflates ``broker_qty``. Such
+        heterogeneous duplicates are ambiguous, so the sample is rejected.
         """
         if isinstance(pos, dict):
             for key in ("position_type", "product_type", "security_type", "kind"):
@@ -1039,28 +996,36 @@ class ReconciliationService:
 
     @classmethod
     def _build_broker_map(cls, raw_positions: List[Any]) -> Dict[str, int]:
+        if not isinstance(raw_positions, list):
+            raise ValueError("broker position snapshot is not a list")
         broker_map: Dict[str, int] = {}
         code_kind: Dict[str, str] = {}
         for pos in raw_positions:
             code = getattr(pos, "code", None) or (pos.get("code") if isinstance(pos, dict) else None)
-            qty = getattr(pos, "quantity", None) or (pos.get("quantity", 0) if isinstance(pos, dict) else 0)
+            qty = getattr(pos, "quantity", None)
+            if isinstance(pos, dict):
+                qty = pos.get("quantity")
             direction = getattr(pos, "direction", "") or (pos.get("direction", "") if isinstance(pos, dict) else "")
+            if not isinstance(code, str) or not code.strip() or code != code.strip() or qty is None:
+                raise ValueError("broker position missing code or quantity")
+            try:
+                if isinstance(qty, bool):
+                    raise TypeError("boolean quantity")
+                qty = operator.index(qty)
+            except TypeError as exc:
+                raise ValueError("broker position quantity is not an integer") from exc
+            if str(direction) not in ("", "Action.Buy", "Buy", "Long", "Action.Sell", "Sell", "Short"):
+                raise ValueError("broker position has unknown direction")
+            if direction and qty < 0:
+                raise ValueError("broker position has ambiguous signed quantity and direction")
             # Shioaji futures positions use "Short"/"Long"; stock positions use
             # "Action.Sell"/"Action.Buy". Accept both forms.
-            if str(direction) in ("Action.Sell", "Short"):
+            if str(direction) in ("Action.Sell", "Sell", "Short"):
                 qty = -qty
-            if not code:
-                continue
             kind = cls._broker_position_kind(pos)
             previous_kind = code_kind.get(str(code))
             if previous_kind is not None and previous_kind != kind:
-                logger.warning(
-                    "broker_position_code_collision_across_types",
-                    symbol=code,
-                    first_kind=previous_kind,
-                    ignored_kind=kind,
-                )
-                continue
+                raise ValueError("broker position code collision across types")
             code_kind[str(code)] = kind
             broker_map[str(code)] = broker_map.get(str(code), 0) + int(qty)
         return broker_map
@@ -1237,12 +1202,11 @@ class ReconciliationService:
             except Exception:
                 pass
 
-        # Reset drift state — next sync will verify correction took effect
         self._critical_drift_streak = 0
-        self._halt_triggered = False
-        self.storm_guard.set_reconciliation_hold(False)
+        self._auto_correct_streak = 0
+        self._auto_correct_signature = ()
         logger.warning(
-            "auto_correct_drift: complete, reconciliation hold released",
+            "auto_correct_drift: awaiting trusted verification",
             corrected_symbols=[d.symbol for d in correctable],
         )
 

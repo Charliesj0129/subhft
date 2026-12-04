@@ -1,4 +1,5 @@
 import os
+from numbers import Integral
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from structlog import get_logger
@@ -14,6 +15,36 @@ if TYPE_CHECKING:
 logger = get_logger("risk_validators")
 
 
+def _pending_quantities(provider: Any, symbol: str, strategy_id: str) -> tuple[int, int]:
+    pending = provider(symbol, strategy_id)
+    if not isinstance(pending, tuple) or len(pending) != 2:
+        raise ValueError("invalid pending snapshot")
+    buys, sells = pending
+    if (
+        isinstance(buys, bool)
+        or not isinstance(buys, Integral)
+        or buys < 0
+        or isinstance(sells, bool)
+        or not isinstance(sells, Integral)
+        or sells < 0
+    ):
+        raise ValueError("invalid pending quantity")
+    return int(buys), int(sells)
+
+
+def _reduces_with_pending(current: int, intent: Any, provider: Any | None) -> bool:
+    qty = int(intent.qty)
+    if qty <= 0:
+        return False
+    if current > 0 and intent.side == Side.SELL:
+        outstanding = _pending_quantities(provider, intent.symbol, intent.strategy_id)[1] if provider is not None else 0
+        return qty + outstanding <= current
+    if current < 0 and intent.side == Side.BUY:
+        outstanding = _pending_quantities(provider, intent.symbol, intent.strategy_id)[0] if provider is not None else 0
+        return qty + outstanding <= -current
+    return False
+
+
 class RiskValidator:
     def __init__(
         self,
@@ -21,6 +52,7 @@ class RiskValidator:
         price_scale_provider: PriceScaleProvider | None = None,
         lob: Optional["LOBEngine"] = None,
         position_provider: Any | None = None,
+        pending_provider: Any | None = None,
     ):
         self.config = config
         self.defaults = config.get("global_defaults", {})
@@ -29,6 +61,7 @@ class RiskValidator:
         self.price_codec = PriceCodec(provider)
         self.lob = lob
         self._position_provider = position_provider
+        self._pending_provider = pending_provider
         self._shared_scale_cache: Dict[str, int] = {}
         # Point value per symbol (TMF 10, MXF 50, TXF 200), read from the same
         # SymbolMetadata that prices it. Not cached: the runtime universe overlay
@@ -82,15 +115,18 @@ class RiskValidator:
         return value or 1
 
     def _contract_multiplier(self, symbol: str) -> int:
-        """NTD per price point for *symbol*; 1 when no metadata knows it (stocks, tests)."""
+        """Return the point value, or zero when configured metadata fails."""
         fn = self._multiplier_fn
         if fn is None:
             return 1
         try:
-            value = int(fn(symbol))
-        except (TypeError, ValueError):
-            return 1
-        return value if value > 0 else 1
+            value = fn(symbol)
+        except Exception as exc:
+            logger.warning("contract_multiplier_unavailable", error_type=type(exc).__name__)
+            return 0
+        if isinstance(value, bool) or not isinstance(value, Integral) or value <= 0:
+            return 0
+        return int(value)
 
     def _current_position(self, symbol: str, strategy_id: str) -> int:
         """Resolve net position via ``position_provider`` if present.
@@ -103,17 +139,11 @@ class RiskValidator:
         if provider is None:
             return 0
         if callable(provider):
-            try:
-                return int(provider(symbol, strategy_id) or 0)
-            except Exception:  # noqa: BLE001 — provider errors are non-fatal
-                return 0
+            return int(provider(symbol, strategy_id))
 
         nq_fn = getattr(provider, "net_qty_for_symbol", None)
         if nq_fn is not None:
-            try:
-                return int(nq_fn(symbol, strategy_id))
-            except Exception:  # noqa: BLE001
-                return 0
+            return int(nq_fn(symbol, strategy_id))
 
         positions = getattr(provider, "positions", {})
         net_qty = 0
@@ -136,9 +166,8 @@ class RiskValidator:
 
         Semantics:
           * CANCEL / FORCE_FLAT → always True (escape hatches)
-          * NEW where ``abs(current + signed_qty) < abs(current)`` → True
-          * Over-cover that flips sign and matches/grows magnitude → False
-            (treated as new opener — strictly safer)
+          * NEW that reduces magnitude without crossing flat → True
+          * An order crossing flat → False (it opens opposite exposure)
           * Flat position or no position_provider wired → False
         """
         if intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT):
@@ -147,12 +176,9 @@ class RiskValidator:
             return False
         try:
             current = self._current_position(intent.symbol, intent.strategy_id)
+            return _reduces_with_pending(current, intent, self._pending_provider)
         except Exception:  # noqa: BLE001 — never raise from a predicate
             return False
-        if current == 0:
-            return False
-        signed = int(intent.qty if intent.side == Side.BUY else -intent.qty)
-        return abs(current + signed) < abs(current)
 
     def check(self, intent: OrderIntent) -> Tuple[bool, str]:
         """Return (Approved, Reason)."""
@@ -343,7 +369,10 @@ class MaxNotionalValidator(RiskValidator):
             max_notional_scaled = int(max_notional_raw * scale)
             self._max_notional_scaled_cache[cache_key] = max_notional_scaled
 
-        notional_scaled = intent.price * intent.qty * self._contract_multiplier(intent.symbol)
+        multiplier = self._contract_multiplier(intent.symbol)
+        if multiplier <= 0:
+            return False, "CONTRACT_MULTIPLIER_UNAVAILABLE"
+        notional_scaled = intent.price * intent.qty * multiplier
         if notional_scaled > max_notional_scaled:
             return False, f"MAX_NOTIONAL_EXCEEDED: {notional_scaled} > {max_notional_scaled}"
 
@@ -353,12 +382,16 @@ class MaxNotionalValidator(RiskValidator):
 class PositionLimitValidator(RiskValidator):
     """Stateless validator: rejects orders where abs(qty) exceeds max_position_lots."""
 
-    __slots__ = ("_default_max_position_lots", "_max_position_cache")
+    __slots__ = ("_default_max_position_lots", "_max_position_cache", "_pending_provider")
 
-    def __init__(self, *args: Any, position_provider: Any | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self, *args: Any, position_provider: Any | None = None, pending_provider: Any | None = None, **kwargs: Any
+    ) -> None:
         # position_provider is now on the base class; forward it.
         kwargs.setdefault("position_provider", position_provider)
         super().__init__(*args, **kwargs)
+
+        self._pending_provider = pending_provider
         self._max_position_cache: Dict[str, int] = {}
         self._derive_from_defaults()
 
@@ -381,7 +414,18 @@ class PositionLimitValidator(RiskValidator):
             )
             self._max_position_cache[cache_key] = max_lots
 
-        current_qty = self._current_position(intent.symbol, intent.strategy_id)
+        try:
+            current_qty = self._current_position(intent.symbol, intent.strategy_id)
+        except Exception as exc:
+            logger.warning("position_limit_provider_failed", error_type=type(exc).__name__)
+            return False, "POSITION_UNAVAILABLE"
+        if self._pending_provider is not None:
+            try:
+                buys, sells = _pending_quantities(self._pending_provider, intent.symbol, intent.strategy_id)
+                current_qty += int(buys if intent.side == Side.BUY else -sells)
+            except Exception as exc:
+                logger.warning("pending_exposure_provider_failed", error_type=type(exc).__name__)
+                return False, "PENDING_EXPOSURE_UNAVAILABLE"
         signed_qty = int(intent.qty if intent.side == Side.BUY else -intent.qty)
         resulting_qty = current_qty + signed_qty
         if abs(resulting_qty) > max_lots:
@@ -393,13 +437,10 @@ class PositionLimitValidator(RiskValidator):
             # 59 min while 21 covering intents were rejected as
             # "POSITION_LIMIT_EXCEEDED: abs(-4) > 1".
             #
-            # reduces_position() is strictly monotone toward flat
-            # (abs(current + signed) < abs(current)) and returns False for an
-            # over-cover that flips sign and matches or grows magnitude, so this
-            # can never open or grow exposure -- it only lets the strategy walk
-            # back to flat. Evaluated on the reject path only, so the approving
-            # path costs no extra position lookup.
-            if self.reduces_position(intent):
+
+            if abs(resulting_qty) < abs(current_qty) and (
+                (current_qty > 0 and resulting_qty >= 0) or (current_qty < 0 and resulting_qty <= 0)
+            ):
                 return True, "REDUCE_ONLY_BYPASS"
             return False, f"POSITION_LIMIT_EXCEEDED: abs({resulting_qty}) > {max_lots}"
 
@@ -455,6 +496,7 @@ class DailyLossLimitValidator(RiskValidator):
         "_unrealized_stale",
         "_last_consistent_total_pnl",
         "_last_consistent_ts_ns",
+        "_last_consistent_mono_ns",
         "_halt_reason",
         "_unrealized_day_open",
         "_day_open_known",
@@ -509,6 +551,7 @@ class DailyLossLimitValidator(RiskValidator):
         self._unrealized_stale: bool = False
         self._last_consistent_total_pnl: int = 0
         self._last_consistent_ts_ns: int = 0
+        self._last_consistent_mono_ns: int = 0
 
         # Which branch latched the stop: ``DAILY_LOSS_LIMIT`` or "". Kept as a
         # field so the persisted state and the manual latch can name it.
@@ -661,6 +704,7 @@ class DailyLossLimitValidator(RiskValidator):
             self._unrealized_stale = False
             self._last_consistent_total_pnl = self.daily_unrealized()
             self._last_consistent_ts_ns = timebase.now_ns()
+            self._last_consistent_mono_ns = timebase.monotonic_ns()
 
     def roll_daily_boundary(self) -> None:
         """Advance the calendar boundary WITHOUT granting authorization to trade.
@@ -694,6 +738,7 @@ class DailyLossLimitValidator(RiskValidator):
         self._unrealized_stale = False
         self._last_consistent_total_pnl = 0
         self._last_consistent_ts_ns = 0
+        self._last_consistent_mono_ns = 0
         self._unrealized_day_open = 0
         self._day_open_known = False
         self._unrealized_complete = False
@@ -804,6 +849,7 @@ class DailyLossLimitValidator(RiskValidator):
         self._mark_pending = self._day_open_known
         self._last_consistent_total_pnl = sum(self._accumulated_loss.values())
         self._last_consistent_ts_ns = timebase.now_ns()
+        self._last_consistent_mono_ns = timebase.monotonic_ns()
         return True
 
     def update_unrealized(self, unrealized_scaled: int, *, complete: bool = False) -> None:
@@ -847,6 +893,7 @@ class DailyLossLimitValidator(RiskValidator):
         self._unrealized_stale = False
         self._last_consistent_total_pnl = sum(self._accumulated_loss.values()) + self.daily_unrealized()
         self._last_consistent_ts_ns = timebase.now_ns()
+        self._last_consistent_mono_ns = timebase.monotonic_ns()
         if self._halt_release_pending and complete:
             # A supervisor tick already rolled the calendar while the stop was
             # latched, but had no PnL to justify lifting it. This call carries
@@ -910,6 +957,7 @@ class DailyLossLimitValidator(RiskValidator):
         else:
             self._last_consistent_total_pnl = sum(self._accumulated_loss.values())
             self._last_consistent_ts_ns = timebase.now_ns()
+            self._last_consistent_mono_ns = timebase.monotonic_ns()
 
     def _evaluate_soft_limit(
         self,
@@ -1011,12 +1059,11 @@ class DailyLossLimitValidator(RiskValidator):
         # subsequent realized loss from these gates. Past the grace the raw sum
         # comes back, which is exactly the pre-fix behaviour: still the
         # fail-closed direction, on a book whose valuation is already unknown.
-        if (
-            self._intraday_pnl_enabled
-            and self._unrealized_stale
-            and (timebase.now_ns() - self._last_consistent_ts_ns) <= self._STALE_GRACE_NS
-        ):
-            total_pnl = self._last_consistent_total_pnl
+        if self._intraday_pnl_enabled and self._unrealized_stale:
+            wall_age = timebase.now_ns() - self._last_consistent_ts_ns
+            mono_age = timebase.monotonic_ns() - self._last_consistent_mono_ns
+            if 0 <= wall_age <= self._STALE_GRACE_NS and 0 <= mono_age <= self._STALE_GRACE_NS:
+                total_pnl = self._last_consistent_total_pnl
 
         # e. Hard halt is sticky — no recovery (only when intraday watermark is enabled;
         #    when disabled the original per-strategy evaluation runs each check)
@@ -1188,7 +1235,10 @@ class PerSymbolNotionalValidator(RiskValidator):
 
         # NTD * scale on both sides: price_scaled * qty * point value vs
         # max_notional_ntd * scale.
-        notional_scaled = intent.price * intent.qty * self._contract_multiplier(intent.symbol)
+        multiplier = self._contract_multiplier(intent.symbol)
+        if multiplier <= 0:
+            return False, "CONTRACT_MULTIPLIER_UNAVAILABLE"
+        notional_scaled = intent.price * intent.qty * multiplier
         if notional_scaled > max_notional_scaled:
             return False, (f"PER_SYMBOL_NOTIONAL_EXCEEDED: {notional_scaled} > {max_notional_scaled}")
 

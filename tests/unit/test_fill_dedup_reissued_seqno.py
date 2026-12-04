@@ -198,7 +198,7 @@ def test_fill_dedup_key_is_stable_for_a_redelivery_and_differs_on_a_reissue() ->
     assert fill_dedup_key(base) == fill_dedup_key(redelivery)
     assert fill_dedup_key(base) != fill_dedup_key(other_order)
     assert fill_dedup_key(base) != fill_dedup_key(other_ts)
-    assert fill_dedup_key(base).startswith("v2|")
+    assert fill_dedup_key(base).startswith("v4|")
     assert fill_dedup_key(base).endswith(f"|{REISSUED_SEQNO}")
 
 
@@ -359,10 +359,8 @@ def test_legacy_ttl_is_configurable_from_the_environment(persist_path, monkeypat
 
 
 def test_v2_entries_in_the_window_file_are_not_legacy(persist_path) -> None:
-    from hft_platform.execution.router import fill_dedup_key
-
     fill = _orphan(fill_id=REISSUED_SEQNO, order_id="ORD_A", match_ts_ns=NIGHT_TS_NS)
-    key = fill_dedup_key(fill)
+    key = f"v2|{fill.symbol}|{fill.order_id}|{fill.side}|{fill.price}|{fill.qty}|{fill.match_ts_ns}|{fill.fill_id}"
     _write_legacy_window(persist_path, key)
     router = _make_router()
 
@@ -371,12 +369,12 @@ def test_v2_entries_in_the_window_file_are_not_legacy(persist_path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# (d) the persisted window holds only v2 keys
+
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_persisted_window_contains_only_v2_keys(persist_path) -> None:
+async def test_persisted_window_contains_only_v4_keys(persist_path) -> None:
     # A legacy entry present at load must not be written back.
     _write_legacy_window(persist_path, "OLD_SEQ_1")
     store = PositionStore()
@@ -393,7 +391,7 @@ async def test_persisted_window_contains_only_v2_keys(persist_path) -> None:
     with open(persist_path, "rb") as f:
         persisted = [orjson.loads(line) for line in f if line.strip()]
     assert len(persisted) == 2
-    assert all(key.startswith("v2|") for key in persisted), persisted
+    assert all(key.startswith("v4|") for key in persisted), persisted
     assert "OLD_SEQ_1" not in persisted
 
 

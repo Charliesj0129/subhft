@@ -142,9 +142,8 @@ class PositionCheckpointWriter:
 
         Returns the path written.
 
-        M3: Acquires _fill_lock via snapshot_positions_with_recovery() to ensure
-        a consistent read of position state during serialization (no concurrent
-        fill mutations).
+        Acquires _fill_lock via snapshot_checkpoint_state() to copy positions,
+        recovery positions and portfolio aggregates at the same fill boundary.
 
         Both views come out of ONE lock acquisition. Taking them separately --
         ``snapshot_positions()`` under the lock, then reading
@@ -162,11 +161,11 @@ class PositionCheckpointWriter:
           caller swallows as ``checkpoint_write_failed`` -- durable state then
           ages up to a full write interval.
 
-        ``snapshot_positions_with_recovery`` exists precisely for callers that
-        merge both views and its docstring says they MUST use it; StrategyRunner
-        already does.
+        The aggregate values must be captured under that same lock: a fill
+        between the position copy and an unlocked aggregate read otherwise
+        produces an internally inconsistent checkpoint.
         """
-        snapshot, recovery = self._store.snapshot_positions_with_recovery()
+        snapshot, recovery, peak_equity, total_realized_pnl = self._store.snapshot_checkpoint_state()
 
         positions_payload: Dict[str, Any] = {}
         for key, pos in snapshot.items():
@@ -185,23 +184,24 @@ class PositionCheckpointWriter:
         # into live positions yet (no fills received since restart). Without this,
         # a restart-without-fills followed by checkpoint would erase recovery data.
         for rkey, rdata in recovery.items():
-            if rkey not in positions_payload:
-                avg_price = rdata.get("avg_price_scaled", 0)
-                positions_payload[rkey] = {
-                    "symbol": rdata.get("symbol", rkey.split(":")[-1]),
-                    "net_qty": rdata["net_qty"],
-                    "avg_price_scaled": avg_price,
-                    "realized_pnl_scaled": rdata.get("realized_pnl_scaled", 0),
-                    "fees_scaled": rdata.get("fees_scaled", 0),
-                    "unknown_basis": avg_price < 0,  # flag sentinel for downstream awareness
-                }
+            if rkey in positions_payload:
+                raise ValueError("recovery position key collision with live position; checkpoint not written")
+            avg_price = rdata.get("avg_price_scaled", 0)
+            positions_payload[rkey] = {
+                "symbol": rdata.get("symbol", rkey.split(":")[-1]),
+                "net_qty": rdata["net_qty"],
+                "avg_price_scaled": avg_price,
+                "realized_pnl_scaled": rdata.get("realized_pnl_scaled", 0),
+                "fees_scaled": rdata.get("fees_scaled", 0),
+                "unknown_basis": avg_price < 0,  # flag sentinel for downstream awareness
+            }
 
         body_obj = {
             "trading_date": self._trading_date_provider(),
             "timestamp_ns": now_ns(),
             # M2: persist portfolio aggregates so StormGuard drawdown survives crash recovery
-            "peak_equity_scaled": self._store._peak_equity_scaled,
-            "total_realized_pnl_scaled": self._store._total_realized_pnl_scaled,
+            "peak_equity_scaled": peak_equity,
+            "total_realized_pnl_scaled": total_realized_pnl,
             "positions": positions_payload,
         }
         if self.identity:

@@ -103,7 +103,7 @@ def _make_engine_with_race_halt(risk_config: str, rejection_sink: asyncio.Queue 
     q_in: asyncio.Queue[OrderIntent] = asyncio.Queue()
     q_out: asyncio.Queue = asyncio.Queue()
 
-    engine = RiskEngine(risk_config, q_in, q_out, storm_guard=storm_guard)
+    engine = RiskEngine(risk_config, q_in, q_out, storm_guard=storm_guard, position_provider=lambda *_: 0)
     if rejection_sink is not None:
         engine._rejection_sink = rejection_sink
     return engine

@@ -1,19 +1,4 @@
-"""A position in a settled contract is not restored as if it were still open.
-
-THESHOW, 2026-09-16 onwards, ``HFT_ORDER_MODE=sim``::
-
-    checkpoint  TMFI6 +1   (R47 held it into the 13:30 final session)
-    broker      TMFI6  0   (paper routing: the live account never saw it)
-    09-16 13:30 TMFI6 settles, is delisted, and never quotes again
-
-    restart  ->  _recover_dual: sim, broker 0, ckpt != 0  ->  "not comparable"
-             ->  restored +1 unchanged, every restart, forever
-             ->  mark-to-market incomplete (no price will ever arrive)
-             ->  a daily stop can never release
-
-Paper routing explains a broker 0 while the contract trades. Once the exchange
-has settled it, broker 0 is simply true.
-"""
+"""Recovery halts when a simulated expired position has no settlement evidence."""
 
 from __future__ import annotations
 
@@ -63,7 +48,7 @@ def _pin_cutoff(monkeypatch: pytest.MonkeyPatch, cutoff: date) -> None:
 
 class TestSettledContractUnderSim:
     @pytest.mark.asyncio
-    async def test_the_production_shape_is_not_restored_after_delivery(self, monkeypatch) -> None:
+    async def test_expired_position_halts_without_settlement_proof(self, monkeypatch) -> None:
         """TMFI6 +1, broker 0, sim, restart on 09-20."""
         _pin_cutoff(monkeypatch, date(2026, 9, 20))
         store = PositionStore()
@@ -71,21 +56,21 @@ class TestSettledContractUnderSim:
 
         result = await _recover(verifier, _ckpt(TMFI6=1))
 
-        assert result.halted is False
+        assert result.halted is True
         assert result.positions_loaded == 0
         assert store._recovery_positions == {}
-        assert [m["action"] for m in result.mismatches] == ["dropped_settled"]
-        assert result.auto_corrected == 1
+        assert [m["action"] for m in result.mismatches] == ["halt_settlement_unproven"]
+        assert result.auto_corrected == 0
 
     @pytest.mark.asyncio
-    async def test_the_drop_is_logged_with_symbol_and_quantity(self, monkeypatch, module_log_sink) -> None:
+    async def test_unproven_settlement_is_logged_with_symbol_and_quantity(self, monkeypatch, module_log_sink) -> None:
         _pin_cutoff(monkeypatch, date(2026, 9, 20))
         events = module_log_sink(startup_recon)
         verifier = StartupPositionVerifier(_EmptyBroker(), PositionStore(), checkpoint_path="/fake", order_mode="sim")
 
         await _recover(verifier, _ckpt(TMFI6=1))
 
-        settled = [e for e in events if e["event"] == "expired_contract_position_settled"]
+        settled = [e for e in events if e["event"] == "expired_contract_settlement_unproven"]
         assert len(settled) == 1
         assert settled[0]["log_level"] == "warning"
         assert (settled[0]["symbol"], settled[0]["qty"], settled[0]["delivery_date"]) == ("TMFI6", 1, "2026-09-16")
@@ -101,7 +86,7 @@ class TestSettledContractUnderSim:
 
     @pytest.mark.asyncio
     async def test_its_realized_pnl_stays_in_the_portfolio_total(self, monkeypatch) -> None:
-        """Dropping the position must not drop the money it already booked."""
+        """A halt preserves the checkpoint's booked realized PnL."""
         _pin_cutoff(monkeypatch, date(2026, 9, 20))
         store = PositionStore()
         verifier = StartupPositionVerifier(_EmptyBroker(), store, checkpoint_path="/fake", order_mode="sim")
@@ -111,8 +96,8 @@ class TestSettledContractUnderSim:
         assert store._total_realized_pnl_scaled == 12_000_000
 
     @pytest.mark.asyncio
-    async def test_the_next_month_beside_it_is_still_preserved(self, monkeypatch) -> None:
-        """Only the settled contract goes; the #481 partition holds for the live one."""
+    async def test_unproven_settlement_prevents_partial_recovery(self, monkeypatch) -> None:
+        """A halted recovery does not install a partial baseline."""
         _pin_cutoff(monkeypatch, date(2026, 9, 20))
         store = PositionStore()
         verifier = StartupPositionVerifier(_EmptyBroker(), store, checkpoint_path="/fake", order_mode="sim")
@@ -120,14 +105,15 @@ class TestSettledContractUnderSim:
         result = await _recover(verifier, _ckpt(TMFI6=1, TMFJ6=-2))
 
         actions = {m["symbol"]: m["action"] for m in result.mismatches}
-        assert actions == {"TMFI6": "dropped_settled", "TMFJ6": "preserved_not_comparable"}
-        assert [d["net_qty"] for d in store._recovery_positions.values()] == [-2]
+        assert actions == {"TMFI6": "halt_settlement_unproven", "TMFJ6": "preserved_not_comparable"}
+        assert result.halted
+        assert not store._recovery_positions
 
     @pytest.mark.parametrize(
         ("cutoff", "action"),
         [
             (date(2026, 9, 16), "preserved_not_comparable"),  # delivery day, before 13:30
-            (date(2026, 9, 17), "dropped_settled"),  # delivery day after 13:30, and every day after
+            (date(2026, 9, 17), "halt_settlement_unproven"),
         ],
         ids=["final-session-still-open", "final-session-closed"],
     )

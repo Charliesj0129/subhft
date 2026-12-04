@@ -1,4 +1,5 @@
 import datetime as dt
+import math
 import os
 import re
 import sys
@@ -562,17 +563,42 @@ class SymbolMetadata:
         self.registry.reload_static(profiles)
 
 
+_MAX_EVENT_INT = (1 << 63) - 1
+
+
 def _extract_ts_ns(ts_val: Any) -> int:
-    return timebase.coerce_ns(ts_val)
+    if isinstance(ts_val, int) and (ts_val < 0 or ts_val > _MAX_EVENT_INT):
+        raise ValueError("source timestamp outside int64 range")
+    if isinstance(ts_val, float) and (not math.isfinite(ts_val) or ts_val < 0):
+        raise ValueError("invalid source timestamp")
+    ts = timebase.coerce_ns(ts_val)
+    if ts < 0 or ts > _MAX_EVENT_INT:
+        raise ValueError("source timestamp outside int64 range")
+    return ts
+
+
+def _nonnegative_quantity(value: Any) -> int:
+    quantity = int(value)
+    if quantity < 0 or quantity > _MAX_EVENT_INT or (not isinstance(value, str) and value != quantity):
+        raise ValueError("invalid quantity")
+    return quantity
 
 
 def _scale_book_levels(prices, volumes, scale):
     flat = []
-    for raw_price, volume in zip(prices, volumes):
+    for raw_price, volume in zip(prices, volumes, strict=True):
         price = float(raw_price)
+        if not math.isfinite(price):
+            raise ValueError("non-finite book price")
         if price > 0:
-            flat.append(int(round(price * scale)))
-            flat.append(int(volume))
+            quantity = _nonnegative_quantity(volume)
+            scaled_price = int(round(price * scale))
+            if scaled_price <= 0 or scaled_price > _MAX_EVENT_INT:
+                raise ValueError("book price outside int64 range")
+            flat.append(scaled_price)
+            flat.append(quantity)
+    if len(flat) > 10:
+        raise ValueError("book has more than five priced levels")
     return np.array(flat, dtype=np.int64).reshape(-1, 2)
 
 
@@ -865,7 +891,7 @@ class MarketDataNormalizer:
                 ts_val = payload.get("ts") if payload.get("ts") is not None else payload.get("datetime")
                 close_val = payload.get("close") if payload.get("close") is not None else payload.get("Close")
                 vol_val = payload.get("volume") if payload.get("volume") is not None else payload.get("Volume")
-                total_volume = int(payload.get("total_volume") or 0)
+                total_volume = _nonnegative_quantity(payload.get("total_volume") or 0)
                 is_simtrade = bool(payload.get("simtrade") or 0)
                 is_odd_lot = bool(payload.get("intraday_odd") or 0)
             else:
@@ -876,7 +902,7 @@ class MarketDataNormalizer:
                 close_val = _close if _close is not None else getattr(payload, "Close", None)
                 _vol = getattr(payload, "volume", None)
                 vol_val = _vol if _vol is not None else getattr(payload, "Volume", None)
-                total_volume = int(getattr(payload, "total_volume", None) or 0)
+                total_volume = _nonnegative_quantity(getattr(payload, "total_volume", None) or 0)
                 is_simtrade = bool(getattr(payload, "simtrade", None) or 0)
                 is_odd_lot = bool(getattr(payload, "intraday_odd", None) or 0)
 
@@ -893,12 +919,14 @@ class MarketDataNormalizer:
             else:
                 price = 0
 
+            if price > _MAX_EVENT_INT:
+                raise ValueError("tick price outside int64 range")
             if price <= 0:
                 if self._skip_tick_negative_price:
                     self._skip_tick_negative_price.inc()
                 return None
 
-            volume = int(vol_val) if vol_val is not None else 0
+            volume = _nonnegative_quantity(vol_val) if vol_val is not None else 0
 
             if _RETURN_TUPLE:
                 _td, _tc = self._trade_classifier.classify(symbol, price)
@@ -1027,17 +1055,35 @@ class MarketDataNormalizer:
         if isinstance(sell_volume, (list, tuple)):
             sell_volume = sell_volume[0] if sell_volume else 0
 
-        exch_ts = _extract_ts_ns(ts_val)
+        try:
+            exch_ts = _extract_ts_ns(ts_val)
+        except ValueError as exc:
+            logger.warning("Normalize Snapshot Error", error=str(exc), payload_type=str(type(payload)))
+            if self.metrics:
+                self.metrics.normalization_errors_total.labels(type="Snapshot").inc()
+            return None
 
         scale = self._get_scale(symbol)
 
         if buy_price is not None or sell_price is not None:
-            bids = []
-            asks = []
-            if buy_price:
-                bids.append([int(round(float(buy_price) * scale)), int(buy_volume or 0)])
-            if sell_price:
-                asks.append([int(round(float(sell_price) * scale)), int(sell_volume or 0)])
+            bids: list[list[int]] = []
+            asks: list[list[int]] = []
+            try:
+                _nonnegative_quantity(buy_volume or 0)
+                _nonnegative_quantity(sell_volume or 0)
+                if buy_price:
+                    bids.append([int(round(float(buy_price) * scale)), int(buy_volume or 0)])
+                    if bids[-1][0] <= 0 or bids[-1][0] > _MAX_EVENT_INT:
+                        raise ValueError("invalid snapshot bid price")
+                if sell_price:
+                    asks.append([int(round(float(sell_price) * scale)), int(sell_volume or 0)])
+                    if asks[-1][0] <= 0 or asks[-1][0] > _MAX_EVENT_INT:
+                        raise ValueError("invalid snapshot ask price")
+            except (TypeError, ValueError, OverflowError) as exc:
+                logger.warning("Normalize Snapshot Error", error=str(exc), payload_type=str(type(payload)))
+                if self.metrics:
+                    self.metrics.normalization_errors_total.labels(type="Snapshot").inc()
+                return None
             bids, asks, _ = self._maybe_synthesize_side(symbol, bids, asks, scale)
 
             if _RETURN_TUPLE:
