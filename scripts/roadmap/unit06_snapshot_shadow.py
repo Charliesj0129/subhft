@@ -58,7 +58,7 @@ def main() -> None:
         snapshot_mismatches += actual != set(oracle) or count != len(oracle)
 
         start = clock()
-        production = ReconciliationService._compute_discrepancies(None, local_map, broker_map)
+        production = ReconciliationService._compute_discrepancies(local_map, broker_map)
         timings[1][i] = clock() - start
         production_mismatches += {d.symbol: d.diff for d in production} != oracle
 

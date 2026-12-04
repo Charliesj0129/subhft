@@ -519,7 +519,6 @@ class GatewayService:
         if decision.approved:
             try:
                 if typed_frame is not None and hasattr(self._risk_engine, "create_command_from_typed_frame"):
-                    # Materialize only after passing policy/exposure/risk checks.
                     cmd = self._risk_engine.create_command_from_typed_frame(typed_frame, intent_view=intent)
                 else:
                     cmd = self._risk_engine.create_command(decision.intent)
