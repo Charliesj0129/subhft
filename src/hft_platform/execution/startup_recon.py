@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import os
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Dict, List
 
 from prometheus_client import Gauge
@@ -18,7 +18,7 @@ from structlog import get_logger
 from hft_platform.contracts.constants import MANUAL_STRATEGY_ID
 from hft_platform.contracts.ref import FutureRef, parse_display
 from hft_platform.core import timebase
-from hft_platform.core.market_calendar import taifex_delivery_cutoff, taifex_monthly_delivery_date
+from hft_platform.core.market_calendar import get_calendar, taifex_delivery_cutoff, taifex_third_wednesday
 from hft_platform.core.symbol_classifier import is_futures_symbol
 from hft_platform.execution.positions import PositionStore
 from hft_platform.execution.reconciliation import (
@@ -70,7 +70,9 @@ def _settled_delivery_date(symbol: str, *, cutoff: date) -> date | None:
     Derived from the code, not looked up: once a contract settles the broker
     delists it, so there is no record left to read a ``delivery_date`` from.
     The date is the third Wednesday, or the next trading day when that is a
-    holiday, see ``taifex_monthly_delivery_date``.
+    holiday. Query the underlying exchange calendar directly because
+    ``MarketCalendar.is_trading_day`` falls back to weekdays on lookup failure.
+    Calendar failures and unsupported roots propagate so recovery can halt.
     """
     try:
         ref = parse_display(symbol, base_year=cutoff.year)
@@ -78,8 +80,17 @@ def _settled_delivery_date(symbol: str, *, cutoff: date) -> date | None:
         return None
     if not isinstance(ref, FutureRef):
         return None
-    delivered = taifex_monthly_delivery_date(ref.expiry.year, ref.expiry.month)
-    return delivered if delivered < cutoff else None
+    if ref.root not in {"TMF", "TXF", "MXF", "TEF", "TFF"}:
+        raise ValueError("monthly settlement calendar unavailable for contract root")
+    calendar = get_calendar()._cal
+    if calendar is None:
+        raise ValueError("monthly settlement calendar unavailable")
+    delivered = taifex_third_wednesday(ref.expiry.year, ref.expiry.month)
+    for _ in range(14):
+        if calendar.is_session(delivered):
+            return delivered if delivered < cutoff else None
+        delivered += timedelta(days=1)
+    raise ValueError("monthly delivery calendar has no trading day within 14 days")
 
 
 @dataclass(slots=True)
@@ -535,25 +546,39 @@ class StartupPositionVerifier:
             # ``ReconciliationService`` draws for the steady-state loop.
             has_open_entries = any(data.get("net_qty", 0) != 0 for _, data in entries)
             if broker_qty == 0 and has_open_entries and (sim_unverifiable or ckpt_qty == 0):
-                settled_on = _settled_delivery_date(symbol, cutoff=cutoff)
-                if settled_on is not None:
+                try:
+                    settled_on = _settled_delivery_date(symbol, cutoff=cutoff)
+                except Exception as exc:
                     has_critical = True
+                    mismatches.append({"symbol": symbol, "action": "halt_settlement_unproven"})
+                    logger.warning("settlement_calendar_unavailable", symbol=symbol, error=str(exc))
+                    continue
+                if settled_on is not None:
+                    has_critical = has_critical or ckpt_qty == 0
+                    if ckpt_qty != 0:
+                        auto_corrected += 1
                     mismatches.append(
                         {
                             "symbol": symbol,
                             "checkpoint_qty": ckpt_qty,
                             "broker_qty": broker_qty,
-                            "action": "halt_settlement_unproven",
+                            "action": "halt_settlement_unproven" if ckpt_qty == 0 else "dropped_settled",
                         }
                     )
                     logger.warning(
-                        "expired_contract_settlement_unproven",
+                        "expired_contract_settlement_unproven"
+                        if ckpt_qty == 0
+                        else "expired_contract_position_settled",
                         symbol=symbol,
                         qty=ckpt_qty,
                         delivery_date=settled_on.isoformat(),
                         delivery_cutoff=cutoff.isoformat(),
                         order_mode=self._order_mode,
-                        consequence="recovery halted pending settlement evidence and accounting",
+                        consequence=(
+                            "recovery halted pending settlement evidence and accounting"
+                            if ckpt_qty == 0
+                            else "not restored; the exchange settled it and the settlement PnL is not booked"
+                        ),
                     )
                     continue
             if sim_unverifiable and broker_qty == 0 and has_open_entries:

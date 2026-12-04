@@ -86,13 +86,14 @@ def test_startup_matching_net_zero_preserves_offsetting_strategy_positions(tmp_p
     assert store.net_qty_for_symbol("TMF", strategy_id="short") == -1
 
 
-def test_expired_sim_position_without_settlement_proof_halts(tmp_path):
+def test_settled_sim_position_is_dropped_when_broker_is_flat(tmp_path):
     store = PositionStore()
     verifier = StartupPositionVerifier(MagicMock(), store, checkpoint_path=str(tmp_path / "missing"), order_mode="sim")
     checkpoint = {"default:strategy:TMFI6": {"symbol": "TMFI6", "net_qty": 1}}
 
     result = verifier._recover_dual(checkpoint, {}, "default", delivery_cutoff=date(2026, 9, 17))
 
-    assert result.halted
-    assert result.auto_corrected == 0
+    assert not result.halted
+    assert [item["action"] for item in result.mismatches] == ["dropped_settled"]
+    assert result.auto_corrected == 1
     assert not store._recovery_positions
