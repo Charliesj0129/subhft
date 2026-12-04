@@ -824,7 +824,7 @@ services:
         limits:
           cpus: '0.20'
           memory: 128M
-    image: grafana/promtail:3.0.0
+    image: grafana/promtail:3.6.8
     logging:
       driver: json-file
       options:
