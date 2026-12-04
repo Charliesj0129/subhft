@@ -1039,14 +1039,9 @@ class ReconciliationService:
         """
         return is_futures_symbol(symbol)
 
-    def _compute_discrepancies(
-        self, local_map: Dict[str, int], broker_map: Dict[str, int]
-    ) -> List[PositionDiscrepancy]:
-        """Compare local and broker positions, return list of discrepancies.
-
-        NOTE: startup_recon.py calls this as ReconciliationService._compute_discrepancies(None, ...)
-        so this method must not use `self` — use the class-level static method directly.
-        """
+    @staticmethod
+    def _compute_discrepancies(local_map: Dict[str, int], broker_map: Dict[str, int]) -> List[PositionDiscrepancy]:
+        """Compare local and broker positions, return list of discrepancies."""
         discrepancies: List[PositionDiscrepancy] = []
         all_symbols = set(local_map.keys()) | set(broker_map.keys())
 

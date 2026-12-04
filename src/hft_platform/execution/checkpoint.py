@@ -193,7 +193,7 @@ class PositionCheckpointWriter:
                 "avg_price_scaled": avg_price,
                 "realized_pnl_scaled": rdata.get("realized_pnl_scaled", 0),
                 "fees_scaled": rdata.get("fees_scaled", 0),
-                "unknown_basis": avg_price < 0,  # flag sentinel for downstream awareness
+                "unknown_basis": avg_price < 0,
             }
 
         body_obj = {

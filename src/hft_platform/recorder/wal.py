@@ -510,7 +510,6 @@ class WALBatchWriter:
                     if self._buffer_rows == 0 and not self._pending_dir_fsync:
                         return True
                     self._flush_in_progress = True
-                    # Grab buffer, reset
                     flush_data = self._buffer
                     flush_columnar = self._columnar_buffer
                     self._buffer = {}

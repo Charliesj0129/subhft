@@ -37,7 +37,7 @@ def main() -> None:
         start = clock()
         actual = has_drift(local, broker)
         drift_times[i] = clock() - start
-        expected = bool(ReconciliationService._compute_discrepancies(None, {"TMF": local}, {"TMF": broker}))
+        expected = bool(ReconciliationService._compute_discrepancies({"TMF": local}, {"TMF": broker}))
         mismatches += actual != expected
         state[0] = 0
         start = clock()

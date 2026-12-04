@@ -199,9 +199,7 @@ class StartupPositionVerifier:
             with self.store._fill_lock:
                 if fill_gen_before != getattr(self.store, "fill_generation", None):
                     raise ValueError("broker position snapshot straddled a fill")
-                # 4. Compute discrepancies via the same logic as ReconciliationService
                 self.discrepancies = ReconciliationService._compute_discrepancies(
-                    None,  # type: ignore[arg-type]  # static-compatible call
                     local_map,
                     broker_map,
                 )
