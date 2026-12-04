@@ -4159,8 +4159,17 @@ class OrderAdapter:
             existing = self._dedup_store.check_or_reserve_protected(intent.idempotency_key)
             if existing is not None and existing.key == "" and existing.reason_code == "DEDUP_CAPACITY":
                 self.metrics.order_reject_total.inc()
-
-                self._record_local_reject(intent, RejectionReason.IDEMPOTENCY_DUPLICATE, "Idempotency window is full")
+                if self._idempotency_key_is_live(intent):
+                    self._record_local_reject(
+                        intent, RejectionReason.IDEMPOTENCY_DUPLICATE, "Idempotency window is full"
+                    )
+                else:
+                    await self._reject_before_dispatch(
+                        intent,
+                        RejectionReason.IDEMPOTENCY_DUPLICATE,
+                        "Idempotency window is full",
+                        "dedup_capacity",
+                    )
                 return False
             if existing is not None:
                 logger.warning(
@@ -4275,6 +4284,26 @@ class OrderAdapter:
             if _dedup_key:
                 self._dedup_commit(_dedup_key, False, "internal_error", 0)
             raise
+
+    def _idempotency_key_is_live(self, intent: OrderIntent) -> bool:
+        """True when ``intent`` repeats an order this adapter still has in flight.
+
+        Used when the full dedup window refuses a NEW. A refusal that reserved
+        nothing must give the strategy its pending slot back, but a repeat of a
+        live order must not: that slot belongs to the live order and is returned
+        by its fill or cancel. Only the adapter's own order tracking can tell
+        them apart, because the window holds no record for either key. Held
+        stale orders stay in ``live_orders`` and count as live. The exposure
+        store is not consulted: under the gateway it already holds a reservation
+        for the very intent being refused.
+        """
+        if f"{intent.strategy_id}:{intent.intent_id}" in self.live_orders:
+            return True
+        key = intent.idempotency_key
+        for tracked, _side in tuple(self._live_order_intents.values()):
+            if getattr(tracked, "idempotency_key", "") == key:
+                return True
+        return False
 
     def _dedup_commit(self, key: str, approved: bool, reason_code: str, cmd_id: int) -> None:
         """Commit dedup result if store is active and key is non-empty."""
