@@ -9,6 +9,7 @@ Covers:
 
 import asyncio
 import collections
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -179,3 +180,174 @@ class TestRecoverFillGaps:
 
         assert result["resolved"] == 0
         assert result["skipped_dedup"] == 1
+
+
+@pytest.mark.parametrize("store", [SimpleNamespace(), SimpleNamespace(on_fill=None)], ids=["missing", "not_callable"])
+@pytest.mark.asyncio
+async def test_recover_fill_gaps_keeps_unapplied_fill_retryable_without_on_fill(store):
+    dlq = get_orphaned_fill_dlq()
+    fill = _make_orphaned_fill(fill_id="NO_FILL_HOOK")
+    dlq.add(fill)
+    router = _make_router()
+    router.position_store = store
+    router._order_id_map[fill.order_id] = "strat_a:1"
+
+    result = await router.recover_fill_gaps()
+
+    assert result == {"resolved": 0, "unresolved": 1, "skipped_dedup": 0}
+    assert fill_dedup_key(fill) not in router._seen_fill_ids
+    assert dlq.count == 1
+
+    applied = []
+
+    def on_fill(candidate):
+        assert fill_dedup_key(candidate) not in router._seen_fill_ids
+        applied.append(candidate)
+
+    router.position_store = SimpleNamespace(on_fill=on_fill)
+    result = await router.recover_fill_gaps()
+
+    assert result == {"resolved": 1, "unresolved": 0, "skipped_dedup": 0}
+    assert applied == [fill]
+    assert fill_dedup_key(fill) in router._seen_fill_ids
+    assert dlq.count == 0
+
+
+def _batch_router(count: int):
+    dlq = get_orphaned_fill_dlq()
+    fills = [_make_orphaned_fill(fill_id=f"BATCH{i}", order_id=f"ORD{i}") for i in range(count)]
+    router = _make_router()
+    router.metrics = MagicMock()
+    for fill in fills:
+        dlq.add(fill)
+        router._order_id_map[fill.order_id] = f"strat_a:{fill.order_id}"
+    assert len({fill_dedup_key(fill) for fill in fills}) == count
+    return router, dlq, fills
+
+
+def _store_failing_on(fills, failing_index, error, mutate_before_raise=False):
+    calls = []
+    store = PositionStore()
+
+    def on_fill(candidate):
+        calls.append(candidate)
+        if candidate is fills[failing_index] and not mutate_before_raise:
+            raise error
+        store.on_fill(candidate)
+        if candidate is fills[failing_index]:
+            raise error
+
+    return SimpleNamespace(on_fill=on_fill, positions=store.positions), calls
+
+
+@pytest.mark.parametrize("failing_index", [0, 1, 2], ids=["first", "middle", "last"])
+@pytest.mark.parametrize("mutate_before_raise", [False, True], ids=["before_mutation", "after_mutation"])
+@pytest.mark.asyncio
+async def test_recover_fill_gaps_applies_the_rest_when_on_fill_raises_for_one_fill(failing_index, mutate_before_raise):
+    router, dlq, fills = _batch_router(3)
+    router.position_store, calls = _store_failing_on(
+        fills, failing_index, RuntimeError("store down"), mutate_before_raise
+    )
+
+    result = await router.recover_fill_gaps()
+
+    survivors = [fill for index, fill in enumerate(fills) if index != failing_index]
+    assert result == {"resolved": 2, "unresolved": 0, "skipped_dedup": 0}
+    assert calls == fills
+    for fill in survivors:
+        assert fill_dedup_key(fill) in router._seen_fill_ids
+    assert fill_dedup_key(fills[failing_index]) not in router._seen_fill_ids
+    assert dlq.count == 0
+    router.metrics.execution_router_errors_total.inc.assert_called_once_with()
+
+    again = await router.recover_fill_gaps()
+
+    assert again == {"resolved": 0, "unresolved": 0, "skipped_dedup": 0}
+    assert calls == fills
+    assert sum(pos.net_qty for pos in router.position_store.positions.values()) == 2 + int(mutate_before_raise)
+    assert all(isinstance(pos.avg_price_scaled, int) for pos in router.position_store.positions.values())
+
+
+@pytest.mark.parametrize("failing_index", [0, 1, 2], ids=["first", "middle", "last"])
+@pytest.mark.parametrize("mutate_before_raise", [False, True], ids=["before_mutation", "after_mutation"])
+@pytest.mark.asyncio
+async def test_recover_fill_gaps_returns_unattempted_fills_to_the_dlq_when_cancelled(
+    failing_index, mutate_before_raise
+):
+    router, dlq, fills = _batch_router(3)
+    router.position_store, calls = _store_failing_on(
+        fills, failing_index, asyncio.CancelledError(), mutate_before_raise
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await router.recover_fill_gaps()
+
+    assert calls == fills[: failing_index + 1]
+    for fill in fills[:failing_index]:
+        assert fill_dedup_key(fill) in router._seen_fill_ids
+    assert fill_dedup_key(fills[failing_index]) not in router._seen_fill_ids
+    remaining = fills[failing_index + 1 :]
+    assert dlq.count == len(remaining)
+    assert sum(pos.net_qty for pos in router.position_store.positions.values()) == failing_index + int(
+        mutate_before_raise
+    )
+
+    healthy = []
+    router.position_store = SimpleNamespace(on_fill=healthy.append)
+    result = await router.recover_fill_gaps()
+
+    assert result == {"resolved": len(remaining), "unresolved": 0, "skipped_dedup": 0}
+    assert healthy == remaining
+    for fill in remaining:
+        assert fill_dedup_key(fill) in router._seen_fill_ids
+    assert dlq.count == 0
+
+
+@pytest.mark.parametrize("failing_index", [0, 1, 2], ids=["first", "middle", "last"])
+@pytest.mark.asyncio
+async def test_recover_fill_gaps_returns_unattempted_fills_when_error_reporting_raises(failing_index):
+    router, dlq, fills = _batch_router(3)
+    router.position_store, calls = _store_failing_on(fills, failing_index, RuntimeError("store down"))
+    router.metrics.execution_router_errors_total.inc.side_effect = RuntimeError("metrics down")
+
+    with pytest.raises(RuntimeError, match="metrics down"):
+        await router.recover_fill_gaps()
+
+    assert calls == fills[: failing_index + 1]
+    assert fill_dedup_key(fills[failing_index]) not in router._seen_fill_ids
+    remaining = fills[failing_index + 1 :]
+    assert dlq.count == len(remaining)
+    healthy = []
+    router.position_store = SimpleNamespace(on_fill=healthy.append)
+
+    result = await router.recover_fill_gaps()
+
+    assert result == {"resolved": len(remaining), "unresolved": 0, "skipped_dedup": 0}
+    assert healthy == remaining
+    assert dlq.count == 0
+
+
+@pytest.mark.asyncio
+async def test_recover_fill_gaps_returns_the_whole_batch_when_on_fill_lookup_raises():
+    router, dlq, fills = _batch_router(3)
+
+    class UnavailableStore:
+        @property
+        def on_fill(self):
+            raise RuntimeError("store unavailable")
+
+    router.position_store = UnavailableStore()
+
+    with pytest.raises(RuntimeError, match="store unavailable"):
+        await router.recover_fill_gaps()
+
+    assert dlq.count == len(fills)
+    assert all(fill_dedup_key(fill) not in router._seen_fill_ids for fill in fills)
+    healthy = []
+    router.position_store = SimpleNamespace(on_fill=healthy.append)
+
+    result = await router.recover_fill_gaps()
+
+    assert result == {"resolved": 3, "unresolved": 0, "skipped_dedup": 0}
+    assert healthy == fills
+    assert dlq.count == 0

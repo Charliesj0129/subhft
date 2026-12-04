@@ -1138,6 +1138,10 @@ class ExecutionRouter:
 
         Retry fills only where the order resolver identifies the strategy.
         A position checkpoint does not establish ownership of individual fills.
+        A failed on_fill may have mutated positions: log it without dedup or
+        automatic replay, as in the main fill path and stop(). Return unattempted
+        fills to the DLQ on interruption; ordinary apply failures allow the rest
+        of the batch to proceed.
 
         Returns ``{resolved, unresolved, skipped_dedup}`` counts.
         """
@@ -1169,21 +1173,45 @@ class ExecutionRouter:
 
         skipped_dedup = 0
         applied = 0
-        for fill in resolved:
-            _dedup_key = fill_dedup_key(fill)
-            if _dedup_key in self._seen_fill_ids or self._is_legacy_fill_duplicate(fill):
-                skipped_dedup += 1
-                continue
-            if hasattr(self.position_store, "on_fill"):
-                self.position_store.on_fill(fill)
-            self._register_fill_dedup_key(_dedup_key)
-            applied += 1
+        failed = 0
+        next_unattempted = 0
+        try:
+            for index, fill in enumerate(resolved):
+                _dedup_key = fill_dedup_key(fill)
+                if _dedup_key in self._seen_fill_ids or self._is_legacy_fill_duplicate(fill):
+                    next_unattempted = index + 1
+                    skipped_dedup += 1
+                    continue
+                on_fill = getattr(self.position_store, "on_fill", None)
+                if not callable(on_fill):
+                    dlq.add(fill)
+                    next_unattempted = index + 1
+                    still_orphaned.append(fill)
+                    continue
+                next_unattempted = index + 1
+                try:
+                    on_fill(fill)
+                except Exception as exc:
+                    failed += 1
+                    self.metrics.execution_router_errors_total.inc()
+                    logger.error(
+                        "recover_fill_gaps_on_fill_failed",
+                        error=str(exc),
+                        fill_digest=_fill_log_digest(fill),
+                    )
+                    continue
+                self._register_fill_dedup_key(_dedup_key)
+                applied += 1
+        finally:
+            for unapplied in resolved[next_unattempted:]:
+                dlq.add(unapplied)
 
         logger.info(
             "recover_fill_gaps: complete",
             resolved=len(resolved),
             applied=applied,
             skipped_dedup=skipped_dedup,
+            failed=failed,
             unresolved=len(still_orphaned),
         )
         return {

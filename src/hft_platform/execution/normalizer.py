@@ -376,6 +376,10 @@ class ExecutionNormalizer:
                 c = get("contract")
                 if c:
                     sym = self._first_str(c, fm.symbol_keys())
+            if not sym:
+                logger.critical("fill_rejected_missing_symbol", side=side.name, qty=qty)
+                self.metrics.execution_events_total.labels(type="fill_rejected_no_symbol").inc()
+                return None
 
             strategy_id = self._resolve_strategy_id(raw)
             order_id = self._first_str(d, fm.order_id_keys())

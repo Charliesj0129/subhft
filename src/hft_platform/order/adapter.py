@@ -1195,7 +1195,7 @@ class OrderAdapter:
                     self._live_orders_inserted_at,
                     key=lambda k: self._live_orders_inserted_at.get(k, 0),
                 )
-                overflow = len(self.live_orders) - self._live_orders_max_size
+                overflow = max(0, len(self.live_orders) - self._live_orders_max_size)
                 for k in sorted_keys[:overflow]:
                     self.live_orders.pop(k, None)
                     self._live_orders_inserted_at.pop(k, None)
@@ -5329,6 +5329,22 @@ class OrderAdapter:
                     logger.warning("Amend target not found", target=target_key)
                     self.metrics.order_reject_total.inc()
                     await self._add_to_dlq(intent, RejectionReason.AMEND_TARGET_NOT_FOUND, "Amend target not found")
+
+            else:
+                self.metrics.order_reject_total.inc()
+                self._audit_log_order(
+                    {
+                        "event": "dispatch_rejected",
+                        "intent_type": str(intent.intent_type),
+                        "order_key": order_key,
+                        "symbol": intent.symbol,
+                        "strategy_id": intent.strategy_id,
+                        "cmd_id": int(cmd.cmd_id),
+                        "reason": "unsupported_intent_type",
+                    }
+                )
+                await self._add_to_dlq(intent, RejectionReason.UNKNOWN, "unsupported_intent_type")
+                return False
 
         except (OSError, TimeoutError, ConnectionError, RuntimeError) as e:
             logger.error("Broker Error", error=str(e))
