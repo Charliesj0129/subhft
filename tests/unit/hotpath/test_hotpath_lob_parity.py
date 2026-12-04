@@ -146,8 +146,6 @@ class _Pair:
         return diff
 
 
-# ---- property: arbitrary sequences ------------------------------------------------------
-
 _level_px = st.one_of(st.just(0), st.integers(22_990, 23_010).map(lambda p: p * PX))
 _level_qty = st.integers(0, 1_000_000)
 _levels = st.lists(st.tuples(_level_px, _level_qty), min_size=0, max_size=5)
@@ -209,9 +207,6 @@ def test_lob_kernel_matches_reference_on_arbitrary_bidask_tick_sequences() -> No
     _lob_sequences_match_reference()
     for shape in ("valid", "crossed", "locked", "empty", "one_sided", "late", "zero_ts", "tick", "zero_top_qty"):
         assert COVERAGE[shape] > 0, (shape, dict(COVERAGE))
-
-
-# ---- explicit shapes with known answers ---------------------------------------------------
 
 
 def test_lob_two_sided_book_reports_scaled_mid_spread_and_top_imbalance() -> None:

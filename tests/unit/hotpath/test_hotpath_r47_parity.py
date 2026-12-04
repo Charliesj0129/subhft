@@ -32,7 +32,7 @@ from tests.unit.hotpath._r47_lockstep import (
 pytestmark = [pytest.mark.usefixtures("compiled_kernels"), pytest.mark.timeout(func_only=True)]
 
 N_EVENTS = 5000
-STALE_LAG_NS = 600 * MS  # past the 500 ms staleness guard of the runner and the kernel
+STALE_LAG_NS = 600 * MS
 
 
 def _payload(rnd: random.Random, clock: ManualClock, mid: list[int], i: int) -> Any:
@@ -72,7 +72,6 @@ def _run_lockstep(rig: LockstepRig, seed: int, n_events: int) -> dict[str, Any]:
 
     for i in range(n_events):
         rig.advance(rnd.choice([100_000, 700_000, 5_000_000, 300_000_000]))
-        # Broker feedback due at this step, in (due step, schedule order).
         while heap and heap[0][0] <= i:
             _, _, kind, oid = heapq.heappop(heap)
             order = rig.orders[oid]
@@ -117,8 +116,6 @@ def _run_lockstep(rig: LockstepRig, seed: int, n_events: int) -> dict[str, Any]:
     }
 
 
-# (seed, quote_cooldown_ms, mfg_skew_z_threshold). The live config is 1000 / 100.0;
-# 0 ms and 0.05 open the cooldown gate and the MFG widening branch.
 CONFIGS = [
     pytest.param(1, 1000, 100.0, id="live_seed1"),
     pytest.param(2, 1000, 100.0, id="live_seed2"),
@@ -144,7 +141,6 @@ def test_r47_decisions_match_python_pipeline_across_seeds_and_configs(
     finally:
         rig.close()
     assert result["mismatch"] == {}, result["first"]
-    # The run must have exercised the decision paths, or "no mismatch" proves nothing.
     assert result["events"] > 0.9 * N_EVENTS
     assert result["quotes"] > 20
     assert result["stats"]["fill"] > 0

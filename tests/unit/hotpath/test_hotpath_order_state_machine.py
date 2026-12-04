@@ -79,8 +79,6 @@ class R47OrderLockstep(RuleBasedStateMachine):
             self.rig.close()
             self.rig = None
 
-    # ---- bookkeeping -----------------------------------------------------
-
     @property
     def live(self) -> LockstepRig:
         assert self.rig is not None
@@ -102,8 +100,6 @@ class R47OrderLockstep(RuleBasedStateMachine):
         for impl, post in zip(("python", "kernel"), self._both(), strict=True):
             assert (post["pend_b"], post["pend_s"]) == (want_b, want_s), (what, impl, pre, post)
 
-    # ---- invariants -------------------------------------------------------
-
     @invariant()
     def kernel_state_equals_python_and_pending_is_never_negative(self) -> None:
         if self.rig is None:
@@ -113,16 +109,12 @@ class R47OrderLockstep(RuleBasedStateMachine):
             assert post["pend_b"] >= 0
             assert post["pend_s"] >= 0
 
-    # ---- setup -----------------------------------------------------------------
-
     @initialize(cooldown_ms=st.sampled_from([0, 1000]), max_pos=st.sampled_from([1, 2]))
     def build_rig(self, cooldown_ms: int, max_pos: int) -> None:
         self.CLOCK.reset()
         self.rig = LockstepRig(self.CLOCK, cooldown_ms=cooldown_ms, max_pos=max_pos)
         self.max_pos = max_pos
         self.cooldown_ns = cooldown_ms * MS
-
-    # ---- market data --------------------------------------------------------
 
     def _market(self, payload: Any, lag_ns: int, pre: dict[str, Any]) -> StepOutcome:
         out = self.live.market(payload, delivery_lag_ns=lag_ns)
@@ -131,7 +123,6 @@ class R47OrderLockstep(RuleBasedStateMachine):
         assert out.py_cancel_sides == out.k_cancel_sides, (out.py_cancel_sides, out.k_cancel_sides)
         pos, max_pos = pre["pos"], self.max_pos
         for side, _price in out.py_new:
-            # Pre-step state: a NEW buy needs pos + pending below the cap, a sell the mirror.
             if side == 0:
                 assert pos + pre["pend_b"] < max_pos and pos < max_pos, ("buy over cap", pre)
             else:
@@ -140,8 +131,6 @@ class R47OrderLockstep(RuleBasedStateMachine):
         assert [s for s, _ in out.py_new].count(1) <= 1
         post = self.live.pstate()
         if pre["fe_q"] & CORRUPT_BITS and post["fe_q"] == 0:
-            # A feature update that carried GAP or STATE_RESET is skipped by R47: PE and the QI widening
-            # must be exactly what they were before the update, in both implementations.
             for impl, state in zip(("python", "kernel"), self._both(), strict=True):
                 assert (state["pe_h"], state["pe_warm"], state["qiw"]) == (pre["pe_h"], pre["pe_warm"], pre["qiw"]), (
                     "flagged feature update was not skipped",
@@ -199,8 +188,6 @@ class R47OrderLockstep(RuleBasedStateMachine):
     @rule(ms=st.sampled_from([1, 10, 100, 999, 1000, 1001, 2500]))
     def advance_clock(self, ms: int) -> None:
         self.live.advance(ms * MS)
-
-    # ---- broker feedback ----------------------------------------------------------
 
     @precondition(lambda self: self.rig is not None and any(not o.submitted for o in self.rig.orders.values()))
     @rule(data=st.data())
@@ -309,7 +296,6 @@ class R47OrderLockstep(RuleBasedStateMachine):
                 pre["last_bid"],
                 pre["last_ask"],
             ), impl
-            # mark_gap_all only touches symbols that already have feature state.
             assert post["fe_q"] == (pre["fe_q"] if untracked_gap_all else pre["fe_q"] | bit), (how, impl, pre, post)
             assert post["fe_known"] == (pre["fe_known"] and how != "reset"), (how, impl, pre, post)
         self.coverage[f"feature_{how}"] += 1
@@ -361,13 +347,10 @@ def test_phantom_feedback_releases_no_pending_in_either_implementation(lockstep:
         rig.risk_feedback(side=side, reason=TTL_REASON, was_approved=True, intent_id=buy.intent_id)
         assert rig.pstate()["pend_b"] == rig.kstate()["pend_b"] == 1
         assert rig.pstate()["pend_s"] == rig.kstate()["pend_s"] == 1
-    # A phantom TTL feedback must not even register the release key, or the terminal that follows
-    # would skip its decrement for a slot that was never released.
     assert buy.coid not in rig.strat._ttl_released_keys
     rig.risk_feedback(side=None, reason="RISK_REJECT", was_approved=False, intent_id=buy.intent_id)
     assert rig.state_diff() == {}
     assert (rig.pstate()["pend_b"], rig.pstate()["pend_s"]) == (1, 1)
-    # A real rejection of the buy frees the buy slot only.
     rig.risk_feedback(side=Side.BUY, reason="RISK_REJECT", was_approved=False, intent_id=buy.intent_id)
     assert (rig.pstate()["pend_b"], rig.pstate()["pend_s"]) == (0, 1)
     assert (rig.kstate()["pend_b"], rig.kstate()["pend_s"]) == (0, 1)
@@ -380,18 +363,15 @@ def test_terminal_after_ttl_release_pays_nothing_and_a_second_terminal_pays_agai
     rig.risk_feedback(side=Side.BUY, reason=TTL_REASON, was_approved=False, intent_id=buy.intent_id)
     assert (rig.pstate()["pend_b"], rig.kstate()["pend_b"]) == (0, 0)
     assert buy.coid in rig.strat._ttl_released_keys
-    # Second buy quote after the price moved: pending is 1 again, owned by the new order.
     rig.advance(10 * MS)
     out = rig.market(_book(23010, 3, 5, 5, [3] * 5, [2] * 5, rig.clock.wall))
     assert out.py_new == out.k_new
     assert 0 in [side for side, _ in out.py_new]
     assert (rig.pstate()["pend_b"], rig.kstate()["pend_b"]) == (1, 1)
-    # The late CANCELLED of the TTL-released order must not free the new order's slot.
     skipped = rig.terminal(buy, OrderStatus.CANCELLED, 1)
     assert skipped is True
     assert (rig.pstate()["pend_b"], rig.kstate()["pend_b"]) == (1, 1)
     assert buy.coid not in rig.strat._ttl_released_keys
-    # The key is spent: a duplicate terminal frees the slot (documented R47 behaviour), identically.
     skipped_again = rig.terminal(buy, OrderStatus.CANCELLED, 1)
     assert skipped_again is False
     assert (rig.pstate()["pend_b"], rig.kstate()["pend_b"]) == (0, 0)
@@ -482,14 +462,11 @@ def test_order_state_machine_stays_in_lockstep_with_kernel_under_random_feedback
             deadline=None,
             derandomize=True,
             database=None,
-            # No shrink phase: a divergence must fail fast with its own assertion; shrinking replays
-            # hundreds of examples and would hit the 30 s per-test timeout first.
             phases=(Phase.explicit, Phase.generate),
             suppress_health_check=list(HealthCheck),
         ),
     )
     cov = R47OrderLockstep.coverage
-    # A green run only counts if the interesting transitions actually happened.
     for key in (
         "new",
         "order",

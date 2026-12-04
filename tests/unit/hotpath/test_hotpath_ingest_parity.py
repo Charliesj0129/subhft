@@ -71,8 +71,6 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     clear_engine_env(monkeypatch)
     clk = ManualClock()
     install_clock(monkeypatch, clk)
-    # ingest copies the lag cap by value at import, so both modules are pinned; the future clamp is read
-    # from the normalizer by both.
     for mod in (normalizer_mod, ingest_mod):
         monkeypatch.setattr(mod, "_TS_MAX_LAG_NS", MAX_LAG_NS)
     monkeypatch.setattr(normalizer_mod, "_TS_MAX_FUTURE_NS", MAX_FUTURE_NS)
@@ -110,9 +108,6 @@ def assert_bidask_row_matches(world: World, payload: Any, index: int = 0) -> lis
     assert asks == [(int(p), int(q)) for p, q in event.asks.tolist()]
     assert (row[L.EV_EXCH_TS], row[L.EV_LOCAL_TS]) == (event.meta.source_ts, event.meta.local_ts)
     return row
-
-
-# ---- prices and levels ------------------------------------------------------------------------------
 
 
 def test_bidask_prices_are_x10000_ints_and_equal_the_normalizers(clock: ManualClock) -> None:
@@ -174,10 +169,8 @@ def test_bidask_with_more_than_five_positive_levels_is_refused_and_counted_unlik
     assert world.packer.push_payload(payload) is False
     assert world.packer.counters.too_many_levels == 1
     assert world.packer.counters.pushed == 0 and world.pushed == 0, "a refused book must not touch the ring"
-    # The same book through the Python path is kept whole: the refusal is a documented kernel-side difference.
     event = world.norm.normalize_bidask(payload)
     assert event is not None and len(event.bids) == 6
-    # Either side over the limit refuses the whole update.
     assert world.packer.push_payload(ns_payload("TMFL6", clock.wall, **bidask_fields(ok, six))) is False
     assert world.packer.counters.too_many_levels == 2
     assert world.pushed == 0
@@ -191,9 +184,6 @@ def test_bidask_zero_priced_padding_beyond_five_levels_is_not_counted_as_levels(
     row = assert_bidask_row_matches(world, payload)
     assert row[L.EV_N_BID] == 5
     assert world.packer.counters.too_many_levels == 0
-
-
-# ---- tick, symbol and ring accounting -----------------------------------------------------------------
 
 
 def test_tick_price_and_volume_equal_the_normalizers_and_missing_volume_is_zero(clock: ManualClock) -> None:
@@ -250,9 +240,6 @@ def test_full_ring_refuses_the_event_counts_it_and_keeps_the_oldest_slot(clock: 
 def test_packer_refuses_a_ring_whose_row_width_is_not_an_event_row() -> None:
     with pytest.raises(ValueError, match="event ring width"):
         QuotePacker(SpscRing(8, L.CMD_WIDTH), {"TMFL6": 0}, [PRICE_SCALE])
-
-
-# ---- timestamps: future clamp, timezone shift, lag cap ----------------------------------------------------
 
 
 NOW = T0_NS
@@ -329,9 +316,6 @@ def test_tick_timestamps_follow_the_same_rules_as_bidask(clock: ManualClock) -> 
         event = world.norm.normalize_tick(payload)
         row = world.row(i)
         assert (row[L.EV_EXCH_TS], row[L.EV_LOCAL_TS]) == (event.meta.source_ts, event.meta.local_ts), offset
-
-
-# ---- property: arbitrary quotes and timestamps ---------------------------------------------------------------
 
 
 _price = st.one_of(

@@ -94,9 +94,6 @@ def _commit_one(ring: SpscRing, value: int) -> int:
     return head
 
 
-# ---- construction ------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("capacity", [0, -4, 3, 6, 12, 1000, 65_535])
 def test_ring_rejects_capacity_that_is_not_a_power_of_two(capacity: int) -> None:
     with pytest.raises(ValueError, match="power of two"):
@@ -133,9 +130,6 @@ def test_ring_accepts_x86_platform_names_in_any_case(monkeypatch: pytest.MonkeyP
 
 def test_ring_full_error_is_a_runtime_error_for_callers_that_translate_a_full_claim() -> None:
     assert issubclass(RingFullError, RuntimeError)
-
-
-# ---- claim / commit / release -----------------------------------------------------------------
 
 
 def test_ring_claim_returns_the_next_head_and_commit_publishes_in_order() -> None:
@@ -211,9 +205,6 @@ def test_ring_publish_advances_head_without_touching_the_slot_stamps() -> None:
     assert int(ring.slots[0][EV_SEQ]) == 0 and int(ring.slots[0][EV_INGEST_TSC]) == 0
 
 
-# ---- two real threads -----------------------------------------------------------------
-
-
 def _run_threads(ring: SpscRing, n: int) -> tuple[int, int]:
     """Producer on its own thread, consumer on this one. Returns (consumer bad count, producer full retries)."""
     result: dict[str, int] = {}
@@ -261,7 +252,6 @@ def test_ring_producer_stalls_at_capacity_until_the_consumer_releases() -> None:
     while ring.depth() < ring.capacity and time.monotonic() < deadline:
         time.sleep(0.001)
     assert ring.depth() == ring.capacity, "producer should have filled the ring"
-    # Nothing is consuming: the producer must be held at capacity, not lapping the consumer.
     time.sleep(0.02)
     assert ring.head() == ring.capacity and ring.tail() == 0
     bad = int(_consume(ring.slots, ring.cursors, ring.mask, n, SPIN_BUDGET))

@@ -12,6 +12,6 @@ def compiled_kernels() -> None:
     A cold numba build takes over a minute. Tests that use this fixture also set
     timeout(func_only=True), so the build is not charged to the first test.
     """
-    from tests.unit.hotpath._r47_lockstep import warm_kernels  # noqa: PLC0415 - keep collection free of heavy imports
+    from tests.unit.hotpath._r47_lockstep import warm_kernels
 
     warm_kernels()

@@ -46,7 +46,6 @@ STRATEGY_ID = "R47_MAKER_TMF"
 PRICE_SCALE = 10_000
 MS = 1_000_000
 
-# 2026-11-25 09:00:00 Asia/Taipei, inside the day session.
 T0_NS = int(dt.datetime(2026, 11, 25, 1, 0, tzinfo=dt.timezone.utc).timestamp()) * 1_000_000_000
 MONO0_NS = 1_000_000_000_000
 
@@ -222,7 +221,6 @@ def _cached_safe_load(stream: Any) -> Any:
 class LockstepRig:
     """Python R47 pipeline and HotPathEngine driven by the same inputs."""
 
-    # Parsing symbols.yaml is ~0.2 s and one rig does it three times; hypothesis builds one rig per example.
     @mock.patch.object(yaml, "safe_load", _cached_safe_load)
     def __init__(
         self,
@@ -309,8 +307,6 @@ class LockstepRig:
     def _run(self, coro: Any) -> Any:
         return self.loop.run_until_complete(coro)
 
-    # ---- state views -----------------------------------------------------
-
     def kstate(self) -> dict[str, Any]:
         st = self.eng.state["st"][0]
         fl = self.eng.state["fl"][0]
@@ -355,8 +351,6 @@ class LockstepRig:
         """Keys whose Python value differs from the kernel value, as (python, kernel)."""
         p, k = self.pstate(), self.kstate()
         return {key: (p[key], k[key]) for key in p if p[key] != k[key]}
-
-    # ---- market data ---------------------------------------------------------
 
     def market(self, payload: Any, *, delivery_lag_ns: int = 0) -> StepOutcome:
         """Normalize and pack at the current clock, deliver `delivery_lag_ns` later."""
@@ -417,8 +411,6 @@ class LockstepRig:
         )
         self.orders[oid] = order
         return order
-
-    # ---- broker feedback -------------------------------------------------------
 
     def _tracked(self, side: int) -> int:
         s = self.strat

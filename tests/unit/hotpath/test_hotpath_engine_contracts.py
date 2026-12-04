@@ -61,9 +61,6 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     return monkeypatch
 
 
-# ---- config: what the kernel refuses ---------------------------------------------------------
-
-
 def test_r47_config_accepts_the_live_shape_and_scales_points_to_x10000(clean_env: pytest.MonkeyPatch) -> None:
     cf, cff = r47_config(LIVE_SHAPE)
     assert cf[K.CF_SPREAD_THR] == 5 * PRICE_SCALE
@@ -166,9 +163,6 @@ def test_engine_refuses_unsupported_config_at_construction_so_nothing_is_built(c
         )
 
 
-# ---- command hand-off -----------------------------------------------------------------------------
-
-
 class _Bench:
     """A kernel with a manual clock, open risk, and a packer; the caller feeds books and reads commands."""
 
@@ -253,9 +247,6 @@ def test_take_commands_on_an_empty_ring_returns_an_empty_list(monkeypatch: pytes
     assert type(out) is list and out == []
 
 
-# ---- command ring backpressure --------------------------------------------------------------------------
-
-
 def _cancel_sides(cmds: list[Any]) -> list[int]:
     """Sides cancelled by a batch: a moved quote is OP_CANCEL_SIDE, a quote far from the mid is the stale kind."""
     return sorted(c.side for c in cmds if c.kind in (L.OP_CANCEL_SIDE, L.OP_CANCEL_SIDE_STALE))
@@ -285,7 +276,6 @@ def test_nearly_full_command_ring_pauses_r47_and_keeps_the_cancel_pending(monkey
     assert (bench.st(K.ST_PEND_B), bench.st(K.ST_PEND_S)) == (1, 1)
     handed = bench.eng.take_commands()
     assert [c.kind for c in handed] == [99] * held, "the paused update must not have written anything"
-    # Room again: the very next update sends the cancels that were owed.
     bench.book(23002)
     assert bench.g(K.G_CMD_FULL) == 1
     cmds = bench.eng.take_commands()
@@ -320,9 +310,6 @@ def test_full_command_ring_does_not_stop_the_book_from_updating(monkeypatch: pyt
     assert int(books[L.BOOK_BEST_BID]) == (23010 - 3) * PRICE_SCALE
     assert int(books[L.BOOK_BEST_ASK]) == (23010 + 4) * PRICE_SCALE
     assert int(books[L.BOOK_MID_X2]) == (23010 - 3 + 23010 + 4) * PRICE_SCALE
-
-
-# ---- clock anchoring --------------------------------------------------------------------------------------------
 
 
 def test_reanchor_clock_repins_the_kernel_to_wall_and_monotonic_time_between_two_even_sequence_counts(
