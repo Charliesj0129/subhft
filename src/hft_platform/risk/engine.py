@@ -45,6 +45,8 @@ _NO_RECOVERY_MAP = object()
 
 
 def _checked_position_qty(value: Any) -> int:
+    if type(value) is int:
+        return value
     if isinstance(value, bool) or not isinstance(value, Integral):
         raise TypeError("position quantity is not an integer")
     return int(value)
@@ -968,7 +970,7 @@ class RiskEngine:
         intent_type = getattr(intent, "intent_type", None)
         if (
             isinstance(intent_type, bool)
-            or not isinstance(intent_type, Integral)
+            or not (isinstance(intent_type, int) or isinstance(intent_type, Integral))
             or intent_type not in _VALID_INTENT_TYPES
         ):
             self._emit_trace("risk_reject", intent, {"stage": "type_check", "reason": "INVALID_INTENT_TYPE"})
@@ -980,12 +982,16 @@ class RiskEngine:
             self._emit_trace("risk_reject", intent, {"stage": "config", "reason": "RISK_CONFIG_RELOAD_FAILED"})
             return self._reject(intent, "RISK_CONFIG_RELOAD_FAILED")
         qty = getattr(intent, "qty", None)
-        if intent_type != IntentType.CANCEL and (isinstance(qty, bool) or not isinstance(qty, Integral)):
+        if intent_type != IntentType.CANCEL and (
+            isinstance(qty, bool) or not (isinstance(qty, int) or isinstance(qty, Integral))
+        ):
             self._emit_trace("risk_reject", intent, {"stage": "type_check", "reason": "INVALID_QTY_TYPE"})
             return self._reject(intent, "INVALID_QTY_TYPE")
         side = getattr(intent, "side", None)
         if intent_type != IntentType.CANCEL and (
-            isinstance(side, bool) or not isinstance(side, Integral) or side not in _VALID_SIDES
+            isinstance(side, bool)
+            or not (isinstance(side, int) or isinstance(side, Integral))
+            or side not in _VALID_SIDES
         ):
             self._emit_trace("risk_reject", intent, {"stage": "type_check", "reason": "INVALID_SIDE"})
             return self._reject(intent, "INVALID_SIDE")

@@ -124,6 +124,8 @@ class RiskValidator:
         except Exception as exc:
             logger.warning("contract_multiplier_unavailable", error_type=type(exc).__name__)
             return 0
+        if type(value) is int:
+            return value if value > 0 else 0
         if isinstance(value, bool) or not isinstance(value, Integral) or value <= 0:
             return 0
         return int(value)
@@ -382,7 +384,7 @@ class MaxNotionalValidator(RiskValidator):
 class PositionLimitValidator(RiskValidator):
     """Stateless validator: rejects orders where abs(qty) exceeds max_position_lots."""
 
-    __slots__ = ("_default_max_position_lots", "_max_position_cache", "_pending_provider")
+    __slots__ = ("_default_max_position_lots", "_max_position_cache", "_pending_provider", "_position_failure_logged")
 
     def __init__(
         self, *args: Any, position_provider: Any | None = None, pending_provider: Any | None = None, **kwargs: Any
@@ -392,6 +394,7 @@ class PositionLimitValidator(RiskValidator):
         super().__init__(*args, **kwargs)
 
         self._pending_provider = pending_provider
+        self._position_failure_logged = False
         self._max_position_cache: Dict[str, int] = {}
         self._derive_from_defaults()
 
@@ -417,8 +420,11 @@ class PositionLimitValidator(RiskValidator):
         try:
             current_qty = self._current_position(intent.symbol, intent.strategy_id)
         except Exception as exc:
-            logger.warning("position_limit_provider_failed", error_type=type(exc).__name__)
+            if not self._position_failure_logged:
+                self._position_failure_logged = True
+                logger.warning("position_limit_provider_failed", error_type=type(exc).__name__)
             return False, "POSITION_UNAVAILABLE"
+        self._position_failure_logged = False
         if self._pending_provider is not None:
             try:
                 buys, sells = _pending_quantities(self._pending_provider, intent.symbol, intent.strategy_id)

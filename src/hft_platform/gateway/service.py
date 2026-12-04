@@ -270,10 +270,12 @@ class GatewayService:
 
         has_order = getattr(self._exposure, "has_order", None)
         if key and intent_type_value == int(IntentType.NEW) and callable(has_order) and has_order(key):
-            self._rejected += 1
-            self._emit_reject("ORDER_ALREADY_RESERVED")
-            self._record_latency(t0)
-            return
+            has_order_command = getattr(self._exposure, "has_order_command", None)
+            if not callable(has_order_command) or not has_order_command(key):
+                self._rejected += 1
+                self._emit_reject("ORDER_ALREADY_RESERVED")
+                self._record_latency(t0)
+                return
 
         # Step 1: Dedup check
         if key:
@@ -302,6 +304,10 @@ class GatewayService:
             existing = None
         if existing is not None:
             if existing.approved is not None:
+                has_order = getattr(self._exposure, "has_order", None)
+                if intent_type_value == int(IntentType.NEW) and callable(has_order) and has_order(key):
+                    self._rejected += 1
+                    self._emit_reject("ORDER_ALREADY_RESERVED")
                 # Committed dedup hit — return cached decision
                 self._dedup_hits += 1
                 self._inc_dedup_hit_metric()
@@ -339,6 +345,14 @@ class GatewayService:
             return
 
         # Step 1b: Per-intent TTL check (mirrors RiskEngine.run() line 409)
+        has_order = getattr(self._exposure, "has_order", None)
+        if key and intent_type_value == int(IntentType.NEW) and callable(has_order) and has_order(key):
+            self._dedup.commit(key, False, "ORDER_ALREADY_RESERVED", 0)
+            self._rejected += 1
+            self._emit_reject("ORDER_ALREADY_RESERVED")
+            self._record_latency(t0)
+            return
+
         _ttl_ns = getattr(intent, "ttl_ns", 0)
         _ts_ns = getattr(intent, "timestamp_ns", 0)
         if _ttl_ns > 0 and _ts_ns > 0:
@@ -544,7 +558,7 @@ class GatewayService:
             # guard ``execute`` runs -- platform reduce-only, the circuit
             # breakers, the rate limits, the order-mode check -- so with the
             # gateway on those controls existed on one path only.
-            if intent_type_value == int(IntentType.NEW) and self._execute_with_outcome is not None:
+            if intent_type_value == int(IntentType.NEW) and _order_key:
                 self._exposure.bind_order_command(_order_key, cmd)
             elif _reservation_id is not None and self._execute_with_outcome is not None:
                 self._exposure.bind_amend_command(_target_order_key or _order_key, _reservation_id, cmd)

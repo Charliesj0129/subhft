@@ -358,7 +358,7 @@ strategies:
 def _make_risk_engine_for_bench(tmpdir: str) -> RiskEngine:
     cfg = Path(tmpdir) / "risk_perf.yaml"
     cfg.write_text(_risk_bench_config_text())
-    return RiskEngine(str(cfg), asyncio.Queue(), asyncio.Queue())
+    return RiskEngine(str(cfg), asyncio.Queue(), asyncio.Queue(), position_provider=lambda *_: 0)
 
 
 def _make_risk_intent(intent_id: int = 1, *, price: int = 1_000_000, qty: int = 1, key: str = "") -> OrderIntent:

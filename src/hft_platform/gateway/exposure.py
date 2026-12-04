@@ -428,6 +428,14 @@ class ExposureStore:
             if order_key in self._order_notionals:
                 self._order_commands[order_key] = command
 
+    def has_order_command(self, order_key: str) -> bool:
+        """Check whether a reservation owns a command with the same order key."""
+        with self._lock:
+            command = self._order_commands.get(order_key)
+            return (
+                command is not None and getattr(getattr(command, "intent", None), "idempotency_key", None) == order_key
+            )
+
     def release_by_command(self, order_key: str, command: Any) -> int:
         """Release only the reservation owned by this locally rejected command."""
         with self._lock:

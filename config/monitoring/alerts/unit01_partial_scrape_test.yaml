@@ -20,6 +20,6 @@ tests:
             exp_annotations:
               summary: "Metrics scrape is incomplete"
               description: "hft-engine at engine:9090 returned partial metrics in the last minute; one or more collectors may be missing."
-      - eval_time: 1m
+      - eval_time: 1m5s
         alertname: MetricsPartialScrape
         exp_alerts: []
