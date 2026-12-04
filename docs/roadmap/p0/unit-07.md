@@ -15,10 +15,11 @@ on 2026-12-01; the measurements below are from the checkpointed earlier rounds
 except for the kernel grid, worst-fill, and scenario commands rerun in this
 round. Local MET
 means only the measured domain in the row, never service-wide correctness.
-The eleven locally met rows are the three latency percentiles, throughput,
-leaks, false rejections, combinations, pending exposure, worst fills, scenarios
-and Monte Carlo. Fail-closed and authorization remain locally NOT_MET.
-Kernel status counts: MET 11, NOT_MET 2. Production status counts: MET 0,
+The nine locally met rows are the P50 and P99 latency percentiles, leaks,
+false rejections, combinations, pending exposure, worst fills, scenarios
+and Monte Carlo. P99.99 latency, throughput, fail-closed and
+authorization remain locally NOT_MET; the first two failed every rerun on 2026-12-04.
+Kernel status counts: MET 9, NOT_MET 4. Production status counts: MET 0,
 NOT_MET 6, NEEDS_PROD 7. Production is NOT_MET where the actual Python safety
 path is incomplete or its target remains unproven, and NEEDS_PROD where
 deploying or wiring the measured work is still necessary. No production row is
@@ -32,10 +33,10 @@ complete pending-order lifecycle to the position limit validator.
 
 | Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
 |---|---:|---|---|---|---|---|
-| Risk Evaluation P50 | <=100 ns | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 70.73 ns, 1,000,000 samples | MET | NEEDS_PROD | Unwired `risk_check_new`; P99 77.59 ns, P99.99 2612.06 ns. |
+| Risk Evaluation P50 | <=100 ns | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 70.73 ns, 1,000,000 samples | MET | NEEDS_PROD | Unwired `risk_check_new`; 86.62 ns in the 2026-12-04 reruns. |
 | Risk Evaluation P99 | <=1 us | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 77.59 ns, 1,000,000 samples | MET | NEEDS_PROD | Same measurement. |
-| Risk Evaluation P99.99 | <=5 us | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 2612.06 ns, 1,000,000 samples | MET | NEEDS_PROD | Two immediately preceding full-grid runs measured 5204.55 ns and 5726.25 ns and exited 1; this passing measurement is not stable tail evidence. |
-| Simulated risk decision throughput | >=10M/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 11,715,040 instrumented kernel decisions/s | MET | NEEDS_PROD | Includes timing and sample writes; not complete service throughput. |
+| Risk Evaluation P99.99 | <=5 us | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 7.60 us, 9.81 us, 9.02 us (three reruns, 2026-12-04) | NOT_MET | NEEDS_PROD | One run on 2026-12-01 passed at 2612.06 ns; every 2026-12-04 rerun failed and exited 1. No CPU isolation. |
+| Simulated risk decision throughput | >=10M/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 9.08M, 8.99M, 9.20M per second (three reruns, 2026-12-04) | NOT_MET | NEEDS_PROD | Includes timing and sample writes; not complete service throughput. |
 | Violating order leaks | 0 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 0 leaks among 999,685,641 illegal grid cases | MET | NOT_MET | Oracle and kernel agree on all 1,000,000,000 cases. Grid excludes other rules, lifecycle and integrations; zero production leaks unproven. |
 | Legal orders falsely rejected | <=0.0001% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 0/314,359 legal grid cases, 0% | MET | NOT_MET | The enumerated grid is not a representative legal-order population. |
 | Risk Rule Combination Tests | 10^9 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 1,000,000,000 cases; 0 mismatches; 41.554 s | MET | NEEDS_PROD | Full count executed against an independent oracle for the enumerated grid only; not proof of all production rule combinations. |

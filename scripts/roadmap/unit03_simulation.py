@@ -34,7 +34,7 @@ def oracle(state: int, event: int) -> int:
     raise ValueError(event)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(nogil=True, inline="always")
 def step(state: int, event: int) -> int:
     """Independently implemented transition reducer used by the simulator."""
     if event == 0:
@@ -58,7 +58,7 @@ def step(state: int, event: int) -> int:
     return state
 
 
-@njit(cache=True, nogil=True)
+@njit(nogil=True)
 def simulate(count: int, mode: int, reference: np.ndarray) -> tuple[int, int, int]:
     seed = np.uint64(0x9E3779B97F4A7C15)
     errors = 0
