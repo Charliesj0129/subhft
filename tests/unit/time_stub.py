@@ -35,12 +35,15 @@ or as a decorator, which needs a fresh stub per test::
 
 from __future__ import annotations
 
+import threading
 import time as _real_time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
-__all__ = ["sleepless_time"]
+__all__ = ["sleepless_in_this_thread", "sleepless_time"]
 
 _PASSTHROUGH = tuple(name for name in dir(_real_time) if not name.startswith("_") and name != "sleep")
 
@@ -54,3 +57,30 @@ def sleepless_time(**sleep_kwargs: Any) -> SimpleNamespace:
     stub = SimpleNamespace(**{name: getattr(_real_time, name) for name in _PASSTHROUGH})
     stub.sleep = MagicMock(name="time.sleep", **sleep_kwargs)
     return stub
+
+
+@contextmanager
+def sleepless_in_this_thread(**sleep_kwargs: Any) -> Iterator[MagicMock]:
+    """Fake ``time.sleep`` for the calling thread only; every other thread sleeps for real.
+
+    For code under test that does ``import time`` inside the function, where
+    there is no module attribute to rebind with :func:`sleepless_time`. The
+    process-wide attribute is replaced, but a sleep from any thread other than
+    the one that entered the block is handed to the real ``time.sleep``, so a
+    background thread an earlier test left running neither lands in the mock nor
+    spins on it.
+
+    Yields the ``MagicMock`` that records the calling thread's sleeps;
+    ``sleep_kwargs`` go to it, as in :func:`sleepless_time`.
+    """
+    caller = threading.get_ident()
+    real_sleep = _real_time.sleep
+    recorder = MagicMock(name="time.sleep", **sleep_kwargs)
+
+    def sleep(seconds: float = 0.0) -> Any:
+        if threading.get_ident() == caller:
+            return recorder(seconds)
+        return real_sleep(seconds)
+
+    with patch.object(_real_time, "sleep", sleep):
+        yield recorder

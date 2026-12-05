@@ -1,12 +1,19 @@
 import json
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
 from hft_platform.recorder.wal import WALBatchWriter, WALWriter
+from tests.unit.wal_timer_guard import guard_wal_timer_threads
+
+
+@pytest.fixture(autouse=True)
+def _wal_timer_threads_end_with_the_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    yield from guard_wal_timer_threads(monkeypatch)
 
 
 def test_wal_write_sync_atomic_creates_file(tmp_path: Path):

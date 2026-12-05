@@ -3,6 +3,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 from hft_platform.feed_adapter.shioaji_client import ShioajiClient
+from tests.unit.time_stub import sleepless_time
 
 
 def _build_client(tmp_path):
@@ -35,7 +36,7 @@ def test_contract_refresh_startup_registers_the_broker_contract_event_callback(t
         with (
             patch.object(type(client._contracts_runtime), "is_contract_cache_stale", return_value=False),
             patch.object(type(client._contracts_runtime), "refresh_contracts_and_symbols"),
-            patch("hft_platform.feed_adapter.shioaji.contracts_runtime.time.sleep", side_effect=_sleep_once),
+            patch("hft_platform.feed_adapter.shioaji.contracts_runtime.time", sleepless_time(side_effect=_sleep_once)),
         ):
             client._start_contract_refresh_thread()
             thread = client._contract_refresh_thread
@@ -61,7 +62,7 @@ def test_contract_refresh_thread_triggers_immediate_refresh_when_stale(tmp_path)
         with (
             patch.object(type(client._contracts_runtime), "is_contract_cache_stale", return_value=True),
             patch.object(type(client._contracts_runtime), "refresh_contracts_and_symbols", side_effect=_refresh_once),
-            patch("hft_platform.feed_adapter.shioaji.contracts_runtime.time.sleep", return_value=None),
+            patch("hft_platform.feed_adapter.shioaji.contracts_runtime.time", sleepless_time(return_value=None)),
         ):
             client._start_contract_refresh_thread()
             if client._contract_refresh_thread is not None:
@@ -85,7 +86,7 @@ def test_contract_refresh_thread_stops_cleanly(tmp_path):
         with (
             patch.object(type(client._contracts_runtime), "is_contract_cache_stale", return_value=False),
             patch.object(type(client._contracts_runtime), "refresh_contracts_and_symbols"),
-            patch("hft_platform.feed_adapter.shioaji.contracts_runtime.time.sleep", side_effect=_sleep_once),
+            patch("hft_platform.feed_adapter.shioaji.contracts_runtime.time", sleepless_time(side_effect=_sleep_once)),
         ):
             client._start_contract_refresh_thread()
             if client._contract_refresh_thread is not None:

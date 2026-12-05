@@ -9,6 +9,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.unit.time_stub import sleepless_in_this_thread
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -435,7 +437,7 @@ class TestFlattenViaGate:
         completed_req.status = FlattenStatus.COMPLETED
         # First returns None, then returns completed
         gate.read_request.side_effect = [None, completed_req]
-        with patch("time.sleep"):  # skip sleep
+        with sleepless_in_this_thread():
             result = _flatten_via_gate("all", None, 120, gate=gate, poll_timeout_s=5.0)
         assert result is completed_req
 

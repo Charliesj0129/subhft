@@ -11,6 +11,7 @@ from hft_platform.recorder._loader_ch import is_duplicate
 from hft_platform.recorder._loader_dlq import cleanup_old_corrupt_files, cleanup_old_dlq_files, replay_dlq, write_to_dlq
 from hft_platform.recorder._loader_wal import process_single_file
 from hft_platform.recorder.wal import WAL_RETAINED, WALBatchWriter
+from tests.unit.time_stub import sleepless_time
 
 
 def test_wal_replay_partial_corruption_quarantines_entire_file(tmp_path):
@@ -446,7 +447,7 @@ def test_wal_timer_repeated_failure_retains_buffer(monkeypatch):
         raise OSError("disk failure")
 
     writer._write_batch_sync = fail_write
-    monkeypatch.setattr("hft_platform.recorder.wal.time.sleep", lambda _: None)
+    monkeypatch.setattr("hft_platform.recorder.wal.time", sleepless_time(return_value=None))
     writer._flush_timer_loop()
 
     assert writer._buffer_rows == 1
