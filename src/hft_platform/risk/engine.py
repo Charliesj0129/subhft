@@ -24,6 +24,7 @@ from hft_platform.contracts.strategy import (
 from hft_platform.core import timebase
 from hft_platform.core.background_tasks import spawn_retained
 from hft_platform.core.pricing import PriceScaleProvider
+from hft_platform.gateway.dedup import RefusalReleaseLedger
 from hft_platform.observability.latency import LatencyRecorder
 from hft_platform.observability.metrics import MetricsRegistry, cap_reject_reason
 from hft_platform.risk.storm_guard import StormGuard
@@ -147,6 +148,7 @@ class RiskEngine:
         "_greeks_provider",
         "_oq_full_consecutive",
         "_oq_full_halt_threshold",
+        "_seen_new_ledger",
         "__dict__",
     )
 
@@ -250,6 +252,7 @@ class RiskEngine:
         # Gradual queue-full degradation: STORM first, HALT after N consecutive failures
         self._oq_full_consecutive: int = 0
         self._oq_full_halt_threshold: int = int(os.getenv("HFT_ORDER_QUEUE_FULL_HALT_THRESHOLD", "3"))
+        self._seen_new_ledger = RefusalReleaseLedger()
         self._greeks_provider = greeks_provider
         self._greeks_validator: Any | None = None
         self._configure_greeks(self.config)
@@ -575,9 +578,11 @@ class RiskEngine:
 
         while self.running:
             intent_dequeued = False
+            first_sight = True
             try:
                 intent: OrderIntent = await self.intent_queue.get()
                 intent_dequeued = True
+                first_sight = self._first_sight(intent)
 
                 # TTL expiry check — reject stale intents before evaluation
                 if intent.ttl_ns > 0 and intent.timestamp_ns > 0:
@@ -592,7 +597,9 @@ class RiskEngine:
                             ttl_ms=intent.ttl_ns / 1_000_000,
                         )
                         self._emit_reject_metric(intent.strategy_id, "TTL_EXPIRED")
-                        if self._rejection_sink is not None:
+                        if self._rejection_sink is not None and self._may_send_feedback(
+                            intent, first_sight, "TTL_EXPIRED"
+                        ):
                             try:
                                 self._rejection_sink.put_nowait(
                                     RiskFeedback(
@@ -655,7 +662,9 @@ class RiskEngine:
                         except Exception:
                             pass
                         self._emit_reject_metric(intent.strategy_id, "HALT_BLOCKED_POST_APPROVE")
-                        if self._rejection_sink is not None:
+                        if self._rejection_sink is not None and self._may_send_feedback(
+                            intent, first_sight, "HALT_BLOCKED_POST_APPROVE"
+                        ):
                             try:
                                 self._rejection_sink.put_nowait(
                                     RiskFeedback(
@@ -697,7 +706,9 @@ class RiskEngine:
                     logger.warning("Order Rejected by Risk", sid=intent.strategy_id, reason=decision.reason_code)
                     self._emit_reject_metric(intent.strategy_id, decision.reason_code)
                     # In real system: Feedback to strategy via side channel
-                    if self._rejection_sink is not None:
+                    if self._rejection_sink is not None and self._may_send_feedback(
+                        intent, first_sight, decision.reason_code
+                    ):
                         try:
                             self._rejection_sink.put_nowait(
                                 RiskFeedback(
@@ -731,7 +742,9 @@ class RiskEngine:
                     self.metrics.risk_engine_error_total.labels(error_type=_cap_error_type(e)).inc()
                 except Exception:  # noqa: BLE001 — metric failure must not mask original error
                     pass
-                if self._rejection_sink is not None:
+                if self._rejection_sink is not None and self._may_send_feedback(
+                    intent, first_sight, "risk_engine_error"
+                ):
                     try:
                         self._rejection_sink.put_nowait(
                             RiskFeedback(
@@ -750,6 +763,39 @@ class RiskEngine:
                             pass
                 if intent_dequeued:
                     self.intent_queue.task_done()
+
+    def _first_sight(self, intent: OrderIntent) -> bool:
+        """False for a NEW this engine already handled, True for anything else.
+
+        A strategy increments its pending counter once per NEW and
+        ``on_risk_feedback`` decrements on the feedback alone. A repeat of a NEW
+        already approved (a live order) or already fed back must therefore get no
+        rejection feedback: it would free the original order's slot, or release
+        the same slot twice. Only a NEW ever took a slot, so other intent types
+        always count as first sight.
+        """
+        if getattr(intent, "intent_type", None) != IntentType.NEW:
+            return True
+        ledger = getattr(self, "_seen_new_ledger", None)
+        if ledger is None:
+            ledger = RefusalReleaseLedger()
+            self._seen_new_ledger = ledger
+        return ledger.claim(intent.strategy_id, intent.intent_id, getattr(intent, "idempotency_key", ""))
+
+    def _may_send_feedback(self, intent: OrderIntent, first_sight: bool, reason: str) -> bool:
+        """True when a rejection of ``intent`` may be fed back to the strategy."""
+        if self._rejection_sink is None:
+            return False
+        if first_sight:
+            return True
+        logger.warning(
+            "risk_rejection_of_repeat_not_fed_back",
+            intent_id=getattr(intent, "intent_id", 0),
+            strategy_id=getattr(intent, "strategy_id", ""),
+            symbol=getattr(intent, "symbol", ""),
+            reason=reason,
+        )
+        return False
 
     def _revalidate_for_dlq(self, cmd: OrderCommand) -> bool:
         """Full risk re-validation for DLQ replay.

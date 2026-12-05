@@ -18,6 +18,7 @@ logger = get_logger("execution.fill_dlq")
 _DEFAULT_PERSIST_PATH = ".state/fill_dlq.jsonl"
 _MAX_QUARANTINE_TRACKED = 10_000
 _RETRY_BATCH_SIZE = 128
+_PENDING_RECONCILIATION_KEY = "_pending_reconciliation"
 
 
 class OrphanedFillDLQ:
@@ -33,6 +34,7 @@ class OrphanedFillDLQ:
         "_unparsed_rows",
         "_load_failed",
         "_append_unsafe",
+        "_pending_reconciliation",
         "last_unrecovered",
     )
 
@@ -56,6 +58,7 @@ class OrphanedFillDLQ:
         self._unparsed_rows: list[bytes] = []
         self._load_failed = False
         self._append_unsafe = False
+        self._pending_reconciliation: dict[int, Any] = {}
         # Fills the last persist() could neither write to the main file nor keep durably in the sidecar.
         self.last_unrecovered = 0
 
@@ -80,13 +83,44 @@ class OrphanedFillDLQ:
             "Orphaned fill added to DLQ", symbol=getattr(fill_event, "symbol", ""), dlq_size=len(self._queue)
         )
 
+    def hold_for_reconciliation(self, fill_event: Any) -> None:
+        """Keep a fill whose position application failed or is uncertain, pending reconciliation.
+
+        The failed ``on_fill`` may have mutated the position before it raised, so the
+        fill is neither resolved by :meth:`retry` nor returned by :meth:`drain`: it stays
+        counted in :attr:`count`, is persisted with a marker, and is loaded back as held.
+        It leaves only by an explicit operator action on the persisted file. Holding a
+        fill that is already held is a no-op.
+        """
+        if id(fill_event) in self._pending_reconciliation:
+            return
+        self.add(fill_event)
+        self._pending_reconciliation[id(fill_event)] = fill_event
+        logger.error(
+            "fill_dlq_fill_held_for_reconciliation",
+            fill_id=getattr(fill_event, "fill_id", ""),
+            order_id=getattr(fill_event, "order_id", ""),
+            symbol=getattr(fill_event, "symbol", ""),
+            held=len(self._pending_reconciliation),
+        )
+
+    @property
+    def pending_reconciliation_count(self) -> int:
+        return len(self._pending_reconciliation)
+
+    def _row(self, fill_event: Any) -> dict[str, Any]:
+        row = asdict(fill_event)
+        if id(fill_event) in self._pending_reconciliation:
+            row[_PENDING_RECONCILIATION_KEY] = True
+        return row
+
     def _persist_single(self, fill_event: Any) -> None:
         """Append a single fill to the DLQ file (best-effort, no fsync)."""
         if self._load_failed or self._unparsed_rows or self._append_unsafe:
             self._quarantine([fill_event], durable=False)
             return
         try:
-            row = asdict(fill_event)
+            row = self._row(fill_event)
             path = self._persist_path
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             with open(path, "ab") as f:
@@ -203,15 +237,20 @@ class OrphanedFillDLQ:
         return len(self._queue)
 
     def drain(self) -> list[Any]:
-        items = list(self._queue)
+        """Remove and return every fill except those held for reconciliation, which stay queued."""
+        held = self._pending_reconciliation
+        items = [fill for fill in self._queue if id(fill) not in held]
+        kept = [fill for fill in self._queue if id(fill) in held]
         self._queue.clear()
+        self._queue.extend(kept)
         return items
 
     def retry(self, resolver_fn: Any) -> tuple[list[Any], list[Any]]:
         """Resolve at most 128 fills, rotating unresolved fills behind the backlog."""
         initial_count = len(self._queue)
         items = list(islice(self._queue, _RETRY_BATCH_SIZE))
-        strategies = [resolver_fn(fill) for fill in items]
+        held = self._pending_reconciliation
+        strategies = [None if id(fill) in held else resolver_fn(fill) for fill in items]
         if len(self._queue) != initial_count or any(
             current is not original for current, original in zip(islice(self._queue, len(items)), items, strict=True)
         ):
@@ -277,7 +316,7 @@ class OrphanedFillDLQ:
                         self._write_complete(f, line)
                     for fill in snapshot:
                         try:
-                            row = asdict(fill)
+                            row = self._row(fill)
                             # Side is IntEnum — the encoder writes it as its int value
                             line = jsonfast.dumps(row) + b"\n"
                         except Exception:
@@ -377,11 +416,16 @@ class OrphanedFillDLQ:
                         obj = jsonfast.loads(line)
                         if not isinstance(obj, dict):
                             raise ValueError("fill record is not an object")
+                        held = obj.pop(_PENDING_RECONCILIATION_KEY, False)
+                        if not isinstance(held, bool):
+                            raise ValueError("pending reconciliation marker is not a boolean")
                         obj["side"] = Side(obj["side"])
                         fill = FillEvent(**obj)
                         if len(self._queue) == self._max_size:
                             self._overflow_evicted.append(self._queue[0])
                         self._queue.append(fill)
+                        if held:
+                            self._pending_reconciliation[id(fill)] = fill
                         loaded += 1
                     except Exception:
                         self._unparsed_rows.append(raw)
