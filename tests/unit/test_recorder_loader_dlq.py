@@ -37,6 +37,7 @@ def _make_svc(tmp_path) -> Any:
     svc.wal_dir = str(tmp_path / "wal")
     svc.metrics = None
     svc.ch_client = MagicMock()
+    svc._is_duplicate.return_value = False
     svc._dlq_retention_days = 7
     svc._corrupt_retention_days = 7
     svc._archive_retention_days = 30
