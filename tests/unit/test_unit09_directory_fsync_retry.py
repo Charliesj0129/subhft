@@ -1,10 +1,17 @@
 """A failed directory sync must not suppress the next sync attempt."""
 
+from collections.abc import Iterator
 from unittest.mock import patch
 
 import pytest
 
 from hft_platform.recorder.wal import WALBatchWriter, WALWriter
+from tests.unit.wal_timer_guard import guard_wal_timer_threads
+
+
+@pytest.fixture(autouse=True)
+def _wal_timer_threads_end_with_the_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    yield from guard_wal_timer_threads(monkeypatch)
 
 
 @pytest.mark.parametrize("batch", [False, True])

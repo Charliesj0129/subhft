@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hft_platform.feed_adapter.shioaji.reconnect_orchestrator import ReconnectOrchestrator
+from tests.unit.time_stub import sleepless_time
 
 
 def make_mock_client():
@@ -199,9 +200,9 @@ def test_verify_quotes_flowing_returns_true_when_not_logged_in(mock_tb, client, 
     assert orch.verify_quotes_flowing() is True
 
 
-@patch("hft_platform.feed_adapter.shioaji.reconnect_orchestrator.time.sleep")
+@patch("hft_platform.feed_adapter.shioaji.reconnect_orchestrator.time", new_callable=sleepless_time)
 @patch("hft_platform.feed_adapter.shioaji.reconnect_orchestrator.timebase")
-def test_verify_quotes_flowing_new_data_arrives(mock_tb, mock_sleep, client, orch):
+def test_verify_quotes_flowing_new_data_arrives(mock_tb, stub_time, client, orch):
     """verify_quotes_flowing returns True when new quote data arrives."""
     client.logged_in = True
     client.subscribed_count = 5
@@ -219,14 +220,14 @@ def test_verify_quotes_flowing_new_data_arrives(mock_tb, mock_sleep, client, orc
     def update_ts(*_args, **_kwargs):
         client._last_quote_data_ts = 999.0
 
-    mock_sleep.side_effect = update_ts
+    stub_time.sleep.side_effect = update_ts
 
     assert orch.verify_quotes_flowing(timeout_s=5.0) is True
 
 
-@patch("hft_platform.feed_adapter.shioaji.reconnect_orchestrator.time.sleep")
+@patch("hft_platform.feed_adapter.shioaji.reconnect_orchestrator.time", new_callable=sleepless_time)
 @patch("hft_platform.feed_adapter.shioaji.reconnect_orchestrator.timebase")
-def test_verify_quotes_flowing_timeout(mock_tb, mock_sleep, client, orch):
+def test_verify_quotes_flowing_timeout(mock_tb, stub_time, client, orch):
     """verify_quotes_flowing returns False when timeout expires."""
     client.logged_in = True
     client.subscribed_count = 3
