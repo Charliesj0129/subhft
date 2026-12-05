@@ -313,14 +313,14 @@ async def test_duplicate_inflight_does_not_commit_or_release_pending(tmp_config,
 
 
 @pytest.mark.asyncio
-async def test_capacity_refusal_releases_pending_once_per_refusal(tmp_config, mock_deps):
+async def test_capacity_refusal_releases_pending_once_for_replayed_intent(tmp_config, mock_deps):
     from hft_platform.gateway.dedup import IdempotencyStore
 
     adapter = _make_adapter(tmp_config)
     adapter._dedup_store = IdempotencyStore(window_size=1, persist_enabled=False)
     assert adapter._dedup_store.check_or_reserve_protected("original") is None
     adapter._send_dispatch_rejection = MagicMock()
-    for refusals_so_far in (1, 2):
+    for _ in range(2):
         assert await adapter.execute(make_cmd(idempotency_key="other")) is False
-        assert adapter._send_dispatch_rejection.call_count == refusals_so_far
+        assert adapter._send_dispatch_rejection.call_count == 1
     assert adapter._send_dispatch_rejection.call_args.kwargs == {"phantom_pending": False}

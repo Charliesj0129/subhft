@@ -252,17 +252,18 @@ async def test_recover_fill_gaps_applies_the_rest_when_on_fill_raises_for_one_fi
     result = await router.recover_fill_gaps()
 
     survivors = [fill for index, fill in enumerate(fills) if index != failing_index]
-    assert result == {"resolved": 2, "unresolved": 0, "skipped_dedup": 0}
+    assert result == {"resolved": 2, "unresolved": 1, "skipped_dedup": 0}
     assert calls == fills
     for fill in survivors:
         assert fill_dedup_key(fill) in router._seen_fill_ids
     assert fill_dedup_key(fills[failing_index]) not in router._seen_fill_ids
-    assert dlq.count == 0
+    assert dlq.count == 1
+    assert dlq.pending_reconciliation_count == 1
     router.metrics.execution_router_errors_total.inc.assert_called_once_with()
 
     again = await router.recover_fill_gaps()
 
-    assert again == {"resolved": 0, "unresolved": 0, "skipped_dedup": 0}
+    assert again == {"resolved": 0, "unresolved": 1, "skipped_dedup": 0}
     assert calls == fills
     assert sum(pos.net_qty for pos in router.position_store.positions.values()) == 2 + int(mutate_before_raise)
     assert all(isinstance(pos.avg_price_scaled, int) for pos in router.position_store.positions.values())
@@ -287,7 +288,8 @@ async def test_recover_fill_gaps_returns_unattempted_fills_to_the_dlq_when_cance
         assert fill_dedup_key(fill) in router._seen_fill_ids
     assert fill_dedup_key(fills[failing_index]) not in router._seen_fill_ids
     remaining = fills[failing_index + 1 :]
-    assert dlq.count == len(remaining)
+    assert dlq.count == len(remaining) + 1
+    assert dlq.pending_reconciliation_count == 1
     assert sum(pos.net_qty for pos in router.position_store.positions.values()) == failing_index + int(
         mutate_before_raise
     )
@@ -296,11 +298,12 @@ async def test_recover_fill_gaps_returns_unattempted_fills_to_the_dlq_when_cance
     router.position_store = SimpleNamespace(on_fill=healthy.append)
     result = await router.recover_fill_gaps()
 
-    assert result == {"resolved": len(remaining), "unresolved": 0, "skipped_dedup": 0}
+    assert result == {"resolved": len(remaining), "unresolved": 1, "skipped_dedup": 0}
     assert healthy == remaining
     for fill in remaining:
         assert fill_dedup_key(fill) in router._seen_fill_ids
-    assert dlq.count == 0
+    assert dlq.count == 1
+    assert dlq.pending_reconciliation_count == 1
 
 
 @pytest.mark.parametrize("failing_index", [0, 1, 2], ids=["first", "middle", "last"])
@@ -316,15 +319,16 @@ async def test_recover_fill_gaps_returns_unattempted_fills_when_error_reporting_
     assert calls == fills[: failing_index + 1]
     assert fill_dedup_key(fills[failing_index]) not in router._seen_fill_ids
     remaining = fills[failing_index + 1 :]
-    assert dlq.count == len(remaining)
+    assert dlq.count == len(remaining) + 1
+    assert dlq.pending_reconciliation_count == 1
     healthy = []
     router.position_store = SimpleNamespace(on_fill=healthy.append)
 
     result = await router.recover_fill_gaps()
 
-    assert result == {"resolved": len(remaining), "unresolved": 0, "skipped_dedup": 0}
+    assert result == {"resolved": len(remaining), "unresolved": 1, "skipped_dedup": 0}
     assert healthy == remaining
-    assert dlq.count == 0
+    assert dlq.count == 1
 
 
 @pytest.mark.asyncio

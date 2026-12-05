@@ -1138,10 +1138,13 @@ class ExecutionRouter:
 
         Retry fills only where the order resolver identifies the strategy.
         A position checkpoint does not establish ownership of individual fills.
-        A failed on_fill may have mutated positions: log it without dedup or
-        automatic replay, as in the main fill path and stop(). Return unattempted
-        fills to the DLQ on interruption; ordinary apply failures allow the rest
-        of the batch to proceed.
+        A failed on_fill may have mutated positions: the fill gets no dedup key and
+        is never replayed automatically. It is held in the DLQ pending
+        reconciliation (persisted, loaded back held after a restart, counted as
+        unresolved) so it is neither lost nor applied twice. On interruption (for
+        example cancellation) the fill whose on_fill was running is held the same way
+        before the interruption propagates, and unattempted fills return to the DLQ;
+        ordinary apply failures allow the rest of the batch to proceed.
 
         Returns ``{resolved, unresolved, skipped_dedup}`` counts.
         """
@@ -1175,6 +1178,7 @@ class ExecutionRouter:
         applied = 0
         failed = 0
         next_unattempted = 0
+        in_flight: Any = None
         try:
             for index, fill in enumerate(resolved):
                 _dedup_key = fill_dedup_key(fill)
@@ -1189,9 +1193,13 @@ class ExecutionRouter:
                     still_orphaned.append(fill)
                     continue
                 next_unattempted = index + 1
+                in_flight = fill
                 try:
                     on_fill(fill)
                 except Exception as exc:
+                    dlq.hold_for_reconciliation(fill)
+                    in_flight = None
+                    still_orphaned.append(fill)
                     failed += 1
                     self.metrics.execution_router_errors_total.inc()
                     logger.error(
@@ -1200,11 +1208,16 @@ class ExecutionRouter:
                         fill_digest=_fill_log_digest(fill),
                     )
                     continue
+                in_flight = None
                 self._register_fill_dedup_key(_dedup_key)
                 applied += 1
         finally:
-            for unapplied in resolved[next_unattempted:]:
-                dlq.add(unapplied)
+            try:
+                if in_flight is not None:
+                    dlq.hold_for_reconciliation(in_flight)
+            finally:
+                for unapplied in resolved[next_unattempted:]:
+                    dlq.add(unapplied)
 
         logger.info(
             "recover_fill_gaps: complete",
@@ -1247,65 +1260,87 @@ class ExecutionRouter:
                 count=len(resolved),
                 remaining=len(still_orphaned),
             )
-            for fill in resolved:
-                # Fill deduplication: skip fills already applied via the main path
-                _dedup_key = fill_dedup_key(fill)
-                if _dedup_key in self._seen_fill_ids:
-                    self.metrics.duplicate_fill_total.inc()
-                    logger.warning(
-                        "duplicate_fill_skipped_dlq",
-                        fill_digest=_fill_log_digest(fill),
-                    )
-                    continue
-                if self._is_legacy_fill_duplicate(fill):
-                    continue
-                # TCA enrichment for DLQ-resolved fills (M4)
-                _order_key = self._resolve_order_key_for_fill(fill)
-                if _order_key is not None:
-                    fill.client_order_id = _order_key
-                    _tca = self._cmd_tca_map.get(_order_key)
-                    if _tca is not None:
-                        fill.decision_price = _tca[0]
-                        fill.arrival_price = _tca[1]
-                    # L8: enrich trace_id on DLQ-resolved fills too
-                    _dlq_trace = self._cmd_trace_id_map.get(_order_key, "")
-                    if _dlq_trace:
-                        fill.trace_id = _dlq_trace
+            next_unattempted = 0
+            in_flight: Any = None
+            try:
+                for index, fill in enumerate(resolved):
+                    next_unattempted = index
+                    # Fill deduplication: skip fills already applied via the main path
+                    _dedup_key = fill_dedup_key(fill)
+                    if _dedup_key in self._seen_fill_ids:
+                        next_unattempted = index + 1
+                        self.metrics.duplicate_fill_total.inc()
+                        logger.warning(
+                            "duplicate_fill_skipped_dlq",
+                            fill_digest=_fill_log_digest(fill),
+                        )
+                        continue
+                    if self._is_legacy_fill_duplicate(fill):
+                        next_unattempted = index + 1
+                        continue
+                    # TCA enrichment for DLQ-resolved fills (M4)
+                    _order_key = self._resolve_order_key_for_fill(fill)
+                    if _order_key is not None:
+                        fill.client_order_id = _order_key
+                        _tca = self._cmd_tca_map.get(_order_key)
+                        if _tca is not None:
+                            fill.decision_price = _tca[0]
+                            fill.arrival_price = _tca[1]
+                        # L8: enrich trace_id on DLQ-resolved fills too
+                        _dlq_trace = self._cmd_trace_id_map.get(_order_key, "")
+                        if _dlq_trace:
+                            fill.trace_id = _dlq_trace
 
-                # Capture pre-fill realized PnL for incremental delta
-                _pre_realized_dlq = self._realized_before(fill) if self._risk_engine is not None else 0
+                    # Capture pre-fill realized PnL for incremental delta
+                    _pre_realized_dlq = self._realized_before(fill) if self._risk_engine is not None else 0
 
-                if hasattr(self.position_store, "on_fill_async"):
-                    delta = await self.position_store.on_fill_async(fill)
-                elif hasattr(self.position_store, "on_fill"):
-                    delta = self.position_store.on_fill(fill)
-                else:
-                    continue
-                self._register_fill_dedup_key(_dedup_key)
-                if self._risk_engine is not None and delta is not None:
-                    pnl_delta_dlq = _net_pnl_delta(delta.realized_pnl - _pre_realized_dlq, fill)
-                    if pnl_delta_dlq != 0:
-                        notify = getattr(self._risk_engine, "notify_fill_pnl", None)
-                        if callable(notify):
-                            notify(fill.strategy_id, pnl_delta_dlq)
-                publish_many_nowait = getattr(self.bus, "publish_many_nowait", None)
-                if publish_many_nowait:
-                    publish_many_nowait([delta, fill])
-                else:
-                    self._publish_nowait(delta)
-                    self._publish_nowait(fill)
-                if self._recorder_queue is not None and self._symbol_metadata is not None:
-                    from hft_platform.recorder.mapper import map_event_to_record  # noqa: PLC0415
+                    next_unattempted = index + 1
+                    in_flight = fill
+                    if hasattr(self.position_store, "on_fill_async"):
+                        delta = await self.position_store.on_fill_async(fill)
+                    elif hasattr(self.position_store, "on_fill"):
+                        delta = self.position_store.on_fill(fill)
+                    else:
+                        dlq.hold_for_reconciliation(fill)
+                        in_flight = None
+                        logger.error(
+                            "retry_orphaned_fill_store_cannot_apply",
+                            fill_digest=_fill_log_digest(fill),
+                        )
+                        continue
+                    in_flight = None
+                    self._register_fill_dedup_key(_dedup_key)
+                    if self._risk_engine is not None and delta is not None:
+                        pnl_delta_dlq = _net_pnl_delta(delta.realized_pnl - _pre_realized_dlq, fill)
+                        if pnl_delta_dlq != 0:
+                            notify = getattr(self._risk_engine, "notify_fill_pnl", None)
+                            if callable(notify):
+                                notify(fill.strategy_id, pnl_delta_dlq)
+                    publish_many_nowait = getattr(self.bus, "publish_many_nowait", None)
+                    if publish_many_nowait:
+                        publish_many_nowait([delta, fill])
+                    else:
+                        self._publish_nowait(delta)
+                        self._publish_nowait(fill)
+                    if self._recorder_queue is not None and self._symbol_metadata is not None:
+                        from hft_platform.recorder.mapper import map_event_to_record  # noqa: PLC0415
 
-                    _mapped = map_event_to_record(fill, self._symbol_metadata, self._price_codec)
-                    if _mapped:
-                        _topic, _payload = _mapped
-                        try:
-                            self._recorder_queue.put_nowait({"topic": _topic, "data": _payload})
-                        except asyncio.QueueFull:
-                            self.metrics.recorder_exec_drops_total.labels(topic="fills").inc()
-                            logger.warning("recorder_queue_full", topic="fills", event_type="fill_dlq_retry")
-                            self._wal_fallback_write(_topic, _payload)
+                        _mapped = map_event_to_record(fill, self._symbol_metadata, self._price_codec)
+                        if _mapped:
+                            _topic, _payload = _mapped
+                            try:
+                                self._recorder_queue.put_nowait({"topic": _topic, "data": _payload})
+                            except asyncio.QueueFull:
+                                self.metrics.recorder_exec_drops_total.labels(topic="fills").inc()
+                                logger.warning("recorder_queue_full", topic="fills", event_type="fill_dlq_retry")
+                                self._wal_fallback_write(_topic, _payload)
+            finally:
+                try:
+                    if in_flight is not None:
+                        dlq.hold_for_reconciliation(in_flight)
+                finally:
+                    for unapplied in resolved[next_unattempted:]:
+                        dlq.add(unapplied)
             _dlq_metric = getattr(self.metrics, "dlq_retry_resolved_total", None)
             if _dlq_metric is not None:
                 _dlq_metric.inc(len(resolved))

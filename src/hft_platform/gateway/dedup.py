@@ -36,6 +36,68 @@ class IdempotencyRecord:
 _CAPACITY_REFUSAL = IdempotencyRecord(key="", approved=False, reason_code="DEDUP_CAPACITY")
 
 
+class RefusalReleaseLedger:
+    """Bounded memory of the intents whose pending slot a refusal already released.
+
+    A NEW refused because the dedup window is full reserved nothing, so the only
+    thing that gives the strategy its pending slot back is the refusal feedback.
+    The same intent processed again must not send it a second time: the strategy
+    decrements on the feedback alone, and the second decrement would free a slot
+    that belongs to another live order.
+
+    The intent identity is (strategy_id, intent_id, idempotency_key). Memory is
+    bounded twice: at most ``max_entries`` exact identities, by default the dedup
+    window (``HFT_DEDUP_WINDOW_SIZE``), and at most ``max_strategies`` horizons.
+
+    Forgetting fails closed. Refusals pile up without limit while the window stays
+    full, so no finite set can remember every refused intent for as long as an
+    order it could free is live. When the oldest identity is dropped, its
+    intent_id becomes that strategy's horizon, and a later claim at or below the
+    horizon is denied. Intent ids come from one increasing counter (the strategy
+    runner's ``_intent_seq``), so a replay of a forgotten intent can never claim
+    again. The price is a first refusal that reaches the ledger out of order,
+    below the horizon: it releases nothing and the strategy keeps its slot (a
+    liveness loss) instead of freeing another order's slot. Beyond
+    ``max_strategies`` strategies the horizon of the oldest one is dropped.
+    """
+
+    __slots__ = ("_horizon", "_max_entries", "_max_strategies", "_released")
+
+    def __init__(self, max_entries: int | None = None, max_strategies: int = 1024) -> None:
+        if max_entries is None:
+            max_entries = int(os.getenv("HFT_DEDUP_WINDOW_SIZE", "10000"))
+        self._max_entries = max(1, int(max_entries))
+        self._max_strategies = max(1, int(max_strategies))
+        self._released: OrderedDict[tuple[str, int, str], None] = OrderedDict()
+        self._horizon: OrderedDict[str, int] = OrderedDict()
+
+    def claim(self, strategy_id: str, intent_id: int, key: str) -> bool:
+        """True the first time an intent is claimed, False on every replay."""
+        identity = (strategy_id, intent_id, key)
+        if identity in self._released:
+            return False
+        horizon = self._horizon.get(strategy_id)
+        if horizon is not None and intent_id <= horizon:
+            return False
+        self._released[identity] = None
+        if len(self._released) > self._max_entries:
+            (dropped_strategy, dropped_id, _dropped_key), _ = self._released.popitem(last=False)
+            self._advance_horizon(dropped_strategy, dropped_id)
+        return True
+
+    def _advance_horizon(self, strategy_id: str, intent_id: int) -> None:
+        current = self._horizon.get(strategy_id)
+        if current is None:
+            if len(self._horizon) >= self._max_strategies:
+                self._horizon.popitem(last=False)
+            self._horizon[strategy_id] = intent_id
+        elif intent_id > current:
+            self._horizon[strategy_id] = intent_id
+
+    def __len__(self) -> int:
+        return len(self._released)
+
+
 class IdempotencyStore:
     """Idempotency window with protected identities and optional snapshots.
 
@@ -69,6 +131,11 @@ class IdempotencyStore:
 
         self._evictable: OrderedDict[str, None] = OrderedDict()
         self._committed: OrderedDict[str, None] = OrderedDict()
+
+    @property
+    def window_size(self) -> int:
+        """Maximum number of keys the window holds."""
+        return self._window_size
 
     # ── Public API ────────────────────────────────────────────────────────
 

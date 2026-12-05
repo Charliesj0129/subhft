@@ -154,7 +154,7 @@ async def test_sweep_hard_cap_evicts_nothing_when_overflow_cleared_before_lock(a
 
 
 @pytest.mark.asyncio
-async def test_sweep_hard_cap_evicts_oldest_when_still_over_capacity(adapter):
+async def test_sweep_hard_cap_preserves_live_handles_when_still_over_capacity(adapter):
     keys = _seed_live_orders(adapter, 3)
     adapter._live_orders_max_size = 2
     adapter._live_orders_ttl_s = 10_000.0
@@ -162,8 +162,9 @@ async def test_sweep_hard_cap_evicts_oldest_when_still_over_capacity(adapter):
 
     evicted = await adapter.sweep_stale_live_orders()
 
-    assert evicted == 1
-    assert sorted(adapter.live_orders) == [keys[1], keys[2]]
+    assert evicted == 0
+    assert sorted(adapter.live_orders) == keys
+    assert sorted(adapter._live_orders_inserted_at) == keys
 
 
 @pytest.mark.asyncio

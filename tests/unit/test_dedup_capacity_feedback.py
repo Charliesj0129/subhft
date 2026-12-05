@@ -416,3 +416,105 @@ async def test_r47_without_feedback_freezes_cover_after_two_refusals():
     assert strategy._pending_buy[_SYMBOL] == 2
 
     assert _take_covers(strategy, 1020) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["gateway", "adapter"])
+async def test_pending_slot_remains_owned_by_live_order_after_capacity_refusal_replay(path, adapter):
+    strategy = _short_one_strategy()
+    strategy._pending_buy[_SYMBOL] = 2
+    live = _intent("live", intent_id=1)
+    refused = _intent("fresh", intent_id=2)
+    _register_live(adapter, live)
+    if path == "gateway":
+        exposure = ExposureStore()
+        assert exposure.check_and_update(ExposureKey("default", _STRATEGY, _SYMBOL), live, order_key="live")[0]
+        exposure.bind_order_command("live", _command(live))
+        service = _gateway(_full_window(), adapter._rejection_sink, exposure)
+
+        async def submit():
+            await service._process_envelope(_envelope(refused, typed=False))
+    else:
+
+        async def submit():
+            assert await adapter.execute(_command(refused)) is False
+
+    for _ in range(2):
+        await submit()
+        for feedback in _drain(adapter._rejection_sink):
+            strategy.on_risk_feedback(feedback)
+    assert strategy._pending_buy[_SYMBOL] == 1
+    assert list(adapter.live_orders) == [f"{_STRATEGY}:1"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_halt_preserves_pending_for_duplicate_live_order(adapter):
+    live = _intent("live")
+    _register_live(adapter, live)
+    adapter._dedup_store = IdempotencyStore(persist_enabled=False)
+    adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT, is_halt_exempt=lambda _: False)
+    for _ in range(2):
+        assert await adapter.execute(_command(live)) is False
+    assert adapter._rejection_sink.empty()
+    assert f"{_STRATEGY}:1" in adapter.live_orders
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["backpressure", "halt", "deadline"])
+async def test_worker_local_refusal_completes_gateway_reservation_before_next_new(adapter, reason):
+    from unittest.mock import AsyncMock
+
+    adapter._dedup_store = None
+    adapter._api_coalesce_window_s = 0
+    adapter.running = True
+    intent = _intent("first")
+    cmd = _command(intent)
+    if reason == "deadline":
+        cmd.deadline_ns = 1
+    dedup = IdempotencyStore(window_size=1, persist_enabled=False)
+    exposure = ExposureStore()
+    assert dedup.check_or_reserve_protected("first") is None
+    assert exposure.check_and_update(ExposureKey("default", _STRATEGY, _SYMBOL), intent, order_key="first")[0]
+    exposure.bind_order_command("first", cmd)
+    adapter._gateway_dedup = dedup
+    adapter._gateway_exposure = exposure
+    adapter._storm_guard = SimpleNamespace(
+        state=StormGuardState.HALT if reason == "halt" else StormGuardState.NORMAL,
+        is_halt_exempt=lambda _: False,
+    )
+    adapter._backpressure_blocks = lambda _: reason == "backpressure"
+    adapter._dispatch_to_api = AsyncMock()
+    adapter._dlq.add = AsyncMock()
+    original_feedback = adapter._send_dispatch_rejection
+
+    def feedback(*args, **kwargs):
+        result = original_feedback(*args, **kwargs)
+        adapter.running = False
+        return result
+
+    adapter._send_dispatch_rejection = feedback
+    adapter._api_queue.put_nowait(cmd)
+    await asyncio.wait_for(adapter._api_worker(), timeout=1)
+    record = dedup.check_or_reserve_protected("first")
+    assert record.approved is False
+    assert not exposure.has_order("first")
+    assert exposure.global_notional == 0
+    assert len(_drain(adapter._rejection_sink)) == 1
+    assert dedup.check_or_reserve_protected("next") is None
+    adapter._dispatch_to_api.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_new_order_refused_at_live_tracking_capacity_preserves_cancel_handle(adapter):
+    live = _intent("live")
+    _register_live(adapter, live)
+    adapter._live_orders_max_size = 1
+    adapter._dedup_store = IdempotencyStore(persist_enabled=False)
+    adapter._dispatch_to_api = MagicMock()
+    assert await adapter.execute(_command(_intent("fresh", intent_id=2))) is False
+    feedbacks = _drain(adapter._rejection_sink)
+    assert len(feedbacks) == 1
+    assert feedbacks[0].intent_id == 2
+    assert adapter._live_order_intents[f"{_STRATEGY}:1"][0] is live
+    assert list(adapter.live_orders) == [f"{_STRATEGY}:1"]
+    adapter._dispatch_to_api.assert_not_called()

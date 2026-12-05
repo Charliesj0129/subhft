@@ -321,3 +321,49 @@ def test_rotation_keeps_queue_if_resolver_raises(tmp_path):
         dlq.retry(fail)
     assert dlq.drain() == fills
     assert [fill.strategy_id for fill in fills] == ["UNKNOWN"] * 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True])
+async def test_gap_recovery_retains_failed_fill_pending_reconciliation_after_restart(tmp_path, monkeypatch, partial):
+    monkeypatch.setenv("HFT_FILL_DEDUP_PERSIST_PATH", str(tmp_path / "dedup"))
+    dlq = OrphanedFillDLQ(persist_path=str(tmp_path / "dlq"))
+    failed = _fill("failed")
+    dlq.add(failed)
+    dlq.add(_fill("healthy"))
+    net_qty = 0
+
+    def apply(fill):
+        nonlocal net_qty
+        if fill.fill_id == "failed":
+            net_qty += int(partial)
+            raise RuntimeError("position apply uncertain")
+        net_qty += 1
+
+    store = SimpleNamespace(on_fill=MagicMock(side_effect=apply))
+    router = ExecutionRouter(MagicMock(), asyncio.Queue(), {}, store, MagicMock())
+    with (
+        patch("hft_platform.execution.fill_dlq.get_orphaned_fill_dlq", return_value=dlq),
+        patch.object(router.normalizer, "_resolve_strategy_id", return_value="strategy"),
+        patch.object(router, "_maybe_persist_fill_dedup"),
+    ):
+        result = await router.recover_fill_gaps()
+        assert result == {"resolved": 1, "unresolved": 1, "skipped_dedup": 0}
+        assert dlq.count == 1
+        assert net_qty == 1 + int(partial)
+        from hft_platform.execution.router import fill_dedup_key
+
+        assert fill_dedup_key(failed) not in router._seen_fill_ids
+        assert await router.recover_fill_gaps() == {"resolved": 0, "unresolved": 1, "skipped_dedup": 0}
+        assert dlq.persist() == (1, 0)
+    restored = OrphanedFillDLQ(persist_path=str(tmp_path / "dlq"))
+    assert restored.load() == (1, 0)
+    with (
+        patch("hft_platform.execution.fill_dlq.get_orphaned_fill_dlq", return_value=restored),
+        patch.object(router.normalizer, "_resolve_strategy_id", return_value="strategy"),
+    ):
+        assert await router.recover_fill_gaps() == {"resolved": 0, "unresolved": 1, "skipped_dedup": 0}
+        await router._retry_orphaned_fills()
+    assert store.on_fill.call_count == 2
+    assert restored.count == 1
+    assert net_qty == 1 + int(partial)
