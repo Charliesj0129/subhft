@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from hft_platform.contracts.execution import OrderStatus, Side
+from hft_platform.execution import normalizer as normalizer_module
 from hft_platform.execution.normalizer import ExecutionNormalizer, RawExecEvent
 
 
@@ -396,28 +397,26 @@ def test_normalize_fill_extracts_account_from_object(tmp_path, monkeypatch):
     assert event.account_id == "F000123456"
 
 
-def test_normalize_fill_missing_account_id_logs_critical(tmp_path, monkeypatch):
+def test_normalize_fill_missing_account_id_logs_critical(tmp_path, monkeypatch, module_log_sink):
     """M8: A structlog critical must be emitted when all account_id sources exhausted."""
     monkeypatch.setenv("SYMBOLS_CONFIG", str(_symbols_cfg(tmp_path)))
 
-    import structlog
-
-    with structlog.testing.capture_logs() as cap_logs:
-        norm = ExecutionNormalizer()
-        raw = RawExecEvent(
-            "deal",
-            {
-                "seqno": "F3",
-                "ordno": "O3",
-                "code": "AAA",
-                "action": "Sell",
-                "quantity": 2,
-                "price": 1.00,
-                "ts": 1,
-            },
-            time.time_ns(),
-        )
-        event = norm.normalize_fill(raw)
+    cap_logs = module_log_sink(normalizer_module)
+    norm = ExecutionNormalizer()
+    raw = RawExecEvent(
+        "deal",
+        {
+            "seqno": "F3",
+            "ordno": "O3",
+            "code": "AAA",
+            "action": "Sell",
+            "quantity": 2,
+            "price": 1.00,
+            "ts": 1,
+        },
+        time.time_ns(),
+    )
+    event = norm.normalize_fill(raw)
 
     assert event is None
     critical_events = [e for e in cap_logs if e.get("log_level") == "critical"]
