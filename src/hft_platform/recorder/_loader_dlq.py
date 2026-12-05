@@ -12,6 +12,7 @@ import shutil
 import tempfile
 from typing import Any
 
+from hft_platform.recorder._loader_ch import insert_with_dedup
 from hft_platform.recorder._loader_common import (
     _dumps,
     _loads,
@@ -247,7 +248,7 @@ def replay_dlq(
                 replayed += 1
                 continue
 
-            success = svc.insert_batch(table, rows)
+            success = insert_with_dedup(svc, table, rows, fname)
             if success:
                 _archive_without_overwrite(fpath, archive_path)
                 logger.info(

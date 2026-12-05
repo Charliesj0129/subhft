@@ -392,6 +392,7 @@ def test_dlq_unique_filename_replays_original_batch(tmp_path):
     svc.archive_dir = str(archive)
     svc.metrics = None
     svc.insert_batch.return_value = True
+    svc._is_duplicate.return_value = False
     rows = [{"id": 1}, {"id": 2}]
     write_to_dlq(svc, "orders", rows, "failure")
 

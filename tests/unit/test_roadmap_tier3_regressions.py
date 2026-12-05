@@ -288,6 +288,7 @@ def test_dlq_replay_writer_generated_filename(table, tmp_path, monkeypatch):
     os.mkdir(svc.archive_dir)
     svc.metrics = None
     svc.insert_batch.return_value = True
+    svc._is_duplicate.return_value = False
     suffixes = [f"{index:07d}_" for index in range(32)] + ["_axp_6q7", "________"]
     candidates = iter(suffixes)
     monkeypatch.setattr(tempfile, "_get_candidate_names", lambda: candidates)

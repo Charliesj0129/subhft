@@ -527,14 +527,15 @@ class WALLoaderService:
         data: list,
         table_alias: str,
         row_count: int,
+        dedup_token: str | None = None,
     ) -> bool:
-        return _ch.insert_with_retry(self, full_table_name, cols, data, table_alias, row_count)
+        return _ch.insert_with_retry(self, full_table_name, cols, data, table_alias, row_count, dedup_token)
 
     def _is_duplicate(self, table: str, content_hash: str) -> bool:
         return _ch.is_duplicate(self, table, content_hash)
 
-    def _record_dedup(self, table: str, content_hash: str, row_count: int) -> None:
-        _ch.record_dedup(self, table, content_hash, row_count)
+    def _record_dedup(self, table: str, content_hash: str, row_count: int) -> bool:
+        return _ch.record_dedup(self, table, content_hash, row_count)
 
 
 if __name__ == "__main__":
