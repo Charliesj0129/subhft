@@ -1082,6 +1082,31 @@ class PendingExposureLedger:
         self._eligible_order(key, order)
         return self._record("reject_unsent", key)
 
+    def abort_uncalled(self, key: OrderKey) -> dict[str, Any] | None:
+        """Close a send_uncertain order whose broker call the consumer proves it never made.
+
+        The command consumer takes a published NEW after mark_sent was journalled, re-checks HALT and the
+        command deadline, and aborts without touching the SDK. That is the only proof this accepts; it is
+        allowed only from send_uncertain and only while the order has no ack, alias, deal, fill or pending
+        amend. Any other state is contradictory evidence: the scope freezes and the reservation stays.
+        A repeat on an order already closed without any evidence of a send is a no-op, so the
+        reservation is released exactly once.
+        """
+        key = self._key(key)
+        if self._reclaimed(key):
+            return None
+        order = self._order(key)
+        clean = not (order.c or order.d or order.u or order.a or order.aliases or order.deals or order.amend_target)
+        if order.state == "terminal" and clean:
+            return None
+        if order.state != "send_uncertain" or not clean:
+            self._fault((key[0], key[2]), "abort of an order not provably uncalled")
+        self._change(key, -order.w, 0)
+        order.w = 0
+        order.state = "terminal"
+        self._eligible_order(key, order)
+        return self._record("abort_uncalled", key)
+
     def mark_sent(self, key: OrderKey) -> dict[str, Any] | None:
         key = self._key(key)
         order = self._order(key)
@@ -1556,6 +1581,7 @@ class PendingExposureLedger:
             "ack",
             "terminal",
             "reject_unsent",
+            "abort_uncalled",
             "mark_sent",
             "observe_deal",
             "begin_apply",

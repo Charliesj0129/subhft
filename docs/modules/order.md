@@ -10,7 +10,7 @@ Order dispatch and lifecycle: global rate limiting, API-call coalescing, global 
 
 ## Files
 
-8 Python files, no `__init__.py` (`ls src/hft_platform/order`).
+10 Python files, no `__init__.py` (`ls src/hft_platform/order`).
 
 | File | Key Exports | Purpose |
 |------|-------------|---------|
@@ -22,6 +22,8 @@ Order dispatch and lifecycle: global rate limiting, API-call coalescing, global 
 | `explanation.py` | `OrderExplanation` (line 47), `OrderExplanationAssembler` (line 97) | Per-order explanation records |
 | `broker_stall.py` | `BrokerStallTracker` (line 47) | Tracks sent, answered and abandoned broker calls, and silence time |
 | `halt_canceller.py` | `cancel_all_live_orders(order_adapter, storm_guard) -> int` (line 31) | Enqueues CANCEL for live orders when StormGuard state is HALT (line 44) |
+| `dispatch_outcome.py` | `DispatchOutcome.NOT_SENT` | Explicit evidence that a command was refused before any broker dispatch |
+| `command_consumer.py` | `CommandConsumer`, `take_checked`, `AdapterOrderBuilder`, `LoopDispatcher`, `LoopAbortRelay`, `AbortRecord`, `DispatchNotSent` | Dedicated thread that takes compiled-kernel commands, re-checks HALT and the deadline, then builds and dispatches the order (not wired) |
 
 `halt_canceller.py` is not wired. No module under `src/hft_platform` imports it, and `cancel_all_live_orders` has no caller outside its own file (only `tests/unit/test_halt_canceller.py` and `tests/unit/test_order_coverage_gaps.py` call it). Whether the HALT path cancels orders by any other route is NOT VERIFIED.
 
@@ -52,6 +54,62 @@ Order dispatch and lifecycle: global rate limiting, API-call coalescing, global 
 - Directory: `HFT_DLQ_DIR`, default `".dlq"` (deadletter.py:105, 112).
 - Metric: `order_dlq_adds_total{reason}` (deadletter.py:127, 172).
 - TTL and retry cadence: NOT VERIFIED in this pass.
+
+## Command consumer (`command_consumer.py`)
+
+Not wired: only `scripts/roadmap/orderpath_latency.py` and the tests import it. It is the only consumer of the
+compiled kernel's command ring (do not also call `HotPathEngine.take_commands`). It runs on its own thread
+(`order-command-consumer`), so it never blocks the event loop.
+
+```text
+ kernel emit_intents --write_cmd--> cmd ring (SpscRing, CMD_WIDTH 32)
+                                        |  load_acquire(HEAD)
+ thread "order-command-consumer"        v
+  take_checked (numba nogil, no Python object is built before it returns)
+    take_cmd: copy row, stamp CMD_TAKE_TSC in the copy, release the slot
+    OP_NEW and HALT word / unknown word / row HALT  -> V_ABORT_HALT
+    OP_NEW and deadline != 0 and now_mono > deadline -> V_ABORT_DEADLINE
+    otherwise                                        -> V_GO
+  V_GO : builder(ints) -> OrderCommand -> LoopDispatcher
+         -> run_coroutine_threadsafe -> OrderAdapter.execute_with_outcome
+  abort: on_abort(AbortRecord) -> ledger owner: abort_uncalled(key)
+         push_feedback(FBK_RISK_FEEDBACK) -> kernel: R47 pending -1
+```
+
+- The idle loop spins with `cpu_relax` for 50 us after the last activity, then polls once per 100 us
+  `time.sleep`. A command that arrives after a quiet gap longer than the spin window waits for the sleep.
+- HALT predicate: `ctl[K_SG_STATE]` is `SG_HALT` or outside 0..3 (fail closed), or the row's `CMD_SG_STATE` is
+  `SG_HALT`. Only `OP_NEW` is checked; cancels, slow-path and reject rows are never blocked and go to `on_other`
+  (counted when absent). The deadline compare is `now_mono > CMD_DEADLINE_MONO` with 0 meaning none, as
+  `OrderAdapter.run`. The adapter re-checks HALT and the deadline before its own SDK call.
+- `take_cmd` releases the slot in the same compiled call that copies the row, before the checks run. The checks read
+  only the private copy, so a Python exception afterwards cannot hold a slot or hand a row out twice.
+- Every taken NEW is settled once: dispatched; aborted as provably never sent (HALT, deadline, builder exception,
+  `DispatchNotSent`, shutdown with the row still in the ring); or, after any other dispatcher exception, counted as
+  `outcome_unknown` with no abort, so the ledger keeps `send_uncertain` and the exposure stays reserved.
+- `PendingExposureLedger.abort_uncalled(key)` (`risk/pending_exposure.py`): `send_uncertain` to `terminal`, only
+  with no ack, alias, deal, fill or amend; a repeat on an order already closed with no send evidence returns `None`
+  (released exactly once); any other state faults and freezes the scope. It replays like `reject_unsent`.
+  `docs/modules/pending-exposure-ledger.md` does not show this edge yet.
+- Not done: expanding `OP_CANCEL_SIDE` into live order ids, and routing an adapter `NOT_SENT` outcome to the ledger.
+
+W2 and TD measured with `scripts/roadmap/orderpath_latency.py --consumer-impl command` (3 runs x 100k NEW
+after 10k warm-up, 2026-12-07, WSL2 guest, load average 8-12 on 20 logical CPUs shared with other agents, CPUs
+2/4/6, no isolation; the numbers are an envelope across several batches, not a forecast). TD is the dispatcher's
+`read_tsc()` minus `CMD_TAKE_TSC`: checks plus the order build plus the dispatch call.
+
+| Config | W2 P50 | W2 P99 | TD P50 | TD P99 |
+|---|---:|---:|---:|---:|
+| command, gap 100 us (sleep regime) | 96-109 us | 309-423 us | 5.2-5.4 us | 23-25 us |
+| command, gap 40 us (spin regime) | 4.6-5.1 us | 475-865 us | 4.4-5.0 us | 21-23 us |
+| spin harness, gap 100 us | 0.29 us | 12 us | - | - |
+| spin harness, gap 40 us | 0.28 us | 17-221 us | - | - |
+
+W2 P50 in the sleep regime is the sleep (about the 100 us poll). In the spin regime a book's second NEW waits for the
+first one's handling, which is the TD figure. The P99 tail sits where the consumer crosses from spin to sleep (the
+run counters show 15-16 k idle sleeps per 110 k commands at gap 100 us). At a 20 us gap (one command per 10 us) the
+consumer saturates and W2 queues. One batch of runs was invalid in both consumer modes because the kernel emitted
+109996 of 110000 commands; that is the harness's own count check, not the consumer.
 
 ## Phantom-order tracking
 
