@@ -6,6 +6,15 @@
 
 This document traces each runtime pipeline chain end-to-end, identifying exact function call sites, data type transformations, queue boundaries, thread crossings, and backpressure behavior.
 
+The independent `risk/pending_exposure.py` core is not wired into these chains.
+Its proposed ownership boundary, journal/recovery obligations, safety tests and
+performance limits are described in
+[Pending exposure ledger core](../modules/pending-exposure-ledger.md). Checkpoint
+handoff is `PendingExposureLedger.snapshot()` on the owner loop -> immutable
+`LedgerCapture.packets()` -> `LedgerCapture.from_packets()` / `serialize()`
+on a caller-owned worker process -> persistence and a small receipt; it adds no
+live stage.
+
 ## Overview
 
 ```
