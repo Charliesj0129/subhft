@@ -13,16 +13,13 @@ from hft_platform.risk.storm_guard import StormGuard
 from hft_platform.services.bootstrap import SystemBootstrapper
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Known open defect: pending (unfilled) quantity is not counted toward the position cap; "
-    "fix is owner decision 1B (directional pending ledger by order id) after integration.",
-)
 @pytest.mark.asyncio
 async def test_default_assembly_rejects_second_unfilled_buy(tmp_path, monkeypatch):
     config = tmp_path / "risk.yaml"
     config.write_text("global_defaults:\n  max_position_lots: 1\n")
     monkeypatch.setenv("HFT_MODE", "sim")
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "enforce")
+    monkeypatch.delenv("HFT_TRADING_ACCOUNTS", raising=False)
     monkeypatch.delenv("HFT_GATEWAY_ENABLED", raising=False)
     monkeypatch.setenv("HFT_FEATURE_ENGINE_ENABLED", "0")
     names = (
@@ -40,7 +37,8 @@ async def test_default_assembly_rejects_second_unfilled_buy(tmp_path, monkeypatc
         "FeatureEngine",
     )
     with ExitStack() as stack:
-        stack.enter_context(patch("hft_platform.feed_adapter.shioaji.facade.ShioajiClientFacade"))
+        facade = stack.enter_context(patch("hft_platform.feed_adapter.shioaji.facade.ShioajiClientFacade"))
+        facade.return_value.get_default_account_id.return_value = "acct"
         stack.enter_context(patch("hft_platform.feed_adapter.shioaji.quote_connection_pool.QuoteConnectionPool"))
         mocks = {name: stack.enter_context(patch(f"hft_platform.services.bootstrap.{name}")) for name in names}
         mocks["MarketDataService"].return_value.committed_view = None

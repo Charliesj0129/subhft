@@ -173,7 +173,7 @@ strategy.handle_event() → List[OrderIntent]
   │  risk_queue.put_nowait(intent)                  │
   │    ↓                                            │
   │  RiskEngine.run() → evaluate() → OrderCommand   │
-  │    ↓                                            │
+  │    ↓  SharedAdmission.admit(cmd) [enforce only] │
   │  order_queue.put_nowait(cmd)                    │
   │                                                 │
   ├─── [With Gateway] ─────────────────────────────┐│
@@ -181,7 +181,8 @@ strategy.handle_event() → List[OrderIntent]
   │    ↓                                           ││
   │  GatewayService._process_envelope()            ││
   │    1. Dedup → 2. Policy → 3. Exposure          ││
-  │    4. Risk → 5. Command → 6. Dispatch          ││
+  │    4. Risk → 5. Command → 5b. Admission        ││
+  │    6. Dispatch                                 ││
   │    7. Commit                                   ││
   │    ↓                                           ││
   │  await OrderAdapter.execute_with_outcome(cmd) ││
@@ -212,6 +213,7 @@ strategy.handle_event() → List[OrderIntent]
 | 4b | `GatewayService._process_envelope()` | `gateway/service.py` | Envelope → 7-step pipeline | Dedup→Policy→Exposure→Risk→Cmd→Dispatch→Commit |
 | 4c | `OrderAdapter.execute_with_outcome()` | `order/adapter.py` | OrderCommand → dispatch outcome | Proven local refusals release gateway exposure; unknown outcomes retain it |
 | 5 | `RiskEngine.create_command()` | `risk/engine.py` | OrderIntent → `OrderCommand` | Attach deadline_ns, storm_guard_state |
+| 5b | `SharedAdmission.admit()` | `risk/admission.py` | OrderCommand → reserve or refuse | `HFT_PENDING_LEDGER=enforce` only; one object for both paths (gateway gets `risk_engine.admission`); DLQ replay calls `revalidate()` excluding the own reservation; a dropped DLQ entry or a `NOT_SENT` outcome calls `release()` |
 | 6 | `order_queue.put_nowait()` | — | OrderCommand | `asyncio.Queue` (no gateway; the gateway awaits `execute_with_outcome()` directly) |
 | 7 | `OrderAdapter.execute()` | `order/adapter.py` | OrderCommand → `_api_queue`, or False | The single order gate on both paths |
 | 8 | `_dispatch_to_api()` | `order/adapter.py` | → `broker.place_order()` | Thread pool via `asyncio.to_thread()` |
@@ -253,6 +255,7 @@ strategy.handle_event() → List[OrderIntent]
 | Variable | Default | Controls |
 |----------|---------|---------|
 | `HFT_GATEWAY_ENABLED` | `0` | Route through 7-step gateway |
+| `HFT_PENDING_LEDGER` | `off` | Boot-only; `enforce` binds `SharedAdmission` (pending-exposure reservation before queueing, gateway `ExposureStore` age release disabled, startup refused with more than one configured trading account) |
 | `HFT_STRATEGY_TIMEOUT_MS` | `50` | Max handler execution time |
 | `HFT_MAX_INTENTS_PER_EVENT` | `20` | Intent flood cap |
 | `HFT_STALE_EVENT_THRESHOLD_MS` | `500` | Skip stale events |

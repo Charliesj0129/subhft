@@ -235,6 +235,8 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
 | `HFT_GATEWAY_ENABLED` | `0` | `1` = 啟用 CE-M2 Order/Risk Gateway（多節點路由） | 單節點部署保持 `0` |
+| `HFT_PENDING_LEDGER` | `off` | 共用 pending-exposure admission（`risk/admission.py` 的 `SharedAdmission`），gateway on/off 兩條路徑用同一物件。`off` = 不建立 admission，組裝與先前完全相同；`enforce` = 每筆 NEW 在進入 `order_queue` 或 `OrderAdapter.execute` 前原子保留 pending 數量（反向在途單不互抵、HALT 時只允許不跨過 0 的減倉、DLQ 重送時排除自身保留量重新驗證），並停用 gateway `ExposureStore` 的依年齡釋放（`HFT_EXPOSURE_ORDER_TTL_S` 失效）。帳號於每次 admission 由 `get_default_account_id()` 取得，空值即拒單；其他值在開機時拒絕啟動 | 僅開機讀取；回滾 = 以 `off` 重啟。注意：fill/terminal 釋放 hook 尚未接線，`enforce` 下已送出的單會一直佔用額度直到重啟 |
+| `HFT_TRADING_ACCOUNTS` | 空值 | 逗號分隔的交易帳號清單（與 settings `trading_accounts` 合併）。`HFT_PENDING_LEDGER=enforce` 時超過一個不同帳號即拒絕啟動 | 單帳號部署可不設 |
 | `HFT_GATEWAY_HA_ENABLED` | `0` | `1` = 啟用 active/standby leader lease gating | 單節點維持 `0` |
 | `HFT_GATEWAY_LEADER_LEASE_PATH` | `.state/gateway_leader.lock` | Gateway leader lease 檔案路徑 | 主備需共享同一路徑 |
 | `HFT_GATEWAY_LEADER_LEASE_REFRESH_S` | `0.5` | Leader lease heartbeat 週期（秒） | 小於 0.5 可加速切換但增加 I/O |

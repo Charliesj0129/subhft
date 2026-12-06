@@ -21,11 +21,17 @@ from typing import TYPE_CHECKING, Any, Optional
 from structlog import get_logger
 
 from hft_platform.contracts.strategy import IntentType, OrderIntent
+from hft_platform.risk.admission import MODE_ENFORCE, pending_ledger_mode
 
 if TYPE_CHECKING:
     from hft_platform.contracts.ref import ContractRef
 
 logger = get_logger("gateway.exposure")
+
+
+def _ttl_release_enabled() -> bool:
+    """Age-based release is on unless the boot flag HFT_PENDING_LEDGER is enforce."""
+    return pending_ledger_mode() != MODE_ENFORCE
 
 
 class ExposureLimitError(RuntimeError):
@@ -127,6 +133,7 @@ class ExposureStore:
         self._pending_amend_deltas: dict[str, int] = {}
         self._pending_amend_keys: dict[str, Any] = {}
         self._pending_amend_commands: dict[str, Any] = {}
+        self.ttl_release_enabled: bool = _ttl_release_enabled()
 
     # ── Hot path ──────────────────────────────────────────────────────────
 
@@ -483,7 +490,13 @@ class ExposureStore:
                     self._release_by_order_locked(target_key)
 
     def expire_stale_orders(self, max_age_s: float) -> int:
-        """Release reservations by age, even though age does not prove terminal state."""
+        """Release reservations by age, even though age does not prove terminal state.
+
+        Disabled (returns 0, releases nothing) when HFT_PENDING_LEDGER=enforce at
+        construction: the pending ledger keeps an unconfirmed order's exposure.
+        """
+        if not getattr(self, "ttl_release_enabled", True):
+            return 0
         now = time.monotonic()
         with self._lock:
             expired = [key for key, ts in self._order_ts.items() if now - ts > max_age_s]

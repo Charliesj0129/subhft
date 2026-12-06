@@ -96,8 +96,10 @@ class GatewayService:
         policy: GatewayPolicy,
         leader_lease: Any | None = None,
         rejection_sink: asyncio.Queue | None = None,
+        admission: Any | None = None,
     ) -> None:
         self._channel = channel
+        self._admission = admission
         self._risk_engine = risk_engine
         self._order_adapter = order_adapter
 
@@ -206,7 +208,8 @@ class GatewayService:
             if self._leader_lease is not None:
                 await self._leader_lease_tick()
                 self._leader_lease_task = asyncio.create_task(self._leader_lease_loop())
-            self._exposure_expiry_task = asyncio.create_task(self._exposure_expiry_loop())
+            if getattr(self._exposure, "ttl_release_enabled", True):
+                self._exposure_expiry_task = asyncio.create_task(self._exposure_expiry_loop())
             while self.running:
                 receive_raw = getattr(self._channel, "receive_raw", None)
                 if callable(receive_raw):
@@ -555,6 +558,20 @@ class GatewayService:
                 if intent_type_value == int(IntentType.NEW):
                     self._send_rejection_feedback(intent, "command_build_failed")
                 raise
+            if self._admission is not None and not self._admit_command(
+                cmd,
+                intent,
+                key,
+                is_typed_view,
+                intent_type_value,
+                exp_key,
+                _order_key,
+                _target_order_key,
+                _reservation_id,
+                envelope.ack_token,
+                t0,
+            ):
+                return
             # Step 6: Hand the command to the order gate (``OrderAdapter.execute``).
             # It used to go straight onto ``_api_queue``, which skipped every
             # guard ``execute`` runs -- platform reduce-only, the circuit
@@ -612,6 +629,8 @@ class GatewayService:
                     {"reason": "ORDER_GATE_REJECT", "stage": "order_gate", "ack_token": envelope.ack_token},
                 )
                 if accepted is DispatchOutcome.NOT_SENT:
+                    if self._admission is not None:
+                        self._admission.release(cmd)
                     self._release_exposure(
                         is_typed_view,
                         intent_type_value,
@@ -647,6 +666,51 @@ class GatewayService:
 
         self._record_latency(t0)
         self._update_channel_depth_metric()
+
+    def _admit_command(
+        self,
+        cmd: Any,
+        intent: Any,
+        key: str,
+        is_typed_view: bool,
+        intent_type_value: int,
+        exp_key: ExposureKey,
+        order_key: str,
+        target_order_key: str,
+        reservation_id: object | None,
+        ack_token: Any,
+        t0: int,
+    ) -> bool:
+        """Step 5b: reserve pending exposure in the shared admission before the order gate.
+
+        The same SharedAdmission object the gateway-off RiskEngine path uses, so
+        both paths give one decision for one ledger state. A refusal is booked
+        like a risk rejection and the step-3 exposure is released.
+        """
+        admission = self._admission
+        if admission is None:
+            return True
+        admitted, reason = admission.admit(cmd)
+        if admitted:
+            return True
+        self._rejected += 1
+        if is_typed_view and hasattr(self._dedup, "commit_typed"):
+            self._dedup.commit_typed(key, False, reason, 0)
+        else:
+            self._dedup.commit(key, False, reason, 0)
+        self._emit_reject(reason)
+        self._emit_trace(
+            "gateway_reject",
+            getattr(intent, "trace_id", ""),
+            {"reason": reason, "stage": "admission", "ack_token": ack_token},
+        )
+        self._release_exposure(
+            is_typed_view, intent_type_value, exp_key, intent, order_key, target_order_key, reservation_id
+        )
+        self._send_rejection_feedback(intent, reason)
+        self._record_latency(t0)
+        self._update_channel_depth_metric()
+        return False
 
     # ── Rejection feedback ──────────────────────────────────────────────
 
