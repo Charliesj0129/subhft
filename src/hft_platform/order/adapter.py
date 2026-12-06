@@ -2805,8 +2805,7 @@ class OrderAdapter:
         """Close the broker call pool: refuse new calls, drain admitted ones, reject the rest with an outcome.
 
         Blocks up to ``timeout_ns`` nanoseconds; call it off the event loop, or pass 0 to reject queued calls at once.
-        Nothing in the supervisor calls it yet: until it does, shutdown behaves as it did with a thread per
-        call (daemon threads, no drain), except that the pool's own bounds and outcomes apply.
+        HFTSystem shutdown calls it after drain_and_cancel and before any broker logout.
         """
         return self._get_broker_pool().close(timeout_ns)
 
