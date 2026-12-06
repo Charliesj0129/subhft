@@ -28,6 +28,7 @@ from hft_platform.observability.latency import LatencyRecorder
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.ops.platform_degrade import get_shared_platform_degrade_controller
 from hft_platform.order.broker_stall import BrokerStallTracker
+from hft_platform.order.broker_worker import DEFAULT_CLOSE_TIMEOUT_NS, BrokerCallPool, BrokerPoolRefused, CloseReport
 from hft_platform.order.circuit_breaker import CircuitBreaker, StrategyCircuitBreakerManager
 from hft_platform.order.deadletter import DeadLetterQueue, RejectionReason, get_dlq
 from hft_platform.order.dispatch_outcome import DispatchOutcome
@@ -143,6 +144,13 @@ _ROD_TIFS: frozenset[TIF] = frozenset({TIF.LIMIT, TIF.ROD})
 # the duplicate-order sense: a broker that stops answering cancels is exactly
 # the condition the breaker exists for.
 _ORDER_RTT_OPS: frozenset[str] = frozenset({"place_order", "cancel_order", "update_order"})
+_BROKER_SAFETY_INTENTS: frozenset[IntentType] = frozenset({IntentType.CANCEL, IntentType.FORCE_FLAT})
+_BROKER_POOL_REFUSAL_REASONS: tuple[str, ...] = (
+    "broker_worker_saturated",
+    "broker_worker_closed",
+    "broker_worker_unavailable",
+)
+_DEFERRED_LOG_CAP = 256
 # Commands that reduce risk and so outlive their ``deadline_ns``. A NEW or AMEND
 # carries a price that goes stale; a CANCEL does not -- a late one is still the
 # right command, and a target that already ended is answered by
@@ -346,6 +354,8 @@ class OrderAdapter:
         # Outstanding broker order calls and the last broker answer; source of
         # ``broker_silence_ns`` for StormGuard's back-pressure gate.
         "_broker_stall",
+        "_broker_pool",
+        "_deferred_logs",
         "_pending_fill_index",
         "_pending_fill_registered_at",
         "_pending_fill_ttl_s",
@@ -403,6 +413,8 @@ class OrderAdapter:
         self._mid_price_fn: Callable[[str], int] | None = mid_price_fn
         self._storm_guard: Any = None  # Set post-init to close TOCTOU gap (M1)
         self._broker_stall = BrokerStallTracker(on_episode=self._observe_broker_silence_episode)
+        self._broker_pool = BrokerCallPool()
+        self._deferred_logs: collections.deque[tuple[str, str, dict[str, Any]]] = collections.deque()
         self._order_id_map_max_size = int(os.getenv("HFT_ORDER_ID_MAP_MAX_SIZE", "10000"))
         self._order_id_map_persist_path: str = os.getenv("HFT_ORDER_ID_MAP_PERSIST_PATH", ".state/order_id_map.jsonl")
         self._order_id_map_persist_interval_s: float = float(os.getenv("HFT_ORDER_ID_MAP_PERSIST_INTERVAL_S", "1.0"))
@@ -431,6 +443,11 @@ class OrderAdapter:
         self._cmd_map_max_size = int(os.getenv("HFT_CMD_MAP_MAX_SIZE", "10000"))
         self.running = False
         self.metrics = MetricsRegistry.get()
+        try:
+            for _reason in _BROKER_POOL_REFUSAL_REASONS:
+                self.metrics.order_local_reject_total.labels(reason=_reason)
+        except Exception:
+            logger.debug("broker_worker_refusal_metric_init_failed", exc_info=True)
         self.latency = LatencyRecorder.get()
         self._metadata: SymbolMetadata = SymbolMetadata()
         self.price_codec: PriceCodec = PriceCodec(SymbolMetadataPriceScaleProvider(self._metadata))
@@ -2676,12 +2693,18 @@ class OrderAdapter:
         *args: Any,
         _on_late: Callable[[str, Any], None] | None = None,
         _track_broker: bool = False,
+        _safety: bool | None = None,
         **kwargs: Any,
     ) -> Any:
-        """Run a synchronous broker call off-loop without using the loop's default executor.
+        """Run a synchronous broker call off-loop on the persistent broker call pool.
 
-        A daemon thread avoids pytest-asyncio teardown hangs when timed-out broker
-        calls are still unwinding in the background.
+        The pool (``order/broker_worker.py``) replaces the thread that used to be started per call;
+        its threads are daemon threads, which avoids pytest-asyncio teardown hangs when timed-out
+        broker calls are still unwinding in the background, and a call stuck in the SDK never blocks
+        another one. ``_safety`` selects the pool lane: True for cancel and force-flat (never starved
+        by stuck NEW calls), False for everything that can add exposure, None to treat the client's own
+        ``cancel_order`` as safety and anything else as NEW. A call the pool refuses (lane full,
+        pool closed, no thread could start) raises ``BrokerPoolRefused`` before the SDK is reached.
 
         ``_on_late(kind, value)`` is called on the event loop when the call
         finishes AFTER its waiter gave up (the wrapper timed out), instead of the
@@ -2742,14 +2765,90 @@ class OrderAdapter:
                 except RuntimeError:
                     return
 
+        def _refused(exc: BaseException) -> None:
+            try:
+                loop.call_soon_threadsafe(_set_exception, exc)
+            except RuntimeError:
+                return
+
         try:
-            threading.Thread(target=_worker, name="order-adapter-call", daemon=True).start()
+            self._get_broker_pool().submit(
+                _worker, _refused, safety=self._is_cancel_call(fn) if _safety is None else _safety
+            )
         except BaseException:
             if tracker is not None:
                 tracker.abandoned(token)
                 self._publish_broker_inflight()
             raise
         return await result_future
+
+    def _get_broker_pool(self) -> BrokerCallPool:
+        """The persistent broker call pool; built on first use for adapters made with ``__new__`` (tests)."""
+        pool = getattr(self, "_broker_pool", None)
+        if pool is None:
+            pool = BrokerCallPool()
+            self._broker_pool = pool
+        return pool
+
+    def _is_cancel_call(self, fn: Any) -> bool:
+        """True when ``fn`` is the client's own ``cancel_order``, which always rides the safety lane."""
+        cancel = getattr(getattr(self, "client", None), "cancel_order", None)
+        return cancel is not None and fn == cancel
+
+    def _prestart_broker_pool(self) -> None:
+        try:
+            self._get_broker_pool().prestart()
+        except BrokerPoolRefused:
+            logger.warning("broker_worker_prestart_failed", exc_info=True)
+
+    def close_broker_pool(self, timeout_ns: int = DEFAULT_CLOSE_TIMEOUT_NS) -> CloseReport:
+        """Close the broker call pool: refuse new calls, drain admitted ones, reject the rest with an outcome.
+
+        Blocks up to ``timeout_ns`` nanoseconds; call it off the event loop, or pass 0 to reject queued calls at once.
+        Nothing in the supervisor calls it yet: until it does, shutdown behaves as it did with a thread per
+        call (daemon threads, no drain), except that the pool's own bounds and outcomes apply.
+        """
+        return self._get_broker_pool().close(timeout_ns)
+
+    def _refuse_broker_call(self, op: str, intent: OrderIntent | None, refusal: BrokerPoolRefused) -> object:
+        """Book a call the broker pool refused; it never reached the SDK, so it is answered like a guard timeout."""
+        reason = refusal.reason
+        try:
+            self.metrics.order_local_reject_total.labels(reason=reason).inc()
+        except Exception:
+            logger.debug("broker_worker_refusal_metric_failed", exc_info=True)
+        logger.error(
+            "broker_worker_refused",
+            op=op,
+            reason=reason,
+            error=str(refusal),
+            strategy_id=intent.strategy_id if intent is not None else "",
+            symbol=intent.symbol if intent is not None else "",
+        )
+        return _GUARD_TIMEOUT
+
+    def _defer_log(self, level: str, event: str, fields: dict[str, Any]) -> None:
+        """Queue a log call to be emitted by ``_flush_deferred_logs`` once the broker answer is back.
+
+        Same event name, same fields; only the moment moves. Used for the two log lines that sat inside the
+        dispatch window (``Placing Order`` and the pending-fill ``order_id_map_set``), whose rendering cost
+        about 115 us with the production logging configuration.
+        """
+        queued = getattr(self, "_deferred_logs", None)
+        if queued is None:
+            queued = collections.deque()
+            self._deferred_logs = queued
+        if len(queued) >= _DEFERRED_LOG_CAP:
+            self._flush_deferred_logs()
+        queued.append((level, event, fields))
+
+    def _flush_deferred_logs(self) -> None:
+        queued = getattr(self, "_deferred_logs", None)
+        if not queued:
+            return
+        while queued:
+            level, event, fields = queued.popleft()
+            getattr(logger, level)(event, **fields)
 
     def get_phantom_candidates(self) -> frozenset[str]:
         """Return a frozen copy of phantom order keys for reconciliation.
@@ -3009,6 +3108,7 @@ class OrderAdapter:
         self.running = True
         logger.info("OrderAdapter started")
         self._api_worker_task = asyncio.create_task(self._api_worker())
+        self._prestart_broker_pool()
 
         try:
             while self.running:
@@ -3095,6 +3195,7 @@ class OrderAdapter:
         source: str,
         created_ns: int | None = None,
         state: str = "live",
+        defer_log: bool = False,
     ) -> None:
         """Set ``order_id_map[token] = order_key`` under the shared RLock.
 
@@ -3105,12 +3206,21 @@ class OrderAdapter:
         round-trip preserves age. ``source`` is a stable identifier for
         the call site, surfaced in the debug log to help correlate broker-ID
         registration with downstream order_key resolution failures.
+        ``defer_log`` queues that debug line (same fields, ``t_ns`` still the registration time)
+        for ``_flush_deferred_logs`` instead of rendering it now; the dispatch window uses it.
         """
         ts_ns = int(created_ns) if created_ns is not None else timebase.now_ns()
         meta = self._get_order_id_meta()
         with self._order_id_map_lock:
             self.order_id_map[token] = order_key
             meta[token] = (ts_ns, state)
+        if defer_log:
+            self._defer_log(
+                "debug",
+                "order_id_map_set",
+                {"token": token, "order_key": order_key, "source": source, "t_ns": ts_ns, "state": state},
+            )
+            return
         logger.debug(
             "order_id_map_set",
             token=token,
@@ -3443,7 +3553,9 @@ class OrderAdapter:
     def _pending_fill_key(symbol: str, side: Side) -> str:
         return f"{symbol}:{side.name}"
 
-    async def _register_pending_fill(self, order_key: str, symbol: str, side: Side, custom_field_token: str) -> None:
+    async def _register_pending_fill(
+        self, order_key: str, symbol: str, side: Side, custom_field_token: str, *, defer_log: bool = False
+    ) -> None:
         """Register strong and weak early-fill correlation before broker IDs exist.
 
         Uses threading.Lock (not asyncio.Lock) because resolve_strategy_from_deal()
@@ -3468,7 +3580,9 @@ class OrderAdapter:
             # the same lock + audit-log discipline. Lock order is preserved
             # (``_pending_fill_lock`` already held → helper takes the
             # re-entrant ``_order_id_map_lock``).
-            self._set_order_id_mapping(custom_field_token, order_key, source="register_pending_fill")
+            self._set_order_id_mapping(
+                custom_field_token, order_key, source="register_pending_fill", defer_log=defer_log
+            )
         self._maybe_persist_order_id_map()
 
     def _remove_pending_fill(self, order_key: str) -> None:
@@ -4930,7 +5044,11 @@ class OrderAdapter:
                         "no_broker_codec",
                     )
                     return False
-                logger.info("Placing Order", symbol=intent.symbol, price=intent.price, qty=intent.qty, side=intent.side)
+                self._defer_log(
+                    "info",
+                    "Placing Order",
+                    {"symbol": intent.symbol, "price": intent.price, "qty": intent.qty, "side": intent.side},
+                )
 
                 # Dynamic Exchange Lookup (prefer config metadata)
                 meta = self.metadata
@@ -5025,7 +5143,7 @@ class OrderAdapter:
                     self._live_orders_inserted_at[order_key] = time.monotonic()
                     self._track_live_order_intent(order_key, intent, intent.side)
 
-                await self._register_pending_fill(order_key, intent.symbol, intent.side, c_field)
+                await self._register_pending_fill(order_key, intent.symbol, intent.side, c_field, defer_log=True)
 
                 # Broker-specific price type encoding + validation
                 price_type = self._broker_codec.encode_price_type(_raw_pt)
@@ -5302,7 +5420,7 @@ class OrderAdapter:
                     # FORCE_FLAT places on the closing side, not intent.side.
                     self._track_live_order_intent(order_key, intent, close_side)
 
-                await self._register_pending_fill(order_key, intent.symbol, close_side, c_field)
+                await self._register_pending_fill(order_key, intent.symbol, close_side, c_field, defer_log=True)
 
                 trade = await self._call_api(
                     "place_order",
@@ -5603,6 +5721,8 @@ class OrderAdapter:
             return False
         else:
             self._emit_trace("order_dispatch_ok", intent, {"cmd_id": int(cmd.cmd_id)})
+        finally:
+            self._flush_deferred_logs()
         return True
 
     # M3: priority ordering for the api-queue eviction policy. Higher
@@ -6210,6 +6330,7 @@ class OrderAdapter:
 
         base_delay_s = 0.01  # 10ms initial backoff
         is_mutating = op in _MUTATING_OPS
+        is_safety = op == "cancel_order" or (intent is not None and intent.intent_type in _BROKER_SAFETY_INTENTS)
 
         try:
             if before_send is not None:
@@ -6232,14 +6353,18 @@ class OrderAdapter:
 
                 try:
                     start_ns = time.perf_counter_ns()
-                    result = await asyncio.wait_for(
-                        self._run_blocking_call(
-                            _guarded_call,
-                            _on_late=self._late_place_reporter(intent, start_ns) if op == "place_order" else None,
-                            _track_broker=op in _ORDER_RTT_OPS,
-                        ),
-                        timeout=self._api_timeout_s,
-                    )
+                    try:
+                        result = await asyncio.wait_for(
+                            self._run_blocking_call(
+                                _guarded_call,
+                                _on_late=self._late_place_reporter(intent, start_ns) if op == "place_order" else None,
+                                _track_broker=op in _ORDER_RTT_OPS,
+                                _safety=is_safety,
+                            ),
+                            timeout=self._api_timeout_s,
+                        )
+                    finally:
+                        self._flush_deferred_logs()
                     duration = time.perf_counter_ns() - start_ns
                     if self.latency:
                         self.latency.record(
@@ -6277,6 +6402,11 @@ class OrderAdapter:
                     if intent and intent.strategy_id:
                         self.strategy_cb_mgr.record_success(intent.strategy_id)
                     return result
+
+                except BrokerPoolRefused as refusal:
+                    if cancelled is not None:
+                        cancelled.set()
+                    return self._refuse_broker_call(op, intent, refusal)
 
                 except Exception as exc:  # noqa: BLE001 — broker SDK retry
                     # Signal the in-flight thread to abort if it hasn't
