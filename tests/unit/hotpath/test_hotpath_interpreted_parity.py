@@ -33,7 +33,7 @@ def _load_interpreted():
             sys.modules.pop(name, None)
         for short, name in zip(names, qualified, strict=True):
             loaded[short] = importlib.import_module(name)
-        for module in (loaded["ring"], loaded["kernel"]):
+        for module in (loaded["ring"], loaded["risk"], loaded["kernel"]):
             module.load_acquire = lambda a, i: a[i]
             module.store_release = lambda a, i, value: a.__setitem__(i, value)
             module.rdtsc = lambda: 1
@@ -388,6 +388,7 @@ def test_interpreted_emit_intents_full_ring_match_compiled(prepared, interpreted
         args[19][0, r47.IB_KIND] = r47.IBK_NEW
         args[19][0, r47.IB_SIDE] = L.SIDE_BUY
         args[19][0, r47.IB_PRICE] = 100_000
+        args[19][0, r47.IB_QTY] = 1
         args[8][0, r47.ST_PEND_B] = 1
         if scenario == "rejected":
             args[17][risk.K_TRADING_ENABLED] = 0
@@ -418,7 +419,9 @@ def test_interpreted_emit_intents_full_ring_match_compiled(prepared, interpreted
     _equal_args(a, b, command_index=20)
     assert a[14][r47.G_CMD_FULL] > 0
     assert a[8][0, r47.ST_PEND_B] == 0
-    assert a[14][r47.G_SLOW if scenario == "slow" else r47.G_REJECT] == 1
+    assert a[14][r47.G_FAULT] == 2, "a full ring latches the fault at the pre-check and again at the lost reject"
+    assert a[14][r47.G_REJECT] == 1
+    assert a[14][r47.G_SLOW] == 0, "a latched fault rejects the NEW before risk could hand it to the slow path"
 
 
 def test_interpreted_hot_loop_stopped_matches_compiled(prepared, interpreted):

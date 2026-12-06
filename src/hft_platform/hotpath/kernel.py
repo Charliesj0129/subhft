@@ -90,12 +90,14 @@ from hft_platform.hotpath.r47 import (
     G_CMD_FULL,
     G_CMD_ID,
     G_EVENTS,
+    G_FAULT,
     G_INTENT_SEQ,
     G_REJECT,
     G_SLOW,
     G_STALE_SKIP,
     IB_KIND,
     IB_PRICE,
+    IB_QTY,
     IB_SIDE,
     IBK_CANCEL,
     IBK_CANCEL_STALE,
@@ -128,6 +130,7 @@ from hft_platform.hotpath.risk import (
     K_CLK_SEQ,
     K_CLOCK_MODE,
     K_CMD_ID_BASE,
+    K_FAULT_ACK,
     K_INTENT_ID_BASE,
     K_MONO0,
     K_NOW_MONO,
@@ -137,6 +140,7 @@ from hft_platform.hotpath.risk import (
     K_TSC0,
     K_WALL0,
     R_CMD_RING_FULL,
+    R_FAULTED,
     R_HALT_POST_APPROVE,
     R_OK,
     RK_NET,
@@ -298,16 +302,51 @@ def take_cmd(cmd_slots, cursors, mask, out_row):
 
 
 @njit(cache=True, nogil=True, inline="always")
+def raise_fault(g):
+    """Latch the kernel's sticky fault: one more unacknowledged fault in g[G_FAULT]."""
+    store_release(g, G_FAULT, g[G_FAULT] + 1)
+
+
+@njit(cache=True, nogil=True, inline="always")
+def is_faulted(g, ctl):
+    """True while a fault the control plane has not acknowledged (K_FAULT_ACK) is latched."""
+    return g[G_FAULT] != load_acquire(ctl, K_FAULT_ACK)
+
+
+@njit(cache=True, nogil=True)
+def acknowledge_fault(ctl, g):
+    """Control plane: acknowledge every fault latched so far and return the count.
+
+    The kernel thread is the only writer of g[G_FAULT] and the control plane
+    the only writer of ctl[K_FAULT_ACK], so a fault latched after this read
+    keeps NEW disabled; a stale read can only leave NEW disabled.
+    """
+    seen = load_acquire(g, G_FAULT)
+    store_release(ctl, K_FAULT_ACK, seen)
+    return seen
+
+
+@njit(cache=True, nogil=True, inline="always")
 def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, now_wall, now_mono, tsc_in):
+    """Risk-check and publish the n intent rows of one R47 decision.
+
+    Command space for all n rows is checked first; a shortfall, or any row
+    that still cannot be written, latches the sticky fault (raise_fault), so
+    no intent leaves the kernel silently. While a fault is latched every NEW
+    is rejected with R_FAULTED (pending released as for any reject) and
+    cancels keep flowing.
+    """
     mid_x2 = books[s, BOOK_MID_X2]
     dprice = mid_x2 // 2 if mid_x2 > 0 else 0
+    if cmd_mask + 1 - (cmd_cur[HEAD] - load_acquire(cmd_cur, TAIL)) < n:
+        raise_fault(g)
     for k in range(n):
         t0 = rdtsc()
         kind = ib[k, IB_KIND]
         side = ib[k, IB_SIDE]
         if kind == IBK_CANCEL or kind == IBK_CANCEL_STALE:
             op = OP_CANCEL_SIDE_STALE if kind == IBK_CANCEL_STALE else OP_CANCEL_SIDE
-            write_cmd_stamped(
+            if not write_cmd_stamped(
                 cmds,
                 cmd_cur,
                 cmd_mask,
@@ -328,14 +367,19 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                 0,
                 0,
                 t0,
-            )
+            ):
+                raise_fault(g)
             continue
         if kind != IBK_NEW:
             continue
         price = ib[k, IB_PRICE]
+        qty = ib[k, IB_QTY]
         g[G_INTENT_SEQ] += 1
         intent_id = ctl[K_INTENT_ID_BASE] + g[G_INTENT_SEQ]
-        code, aux0, aux1 = risk_check_new(ctl, rk, s, side, price, 1, now_wall, now_mono)
+        if is_faulted(g, ctl):
+            code, aux0, aux1 = R_FAULTED, 0, 0
+        else:
+            code, aux0, aux1 = risk_check_new(ctl, rk, s, side, price, qty, now_wall, now_mono)
         if code >= SLOW_FIRST:
             g[G_SLOW] += 1
             if not write_cmd_stamped(
@@ -347,7 +391,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                 s,
                 side,
                 price,
-                1,
+                qty,
                 intent_id,
                 0,
                 now_wall,
@@ -360,6 +404,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                 aux1,
                 t0,
             ):
+                raise_fault(g)
                 r47_on_risk_feedback(st, s, side)
             continue
         if code == R_OK:
@@ -379,7 +424,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                     s,
                     side,
                     price,
-                    1,
+                    qty,
                     intent_id,
                     cmd_id,
                     now_wall,
@@ -396,7 +441,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                 code = R_CMD_RING_FULL
         g[G_REJECT] += 1
         r47_on_risk_feedback(st, s, side)
-        write_cmd_stamped(
+        if not write_cmd_stamped(
             cmds,
             cmd_cur,
             cmd_mask,
@@ -405,7 +450,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
             s,
             side,
             price,
-            1,
+            qty,
             intent_id,
             0,
             now_wall,
@@ -417,7 +462,8 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
             aux0,
             aux1,
             t0,
-        )
+        ):
+            raise_fault(g)
 
 
 CMD_RESERVE = 8

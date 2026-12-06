@@ -66,6 +66,7 @@ G_REJECT = 11
 G_STALE_SKIP = 12
 G_CMD_FULL = 13
 G_EVENTS = 14
+G_FAULT = 15
 G_WIDTH = 32
 
 CF_SPREAD_THR = 0
@@ -100,7 +101,10 @@ QUALITY_PARTIAL = 16
 IB_KIND = 0
 IB_SIDE = 1
 IB_PRICE = 2
+IB_QTY = 3
+IB_WIDTH = 4
 IB_ROWS = 8
+R47_QTY = 1
 
 IBK_NEW = 1
 IBK_CANCEL = 2
@@ -129,7 +133,7 @@ def new_state(n_symbols: int) -> dict[str, np.ndarray]:
         "pe_cnt": np.zeros((n_symbols, PE_PATTERNS), dtype=np.int64),
         "g": np.zeros(G_WIDTH, dtype=np.int64),
         "pe_tab": pe_term_table(),
-        "ib": np.zeros((IB_ROWS, 3), dtype=np.int64),
+        "ib": np.zeros((IB_ROWS, IB_WIDTH), dtype=np.int64),
     }
 
 
@@ -172,10 +176,22 @@ def seed_local_pos(st, s):
 
 
 @njit(cache=True, nogil=True, inline="always")
-def push_ib(ib, n, kind, side, price):
+def push_ib(ib, g, n, kind, side, price, qty):
+    """Append one intent row and return the new count.
+
+    A row that does not fit is not written: the count comes back unchanged
+    and g[G_FAULT] is raised, the kernel's sticky fault that disables NEW
+    until the control plane acknowledges it. Callers update their own state
+    only when the count advanced, so a dropped cancel stays tracked and a
+    dropped NEW holds no pending slot.
+    """
+    if n < 0 or n >= ib.shape[0]:
+        g[G_FAULT] += 1
+        return n
     ib[n, IB_KIND] = kind
     ib[n, IB_SIDE] = side
     ib[n, IB_PRICE] = price
+    ib[n, IB_QTY] = qty
     return n + 1
 
 
@@ -191,15 +207,19 @@ def r47_on_stats(st, fl, g, cf, cff, s, mid_x2, spread, imb, now_ns, ib):
         last_bid = st[s, ST_LAST_BID]
         if last_bid > 0 and abs(mid_scaled - last_bid) > stale_max:
             if st[s, ST_TRK_B] != 0:
-                n = push_ib(ib, n, IBK_CANCEL_STALE, SIDE_BUY, 0)
-                st[s, ST_TRK_B] = 0
-                st[s, ST_LAST_BID] = 0
+                m = push_ib(ib, g, n, IBK_CANCEL_STALE, SIDE_BUY, 0, 0)
+                if m != n:
+                    n = m
+                    st[s, ST_TRK_B] = 0
+                    st[s, ST_LAST_BID] = 0
         last_ask = st[s, ST_LAST_ASK]
         if last_ask > 0 and abs(last_ask - mid_scaled) > stale_max:
             if st[s, ST_TRK_S] != 0:
-                n = push_ib(ib, n, IBK_CANCEL_STALE, SIDE_SELL, 0)
-                st[s, ST_TRK_S] = 0
-                st[s, ST_LAST_ASK] = 0
+                m = push_ib(ib, g, n, IBK_CANCEL_STALE, SIDE_SELL, 0, 0)
+                if m != n:
+                    n = m
+                    st[s, ST_TRK_S] = 0
+                    st[s, ST_LAST_ASK] = 0
     blocked = spread < cf[CF_SPREAD_THR]
     if blocked:
         g[G_SPREAD_BLK] += 1
@@ -257,24 +277,32 @@ def r47_generate(st, fl, g, cf, cff, s, mid_x2, spread, imb, now_ns, ib, n):
     can_buy = pos + pend_b < max_pos and pos < max_pos
     can_sell = pos - pend_s > -max_pos and pos > -max_pos
     if bid_moved and st[s, ST_TRK_B] != 0:
-        n = push_ib(ib, n, IBK_CANCEL, SIDE_BUY, 0)
-        st[s, ST_TRK_B] = 0
+        m = push_ib(ib, g, n, IBK_CANCEL, SIDE_BUY, 0, 0)
+        if m != n:
+            n = m
+            st[s, ST_TRK_B] = 0
     if ask_moved and st[s, ST_TRK_S] != 0:
-        n = push_ib(ib, n, IBK_CANCEL, SIDE_SELL, 0)
-        st[s, ST_TRK_S] = 0
+        m = push_ib(ib, g, n, IBK_CANCEL, SIDE_SELL, 0, 0)
+        if m != n:
+            n = m
+            st[s, ST_TRK_S] = 0
     quoted = False
     if can_buy and bid_moved:
-        n = push_ib(ib, n, IBK_NEW, SIDE_BUY, bid)
-        st[s, ST_PEND_B] = pend_b + 1
-        st[s, ST_LAST_BID] = bid
-        g[G_QUOTES] += 1
-        quoted = True
+        m = push_ib(ib, g, n, IBK_NEW, SIDE_BUY, bid, R47_QTY)
+        if m != n:
+            n = m
+            st[s, ST_PEND_B] = pend_b + R47_QTY
+            st[s, ST_LAST_BID] = bid
+            g[G_QUOTES] += 1
+            quoted = True
     if can_sell and ask_moved:
-        n = push_ib(ib, n, IBK_NEW, SIDE_SELL, ask)
-        st[s, ST_PEND_S] = pend_s + 1
-        st[s, ST_LAST_ASK] = ask
-        g[G_QUOTES] += 1
-        quoted = True
+        m = push_ib(ib, g, n, IBK_NEW, SIDE_SELL, ask, R47_QTY)
+        if m != n:
+            n = m
+            st[s, ST_PEND_S] = pend_s + R47_QTY
+            st[s, ST_LAST_ASK] = ask
+            g[G_QUOTES] += 1
+            quoted = True
     if quoted:
         st[s, ST_LAST_Q_NS] = now_ns
     return n

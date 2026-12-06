@@ -75,6 +75,28 @@ def store_release(typingctx, arr, idx, val):
     return sig, codegen
 
 
+@intrinsic
+def atomic_max(typingctx, arr, idx, val):
+    """Raise arr[idx] to at least val in one atomic read-modify-write; return the previous value.
+
+    Signed max with acquire-release ordering (lock cmpxchg loop on x86), so a
+    concurrent plain store can never be lost between a read and a write.
+    """
+    if not isinstance(arr, types.Array) or arr.dtype != types.int64 or arr.ndim != 1:
+        return None
+    sig = types.int64(arr, idx, val)
+
+    def codegen(context, builder, signature, args):
+        aty = signature.args[0]
+        ary = context.make_array(aty)(context, builder, args[0])
+        i = context.cast(builder, args[1], signature.args[1], types.intp)
+        v = context.cast(builder, args[2], signature.args[2], types.int64)
+        ptr = cgutils.get_item_pointer(context, builder, aty, ary, [i], wraparound=False)
+        return builder.atomic_rmw("max", ptr, v, "acq_rel")
+
+    return sig, codegen
+
+
 def _fence(ordering: str) -> Any:
     @intrinsic
     def fence(typingctx):

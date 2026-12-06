@@ -221,6 +221,15 @@ argument error before reporting measurements.
 The kernel's cached net position can lag fills and affects its approval; it must
 not be wired to dispatch without current, complete position and pending exposure.
 
+2026-12-06 order-path fixes (unwired kernel): rk rows are now a seqlock
+(`RK_VER`; a row still mid-write after three snapshots is rejected with
+`R_TORN_ROW`), the intent quantity reaches `risk_check_new` and `CMD_QTY`
+(it was fixed at one lot), and a lost command row latches a sticky fault that
+rejects NEW (`R_FAULTED`) until `control.reset_fault`. A rerun of
+`uv run python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 10000000`
+reported 0 mismatches over 10,000,000 grid cases, P50 55.25 ns, P99 66.16 ns,
+P99.99 7,523.77 ns (the P99.99 target is still not met).
+
 ## Local shadow comparison
 
 The current tree was also measured with one million calls:
