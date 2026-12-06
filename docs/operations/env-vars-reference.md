@@ -9,7 +9,7 @@
 ```
 Base YAML (config/base/main.yaml)
   → Env YAML (config/env/{mode}/main.yaml)
-    → config/settings.py
+    → optional local settings.py overrides
       → 環境變數 (HFT_*, CLICKHOUSE_*, REDIS_*, ...)
         → CLI 參數 (--mode, --symbols, ...)
 ```
@@ -303,6 +303,7 @@ Shadow deployment note:
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
 | `HFT_EXPOSURE_MAX_SYMBOLS` | `10000` | ExposureStore 最大標的數（記憶體基數上限） | 標的少時可縮小至 1000 |
+| `HFT_EXPOSURE_MAX_ORDERS` | `10000` | ExposureStore 具名訂單預留數上限 | 滿載時拒絕新增具名預留；未知訂單不依 TTL 釋放 |
 | `HFT_RECORDER_MODE` | `direct` | `wal_first` = WAL-only 寫入路徑（CE-M3） | 生產環境建議 `wal_first` |
 | `HFT_TS_TZ` | `Asia/Taipei` | 時區假設（無時區時間戳解析） | 跨區部署務必顯式設定 |
 | `HFT_RECONNECT_TZ` | `Asia/Taipei` | reconnect 時段判斷時區 | 與 `HFT_TS_TZ` 保持一致 |

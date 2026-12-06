@@ -20,6 +20,7 @@ from hft_platform.gateway.dedup import IdempotencyStore
 from hft_platform.gateway.exposure import ExposureStore
 from hft_platform.gateway.policy import GatewayPolicy
 from hft_platform.gateway.service import GatewayService
+from hft_platform.order.dispatch_outcome import DispatchOutcome
 
 
 def _queue_gate(api_queue):
@@ -130,7 +131,7 @@ async def test_service_rejected_by_risk():
 
 
 @pytest.mark.asyncio
-async def test_service_dedup_hit_does_not_redispatch():
+async def test_service_reserved_order_replay_does_not_redispatch():
     ch = LocalIntentChannel(maxsize=64, ttl_ms=0)
     svc, api_queue = _make_service(channel=ch, approve=True)
 
@@ -138,16 +139,15 @@ async def test_service_dedup_hit_does_not_redispatch():
         ch.submit_nowait(_make_intent(1, "same-key"))
 
     task = asyncio.create_task(svc.run())
-    await asyncio.sleep(0.1)
+    await asyncio.wait_for(ch._queue.join(), timeout=1)
     task.cancel()
     try:
         await task
     except asyncio.CancelledError:
         pass
 
-    # First intent dispatched; 2 dedup hits
     assert api_queue.qsize() == 1
-    assert svc._dedup_hits == 2
+    assert svc._rejected == 2
 
 
 @pytest.mark.asyncio
@@ -200,6 +200,7 @@ async def test_order_gate_refusal_rejects_and_commits_dedup():
     """D1: When the order gate refuses (here: a full api_queue), dedup records ORDER_GATE_REJECT."""
     ch = LocalIntentChannel(maxsize=64, ttl_ms=0)
     svc, api_queue = _make_service(channel=ch, queue_full=True)
+    svc._order_adapter.execute = AsyncMock(return_value=DispatchOutcome.NOT_SENT)
 
     intent = _make_intent(1, "k_full")
     ch.submit_nowait(intent)
@@ -629,17 +630,9 @@ async def test_no_rejection_sink_does_not_raise():
     assert svc._rejected == 1  # rejection counted, no crash
 
 
-# ── CF-1: Dedup slot release on evaluate() exception ────────────────────────
-
-
 @pytest.mark.asyncio
-async def test_evaluate_exception_releases_dedup_slot():
-    """CF-1: When evaluate() throws, the reserved dedup slot must be released
-    so a retry with the same idempotency_key can proceed.
-
-    Before fix: reserved slot remained in approved=None state, blocking retry
-    as DEDUP_IN_FLIGHT until LRU eviction.
-    """
+async def test_evaluate_exception_retains_new_rejection_for_replay():
+    """The NEW feedback releases pending once; replay must not do so again."""
     ch = LocalIntentChannel(maxsize=64, ttl_ms=0)
     svc, api_queue, rejection_sink = _make_service_with_rejection_sink(channel=ch, approve=True)
 
@@ -665,19 +658,10 @@ async def test_evaluate_exception_releases_dedup_slot():
     with suppress(asyncio.CancelledError):
         await task
 
-    # After exception, dedup slot should be released (key removed from store)
     rec = svc._dedup.check_or_reserve("retry-key")
-    assert rec is None, (
-        "Dedup slot should have been released after evaluate() exception, "
-        f"but found record with approved={getattr(rec, 'approved', '?')}"
-    )
-
-    # Retry with same key should succeed (slot was released, so check_or_reserve returns None = new)
-    # The check_or_reserve above already re-reserved it; commit it to prove the slot is usable
-    svc._dedup.commit("retry-key", True, "OK", 999)
-    rec2 = svc._dedup.check_or_reserve("retry-key")
-    assert rec2 is not None
-    assert rec2.approved is True
+    assert rec is not None
+    assert rec.approved is False
+    assert rec.reason_code == "risk_evaluation_failed"
 
 
 @pytest.mark.asyncio

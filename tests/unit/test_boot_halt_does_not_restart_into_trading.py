@@ -107,11 +107,11 @@ class TestKillSwitchLatch:
         assert kill_switch.is_active() is False
         kill_switch.activate("halt", actor="test")
         assert kill_switch.is_active() is True
-        assert kill_switch.deactivate() is True
+        assert kill_switch.release(token=kill_switch.current_token(), reason="test", actor="test") is True
         assert kill_switch.is_active() is False
 
     def test_deactivate_reports_false_when_there_was_no_latch(self, latch_path):
-        assert kill_switch.deactivate() is False
+        assert kill_switch.release(token="unused", reason="test", actor="test") is False
 
     def test_activate_overwrites_an_older_reason(self, latch_path):
         kill_switch.activate("first", actor="cli")

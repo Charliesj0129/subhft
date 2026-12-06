@@ -21,10 +21,21 @@ broker SDK calls, so they run quickly without network.
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
+import pytest
 import yaml
 
 from hft_platform.feed_adapter.shioaji_client import ShioajiClient
 from hft_platform.observability.metrics import MetricsRegistry
+
+
+@pytest.fixture(autouse=True)
+def _isolate_broker_sdk(monkeypatch):
+    """Config loading does not require constructing the native broker SDK."""
+    from hft_platform.feed_adapter import shioaji_client
+
+    monkeypatch.setattr(shioaji_client, "sj", MagicMock())
 
 
 def _counter_value(metric, **labels) -> float:

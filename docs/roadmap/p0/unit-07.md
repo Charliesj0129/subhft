@@ -1,0 +1,242 @@
+# P0 unit 07: Risk Engine — local evidence
+
+Each of the 13 section 07 metrics is classified independently under owner
+decision C on 2026-11-30. Kernel and production are separate columns; production
+zero-defect and 100% rows require the actual service path, not a model. The
+kernel checks below cover their stated domains only; they do not imply complete
+production rule coverage. No kernel is wired into the service by these measurements. No broker, network,
+or production host was contacted. The Numba grid uses an independent arithmetic
+oracle over nine finite dimensions, not the entire set of production rules. The
+latency timer is non-serialized TSC, calibrated against `perf_counter_ns`, and
+includes timer overhead; scheduling and reordering limit interpretation.
+
+Reclassified row by row against all 13 section 07 targets and owner decision C
+on 2026-12-01; the measurements below are from the checkpointed earlier rounds
+except for the kernel grid, worst-fill, and scenario commands rerun in this
+round. Local MET
+means only the measured domain in the row, never service-wide correctness.
+The nine locally met rows are the P50 and P99 latency percentiles, leaks,
+false rejections, combinations, pending exposure, worst fills, scenarios
+and Monte Carlo. P99.99 latency, throughput, fail-closed and
+authorization remain locally NOT_MET; the first two failed every rerun on 2026-12-04.
+Kernel status counts: MET 9, NOT_MET 4. Production status counts: MET 0,
+NOT_MET 6, NEEDS_PROD 7. Production is NOT_MET where the actual Python safety
+path is incomplete or its target remains unproven, and NEEDS_PROD where
+deploying or wiring the measured work is still necessary. No production row is
+MET. The risk kernel latency,
+full rule grid, worst-fill and scenario measurements were rerun on 2026-12-01.
+In particular, the default assembly leaves the gateway disabled; its exposure
+store currently tracks notional rather than directional quantities. Its optional
+gateway reserves before invoking risk, so a pending snapshot must exclude the
+candidate already reserved in that path. Neither assembly currently provides a
+complete pending-order lifecycle to the position limit validator.
+
+| Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
+|---|---:|---|---|---|---|---|
+| Risk Evaluation P50 | <=100 ns | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 70.73 ns, 1,000,000 samples | MET | NEEDS_PROD | Unwired `risk_check_new`; 86.62 ns in the 2026-12-04 reruns. |
+| Risk Evaluation P99 | <=1 us | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 77.59 ns, 1,000,000 samples | MET | NEEDS_PROD | Same measurement. |
+| Risk Evaluation P99.99 | <=5 us | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 7.60 us, 9.81 us, 9.02 us (three reruns, 2026-12-04) | NOT_MET | NEEDS_PROD | One run on 2026-12-01 passed at 2612.06 ns; every 2026-12-04 rerun failed and exited 1. No CPU isolation. |
+| Simulated risk decision throughput | >=10M/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 9.08M, 8.99M, 9.20M per second (three reruns, 2026-12-04) | NOT_MET | NEEDS_PROD | Includes timing and sample writes; not complete service throughput. |
+| Violating order leaks | 0 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 0 leaks among 999,685,641 illegal grid cases | MET | NOT_MET | Oracle and kernel agree on all 1,000,000,000 cases. Grid excludes other rules, lifecycle and integrations; zero production leaks unproven. |
+| Legal orders falsely rejected | <=0.0001% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 0/314,359 legal grid cases, 0% | MET | NOT_MET | The enumerated grid is not a representative legal-order population. |
+| Risk Rule Combination Tests | 10^9 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 1,000,000,000 cases; 0 mismatches; 41.554 s | MET | NEEDS_PROD | Full count executed against an independent oracle for the enumerated grid only; not proof of all production rule combinations. |
+| Unconfirmed-order exposure inclusion | 100% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python scripts/roadmap/unit_07_worst_fill.py` | 1,835,008 local cases, 64 fill subsets each, 0 mismatches | MET | NOT_MET | Model includes supplied pending buys and sells; it does not maintain lifecycle state. Default RiskEngine still approves both unfilled buys. Optional read-side pending snapshot is not wired to production and depends on atomic external reservation and position updates. Partial fills, cancels, restarts and broker reconciliation remain unresolved. |
+| Worst-case fill exposure calculation | 100% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python scripts/roadmap/unit_07_worst_fill.py` | 1,835,008 cases, 64 fill subsets each, 0 mismatches | MET | NOT_MET | Local single-symbol independent-fill model only; production does not feed it pending buy/sell lots or integrate fill lifecycle. Int64 overflow takes slow path. |
+| Fail-closed correctness | 100% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync pytest -q -n 2 tests/unit/test_roadmap_07_reload_snapshot.py tests/unit/test_roadmap_07_reload_failure.py tests/unit/test_risk_config_reload.py tests/unit/test_risk_engine_behavior.py tests/unit/test_roadmap_07_fast_gate_startup.py --no-cov --tb=short` | 54 passed; full dependency coverage unproven | NOT_MET | NOT_MET | Enabled FastGate startup failures now abort; invalid boot thresholds abort and overlapping reloads block opening orders. Other failure modes remain unproven. |
+| Unauthorized risk configuration changes | 0 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync pytest -q -n 2 tests/unit/test_roadmap_07_reload_snapshot.py tests/unit/test_roadmap_07_reload_failure.py tests/unit/test_risk_config_reload.py tests/unit/test_risk_engine_behavior.py tests/unit/test_roadmap_07_fast_gate_startup.py --no-cov --tb=short` | 54 passed; one caller-alias mutation blocked; no authorization check on reload | NOT_MET | NOT_MET | Snapshot isolation is not authorization. Local reload has no caller authentication; production host authorization and repository controls are unverified. |
+| Real-time risk scenario calculations | >=100K/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_scenario_kernel.py --scenarios 100000 --positions 20 --samples 10000000` | 11,557,339 scenarios/s; 100,000 vector-oracle and 1,000 Python comparisons, 0 mismatches | MET | NEEDS_PROD | Offline 20-position Greek Taylor approximation with post-shock deltas; no runtime integration. |
+| Monte Carlo risk simulation | >=10M/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_scenario_kernel.py --scenarios 100000 --positions 20 --samples 10000000` | 30,665,230 samples/s; 10,000,000 vector-oracle and 1,000 Python comparisons, 0 mismatches | MET | NEEDS_PROD | Includes random generation and Numba P&L; independent normal shocks and Greek Taylor approximation, not full repricing. |
+
+## Safety and operational limits
+
+With `HFT_RISK_FAST_GATE=1`, import and initialization errors now abort engine
+construction rather than silently disabling the gate and its kill-switch check.
+The three new failure cases produced `3 failed, 1 passed` before the change;
+the focused suite above passed afterward. This does not prove availability or
+persistence of the shared kill switch itself.
+
+The watcher callback copies the submitted risk configuration before applying
+it. Previously, changing a nested per-strategy limit through the caller's old
+dictionary changed the active limit without a reload; the new regression
+approved the over-limit order before the fix and passed afterward. This does
+not authenticate the callback, protect other in-process references, or guarantee
+an atomic snapshot against concurrent mutation during copying.
+
+When an optional pending provider is supplied, risk validators, the FastGate
+exemption, StormGuard's risk-side recheck, and DLQ cover classification now
+include outstanding same-side covers before granting a reduce-only exemption.
+Six long/short NORMAL/STORM/HALT cases previously approved an order after an
+outstanding cover could consume its position. The test also compares 896
+states with enumeration of all prior pending fill quantities. The provider must
+exclude the candidate order, including DLQ replay candidates, and be synchronized
+with positions and reservations; this is still not wired into the default
+assembly and does not solve the lifecycle.
+
+At boot, exceptions while detecting or applying StormGuard thresholds now abort
+`RiskEngine` construction instead of silently using defaults. A real invalid
+`latency_warm_us` regression failed before the fix with `DID NOT RAISE` and
+passes afterward. Concurrent reload requests now invalidate the active
+generation and keep opening orders blocked until a successful retry; the
+two entry-point regressions both previously returned `OK` on an order against
+an outdated limit. CANCEL remains permitted. A missed concurrent request still
+needs an operator or caller to retry; there is no automatic reload queue.
+In the preceding checkpoint, the unit 07 suite produced 205 passes and the existing
+default-assembly pending-exposure regression failed (`assert 2 == 1`):
+`UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync pytest -q -n 2 tests/unit/test_roadmap_07*.py --ignore=tests/unit/test_roadmap_07_default_assembly.py --no-cov --tb=short`.
+The explicit shell-expanded file list still included that test despite the
+`--ignore` option.
+
+The daily-loss stale-mark grace period is bounded by both wall and monotonic
+elapsed time; a future wall timestamp also invalidates it. Before the change,
+the first two cases in `tests/unit/test_roadmap_07_loss_clock.py` failed because
+`RiskEngine.evaluate` approved an opening order despite losses exceeding the
+hard limit. The same tests now pass and verify that CANCEL remains available.
+Falling back to the raw PnL sum can count a realized loss twice until the next
+mark arrives and therefore conservatively trigger HALT. This change does not
+prove complete freshness or atomicity of the PnL inputs.
+An opening intent with a missing price now produces `INVALID_PRICE_TYPE`;
+before the change it raised `TypeError` in `PriceBandValidator.check`.
+`tests/unit/test_roadmap_07_missing_price.py` also checks that a cancellation
+without a price remains allowed. This covers one malformed input, not all
+fail-closed behavior.
+An ad hoc 100,000-call Python `DailyLossLimitValidator.check` comparison in
+the stale-mark branch measured previous/current P50 1,003/1,191 ns and P99
+1,199/1,501 ns; timer overhead and machine noise are included. This is not the
+million-sample kernel benchmark or a production latency acceptance test.
+
+The delayed-order replay path now reruns `RiskEngine.evaluate` for opening
+orders, including failed reload, FastGate and optional Greeks checks. Before the
+change, `tests/unit/test_roadmap_07_dlq_revalidation.py` failed all three cases:
+each order entered the output queue despite the current risk gate rejecting it.
+The new tests exercise the actual DLQ drain and rejection feedback. This closes
+those cases only; a state change between revalidation and dispatch and pending
+fill lifecycle remain integration risks.
+
+When Greeks limits are enabled, unavailable or non-finite provider data and
+invalid limit values now reject opening orders. A reload also reconstructs the
+Greeks validator with the new settings; missing providers reject and a missing
+validator import fails startup or keeps reload latched. CANCEL and FORCE_FLAT
+remain exempt. Before the change,
+`tests/unit/test_roadmap_07_greeks_failure.py` failed all six original cases.
+Each Greeks field is read once for validation and comparison; a test also
+failed before this correction because a changing field was read twice. This
+does not establish that different fields come from one atomic snapshot.
+These checks do not establish universal fail-closed correctness. Greeks risk
+remains disabled where its configuration is disabled.
+The combined regression and existing risk suites completed with 318 passes:
+`UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync pytest -q tests/unit/test_roadmap_07*.py tests/unit/test_greeks_limit_validator.py tests/unit/test_risk_engine_dlq.py tests/unit/test_risk_engine_dlq_storm.py tests/unit/test_risk_dlq_snapshot.py tests/unit/test_risk_engine_coverage.py tests/unit/test_risk_engine_coverage2.py --no-cov --tb=short`.
+
+An experimental `pending_provider` can supply separate outstanding buy and sell
+quantities to `PositionLimitValidator`. It fails closed on malformed or failed
+snapshots and tests independent fill outcomes. This interface is not wired in
+bootstrap: `ExposureStore` only records notional, not direction or quantity,
+and its terminal release is not connected to execution callbacks. The caller
+must make snapshot, decision and reservation atomic with position/fill updates;
+otherwise concurrent approvals or a fill can undercount. AMEND must conservatively
+include the old reservation until its outcome is confirmed. The existing default
+legacy risk path still has the reported defect. The probe prints both the default
+result and an external simulated reservation and exits nonzero while default
+behavior remains unsafe. This is partial work, not a production fix.
+The 2026-12-01 rerun,
+`UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python scripts/roadmap/unit_07_pending_probe.py`,
+reported `default_approvals=(True, True)` and simulated external reservation
+`approvals=(True, False)` for a one-lot limit; it intentionally exits nonzero.
+`UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync pytest -q
+tests/unit/test_roadmap_07_pending_snapshot.py --no-cov` passed 13 tests,
+including 108 safe starting states and candidate orders compared with an
+independent enumeration of all fill quantities. This finite test does not
+establish the 100% production metric or cover concurrent state transitions.
+The additional default-bootstrap regression in
+`tests/unit/test_roadmap_07_default_assembly.py` remains failing: both new
+orders reach `order_queue` with the gateway disabled. The current probe tests a
+standalone `RiskEngine`, not the bootstrap service graph. A complete fix must
+account for orders on that default route as well as the opt-in gateway route,
+and must reconcile fills and terminal statuses without releasing risk before
+the corresponding position is visible.
+
+```text
+StrategyRunner -> risk_queue -> RiskEngine.run -> order_queue
+                                      X no pending reservation
+StrategyRunner -> GatewayService -> ExposureStore -> RiskEngine.evaluate
+ExecutionRouter -> PositionStore.on_fill_async -> fill tracker
+```
+
+The gateway is optional and reserves before risk; the risk queue is the
+default. A terminal order event can precede its deal, and an orphan deal may
+be applied through the retry path. Releasing the whole reservation on the
+first terminal event can therefore expose an unrecorded fill as available
+capacity. A safe implementation needs an order-identity mapping and must
+handle both fill paths, partial fills, late terminal events and recovery.
+
+The real `PositionLimitValidator` now uses the same position reading for its
+limit and cover decision; it rejects an over-limit order that crosses through
+flat. The shared validator cover predicate and the engine's fast-gate and
+post-approval cover checks also classify a cross-flat order as opening exposure.
+The post-approval check treats `RuntimeError` and `KeyError` from an unavailable
+position snapshot as not provably reducing. When StormGuard approves a
+reduce-only exemption during HALT or STORM, `RiskEngine.evaluate` checks again
+that the order does not cross flat. Regression cases in
+`tests/unit/test_roadmap_07_position_snapshot.py` failed before each correction.
+StormGuard's own predicate and gateway policy still use magnitude-only reduction;
+the RiskEngine check protects its own evaluation path but this difference needs
+cross-unit integration before claiming complete safety.
+These fixes cannot resolve outstanding orders that fill between position reads.
+
+Downward amendments retain their earlier reservation and age alone cannot release
+unconfirmed orders. Lifecycle release, partial fills, restarts, reconciliation,
+reservation bounds and worst-case position calculations remain unresolved.
+The risk position lookup now includes strategy-attributed recovery entries and
+fails closed for unattributed entries or a contended fill lock; CANCEL remains
+available. The before-fix recovery regression produced 4 failures and 1 pass;
+afterward the five cases pass. The recovery probe now reports
+`recovered_position=1 max_lots=1 additional_buy=1 risk_approved=False` and exits 0.
+`PositionStore.load_recovery` does not itself take the fill lock, so concurrent
+recovery writes remain an integration concern. The position walk remains O(n):
+a 1,000-sample diagnostic with 10,000 nonmatching positions measured P50
+247,870 ns, P99 423,969 ns and P99.99 639,032 ns (not the million-sample
+latency metric). Lock contention can reject legal orders. The gateway release
+correction in the checkpointed history is a cross-unit edit and needs integration
+review with unit 03. Do not deploy the exposure changes without lifecycle
+reconciliation and review.
+
+Malformed live-position identities, non-string recovered strategy identities,
+and an invalid recovery map now fail closed. Before this correction, the
+existing missing-symbol test and the new malformed-recovery tests failed because
+risk approved the orders.
+The unwired kernel now sends negative or future publication timestamps to the
+slow path; they previously could be treated as fresh.
+The latest two-worker `tests/unit/test_risk*.py` run had 487 passes with the
+known timeout case deselected; the full run again timed out in
+`test_risk_review_followups.py` while shutting down the execution router. The
+timeout also reproduced in isolation with the pre-recovery-fix risk engine.
+The 2026-12-01 two-worker rerun also had 487 passes and that one timeout, after
+the comprehensive validator test fixture was corrected to return an integer
+contract multiplier. Its 18 tests passed independently.
+`UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache make check` passed lint,
+typecheck, discipline and float-gate, then failed at dependency-boundary
+because the default uv tool directory was read-only. Retrying that target with
+`UV_TOOL_DIR=/tmp/uv-roadmap-tools` found import-linter absent from the offline
+cache. `make hotpath-profile` in an earlier round stopped on an existing standard-logging keyword
+argument error before reporting measurements.
+The kernel's cached net position can lag fills and affects its approval; it must
+not be wired to dispatch without current, complete position and pending exposure.
+
+## Local shadow comparison
+
+The current tree was also measured with one million calls:
+`UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python scripts/roadmap/unit_07_risk_shadow.py --samples 1000000`.
+It reported zero mismatches and 125,028 slow codes; Python call P50/P99/P99.99
+was 4,708/14,561/174,960 ns, and kernel-through-Python call latency was
+557/1,623/28,975 ns. These are local diagnostic timings including Python and
+timer overhead, not production or compiled-kernel acceptance measurements.
+
+`UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python scripts/roadmap/unit_07_risk_shadow.py --samples 25200`
+compared a 25,200-case Cartesian grid of prices, quantities, sides (including
+invalid) and net positions from -7 to 7 on the real Python `RiskEngine` and
+kernel with the same inputs: 0 decision mismatches among 22,038 kernel
+decisions and 3,162 slow codes. Python call P50/P99/P99.99 was
+4,512/20,092/218,129 ns; the kernel via Python call was 583/2,035/23,922 ns.
+These call timings include Python
+interface and timer overhead and are diagnostic only; they do not replace the
+million-sample kernel benchmark or establish production parity. The fixture
+has no pending orders and does not exercise the full production rule set.

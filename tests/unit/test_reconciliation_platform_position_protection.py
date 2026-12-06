@@ -24,7 +24,7 @@ import pytest
 from hft_platform.contracts.constants import MANUAL_STRATEGY_ID
 from hft_platform.execution.positions import PositionStore
 from hft_platform.execution.reconciliation import ReconciliationService
-from hft_platform.risk.storm_guard import StormGuard, StormGuardState
+from hft_platform.risk.storm_guard import StormGuard
 
 _STRATEGY = "R47_MAKER_TMF"
 _TRADED = "TMFI6"  # resolved front-month contract that actually trades
@@ -108,15 +108,15 @@ async def test_resolved_contract_protected_by_quote_side_alias_map(guard):
 
 
 @pytest.mark.asyncio
-async def test_manual_position_is_still_auto_resolved(guard):
-    """MANUAL marks an externally placed position -- auto-resolve must still clear it."""
+async def test_manual_position_is_preserved_without_proof(guard):
+    """MANUAL attribution does not prove an external position was closed."""
     store = _store_with_strategy_position(symbol="TX438500D6", strategy_id=MANUAL_STRATEGY_ID)
     svc = _service(store, guard)
 
     await svc.sync_portfolio()
 
-    assert "TX438500D6" not in _symbols_in(store), "manual phantom should still be auto-resolved"
-    assert guard.state != StormGuardState.HALT
+    assert "TX438500D6" in _symbols_in(store)
+    assert svc._last_discrepancies
 
 
 @pytest.mark.asyncio

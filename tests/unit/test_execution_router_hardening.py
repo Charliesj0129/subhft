@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from hft_platform.contracts.execution import Side
 from hft_platform.execution.normalizer import RawExecEvent
 from hft_platform.execution.router import ExecutionRouter, fill_dedup_key
 
@@ -55,6 +56,11 @@ def _make_fill_event(
     fill.symbol = symbol
     fill.account_id = account_id
     fill.ingest_ts_ns = 1_000_000_000
+    fill.match_ts_ns = 1_000_000_000
+    fill.side = Side.BUY
+    fill.price = 5_000_000
+    fill.qty = 1
+    fill.fee = 0
     fill.decision_price = 0
     fill.arrival_price = 0
     return fill

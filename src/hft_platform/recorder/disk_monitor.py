@@ -59,6 +59,9 @@ class DiskPressureMonitor:
         self._interval = (
             check_interval_s if check_interval_s is not None else float(os.getenv("HFT_DISK_CHECK_INTERVAL_S", "10"))
         )
+        self._forecast_reserve_bytes = max(0.0, float(os.getenv("HFT_WAL_DISK_MIN_MB", "500")) * 1024 * 1024)
+        self._forecast_sample: tuple[float, int] | None = None
+        self._forecast_warned = False
         # Hysteresis band: to leave a level, size must fall below threshold * (1 - band).
         # Prevents thrash when WAL size oscillates within a few MB of a threshold
         # (observed: 31 level changes + 28 recoveries/24h near 100 MB boundary).
@@ -116,6 +119,7 @@ class DiskPressureMonitor:
 
     def _check(self) -> None:
         wal_size_mb = self._wal_dir_size_mb()
+        self._check_disk_forecast()
 
         with self._lock:
             old_level = self._level
@@ -149,6 +153,44 @@ class DiskPressureMonitor:
                 hook(old_level, new_level)
             except Exception as exc:
                 logger.warning("DiskPressure hook error", error=str(exc))
+
+    def _check_disk_forecast(self) -> None:
+        """Warn from the latest free-space trend; bursts remain unpredictable."""
+        try:
+            stat = os.statvfs(self._wal_dir)
+        except OSError as exc:
+            with self._lock:
+                self._forecast_sample = None
+            logger.warning("WAL free-space forecast unavailable", error=str(exc))
+            return
+        now = time.monotonic()
+        available = stat.f_bavail * stat.f_frsize
+        with self._lock:
+            previous = self._forecast_sample
+            self._forecast_sample = (now, available)
+            remaining = max(0.0, available - self._forecast_reserve_bytes)
+            if remaining == 0:
+                hours = 0.0
+            elif previous is None or now <= previous[0]:
+                return
+            else:
+                consumed = previous[1] - available
+                if consumed <= 0:
+                    if consumed < 0:
+                        self._forecast_warned = False
+                    return
+                hours = remaining * (now - previous[0]) / consumed / 3600.0
+            should_warn = hours <= 72.0 + self._interval / 3600.0 and not self._forecast_warned
+            if should_warn:
+                self._forecast_warned = True
+            elif hours > 79.2:
+                self._forecast_warned = False
+        if should_warn:
+            logger.warning(
+                "WAL filesystem projected to exhaust within warning horizon",
+                hours_remaining=round(hours, 3),
+                reserve_bytes=self._forecast_reserve_bytes,
+            )
 
     def _wal_dir_size_mb(self) -> float:
         if not os.path.isdir(self._wal_dir):

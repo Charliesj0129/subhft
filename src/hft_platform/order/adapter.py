@@ -21,13 +21,15 @@ from hft_platform.core.pricing import PriceCodec, SymbolMetadataPriceScaleProvid
 from hft_platform.core.rate_limiter import PerSymbolRateLimiter, PerSymbolRateResult, RateLimiter
 from hft_platform.feed_adapter.normalizer import SymbolMetadata
 from hft_platform.feed_adapter.protocol import BrokerOrderCodec
-from hft_platform.gateway.dedup import IdempotencyStore
+from hft_platform.gateway.dedup import IdempotencyStore, RefusalReleaseLedger
+from hft_platform.gateway.exposure import ExposureKey
 from hft_platform.observability.latency import LatencyRecorder
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.ops.platform_degrade import get_shared_platform_degrade_controller
 from hft_platform.order.broker_stall import BrokerStallTracker
 from hft_platform.order.circuit_breaker import CircuitBreaker, StrategyCircuitBreakerManager
 from hft_platform.order.deadletter import DeadLetterQueue, RejectionReason, get_dlq
+from hft_platform.order.dispatch_outcome import DispatchOutcome
 from hft_platform.order.shadow import ShadowOrderSink
 from hft_platform.order.shadow_writer import ShadowOrderWriter
 from hft_platform.utils import jsonfast
@@ -224,6 +226,7 @@ class OrderAdapter:
         # sweep cannot tell the strategy which pending slot it just orphaned.
         # Keyed identically to ``live_orders``; evicted on the same paths.
         "_live_order_intents",
+        "_capacity_refusal_ledger",
         # order_key -> (monotonic stamp, cumulative filled qty). Shioaji's order
         # topic carries no fill quantity, so this ledger is the only place the
         # platform learns how much of an order has traded.
@@ -265,6 +268,8 @@ class OrderAdapter:
         "_mid_price_fn",
         "_storm_guard",
         "_dedup_store",
+        "_gateway_exposure",
+        "_gateway_dedup",
         "_cancel_inflight_targets",
         "_cancel_inflight_max",
         "_cancel_inflight_ttl_s",
@@ -413,6 +418,7 @@ class OrderAdapter:
         # closing side, which is the opposite of ``intent.side``, so the side
         # is stored explicitly rather than re-derived at release time.
         self._live_order_intents: Dict[str, tuple[OrderIntent, Side]] = {}
+        self._capacity_refusal_ledger = RefusalReleaseLedger()
         # Bounded (max cardinality + TTL), engine-loop only. The TTL must outlive
         # ``_live_orders_ttl_s`` plus the late reject of a cancel that raced the fill.
         self._fill_ledger: collections.OrderedDict[str, tuple[float, int]] = collections.OrderedDict()
@@ -513,6 +519,9 @@ class OrderAdapter:
 
         # Idempotency dedup for non-gateway path (avoid double-dedup when Gateway is active)
         _gateway_on = os.getenv("HFT_GATEWAY_ENABLED", "0").lower() in {"1", "true", "yes", "on"}
+        self._gateway_enabled = _gateway_on
+        self._gateway_exposure = None
+        self._gateway_dedup = None
         self._dedup_store: IdempotencyStore | None = None if _gateway_on else IdempotencyStore(persist_enabled=False)
 
         # Phantom order tracking: timed-out mutating calls that may have succeeded at broker
@@ -695,13 +704,8 @@ class OrderAdapter:
     def _begin_dispatch_ticket(self, intent: OrderIntent) -> int | None:
         """H1: open a dispatch ticket on StormGuard for HALT-TOCTOU detection.
 
-        Returns the ticket id when StormGuard is wired, or None when no
-        StormGuard is bound (unit-test path) or the dispatch is on the
-        HALT-allowed path (CANCEL/FORCE_FLAT, halt-exempt strategies, or
-        reduce-only intents — these are validated by ``_api_worker``'s
-        pre-check and do not need post-dispatch defensive cancellation).
-        ``begin_dispatch`` itself reapplies the validation, so a False
-        result here also short-circuits the broker call.
+        Returns the ticket id when admitted and None when the guard is
+        unavailable or refuses.
         """
         sg = self._storm_guard
         if sg is None:
@@ -714,11 +718,6 @@ class OrderAdapter:
         except Exception:  # noqa: BLE001 — never block dispatch on telemetry
             return None
         if not ok:
-            # StormGuard rejected at begin — propagate by returning a
-            # sentinel-like None plus letting the caller observe via
-            # ``ticket_id is None``. The pre-check in ``_api_worker``
-            # should have caught this; we still log and rely on the
-            # follow-on broker call to be skipped.
             return None
         return ticket_id
 
@@ -1087,6 +1086,11 @@ class OrderAdapter:
           ``live_orders`` and marked in ``_stale_verify``; one broker listing per
           sweep (the phantom lookup task) settles them in
           ``_settle_stale_verify``.
+
+        A table still over ``_live_orders_max_size`` after this is logged and
+        kept: an entry is the handle a cancel needs, and only a terminal state or
+        the TTL rules above may remove it. ``execute_with_outcome`` refuses new
+        NEW orders at capacity instead.
         """
         now_mono = time.monotonic()
         # The cancel watch runs on its own, shorter clock: a timed-out cancel is
@@ -1191,27 +1195,14 @@ class OrderAdapter:
                 self.metrics.live_order_ttl_releases_total.inc()
             except Exception:  # noqa: BLE001 — metric must never break order path
                 pass
-        # Hard cap: if still over max size, evict oldest
         if len(self.live_orders) > self._live_orders_max_size:
             async with self._live_orders_lock:
-                sorted_keys = sorted(
-                    self._live_orders_inserted_at,
-                    key=lambda k: self._live_orders_inserted_at.get(k, 0),
-                )
-                overflow = len(self.live_orders) - self._live_orders_max_size
-                for k in sorted_keys[:overflow]:
-                    self.live_orders.pop(k, None)
-                    self._live_orders_inserted_at.pop(k, None)
-                    if verify.pop(k, None) is not None:
-                        self._count_stale_verify("evicted")
-                        logger.warning("live_order_evicted_during_verify", order_key=k)
-                    self._untrack_live_order_intent(k)
-                    evicted += 1
+                overflow = max(0, len(self.live_orders) - self._live_orders_max_size)
                 if overflow > 0:
-                    self._publish_held_for_verify()
                     logger.warning(
-                        "live_orders_overflow_evicted",
-                        evicted=overflow,
+                        "live_orders_over_capacity_kept",
+                        overflow=overflow,
+                        live=len(self.live_orders),
                         max_size=self._live_orders_max_size,
                     )
         # Sweep orphaned pending-fill entries that never entered live_orders.
@@ -1255,8 +1246,9 @@ class OrderAdapter:
         accounting (CB armed, reject metric inc'd, ERROR-level log).
         """
         is_phantom_candidate = intent.intent_type in (IntentType.NEW, IntentType.FORCE_FLAT)
-        # Always release dedup so strategy can retry with the same idempotency key
-        self._dedup_release(intent.idempotency_key)
+
+        if not is_phantom_candidate:
+            self._dedup_release(intent.idempotency_key)
 
         if is_phantom_candidate:
             logger.warning(
@@ -3396,12 +3388,28 @@ class OrderAdapter:
     async def drain_and_cancel(self, timeout_s: float = 5.0) -> int:  # precision-ok
         """Drain pending orders and cancel all live orders."""
         cancelled = 0
+        order_safety: list[OrderCommand] = []
         while not self.order_queue.empty():
             try:
-                self.order_queue.get_nowait()
+                order_cmd = self.order_queue.get_nowait()
                 self.order_queue.task_done()
+                intent = getattr(order_cmd, "intent", None)
+                if getattr(intent, "intent_type", None) in (IntentType.CANCEL, IntentType.FORCE_FLAT):
+                    order_safety.append(order_cmd)
             except asyncio.QueueEmpty:
                 break
+
+        async def dispatch_order_safety(cmd: OrderCommand) -> None:
+            try:
+                if not await self.execute(cmd):
+                    logger.error("order_drain_safety_cmd_refused", cmd_id=cmd.cmd_id)
+            except Exception:
+                logger.exception("order_drain_safety_cmd_failed", cmd_id=cmd.cmd_id)
+
+        for order_cmd in order_safety:
+            task = asyncio.create_task(dispatch_order_safety(order_cmd))
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
         # Also drain _api_queue (gateway mode dispatches directly to it)
         # Safety-order filter: preserve CANCEL/FORCE_FLAT + halt-exempt strategies
         _api_drained = 0
@@ -4087,25 +4095,31 @@ class OrderAdapter:
             self._deferred_terminals = remaining
 
     async def execute(self, cmd: OrderCommand) -> bool:
+        """Preserve the boolean interface used by the legacy risk path."""
+        return (await self.execute_with_outcome(cmd)) is True
+
+    async def execute_with_outcome(self, cmd: OrderCommand) -> bool | DispatchOutcome:
         """The single pre-dispatch gate every order path goes through.
 
         ``RiskEngine`` (via ``run``), ``GatewayService`` and the HALT drain all
         hand commands here; nothing else may put a command on ``_api_queue``.
-        Returns True when the command was accepted for dispatch, False when a
-        guard refused it. A refusal has already been booked and, for a NEW,
-        fed back to the strategy, so callers only release their own state.
+        Returns True when accepted, NOT_SENT for a proven local refusal, and
+        False when the outcome is not proven. Local refusals are booked and,
+        for a NEW, fed back to the strategy.
         """
         intent = cmd.intent
 
         order_mode_reason = self._order_mode_refusal(intent)
         if order_mode_reason:
+            if self._refuse_live_duplicate(intent):
+                return False
             await self._reject_before_dispatch(
                 intent,
                 RejectionReason.ORDER_MODE,
                 f"HFT_ORDER_MODE={getattr(self, '_order_mode', 'sim')} forbids this order",
                 order_mode_reason,
             )
-            return False
+            return DispatchOutcome.NOT_SENT
 
         # StormGuard HALT check — both stamped and live state (closes TOCTOU gap)
         _is_halt = cmd.storm_guard_state == StormGuardState.HALT
@@ -4123,6 +4137,8 @@ class OrderAdapter:
             or self._intent_reduces_position(intent)
         )
         if _is_halt and not _halt_exempt:
+            if self._refuse_live_duplicate(intent):
+                return False
             await self._reject_before_dispatch(
                 intent,
                 RejectionReason.STORMGUARD_HALT,
@@ -4130,7 +4146,7 @@ class OrderAdapter:
                 "dispatch_halt_reject",
                 halt_exempt_blocked=self._is_strategy_halt_exempt(intent.strategy_id),
             )
-            return False
+            return DispatchOutcome.NOT_SENT
 
         # Safety-critical intents (CANCEL/FORCE_FLAT) bypass rate limiters and
         # circuit breakers — they must never be blocked during HALT evacuation.
@@ -4138,7 +4154,21 @@ class OrderAdapter:
 
         # Idempotency dedup check (D-01) — skip for safety-exempt and empty keys
         if not _safety_exempt and self._dedup_store is not None and intent.idempotency_key:
-            existing = self._dedup_store.check_or_reserve(intent.idempotency_key)
+            existing = self._dedup_store.check_or_reserve_protected(intent.idempotency_key)
+            if existing is not None and existing.key == "" and existing.reason_code == "DEDUP_CAPACITY":
+                self.metrics.order_reject_total.inc()
+                if self._idempotency_key_is_live(intent) or not self._claim_capacity_release(intent):
+                    self._record_local_reject(
+                        intent, RejectionReason.IDEMPOTENCY_DUPLICATE, "Idempotency window is full"
+                    )
+                else:
+                    await self._reject_before_dispatch(
+                        intent,
+                        RejectionReason.IDEMPOTENCY_DUPLICATE,
+                        "Idempotency window is full",
+                        "dedup_capacity",
+                    )
+                return False
             if existing is not None:
                 logger.warning(
                     "duplicate_idempotency_key",
@@ -4148,12 +4178,7 @@ class OrderAdapter:
                     prior_approved=existing.approved,
                 )
                 self.metrics.order_reject_total.inc()
-                await self._reject_before_dispatch(
-                    intent,
-                    RejectionReason.IDEMPOTENCY_DUPLICATE,
-                    "Duplicate idempotency_key",
-                    "duplicate_idempotency_key",
-                )
+
                 return False
 
         # R2-01: Track whether we reserved a dedup slot so we can release it on
@@ -4164,6 +4189,9 @@ class OrderAdapter:
             else ""
         )
         try:
+            if intent.intent_type == IntentType.NEW and self._live_order_capacity_reached():
+                return await self._refuse_at_live_order_capacity(intent)
+
             # Per-symbol rate limit check (WU-06)
             if not _safety_exempt:
                 ps_result = self.per_symbol_rate_limiter.check(intent.symbol)
@@ -4174,7 +4202,7 @@ class OrderAdapter:
                         "Per-symbol hard rate limit",
                         "per_symbol_rate_limit",
                     )
-                    return False
+                    return DispatchOutcome.NOT_SENT
 
             # Per-strategy circuit breaker check (WU-09)
             if not _safety_exempt and self.strategy_cb_mgr.is_open(intent.strategy_id):
@@ -4184,7 +4212,7 @@ class OrderAdapter:
                     "Per-strategy circuit breaker open",
                     "strategy_circuit_breaker_open",
                 )
-                return False
+                return DispatchOutcome.NOT_SENT
 
             # Circuit Breaker Check
             if not _safety_exempt and self.circuit_breaker.is_open():
@@ -4195,7 +4223,7 @@ class OrderAdapter:
                     "Circuit breaker open",
                     "circuit_breaker_open",
                 )
-                return False
+                return DispatchOutcome.NOT_SENT
 
             if not _safety_exempt and not self.check_rate_limit():
                 # Rate limit exceeded
@@ -4205,7 +4233,7 @@ class OrderAdapter:
                     "Rate limit exceeded",
                     "rate_limit_exceeded",
                 )
-                return False
+                return DispatchOutcome.NOT_SENT
 
             if not self._platform_degrade_allows(intent):
                 self.metrics.order_reject_total.inc()
@@ -4216,15 +4244,16 @@ class OrderAdapter:
                     "Platform is in reduce-only mode",
                     "platform_reduce_only",
                 )
-                return False
+                return DispatchOutcome.NOT_SENT
             self._reserve_platform_reduce_only_close(intent)
 
             # Shadow mode intercept (WU-10)
             if self.shadow_sink.enabled:
                 self.shadow_sink.intercept(intent)
                 self.per_symbol_rate_limiter.record(intent.symbol)
-                self._send_dispatch_rejection(intent, "shadow_intercepted", phantom_pending=False)
-                return False
+                if intent.intent_type == IntentType.NEW:
+                    self._send_dispatch_rejection(intent, "shadow_intercepted", phantom_pending=False)
+                return DispatchOutcome.NOT_SENT
 
             if not self._validate_client(intent):
                 self.metrics.order_reject_total.inc()
@@ -4237,7 +4266,7 @@ class OrderAdapter:
                     "Client validation failed",
                     "client_validation_failed",
                 )
-                return False
+                return DispatchOutcome.NOT_SENT
 
             if not self.running:
                 if cmd.created_ns:
@@ -4247,16 +4276,105 @@ class OrderAdapter:
                     if ok:
                         self._dedup_commit(intent.idempotency_key, True, "OK", cmd.cmd_id)
                 except Exception:
-                    self._dedup_commit(intent.idempotency_key, False, "dispatch_error", cmd.cmd_id)
                     return False
                 return ok
             # Dedup remains in 'reserved' state until _api_worker resolves it
             # (commit on dispatch success, release on failure/skip).
-            return await self._enqueue_api(cmd)
+            return True if await self._enqueue_api(cmd) else DispatchOutcome.NOT_SENT
         except Exception:
             if _dedup_key:
                 self._dedup_commit(_dedup_key, False, "internal_error", 0)
             raise
+
+    def _idempotency_key_is_live(self, intent: OrderIntent) -> bool:
+        """True when ``intent`` repeats an order this adapter still has in flight.
+
+        Used when the full dedup window refuses a NEW. A refusal that reserved
+        nothing must give the strategy its pending slot back, but a repeat of a
+        live order must not: that slot belongs to the live order and is returned
+        by its fill or cancel. Only the adapter's own order tracking can tell
+        them apart, because the window holds no record for either key. Held
+        stale orders stay in ``live_orders`` and count as live. The exposure
+        store is not consulted: under the gateway it already holds a reservation
+        for the very intent being refused.
+        """
+        live_orders = getattr(self, "live_orders", None)
+        if live_orders is not None and f"{intent.strategy_id}:{intent.intent_id}" in live_orders:
+            return True
+        key = intent.idempotency_key
+        if not key:
+            return False
+        for tracked, _side in tuple((getattr(self, "_live_order_intents", None) or {}).values()):
+            if getattr(tracked, "idempotency_key", "") == key:
+                return True
+        return False
+
+    def _refuse_live_duplicate(self, intent: OrderIntent) -> bool:
+        """True when ``intent`` is a NEW repeating a live order; it is then refused silently.
+
+        For the gates that run before the idempotency check. A refused NEW is
+        normally fed back to the strategy, and ``on_risk_feedback`` decrements
+        its pending slot on that alone. For a repeat of a live order that slot
+        belongs to the live order and returns with its fill or cancel, so the
+        repeat is counted and logged but neither fed back nor committed to the
+        dedup window, which still holds the original's record.
+        """
+        if intent.intent_type != IntentType.NEW or not self._idempotency_key_is_live(intent):
+            return False
+        self.metrics.order_reject_total.inc()
+        logger.warning(
+            "duplicate_live_order_refused",
+            key=intent.idempotency_key,
+            intent_id=intent.intent_id,
+            strategy_id=intent.strategy_id,
+            symbol=intent.symbol,
+        )
+        return True
+
+    def _claim_capacity_release(self, intent: OrderIntent) -> bool:
+        """True the first time a NEW refused for dedup capacity may release its pending slot.
+
+        The same intent refused again must not release twice: the strategy
+        decrements on the feedback alone, and the second decrement would free a
+        slot that belongs to another live order.
+        """
+        if intent.intent_type != IntentType.NEW:
+            return False
+        ledger = getattr(self, "_capacity_refusal_ledger", None)
+        if ledger is None:
+            ledger = RefusalReleaseLedger()
+            self._capacity_refusal_ledger = ledger
+        return ledger.claim(intent.strategy_id, intent.intent_id, intent.idempotency_key)
+
+    def _live_order_capacity_reached(self) -> bool:
+        """True when ``live_orders`` holds ``_live_orders_max_size`` entries or more.
+
+        ``getattr`` because tests build adapters through ``__new__`` and seed
+        only the slots they exercise; an unset table is not full.
+        """
+        live_orders = getattr(self, "live_orders", None)
+        limit = getattr(self, "_live_orders_max_size", None)
+        return live_orders is not None and limit is not None and len(live_orders) >= limit
+
+    async def _refuse_at_live_order_capacity(self, intent: OrderIntent) -> bool | DispatchOutcome:
+        """Refuse a NEW because ``live_orders`` is full; no live order is ever evicted.
+
+        An entry in ``live_orders`` is the handle a cancel needs, so a full
+        table refuses the order that would not fit instead of dropping one that
+        may still rest at the broker. A repeat of a live order is refused without
+        feedback, for the reason given in ``_refuse_live_duplicate``.
+        """
+        self.metrics.order_reject_total.inc()
+        if self._idempotency_key_is_live(intent):
+            self._record_local_reject(intent, RejectionReason.LIVE_ORDER_CAPACITY, "Live order tracking is full")
+            return False
+        await self._reject_before_dispatch(
+            intent,
+            RejectionReason.LIVE_ORDER_CAPACITY,
+            "Live order tracking is full",
+            "live_order_capacity",
+        )
+        return DispatchOutcome.NOT_SENT
 
     def _dedup_commit(self, key: str, approved: bool, reason_code: str, cmd_id: int) -> None:
         """Commit dedup result if store is active and key is non-empty."""
@@ -4291,6 +4409,8 @@ class OrderAdapter:
     ) -> None:
         """Add a rejected order to the dead letter queue."""
         self._dedup_commit(intent.idempotency_key, False, error_message, 0)
+        if self.running and self._gateway_dedup is not None:
+            self._gateway_dedup.commit(intent.idempotency_key, False, error_message, 0)
         try:
             await self._dlq.add(
                 order_id=str(intent.intent_id),
@@ -4756,6 +4876,22 @@ class OrderAdapter:
                         )
                         order_params = {}
 
+                _intent_pt = getattr(intent, "price_type", "LMT")
+                _raw_pt = _intent_pt if _intent_pt != "LMT" else str(order_params.get("price_type", "LMT"))
+                _canonical_pt = str(_raw_pt).strip().upper()
+                if self._gateway_enabled and _canonical_pt in _MARKET_PRICE_TYPES:
+                    if self._gateway_exposure is not None:
+                        self._gateway_exposure.release_by_command(intent.idempotency_key, cmd)
+                    if self._gateway_dedup is not None:
+                        self._gateway_dedup.commit(intent.idempotency_key, False, "gateway_unbounded_market_order", 0)
+                    await self._reject_before_dispatch(
+                        intent,
+                        RejectionReason.VALIDATION_ERROR,
+                        "Gateway cannot bound market order exposure",
+                        "gateway_unbounded_market_order",
+                    )
+                    return False
+
                 # Convert Side IntEnum to broker-specific string
                 action_str = self._broker_codec.encode_side(intent.side)
 
@@ -4776,10 +4912,7 @@ class OrderAdapter:
                 await self._register_pending_fill(order_key, intent.symbol, intent.side, c_field)
 
                 # Broker-specific price type encoding + validation
-                _intent_pt = getattr(intent, "price_type", "LMT")
-                _raw_pt = _intent_pt if _intent_pt != "LMT" else str(order_params.get("price_type", "LMT"))
                 price_type = self._broker_codec.encode_price_type(_raw_pt)
-                _canonical_pt = str(_raw_pt).strip().upper()
                 if _canonical_pt in _MARKET_PRICE_TYPES and intent.tif in _ROD_TIFS:
                     logger.error(
                         "Rejecting invalid order type",
@@ -4868,7 +5001,8 @@ class OrderAdapter:
                         # A phantom's reject (or not) is booked when its outcome
                         # is known; ``_call_api`` counted it as unknown.
                         self.metrics.order_reject_total.inc()
-                    self._dedup_commit(intent.idempotency_key, False, _fail_reason, cmd.cmd_id)
+                    if not _phantom_pending:
+                        self._dedup_commit(intent.idempotency_key, False, _fail_reason, cmd.cmd_id)
                     # A timed-out place_order left no row in audit.orders_log: the
                     # order is accepted by the broker later, shows up as UNKNOWN
                     # and cannot be traced back to the intent that produced it.
@@ -5296,6 +5430,22 @@ class OrderAdapter:
                     self.metrics.order_reject_total.inc()
                     await self._add_to_dlq(intent, RejectionReason.AMEND_TARGET_NOT_FOUND, "Amend target not found")
 
+            else:
+                self.metrics.order_reject_total.inc()
+                self._audit_log_order(
+                    {
+                        "event": "dispatch_rejected",
+                        "intent_type": str(intent.intent_type),
+                        "order_key": order_key,
+                        "symbol": intent.symbol,
+                        "strategy_id": intent.strategy_id,
+                        "cmd_id": int(cmd.cmd_id),
+                        "reason": "unsupported_intent_type",
+                    }
+                )
+                await self._add_to_dlq(intent, RejectionReason.UNKNOWN, "unsupported_intent_type")
+                return False
+
         except (OSError, TimeoutError, ConnectionError, RuntimeError) as e:
             logger.error("Broker Error", error=str(e))
             self.metrics.order_reject_total.inc()
@@ -5377,6 +5527,7 @@ class OrderAdapter:
                             "Lost during priority eviction race",
                             "api_queue_eviction_lost",
                         )
+                        self._resolve_not_sent(evicted, "api_queue_eviction_lost")
                 else:
                     self._emit_trace(
                         "order_enqueue_api_preempt",
@@ -5410,6 +5561,7 @@ class OrderAdapter:
                         f"Preempted by higher-priority {evictor_type.name}",
                         "api_queue_preempted",
                     )
+                    self._resolve_not_sent(evicted, "api_queue_preempted")
                     return True
             logger.warning(
                 "API queue full - routing to DLQ",
@@ -5512,6 +5664,45 @@ class OrderAdapter:
             return ("amend", intent.strategy_id, intent.target_order_id)
         return ("other", intent.strategy_id, intent.intent_id)
 
+    def _resolve_not_sent(self, cmd: OrderCommand, reason: str) -> None:
+        """Resolve a queued command discarded locally before any broker call."""
+        self._dedup_release(cmd.intent.idempotency_key)
+        self._resolve_gateway_reservation(cmd, reason)
+
+    def _resolve_gateway_reservation(self, cmd: OrderCommand, reason: str) -> None:
+        """Close the gateway's dedup entry and exposure for a command that provably never left.
+
+        Without this a NEW the worker refuses locally keeps its gateway dedup
+        record reserved (approved is None) and its exposure reserved, so the
+        window fills with entries nothing will resolve and later fresh orders
+        are refused for capacity. A no-op when the gateway is not wired.
+        """
+        if self._gateway_dedup is not None:
+            self._gateway_dedup.commit(cmd.intent.idempotency_key, False, reason, 0)
+        self._release_gateway_exposure(cmd)
+
+    def _release_gateway_exposure(self, cmd: OrderCommand) -> None:
+        """Release the gateway exposure reserved for a command that provably never left.
+
+        The dedup half is separate because ``_add_to_dlq`` already commits the
+        gateway record for the HALT-skip and deadline refusals, and a second
+        commit is refused with a warning (first commit wins).
+        """
+        intent = cmd.intent
+        if self._gateway_exposure is not None:
+            if intent.intent_type == IntentType.NEW and intent.idempotency_key:
+                self._gateway_exposure.release_by_command(intent.idempotency_key, cmd)
+            elif intent.intent_type == IntentType.AMEND:
+                self._gateway_exposure.release_amend_command(
+                    ExposureKey.from_intent(intent, account="default"),
+                    intent.target_order_id or intent.idempotency_key,
+                    cmd,
+                )
+            elif intent.intent_type == IntentType.NEW:
+                self._gateway_exposure.release_exposure(
+                    ExposureKey.from_intent(intent, account="default"), intent, order_key=intent.idempotency_key
+                )
+
     def _store_pending(self, cmd: OrderCommand) -> None:
         intent = cmd.intent
         key = self._coalesce_key(cmd)
@@ -5519,14 +5710,20 @@ class OrderAdapter:
             amend_key = ("amend", intent.strategy_id, intent.target_order_id)
             superseded = self._api_pending.pop(amend_key, None)
             if superseded is not None:
-                self._dedup_release(superseded.intent.idempotency_key)
+                self._resolve_not_sent(superseded, "COALESCED")
+            previous = self._api_pending.get(key)
+            if previous is not None:
+                self._resolve_not_sent(previous, "COALESCED")
             self._api_pending[key] = cmd
             return
         if intent.intent_type == IntentType.AMEND:
             cancel_key = ("cancel", intent.strategy_id, intent.target_order_id)
             if cancel_key in self._api_pending:
-                self._dedup_release(intent.idempotency_key)
+                self._resolve_not_sent(cmd, "COALESCED")
                 return
+        previous = self._api_pending.get(key)
+        if previous is not None and intent.intent_type == IntentType.AMEND:
+            self._resolve_not_sent(previous, "COALESCED")
         self._api_pending[key] = cmd
 
     async def _api_worker(self) -> None:
@@ -5627,6 +5824,7 @@ class OrderAdapter:
                             "STORMGUARD_HALT_SKIP",
                             halt_exempt_blocked=self._is_strategy_halt_exempt(item.intent.strategy_id),
                         )
+                        self._release_gateway_exposure(item)
                         self._send_dispatch_rejection(item.intent, "dispatch_halt_skip")
                         try:
                             self._api_inflight.remove(item)
@@ -5647,6 +5845,7 @@ class OrderAdapter:
                             "BROKER_BACKPRESSURE",
                             "dispatch_broker_backpressure",
                         )
+                        self._resolve_gateway_reservation(item, "dispatch_broker_backpressure")
                         try:
                             self._api_inflight.remove(item)
                         except ValueError:
@@ -5669,6 +5868,7 @@ class OrderAdapter:
                             RejectionReason.DEADLINE_EXCEEDED,
                             "DEADLINE_EXPIRED",
                         )
+                        self._release_gateway_exposure(item)
                         self._release_slot_feedback(item.intent, "dispatch_deadline_expired")
                         try:
                             self._api_inflight.remove(item)
@@ -5679,6 +5879,8 @@ class OrderAdapter:
                         ok = await self._dispatch_to_api(item)
                         if ok:
                             self._dedup_commit(item.intent.idempotency_key, True, "dispatched", item.cmd_id)
+                            if self._gateway_dedup is not None:
+                                self._gateway_dedup.commit(item.intent.idempotency_key, True, "dispatched", item.cmd_id)
                         # Reached here = dispatch finished without cancel.
                         # On a CancelledError flight from _dispatch_to_api,
                         # this remove is skipped and the outer handler at

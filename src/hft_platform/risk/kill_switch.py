@@ -26,12 +26,15 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 from hft_platform.core import timebase
 from hft_platform.ops import release_audit
 from hft_platform.ops.runtime_state_store import atomic_write_json, exclusive_lock
+from hft_platform.risk.latch_presence import latch_present
 
 DEFAULT_PATH = ".state/kill_switch"
 LEGACY_PATHS: tuple[str, ...] = (".runtime/kill_switch",)
@@ -55,7 +58,7 @@ def _candidates(path: str | None) -> tuple[str, ...]:
 def active_path(path: str | None = None) -> str | None:
     """The first latch file present, or None. With no ``path``, legacy locations count too."""
     for candidate in _candidates(path):
-        if os.path.exists(candidate):
+        if latch_present(candidate):
             return candidate
     return None
 
@@ -73,20 +76,21 @@ def activate(reason: str, *, actor: str, path: str | None = None) -> str:
     understood reason would mask it.
     """
     target = path or kill_switch_path()
-    payload: dict[str, Any] = {"reason": reason, "timestamp_ns": timebase.now_ns(), "actor": actor}
+
+    payload: dict[str, Any] = {
+        "reason": reason,
+        "timestamp_ns": timebase.now_ns(),
+        "actor": actor,
+        "generation": uuid.uuid4().hex,
+    }
     with exclusive_lock(Path(target)):
         atomic_write_json(Path(target), payload)
     return target
 
 
-def deactivate(path: str | None = None) -> bool:
-    """Remove the latch from every location it may be in. False when there was nothing to remove."""
-    removed = False
-    for candidate in _candidates(path):
-        if os.path.exists(candidate):
-            os.remove(candidate)
-            removed = True
-    return removed
+def deactivate(path: str | None = None, *, token: str, reason: str, actor: str) -> bool:
+    """Release through the same token, lock and audit checks as operator resume."""
+    return release(token=token, reason=reason, actor=actor, path=path)
 
 
 def read_payload(path: str | None = None) -> dict[str, Any]:
@@ -110,7 +114,7 @@ def _records(path: str | None) -> dict[str, Any]:
     """Every present latch file mapped to its record (or the unreadable marker)."""
     found: dict[str, Any] = {}
     for candidate in _candidates(path):
-        if not os.path.exists(candidate):
+        if not latch_present(candidate):
             continue
         try:
             with open(candidate, "r") as fh:
@@ -142,15 +146,24 @@ def release(*, token: str, reason: str, actor: str, path: str | None = None) -> 
     Raises ValueError when ``token`` is not the current latch's token or the
     reason is empty; nothing is removed then.
 
-    The check and the removal share :func:`activate`'s lock: a stop written in
-    between would otherwise be deleted on the authority of the token for the
-    one before it. Only the primary location is ever written, so its lock
-    covers the legacy files too.
+    Hold each candidate's activation lock across the check and removal: callers
+    can explicitly activate a legacy path too. Acquire locks in a stable order
+    so competing releases cannot deadlock.
     """
-    with exclusive_lock(Path(path or kill_switch_path())):
+    with ExitStack() as locks:
+        for candidate in sorted(set(_candidates(path))):
+            locks.enter_context(exclusive_lock(Path(candidate)))
         records = _records(path)
         if not records:
             return False
+
+        if any(release_audit.token_for(record) == release_audit.UNREADABLE_TOKEN for record in records.values()):
+            raise ValueError("cannot release an unreadable kill switch record")
+
+        if any(
+            not isinstance(record, dict) or not isinstance(record.get("reason"), str) for record in records.values()
+        ):
+            raise ValueError("cannot release a damaged kill switch record")
         release_audit.check_release(current_token=_token_of(records), given_token=token, reason=reason)
         audit_path = Path(next(iter(records))).with_name(AUDIT_FILE)
         release_audit.append(audit_path, event="kill_switch_release", actor=actor, reason=reason, removed=records)

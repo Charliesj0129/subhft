@@ -17,6 +17,7 @@ Economics (TMFD6 — 微台期):
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import deque
 
@@ -312,7 +313,8 @@ def _fill_dedup_key(event: FillEvent) -> str:
     Built locally: strategies depend on contracts, not on the execution layer.
     """
     return (
-        f"v2|{event.symbol}|{event.order_id}|{event.side}|{event.price}|{event.qty}|{event.match_ts_ns}|{event.fill_id}"
+        f"v4|{len(event.account_id)}:{event.account_id}|{event.symbol}|{event.order_id}|{event.side}"
+        f"|{event.price}|{event.qty}|{event.match_ts_ns}|{event.fill_id}"
     )
 
 
@@ -619,7 +621,10 @@ class R47MakerStrategy(SimpleMarketMaker):
         if fid:
             dedup_key = _fill_dedup_key(event)
             if dedup_key in self._seen_fill_ids:
-                logger.warning("r47_duplicate_fill_skipped", fill_id=fid, dedup_key=dedup_key, symbol=event.symbol)
+                fields = (event.symbol, event.order_id, event.side, event.price, event.qty, event.match_ts_ns, fid)
+                logger.warning(
+                    "r47_duplicate_fill_skipped", fill_digest=hashlib.sha256(repr(fields).encode()).hexdigest()
+                )
                 return
             self._seen_fill_ids.add(dedup_key)
             if len(self._seen_fill_ids) > self._FILL_DEDUP_MAX:

@@ -352,7 +352,7 @@ class TestReplayDlq:
         with open(fpath, "w") as f:
             f.write("")
         result = replay_dlq(svc)
-        assert result["skipped"] == 1
+        assert result["failed"] == 1
 
     def test_replay_unknown_table(self, svc):
         import json
@@ -380,7 +380,7 @@ class TestReplayDlq:
 
 
 class TestCleanupOldDlqFiles:
-    def test_cleanup_deletes_old(self, svc):
+    def test_cleanup_preserves_old(self, svc):
         svc._dlq_retention_days = 0  # All files are old
         fpath = os.path.join(svc.dlq_dir, "old_file.jsonl")
         with open(fpath, "w") as f:
@@ -388,7 +388,7 @@ class TestCleanupOldDlqFiles:
         # Set old mtime
         os.utime(fpath, (0, 0))
         cleanup_old_dlq_files(svc)
-        assert not os.path.exists(fpath)
+        assert os.path.exists(fpath)
 
     def test_cleanup_archives_old(self, svc):
         svc._dlq_retention_days = 0
@@ -416,7 +416,7 @@ class TestCleanupOldDlqFiles:
 
 
 class TestCleanupCorruptFiles:
-    def test_cleanup_deletes_old(self, svc):
+    def test_cleanup_preserves_old(self, svc):
         svc._corrupt_retention_days = 0
         os.makedirs(svc.corrupt_dir, exist_ok=True)
         fpath = os.path.join(svc.corrupt_dir, "bad.jsonl")
@@ -424,7 +424,7 @@ class TestCleanupCorruptFiles:
             f.write("{}\n")
         os.utime(fpath, (0, 0))
         cleanup_old_corrupt_files(svc)
-        assert not os.path.exists(fpath)
+        assert os.path.exists(fpath)
 
     def test_cleanup_no_dir(self, svc):  # noqa: no-assert
         svc.corrupt_dir = "/nonexistent_corrupt"

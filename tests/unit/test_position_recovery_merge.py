@@ -321,13 +321,14 @@ class TestStartupReconWriteToStore:
         assert len(store._recovery_positions) == 0
 
 
-def test_fill_preserves_account_identity_after_recovering_from_a_broker_alias():
+def test_fill_does_not_consume_unverified_broker_alias():
     store = _make_store()
     store.load_recovery(account_id="broker", symbol="2330", net_qty=2, avg_price_scaled=100 * SCALE)
     fill = _make_fill(symbol="2330", account_id="acc1", side=Side.SELL, qty=1, price_scaled=100 * SCALE)
 
     delta = store.on_fill(fill)
 
-    assert delta.net_qty == 1
+    assert delta.net_qty == -1
     assert delta.account_id == "acc1"
     assert store.positions["acc1:strat_a:2330"].account_id == "acc1"
+    assert store._recovery_positions["broker:2330"]["net_qty"] == 2

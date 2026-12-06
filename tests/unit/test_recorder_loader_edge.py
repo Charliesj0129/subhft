@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hft_platform.recorder.loader import WALLoaderService
+from tests.unit.time_stub import sleepless_time
 
 # These tests exercise WAL edge cases, not dedup logic.
 pytestmark = pytest.mark.usefixtures("_disable_wal_dedup")
@@ -74,10 +75,7 @@ def test_wal_loader_invalid_json_archives(tmp_path):
     assert (corrupt_dir / fpath.name).exists()
 
 
-# Error path: insert failure → DLQ
-
-
-def test_wal_loader_insert_failure_still_archives(tmp_path):
+def test_wal_loader_insert_failure_retains_single_retry_source(tmp_path):
     wal_dir = tmp_path / "wal"
     archive_dir = tmp_path / "archive"
     wal_dir.mkdir()
@@ -109,12 +107,9 @@ def test_wal_loader_insert_failure_still_archives(tmp_path):
 
     loader.process_files()
 
-    # Phase 5: Failed inserts now go to DLQ after retry exhaustion
-    # File should NOT be archived (stays for retry or DLQ written)
-    dlq_dir = wal_dir / "dlq"
-    assert dlq_dir.exists()
-    dlq_files = list(dlq_dir.glob("market_data_*.jsonl"))
-    assert len(dlq_files) == 1
+    assert json.loads(fpath.read_text()) == row
+    assert not (archive_dir / fpath.name).exists()
+    assert not list((wal_dir / "dlq").glob("market_data_*.jsonl"))
     loader.ch_client.insert.assert_called()
 
 
@@ -130,7 +125,7 @@ def test_insert_with_retry_records_failed_after_retry_outcome(tmp_path):
     loader.metrics = MagicMock()
     loader._insert_max_retries = 2
 
-    with patch("time.sleep", return_value=None):
+    with patch("hft_platform.recorder._loader_ch.time", sleepless_time(return_value=None)):
         ok = loader._insert_with_retry(
             "hft.market_data",
             ["symbol"],
@@ -219,7 +214,7 @@ def test_cleanup_old_corrupt_files(tmp_path):
 
     loader._cleanup_old_corrupt_files()
 
-    assert not corrupt_file.exists()
+    assert corrupt_file.exists()
 
 
 # Archive cleanup (retention policy)

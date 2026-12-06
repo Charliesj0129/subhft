@@ -14,6 +14,7 @@ from hft_platform.reports.collector import (
     _with_retry,
 )
 from hft_platform.reports.models import SessionData
+from tests.unit.time_stub import sleepless_time
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -458,8 +459,8 @@ class TestWithRetry:
                 raise ConnectionError("refused")
             return "ok"
 
-        with patch("hft_platform.reports.collector.time.sleep") as mock_sleep:
+        with patch("hft_platform.reports.collector.time", sleepless_time()) as stub_time:
             _with_retry(_fn)
 
-        mock_sleep.assert_called_once()
-        assert mock_sleep.call_args[0][0] > 0
+        stub_time.sleep.assert_called_once()
+        assert stub_time.sleep.call_args[0][0] > 0

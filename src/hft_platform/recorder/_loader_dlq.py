@@ -6,8 +6,10 @@ argument so that the public API stays in ``loader.py``.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
+import tempfile
 from typing import Any
 
 from hft_platform.recorder._loader_common import (
@@ -31,9 +33,15 @@ def write_to_dlq(
     """Write failed rows to Dead Letter Queue for later analysis."""
     os.makedirs(svc.dlq_dir, exist_ok=True)
     ts = int(timebase.now_ns())
-    dlq_file = os.path.join(svc.dlq_dir, f"{table}_{ts}.jsonl")
+    temp_path: str | None = None
     try:
-        with open(dlq_file, "w") as f:
+        fd, temp_path = tempfile.mkstemp(prefix=f"{table}_{ts}_", suffix=".tmp", dir=svc.dlq_dir)
+        dlq_file = temp_path[:-4] + ".jsonl"
+        with os.fdopen(fd, "w") as f:
+            serialized_rows = [_dumps(row) for row in rows]
+            digest = hashlib.sha256((_dumps([table, len(rows)]) + "\n").encode("utf-8"))
+            for serialized in serialized_rows:
+                digest.update((serialized + "\n").encode("utf-8"))
             f.write(
                 _dumps(
                     {
@@ -42,14 +50,23 @@ def write_to_dlq(
                         "error": error,
                         "timestamp": ts,
                         "row_count": len(rows),
+                        "__dlq_version__": 1,
+                        "__sha256__": digest.hexdigest(),
                     }
                 )
                 + "\n"
             )
-            for row in rows:
-                f.write(_dumps(row) + "\n")
+            for serialized in serialized_rows:
+                f.write(serialized + "\n")
             f.flush()
             os.fsync(f.fileno())
+
+        os.link(temp_path, dlq_file)
+        dir_fd = os.open(svc.dlq_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
         logger.warning(
             "Wrote failed batch to DLQ",
             table=table,
@@ -63,11 +80,82 @@ def write_to_dlq(
                 logger.debug("operation_failed", error=str(exc))
     except Exception as e:
         logger.error("Failed to write to DLQ", table=table, error=str(e))
+    finally:
+        if temp_path is not None:
+            try:
+                os.unlink(temp_path)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning("Failed to remove temporary DLQ file", error=str(exc))
 
 
 # ---------------------------------------------------------------------------
 # DLQ replay
 # ---------------------------------------------------------------------------
+
+
+def _matching_archive(source: str, destination: str) -> bool:
+    from hft_platform.recorder._loader_wal import _archive_contents_match
+
+    try:
+        return _archive_contents_match(source, destination)
+    except OSError:
+        return False
+
+
+def _read_dlq_rows(fpath: str, expected_table: str | None = None) -> list:
+    """Read the complete batch, refusing corrupt or truncated DLQ files."""
+    rows: list = []
+    raw_rows: list[str] = []
+    expected_rows: int | None = None
+    expected_hash: str | None = None
+    table: str | None = None
+    with open(fpath, "r") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = _loads(line)
+            except Exception as exc:
+                raise ValueError("corrupt JSON in DLQ file") from exc
+            if isinstance(obj, dict) and any(key in obj for key in ("_dlq_meta", "__dlq_version__", "__sha256__")):
+                if obj.get("_dlq_meta") is not True:
+                    raise ValueError("invalid DLQ metadata marker")
+                count = obj.get("row_count")
+                if expected_rows is not None or type(count) is not int or count < 0:
+                    raise ValueError("invalid DLQ metadata")
+                expected_rows = count
+                if "__dlq_version__" in obj or "__sha256__" in obj:
+                    table = obj.get("table")
+                    expected_hash = obj.get("__sha256__")
+                    if (
+                        type(obj.get("__dlq_version__")) is not int
+                        or obj["__dlq_version__"] != 1
+                        or not isinstance(table, str)
+                        or not isinstance(expected_hash, str)
+                        or len(expected_hash) != 64
+                    ):
+                        raise ValueError("invalid DLQ integrity metadata")
+                continue
+            rows.append(obj)
+            raw_rows.append(line)
+    if expected_rows is not None and expected_rows != len(rows):
+        raise ValueError(f"DLQ row count mismatch: expected {expected_rows}, got {len(rows)}")
+    if expected_rows is None and not rows:
+        raise ValueError("empty DLQ file; possible truncation")
+    if expected_hash is not None:
+        from hft_platform.recorder._loader_wal import parse_table_from_filename
+
+        if expected_table is not None and parse_table_from_filename(f"{table}_0.jsonl") != expected_table:
+            raise ValueError("DLQ filename and metadata table mismatch")
+        digest = hashlib.sha256((_dumps([table, expected_rows]) + "\n").encode("utf-8"))
+        for line in raw_rows:
+            digest.update((line + "\n").encode("utf-8"))
+        if digest.hexdigest() != expected_hash:
+            raise ValueError("DLQ content hash mismatch")
+    return rows
 
 
 def replay_dlq(
@@ -106,11 +194,31 @@ def replay_dlq(
     if isinstance(max_files, int) and max_files > 0:
         file_names = file_names[:max_files]
 
-    from hft_platform.recorder._loader_wal import parse_table_from_filename
+    from hft_platform.recorder._loader_wal import (
+        _archive_without_overwrite,
+        parse_table_from_filename,
+    )
 
     for fname in file_names:
         selected += 1
         fpath = os.path.join(svc.dlq_dir, fname)
+        archive_path = os.path.join(svc.archive_dir, fname)
+
+        if os.path.lexists(archive_path):
+            if _matching_archive(fpath, archive_path):
+                if not dry_run:
+                    try:
+                        _archive_without_overwrite(fpath, archive_path)
+                    except OSError:
+                        failed += 1
+                        errors.append(fname)
+                        continue
+                replayed += 1
+                continue
+            logger.error("DLQ archive destination exists; retaining source", file=fname)
+            failed += 1
+            errors.append(fname)
+            continue
 
         table = parse_table_from_filename(fname)
         if table == "unknown":
@@ -119,24 +227,11 @@ def replay_dlq(
             continue
 
         try:
-            rows: list = []
-            with open(fpath, "r") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = _loads(line)
-                    except Exception as _exc:  # noqa: BLE001
-                        continue
-                    if isinstance(obj, dict) and obj.get("_dlq_meta"):
-                        continue
-                    rows.append(obj)
-
+            rows = _read_dlq_rows(fpath, table)
             if not rows:
                 logger.info("DLQ replay: empty file, archiving", file=fname)
                 if not dry_run:
-                    shutil.move(fpath, os.path.join(svc.archive_dir, fname))
+                    _archive_without_overwrite(fpath, archive_path)
                 skipped += 1
                 continue
 
@@ -154,7 +249,7 @@ def replay_dlq(
 
             success = svc.insert_batch(table, rows)
             if success:
-                shutil.move(fpath, os.path.join(svc.archive_dir, fname))
+                _archive_without_overwrite(fpath, archive_path)
                 logger.info(
                     "DLQ replay: success, archived",
                     file=fname,
@@ -203,7 +298,7 @@ def replay_dlq(
 
 
 def cleanup_old_dlq_files(svc: Any) -> None:
-    """Remove or archive DLQ files older than retention period (B3)."""
+    """Archive old DLQ files; preserve unreplayed files without an archive."""
     now = timebase.now_s()
     if now - svc._last_dlq_cleanup_ts < svc._dlq_cleanup_interval_s:
         return
@@ -215,7 +310,7 @@ def cleanup_old_dlq_files(svc: Any) -> None:
     retention_seconds = svc._dlq_retention_days * 86400
     cutoff_ts = now - retention_seconds
     archived = 0
-    deleted = 0
+    retained = 0
 
     try:
         for fname in os.listdir(svc.dlq_dir):
@@ -230,11 +325,14 @@ def cleanup_old_dlq_files(svc: Any) -> None:
                 if svc._dlq_archive_path:
                     os.makedirs(svc._dlq_archive_path, exist_ok=True)
                     dest = os.path.join(svc._dlq_archive_path, fname)
+                    if os.path.exists(dest):
+                        logger.error("DLQ archive destination exists; preserving source", file=fname)
+                        retained += 1
+                        continue
                     shutil.move(fpath, dest)
                     archived += 1
                 else:
-                    os.remove(fpath)
-                    deleted += 1
+                    retained += 1
             except Exception as e:
                 logger.warning(
                     "Failed to clean up DLQ file",
@@ -242,24 +340,26 @@ def cleanup_old_dlq_files(svc: Any) -> None:
                     error=str(e),
                 )
 
-        if archived or deleted:
+        if archived or retained:
             logger.info(
                 "DLQ cleanup completed",
                 archived=archived,
-                deleted=deleted,
+                retained=retained,
                 retention_days=svc._dlq_retention_days,
             )
-            if svc.metrics:
+            if archived and svc.metrics:
                 try:
-                    svc.metrics.dlq_size_total.labels(source="cleanup").inc(archived + deleted)
+                    svc.metrics.dlq_size_total.labels(source="cleanup").inc(archived)
                 except Exception as exc:
                     logger.debug("operation_failed", error=str(exc))
+        if retained:
+            logger.warning("Unreplayed DLQ files retained", retained=retained)
     except Exception as e:
         logger.warning("DLQ cleanup failed", error=str(e))
 
 
 def cleanup_old_corrupt_files(svc: Any) -> None:
-    """Remove corrupt files older than retention period (B5)."""
+    """Report old corrupt files without deleting evidence or recoverable rows."""
     now = timebase.now_s()
     if now - svc._last_corrupt_cleanup_ts < svc._dlq_cleanup_interval_s:
         return
@@ -270,7 +370,7 @@ def cleanup_old_corrupt_files(svc: Any) -> None:
 
     retention_seconds = svc._corrupt_retention_days * 86400
     cutoff_ts = now - retention_seconds
-    deleted = 0
+    retained = 0
 
     try:
         for fname in os.listdir(svc.corrupt_dir):
@@ -281,8 +381,7 @@ def cleanup_old_corrupt_files(svc: Any) -> None:
                 mtime = os.path.getmtime(fpath)
                 if mtime >= cutoff_ts:
                     continue
-                os.remove(fpath)
-                deleted += 1
+                retained += 1
             except Exception as e:
                 logger.warning(
                     "Failed to clean up corrupt file",
@@ -290,10 +389,10 @@ def cleanup_old_corrupt_files(svc: Any) -> None:
                     error=str(e),
                 )
 
-        if deleted:
-            logger.info(
-                "Corrupt file cleanup completed",
-                deleted=deleted,
+        if retained:
+            logger.warning(
+                "Corrupt files retained for recovery",
+                retained=retained,
                 retention_days=svc._corrupt_retention_days,
             )
     except Exception as e:
@@ -425,6 +524,9 @@ def quarantine_corrupt_file(svc: Any, fpath: str, fname: str, reason: str) -> No
     os.makedirs(svc.corrupt_dir, exist_ok=True)
     try:
         dest_path = os.path.join(svc.corrupt_dir, fname)
+        if os.path.exists(dest_path):
+            logger.error("Quarantine destination exists; preserving source", file=fname, dest=dest_path)
+            return
         shutil.move(fpath, dest_path)
         logger.error(
             "Moved corrupt WAL to quarantine",
@@ -438,3 +540,9 @@ def quarantine_corrupt_file(svc: Any, fpath: str, fname: str, reason: str) -> No
             file=fname,
             error=str(e),
         )
+    else:
+        if svc.metrics:
+            try:
+                svc.metrics.wal_corrupt_files_total.inc()
+            except Exception as e:
+                logger.error("Failed to record corrupt WAL metric", error=str(e))

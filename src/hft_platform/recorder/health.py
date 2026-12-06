@@ -62,7 +62,7 @@ class PipelineHealthTracker:
         """Record a degradation event.
 
         event_type: "wal_fallback", "drop", "ch_timeout", "ch_error",
-                    "data_loss", "ch_connected", "ch_disconnected"
+                    "data_loss", "wal_failure", "ch_connected", "ch_disconnected"
         """
         now = time.monotonic()
         with self._lock:
@@ -109,7 +109,7 @@ class PipelineHealthTracker:
                 continue
             if etype == "data_loss":
                 has_data_loss = True
-            elif etype == "wal_fallback":
+            elif etype in ("wal_fallback", "wal_failure"):
                 has_wal_fallback = True
             elif etype == "drop":
                 has_drops = True
