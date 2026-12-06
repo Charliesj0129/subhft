@@ -18,6 +18,17 @@ snapshot and the fill path calls on_position() after each PositionDelta. Call
 on_pnl() right after RiskEngine.record_pnl so a crossed loss limit is
 seen before the next cycle. A cycle that raises is logged and counted, and
 clears the daily-loss open flag (fail closed).
+
+Each rk row is rewritten through risk.rk_write_row, a seqlock the kernel
+reads with acquire loads, so the kernel never decides on a half-written row.
+StormGuard transitions reach ctl[K_SG_STATE] synchronously: the publisher
+installs a StormGuard state sink (store_sg_state) that _transition calls
+under StormGuard's lock, and the per-cycle mirror store is taken under the
+same lock, so a stale cycle can never overwrite a newer HALT.
+
+K_TRADING_ENABLED is set only by arm_trading, which arms when the caller
+asserts every precondition explicitly, and the sticky kernel fault (see
+kernel.emit_intents) is cleared only by reset_fault.
 """
 
 from __future__ import annotations
@@ -27,10 +38,14 @@ import time
 from typing import Any, Callable
 
 import structlog
+from numba import njit
 
 from hft_platform.core import timebase
+from hft_platform.hotpath._intrinsics import load_acquire, store_release
 from hft_platform.hotpath.engine import HotPathEngine
+from hft_platform.hotpath.kernel import acknowledge_fault
 from hft_platform.hotpath.layout import FBK_NET_POS
+from hft_platform.hotpath.r47 import G_FAULT
 from hft_platform.hotpath.risk import (
     DAY_NS,
     K_BP_START_MONO,
@@ -45,6 +60,7 @@ from hft_platform.hotpath.risk import (
     K_PUBLISH_MAX_AGE,
     K_PUBLISH_MONO,
     K_SG_STATE,
+    K_TRADING_ENABLED,
     RESET_OFFSET_NS,
     RK_EXP_END,
     RK_EXP_START,
@@ -53,6 +69,8 @@ from hft_platform.hotpath.risk import (
     RK_PER_SYM_NOTIONAL,
     RK_PRICE_CAP,
     RK_VALID,
+    RK_VER,
+    rk_write_row,
 )
 from hft_platform.risk.expiry import expiry_window_ns
 from hft_platform.risk.validators import (
@@ -79,6 +97,63 @@ logger = structlog.get_logger(__name__)
 
 class UnsupportedRiskConfigError(ValueError):
     pass
+
+
+@njit(cache=True, nogil=True)
+def store_sg_state(ctl, state):
+    """Mirror one StormGuard state into ctl[K_SG_STATE] with a release store."""
+    store_release(ctl, K_SG_STATE, state)
+
+
+@njit(cache=True, nogil=True)
+def _store_word(ctl, k, value):
+    store_release(ctl, k, value)
+
+
+@njit(cache=True, nogil=True)
+def _load_word(arr, k):
+    return load_acquire(arr, k)
+
+
+def arm_trading(ctl: Any, *, reconciled: bool, ledger_enforce: bool, fresh_publish: bool) -> bool:
+    """Set K_TRADING_ENABLED only when every precondition is asserted as the literal True.
+
+    reconciled: positions and live orders were reconciled with the broker;
+    ledger_enforce: the ledger journal runs in enforce mode; fresh_publish:
+    RiskPublisher completed a cycle within its max age. Anything else, a
+    truthy non-bool included, refuses: the word is stored as 0 (disarmed)
+    and False is returned.
+    """
+    if reconciled is True and ledger_enforce is True and fresh_publish is True:
+        _store_word(ctl, K_TRADING_ENABLED, 1)
+        return True
+    _store_word(ctl, K_TRADING_ENABLED, 0)
+    logger.warning(
+        "hotpath_arm_refused",
+        reconciled=reconciled is True,
+        ledger_enforce=ledger_enforce is True,
+        fresh_publish=fresh_publish is True,
+    )
+    return False
+
+
+def disarm_trading(ctl: Any) -> None:
+    _store_word(ctl, K_TRADING_ENABLED, 0)
+
+
+def fault_count(g: Any) -> int:
+    return int(_load_word(g, G_FAULT))
+
+
+def reset_fault(ctl: Any, g: Any) -> int:
+    """Acknowledge every kernel fault latched so far, re-enabling NEW; returns the count acknowledged.
+
+    Call only after the consumer reconciled live orders, since a fault means
+    a command or an intent row was lost.
+    """
+    seen = int(acknowledge_fault(ctl, g))
+    logger.warning("hotpath_fault_reset", faults=seen)
+    return seen
 
 
 def _validators(risk_engine: Any) -> dict[type, Any]:
@@ -135,6 +210,9 @@ class RiskPublisher:
         self.broker_silence_ns = broker_silence_ns
         self.max_age_ns = max_age_ns
         self.positions_from_fills = positions_from_fills
+        set_state_sink = getattr(risk_engine.storm_guard, "set_state_sink", None)
+        if set_state_sink is None:
+            raise UnsupportedRiskConfigError("StormGuard has no state sink: HALT would reach the kernel a cycle late")
         self.errors = 0
         self._net_sent: dict[int, int] = {}
         self._net_want: dict[int, int] = {}
@@ -142,6 +220,8 @@ class RiskPublisher:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        ctl = hp.ctl
+        set_state_sink(lambda state: store_sg_state(ctl, int(state)))
 
     def publish_constants(self, now_ns: int) -> None:
         pb = self.v[PriceBandValidator]
@@ -178,12 +258,9 @@ class RiskPublisher:
                 (RK_EXP_START, min(int(window[0]), NEVER)),
                 (RK_EXP_END, min(int(window[1]), NEVER)),
             )
-            if rk[s, RK_VALID] == 1 and all(rk[s, k] == v for k, v in row):
+            if rk[s, RK_VALID] == 1 and rk[s, RK_VER] & 1 == 0 and all(rk[s, k] == v for k, v in row):
                 continue
-            rk[s, RK_VALID] = 0
-            for k, v in row:
-                rk[s, k] = v
-            rk[s, RK_VALID] = 1
+            rk_write_row(rk, s, *(v for _, v in row))
         pl = self.v[PositionLimitValidator]
         strat_cfg = pl.strat_configs.get(sid, {})
         max_lots = pl._max_position_cache.get(sid)
@@ -204,7 +281,12 @@ class RiskPublisher:
         open_ok, valid_until, boundary, _ = daily_loss_view(dl, now_ns)
         if open_ok == 0:
             ctl[K_DL_OPEN_OK] = 0
-        ctl[K_SG_STATE] = int(sg.state)
+        lock = getattr(sg, "_state_lock", None)
+        if lock is None:
+            store_sg_state(ctl, int(sg.state))
+        else:
+            with lock:
+                store_sg_state(ctl, int(sg.state))
         ctl[K_HALT_EXEMPT] = 1 if self.strategy_id in sg._halt_exempt_strategies else 0
         ctl[K_BP_THR_US] = int(sg.thresholds.broker_backpressure_silence_us)
         silence = int(self.broker_silence_ns()) if self.broker_silence_ns is not None else 0

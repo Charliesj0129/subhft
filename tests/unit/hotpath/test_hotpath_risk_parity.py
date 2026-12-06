@@ -52,13 +52,14 @@ from hft_platform.hotpath.layout import (
     CMD_DEADLINE_MONO,
     CMD_DECISION_PRICE,
     CMD_KIND,
+    CMD_QTY,
     CMD_REASON,
     CMD_SG_STATE,
     OP_NEW,
     OP_REJECT,
     OP_SLOW_INTENT,
 )
-from hft_platform.hotpath.r47 import CF_TTL_NS, G_CMD_ID, IB_KIND, IB_PRICE, IB_SIDE, IBK_NEW
+from hft_platform.hotpath.r47 import CF_TTL_NS, G_CMD_ID, IB_KIND, IB_PRICE, IB_QTY, IB_SIDE, IBK_NEW
 from hft_platform.hotpath.ring import TAIL
 from hft_platform.recorder import audit as audit_mod
 from hft_platform.risk import engine as risk_engine_mod
@@ -311,12 +312,14 @@ def _assert_parity(out: Outcome) -> None:
 def _assert_command_row(out: Outcome, ctx: str) -> None:
     row, code = out.row, out.code
     kind = int(row[CMD_KIND])
+    assert int(row[CMD_QTY]) == out.case.qty, f"command qty {row[CMD_QTY]} != intent qty {out.case.qty}. {ctx}"
     if code == hr.R_OK:
         assert kind == OP_NEW, ctx
         cmd = out.cmd
         assert cmd is not None, ctx
         assert out.cmd_seq_step == 1, f"kernel advanced the command sequence by {out.cmd_seq_step}. {ctx}"
         assert int(cmd.cmd_id) == out.before["cmd_id"] + 1, ctx
+        assert int(row[CMD_QTY]) == int(cmd.intent.qty), f"qty {row[CMD_QTY]} vs {cmd.intent.qty}. {ctx}"
         assert int(row[CMD_CREATED_NS]) == int(cmd.created_ns), f"created_ns {row[CMD_CREATED_NS]} vs {cmd.created_ns}"
         assert int(row[CMD_DEADLINE_MONO]) == int(cmd.deadline_ns), (
             f"deadline {row[CMD_DEADLINE_MONO]} vs {cmd.deadline_ns}"
@@ -504,7 +507,6 @@ class Rig:
         row = None
         seq_before = int(self.r47["g"][G_CMD_ID])
         if via == "emit":
-            assert case.qty == 1, "kernel.emit_intents always prices one lot"
             row = self.emit(sym_idx, case, wall, mono)
         decision = self.engine.evaluate(self.intent(case, wall))
         after = self.snapshot()
@@ -520,7 +522,7 @@ class Rig:
 
     def emit(self, sym_idx: int, case: Case, wall: int, mono: int):
         ib = self.r47["ib"]
-        ib[0, IB_KIND], ib[0, IB_SIDE], ib[0, IB_PRICE] = IBK_NEW, case.side, case.price
+        ib[0, IB_KIND], ib[0, IB_SIDE], ib[0, IB_PRICE], ib[0, IB_QTY] = IBK_NEW, case.side, case.price, case.qty
         cur = self.cmds.cursors
         kernel_mod.emit_intents(
             1,
@@ -824,6 +826,22 @@ def test_kernel_emit_intents_commands_match_python_decision_and_create_command(r
     fuzz()
     assert REJECT_CODES_ALWAYS - {hr.R_EXPIRY} <= set(tally)
     print(f"EMIT[{rig.name}] n={sum(tally.values())} slow_rate={_slow_rate(tally):.4f}")
+
+
+def test_kernel_emit_intents_commands_match_python_for_multi_lot_quantities(rig):
+    """The intent quantity reaches risk and the command row: multi-lot orders match RiskEngine and create_command."""
+    cases = edge_cases(rig, qtys=(2, 3))
+    tally = _run_table(rig, cases, via="emit")
+    assert tally[hr.R_OK] > 0, "no approved multi-lot command was compared against create_command"
+    assert tally[hr.R_MAX_NOTIONAL] + tally[hr.R_PER_SYMBOL_NOTIONAL] > 0, "notional was never priced per lot"
+
+    @settings(max_examples=EMIT_EXAMPLES // 2, **FUZZ_SETTINGS)
+    @given(case=case_strategy(rig, qtys=(2, 3, 5)))
+    def fuzz(case):
+        tally[rig.check(case, via="emit").code] += 1
+
+    fuzz()
+    assert REJECT_CODES_ALWAYS - {hr.R_EXPIRY} <= set(tally)
 
 
 def test_kernel_only_hands_reducing_orders_to_python_while_platform_is_healthy(rig):
@@ -1213,6 +1231,21 @@ def test_publisher_refuses_price_band_validator_with_lob_band(prod_engine):
 def test_publisher_refuses_stormguard_without_a_broker_silence_source(prod_engine):
     prod_engine.storm_guard = SimpleNamespace()
     with pytest.raises(UnsupportedRiskConfigError, match="broker silence"):
+        _publisher_for(prod_engine)
+
+
+def test_publisher_trigger_halt_reaches_kernel_before_the_next_publish_cycle(prod_engine):
+    publisher = _publisher_for(prod_engine)
+    ctl = publisher.hp.ctl
+    assert int(ctl[hr.K_SG_STATE]) == hr.SG_NORMAL
+    prod_engine.storm_guard.trigger_halt("test")
+    assert int(ctl[hr.K_SG_STATE]) == hr.SG_HALT
+
+
+def test_publisher_refuses_stormguard_without_a_state_sink(prod_engine):
+    guard = prod_engine.storm_guard
+    prod_engine.storm_guard = SimpleNamespace(broker_silence_ns=guard.broker_silence_ns)
+    with pytest.raises(UnsupportedRiskConfigError, match="state sink"):
         _publisher_for(prod_engine)
 
 

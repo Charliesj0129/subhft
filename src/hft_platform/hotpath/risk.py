@@ -12,6 +12,15 @@ the order did not reduce, and an order that only a bypass would let through
 goes to the slow path, where the RiskEngine reads the live position store.
 The kernel's own net position (RK_NET) can lag a fill by one publish cycle,
 so it is never the reason an order is approved.
+
+Each rk row is a seqlock: the publisher (rk_write_row, single writer under
+RiskPublisher._lock) makes RK_VER odd with a release store, writes the
+limits, then makes it even again with a release store. The kernel snapshots
+the limits between two acquire loads of RK_VER and uses the snapshot only if
+both are the same even value; after RK_READ_ATTEMPTS failed snapshots the NEW
+is rejected with R_TORN_ROW (fail closed). RK_NET is outside the seqlock:
+the kernel thread is its only writer. A row written directly with RK_VER
+left at 0 (tests, scratch rigs) reads as a stable row.
 """
 
 from __future__ import annotations
@@ -19,6 +28,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
+from hft_platform.hotpath._intrinsics import fence_acquire, fence_release, load_acquire, store_release
 from hft_platform.hotpath.layout import SIDE_BUY, SIDE_SELL
 
 K_SG_STATE = 0
@@ -45,6 +55,7 @@ K_PUBLISH_MONO = 20
 K_PUBLISH_MAX_AGE = 21
 K_CLK_SEQ = 22
 K_BATCH = 23
+K_FAULT_ACK = 24
 K_WIDTH = 32
 
 RK_VALID = 0
@@ -55,7 +66,9 @@ RK_MULT = 4
 RK_EXP_START = 5
 RK_EXP_END = 6
 RK_NET = 7
-RK_WIDTH = 8
+RK_VER = 8
+RK_WIDTH = 16
+RK_READ_ATTEMPTS = 3
 
 SG_NORMAL = 0
 SG_WARM = 1
@@ -77,6 +90,8 @@ R_HALT_POST_APPROVE = 11
 R_DISABLED = 12
 R_CMD_RING_FULL = 13
 R_INVALID_SIDE = 14
+R_TORN_ROW = 15
+R_FAULTED = 16
 SLOW_FIRST = 20
 S_UNRESOLVED = 20
 S_EXEMPT = 21
@@ -100,6 +115,8 @@ REASON_TEXT = {
     R_DISABLED: "HOTPATH_TRADING_DISABLED",
     R_CMD_RING_FULL: "HOTPATH_COMMAND_RING_FULL",
     R_INVALID_SIDE: "INVALID_SIDE",
+    R_TORN_ROW: "HOTPATH_RISK_ROW_TORN",
+    R_FAULTED: "HOTPATH_FAULT_LATCHED",
 }
 
 DAY_NS = 86_400_000_000_000
@@ -162,16 +179,52 @@ def check_storm_guard(ctl, exempt, now_mono):
     return R_OK
 
 
+@njit(cache=True, nogil=True)
+def rk_write_row(rk, s, price_cap, max_notional, per_sym_notional, mult, exp_start, exp_end):
+    """Seqlock writer for one rk row (single writer); RK_NET is not touched."""
+    r = rk[s]
+    ver = r[RK_VER]
+    store_release(r, RK_VER, ver + 1)
+    fence_release()
+    r[RK_PRICE_CAP] = price_cap
+    r[RK_MAX_NOTIONAL] = max_notional
+    r[RK_PER_SYM_NOTIONAL] = per_sym_notional
+    r[RK_MULT] = mult
+    r[RK_EXP_START] = exp_start
+    r[RK_EXP_END] = exp_end
+    r[RK_VALID] = 1
+    store_release(r, RK_VER, ver + 2)
+
+
 @njit(cache=True, nogil=True, inline="always")
-def check_notional(r, price, qty):
-    mult = r[RK_MULT]
+def rk_read_row(r):
+    """Seqlock snapshot: (ok, valid, cap, max_notional, per_sym_notional, mult, exp_start, exp_end)."""
+    for _ in range(RK_READ_ATTEMPTS):
+        ver = load_acquire(r, RK_VER)
+        if ver & 1:
+            continue
+        valid = r[RK_VALID]
+        cap = r[RK_PRICE_CAP]
+        max_notional = r[RK_MAX_NOTIONAL]
+        per_sym = r[RK_PER_SYM_NOTIONAL]
+        mult = r[RK_MULT]
+        exp_start = r[RK_EXP_START]
+        exp_end = r[RK_EXP_END]
+        fence_acquire()
+        if load_acquire(r, RK_VER) == ver:
+            return True, valid, cap, max_notional, per_sym, mult, exp_start, exp_end
+    return False, 0, 0, 0, 0, 0, 0, 0
+
+
+@njit(cache=True, nogil=True, inline="always")
+def check_notional(mult, max_notional, per_sym_notional, price, qty):
     if mult <= 0 or price > INT64_MAX // mult or price * mult > INT64_MAX // qty:
         return S_OVERFLOW, 0, 0
     notional = price * qty * mult
-    if notional > r[RK_MAX_NOTIONAL]:
-        return R_MAX_NOTIONAL, notional, r[RK_MAX_NOTIONAL]
-    if notional > r[RK_PER_SYM_NOTIONAL]:
-        return R_PER_SYMBOL_NOTIONAL, notional, r[RK_PER_SYM_NOTIONAL]
+    if notional > max_notional:
+        return R_MAX_NOTIONAL, notional, max_notional
+    if notional > per_sym_notional:
+        return R_PER_SYMBOL_NOTIONAL, notional, per_sym_notional
     return R_OK, 0, 0
 
 
@@ -186,7 +239,9 @@ def check_daily_loss(ctl, now_wall):
 
 
 @njit(cache=True, nogil=True, inline="always")
-def check_opening(ctl, r, side, price, qty, now_wall, now_mono):
+def check_opening(
+    ctl, cap, max_notional, per_sym_notional, mult, exp_start, exp_end, net, side, price, qty, now_wall, now_mono
+):
     code = check_storm_guard(ctl, ctl[K_HALT_EXEMPT] != 0, now_mono)
     if code != R_OK:
         return code, 0, 0
@@ -194,12 +249,11 @@ def check_opening(ctl, r, side, price, qty, now_wall, now_mono):
         return R_PRICE_ZERO, 0, 0
     if qty <= 0:
         return R_QTY_ZERO, 0, 0
-    if price > r[RK_PRICE_CAP]:
-        return R_PRICE_CAP, price, r[RK_PRICE_CAP]
-    code, aux0, aux1 = check_notional(r, price, qty)
+    if price > cap:
+        return R_PRICE_CAP, price, cap
+    code, aux0, aux1 = check_notional(mult, max_notional, per_sym_notional, price, qty)
     if code != R_OK:
         return code, aux0, aux1
-    net = r[RK_NET]
     if side == SIDE_BUY:
         if net > INT64_MAX - qty:
             return S_OVERFLOW, 0, 0
@@ -213,7 +267,7 @@ def check_opening(ctl, r, side, price, qty, now_wall, now_mono):
     code = check_daily_loss(ctl, now_wall)
     if code != R_OK:
         return code, 0, 0
-    if ctl[K_EXPIRY_ENABLED] != 0 and r[RK_EXP_START] <= now_wall < r[RK_EXP_END]:
+    if ctl[K_EXPIRY_ENABLED] != 0 and exp_start <= now_wall < exp_end:
         return R_EXPIRY, 0, 0
     return R_OK, 0, 0
 
@@ -228,11 +282,17 @@ def risk_check_new(ctl, rk, s, side, price, qty, now_wall, now_mono):
     if published < 0 or now_mono < published or now_mono - published > ctl[K_PUBLISH_MAX_AGE]:
         return S_STALE_CONTROL, 0, 0
     r = rk[s]
-    if r[RK_VALID] == 0:
+    ok, valid, cap, max_notional, per_sym, mult, exp_start, exp_end = rk_read_row(r)
+    if not ok:
+        return R_TORN_ROW, 0, 0
+    if valid == 0:
         return S_UNRESOLVED, 0, 0
     if side != SIDE_BUY and side != SIDE_SELL:
         return R_INVALID_SIDE, 0, 0
-    code, aux0, aux1 = check_opening(ctl, r, side, price, qty, now_wall, now_mono)
-    if code != R_OK and code < SLOW_FIRST and price > 0 and qty > 0 and reduces(side, qty, r[RK_NET]):
+    net = r[RK_NET]
+    code, aux0, aux1 = check_opening(
+        ctl, cap, max_notional, per_sym, mult, exp_start, exp_end, net, side, price, qty, now_wall, now_mono
+    )
+    if code != R_OK and code < SLOW_FIRST and price > 0 and qty > 0 and reduces(side, qty, net):
         return S_REDUCE_BYPASS, 0, 0
     return code, aux0, aux1

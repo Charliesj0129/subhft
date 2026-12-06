@@ -183,6 +183,7 @@ class StormGuard:
 
     __slots__ = (
         "state",
+        "_state_sink",
         "thresholds",
         "metrics",
         "last_state_change",
@@ -291,6 +292,7 @@ class StormGuard:
         position_provider: Callable[[str, str], int] | None = None,
     ):
         self.state = StormGuardState.NORMAL
+        self._state_sink: Callable[[int], None] | None = None
         self.thresholds = thresholds or RiskThresholds()
         # Before _apply_env_overrides: it publishes the latency inputs' armed
         # state, which needs the registry, and resizes the slow-order window.
@@ -1122,6 +1124,9 @@ class StormGuard:
         old_state_int = int(old_state) if isinstance(old_state, StormGuardState) else -1
         self.state = new_state
         self.last_state_change = time.monotonic()
+        sink = self._state_sink
+        if sink is not None:
+            sink(int(new_state))
 
         # P1 fix: record intent to emit metrics/audit OUTSIDE the lock.
         self._pending_transition_emit.append(
@@ -1142,6 +1147,19 @@ class StormGuard:
             and self._on_halt_callback is not None
         )
         return old_state, should_fire
+
+    def set_state_sink(self, sink: Callable[[int], None] | None) -> None:
+        """Mirror every state transition into an external control word, synchronously.
+
+        The sink is called with the new state under ``_state_lock`` from
+        ``_transition`` (so a HALT reaches it before ``trigger_halt`` returns),
+        and once here with the current state. It must not block or take
+        locks: the compiled hot path installs a single release store.
+        """
+        with self._state_lock:
+            self._state_sink = sink
+            if sink is not None:
+                sink(int(self.state))
 
     def _emit_pending_transition(self) -> None:
         """Flush queued transition side-effects (metrics + audit) outside _state_lock.
