@@ -241,6 +241,7 @@ class StormGuard:
         # the difference from the holds above is who may clear it: only the
         # operator, by removing the latch file. A restart cannot.
         "_manual_latch_hold",
+        "_boot_recovery_hold",
         # P0-I4: engine loop reference bound via ``bind_loop()`` by HFTSystem.run().
         # Used by ``_fire_halt_callback`` to dispatch coroutine halt callbacks from
         # non-asyncio threads (e.g. bootstrap lease-refresh daemon).
@@ -360,6 +361,7 @@ class StormGuard:
         self._daily_loss_hold: bool = False
         self._kill_switch_hold: bool = False
         self._manual_latch_hold: bool = False
+        self._boot_recovery_hold: bool = False
         # P0-I4: engine loop reference; bound by HFTSystem.run() via ``bind_loop``.
         # When ``None``, ``_fire_halt_callback`` falls back to a best-effort
         # ``asyncio.get_running_loop()`` lookup (safe on the loop thread itself).
@@ -866,6 +868,15 @@ class StormGuard:
                     self._de_escalate_count = 0
                     logger.warning(
                         "stormguard_deescalation_blocked_manual_latch_hold",
+                        current_state=self.state.name,
+                        target_state=new_state.name,
+                    )
+                    current_state = self.state
+                    return current_state
+                if self.state == StormGuardState.HALT and self._boot_recovery_hold:
+                    self._de_escalate_count = 0
+                    logger.debug(
+                        "stormguard_deescalation_blocked_boot_recovery_hold",
                         current_state=self.state.name,
                         target_state=new_state.name,
                     )
@@ -1762,6 +1773,7 @@ class StormGuard:
                 ("manual_latch", self._manual_latch_hold),
                 ("reconciliation", self._reconciliation_hold),
                 ("daily_loss", self._daily_loss_hold),
+                ("boot_recovery", self._boot_recovery_hold),
             )
             if held
         ]
@@ -1847,3 +1859,42 @@ class StormGuard:
     def manual_latch_hold(self) -> bool:
         """Whether the manual-latch hold is active (read-only)."""
         return self._manual_latch_hold
+
+    def engage_boot_recovery_halt(self, reason: str) -> None:
+        """Enter HALT and hold it until automatic restart recovery releases it.
+
+        The hold is set before the transition so no ``update()`` running on
+        another thread can de-escalate between the two. NEW is blocked by HALT;
+        CANCEL and reduce-only orders still pass ``_validate_locked``.
+
+        ``update()`` refuses to de-escalate HALT while the hold is set, the same
+        shape as the kill-switch and manual-latch holds. Only automatic restart
+        recovery (``execution/auto_recovery.py``) clears it, once every working
+        order is cancelled, the broker has quiesced, and the store matches the
+        broker; no operator action is involved. The blocked de-escalation is
+        logged at debug because it is the expected state of every boot tick.
+        Thread-safe.
+        """
+        with self._state_lock:
+            self._boot_recovery_hold = True
+        self.trigger_halt(reason)
+        logger.warning("stormguard_boot_recovery_hold_engaged", reason=reason)
+
+    def release_boot_recovery_hold(self) -> None:
+        """Clear the boot-recovery hold; HALT then de-escalates through ``update()``.
+
+        Release, not a forced transition: any other hold still in force
+        (kill switch, manual latch, daily loss, reconciliation) keeps HALT, and
+        the normal cooldown and consecutive-clear hysteresis still apply.
+        Thread-safe.
+        """
+        with self._state_lock:
+            old = self._boot_recovery_hold
+            self._boot_recovery_hold = False
+        if old:
+            logger.warning("stormguard_boot_recovery_hold_released", current_state=self.state.name)
+
+    @property
+    def boot_recovery_hold(self) -> bool:
+        """Whether the boot-recovery hold is active (read-only)."""
+        return self._boot_recovery_hold

@@ -136,6 +136,75 @@ def _mtm_repeat_ticks_from_env() -> int:
     return max(0, value)
 
 
+def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
+    """Boot into HALT under the boot-recovery hold when automatic restart recovery is on.
+
+    Runs before the order session logs in and before any order service
+    starts, so nothing can dispatch a NEW order ahead of the hold. Sets
+    ``startup_verifier.broker_is_truth`` so a checkpoint/broker quantity
+    mismatch is restored at the broker quantity instead of latching the
+    kill switch, and marks the store unverified: no checkpoint is written
+    until the coordinator arms. ``HFT_AUTO_RECOVERY_ENABLED=0`` restores the
+    legacy latch-and-operator path.
+    """
+    from hft_platform.execution.auto_recovery import (
+        AutoRecoveryConfig,
+        AutoRecoveryCoordinator,
+        auto_recovery_enabled,
+    )
+
+    if not auto_recovery_enabled():
+        logger.warning("auto_recovery_disabled_legacy_recovery_latch_in_force")
+        return False
+    if getattr(system, "storm_guard", None) is None:
+        logger.critical("auto_recovery_unavailable_without_storm_guard")
+        return False
+    system._auto_recovery_pending = True
+    verifier = getattr(system, "startup_verifier", None)
+    if verifier is not None:
+        verifier.broker_is_truth = True
+    runner = getattr(system, "strategy_runner", None)
+    raw_exec_queue = getattr(system, "raw_exec_queue", None)
+    system.auto_recovery = AutoRecoveryCoordinator(
+        client=system.order_client,
+        position_store=system.position_store,
+        storm_guard=system.storm_guard,
+        order_mode=order_mode,
+        account_id=str(getattr(system.registry, "account_id", "") or getattr(system.registry, "broker_id", "") or ""),
+        config=AutoRecoveryConfig.from_env(),
+        exec_backlog=(raw_exec_queue.qsize if raw_exec_queue is not None else None),
+        strategies=(lambda: list(getattr(runner, "strategies", None) or [])),
+        on_armed=lambda: _on_auto_recovery_armed(system),
+    )
+    system.auto_recovery.engage()
+    return True
+
+
+def _start_auto_recovery(system: Any) -> None:
+    """Run the coordinator beside the order path; it retries until it arms.
+
+    Started after exec_router so fills for orders found at restart are
+    applied (and recorded) before the store is compared with the broker.
+    The coordinator never raises out of ``run``: every failure keeps HALT
+    and is retried with backoff.
+    """
+    coordinator = system.auto_recovery
+    if coordinator is None:
+        return
+    logger.info("checkpoint_writer_deferred_until_auto_recovery_arms")
+    system._start_service("auto_recovery", coordinator.run())
+
+
+def _on_auto_recovery_armed(system: Any) -> None:
+    """The store now matches the broker: persist it from here on."""
+    system._auto_recovery_pending = False
+    if system._recovery_halted:
+        return
+    if os.getenv("HFT_CHECKPOINT_ENABLED", "1") == "1" and system.checkpoint_writer and system.running:
+        if "checkpoint_writer" not in system.tasks:
+            system._start_service("checkpoint_writer", system.checkpoint_writer.run())
+
+
 class HFTSystem:
     # Latched reference instrument for the drift-burst detector (see
     # ``_drift_burst_book``). Empty until the first book with a valid mid.
@@ -902,6 +971,8 @@ class HFTSystem:
         # Everything that writes the checkpoint reads it: on that path the store
         # is empty by construction, so any write replaces the evidence with zeros.
         self._recovery_halted: bool = False
+        self._auto_recovery_pending: bool = False
+        self.auto_recovery: Any = None
         self._drift_burst_symbol = ""
         self._mtm_calculator = None
         # See the class-level declarations; only the configured interval needs
@@ -1063,6 +1134,7 @@ class HFTSystem:
                 self.order_mode = order_mode
             orders_enabled = order_mode != "disabled"
             MetricsRegistry.get().order_path_enabled.set(1 if orders_enabled else 0)
+            auto_recovery_on = orders_enabled and _engage_auto_recovery(self, order_mode)
 
             # Login order_client (separate Shioaji session for execution).
             # md_client logs in via MarketDataService._connect_sequence(), but
@@ -1141,11 +1213,18 @@ class HFTSystem:
                     recovery = await self.startup_verifier.recover(
                         account_id=self.registry.account_id or self.registry.broker_id,
                     )
-                    if recovery.halted:
+                    if recovery.halted and not auto_recovery_on:
                         self._on_startup_recovery_halt(
                             reason=f"startup_position_recovery:{recovery.source}",
                             source=recovery.source,
                             mismatches=recovery.mismatches,
+                        )
+                    elif recovery.halted:
+                        logger.warning(
+                            "startup_recovery_unresolved_deferred_to_auto_recovery",
+                            source=recovery.source,
+                            mismatches=recovery.mismatches,
+                            consequence="boot HALT held until the store is seeded from broker truth",
                         )
                     logger.info(
                         "Position recovery complete",
@@ -1154,12 +1233,19 @@ class HFTSystem:
                         corrected=recovery.auto_corrected,
                     )
                 except Exception as exc:
-                    self._on_startup_recovery_halt(
-                        reason="startup_position_recovery_failed",
-                        source="exception",
-                        mismatches=[],
-                        error=str(exc),
-                    )
+                    if auto_recovery_on:
+                        logger.error(
+                            "startup_recovery_failed_deferred_to_auto_recovery",
+                            error=str(exc),
+                            consequence="boot HALT held until the store is seeded from broker truth",
+                        )
+                    else:
+                        self._on_startup_recovery_halt(
+                            reason="startup_position_recovery_failed",
+                            source="exception",
+                            mismatches=[],
+                            error=str(exc),
+                        )
 
             if (
                 orders_enabled
@@ -1205,7 +1291,11 @@ class HFTSystem:
                         "checkpoint_writer_suppressed_after_recovery_halt",
                         consequence="the checkpoint is preserved exactly as recovery found it",
                     )
-                elif os.getenv("HFT_CHECKPOINT_ENABLED", "1") == "1" and self.checkpoint_writer:
+                elif (
+                    os.getenv("HFT_CHECKPOINT_ENABLED", "1") == "1"
+                    and self.checkpoint_writer
+                    and not self._auto_recovery_pending
+                ):
                     self._start_service("checkpoint_writer", self.checkpoint_writer.run())
 
                 self._start_service("recon", self.recon_service.run())
@@ -1217,6 +1307,8 @@ class HFTSystem:
                     and self.strategy_runner._rejection_queue is not None
                 ):
                     self._start_service("rejection_consumer", self.strategy_runner._run_rejection_consumer())
+                if auto_recovery_on:
+                    _start_auto_recovery(self)
             else:
                 logger.info("quote_only_service_plane_active", services=["health_server", "recorder", "md"])
 
@@ -1483,6 +1575,8 @@ class HFTSystem:
         """
         if self._recovery_halted or self._halt_checkpoint_written:
             return
+        if getattr(self, "_auto_recovery_pending", False):
+            return
         if self.checkpoint_writer is None:
             return
         self._halt_checkpoint_written = True
@@ -1503,6 +1597,12 @@ class HFTSystem:
             logger.critical(
                 "final_checkpoint_skipped_after_recovery_halt",
                 consequence="checkpoint left exactly as recovery found it",
+            )
+            return
+        if getattr(self, "_auto_recovery_pending", False):
+            logger.warning(
+                "final_checkpoint_skipped_before_auto_recovery_armed",
+                consequence="the store was never confirmed against the broker; the checkpoint is left as found",
             )
             return
         if self.checkpoint_writer is None:

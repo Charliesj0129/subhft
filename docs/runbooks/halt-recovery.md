@@ -161,6 +161,57 @@ disk and survive a restart by design. Any restart that is still needed follows
 `.agent/rules/41-deployment.md` (stop, wait 60 s, start; never
 `docker compose restart`).
 
+### Restart: automatic recovery, no operator step
+
+With `HFT_AUTO_RECOVERY_ENABLED` unset or `1` (the default), every boot with
+the order path enabled recovers on its own
+(`src/hft_platform/execution/auto_recovery.py`, wired in
+`src/hft_platform/services/system.py`):
+
+1. Before the order session logs in, StormGuard enters HALT under the
+   boot-recovery hold (`engage_boot_recovery_halt`, reason
+   `BOOT_RECOVERY: restart`). NEW is blocked; cancels and reduce-only orders
+   pass.
+2. `StartupPositionVerifier.recover()` loads the checkpoint as before, but a
+   checkpoint/broker quantity mismatch is restored at the broker quantity
+   (`action: broker_truth`) instead of latching the kill switch. Its
+   remaining refusals (account attribution, settlement unproven, broker
+   unavailable) no longer latch either: the coordinator resolves them.
+3. After exec_router starts, the coordinator lists the broker's working orders
+   (`list_open_orders`), cancels each exactly once, then polls open orders and
+   positions until two identical snapshots with no working order are at least
+   `HFT_AUTO_RECOVERY_QUIESCENCE_MS` (default 2000 ms, above the measured
+   submit-ack P99 of about 700 ms) apart.
+4. It seeds `PositionStore` from the broker positions: an agreeing symbol is
+   untouched; a disagreeing one is reloaded at the broker quantity, owned by the
+   single strategy that held it or else by `MANUAL`, with the `-1`
+   unknown-basis sentinel unless the lot kept its side and did not grow.
+5. One more snapshot one window later must equal the last, the raw exec queue
+   must be empty, no fill may have been applied meanwhile, and the store must
+   equal the broker. Then strategies exposing `seed_local_pos` receive their
+   own quantity, the hold is released, HALT de-escalates through the normal
+   StormGuard cooldown (any other hold still blocks it), and the periodic
+   checkpoint writer starts. No checkpoint is written before this point.
+
+Any failed check keeps HALT and retries with exponential backoff (1 s doubling
+to `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS`, default 60000 ms). Watch:
+
+| Metric | Meaning |
+|---|---|
+| `auto_recovery_state` | 0 not run, 1 recovering, 2 armed, 3 retrying after a failure |
+| `auto_recovery_boot_hold` | 1 while the boot hold blocks new orders |
+| `auto_recovery_consecutive_failures` | failed attempts since the last success |
+| `auto_recovery_attempts_total{result}` | `armed`, `mock_in_live`, `open_orders_unsupported`, `broker_query_failed`, `not_quiescent`, `exec_backlog`, `fill_during_seed`, `verify_mismatch`, `strategy_seed_failed`, `internal_error` |
+| `auto_recovery_cancels_total` | cancels issued for working orders found at restart |
+
+Two results never clear by retrying alone: `mock_in_live` (no SDK session
+under `HFT_ORDER_MODE=live`, where an empty order list proves nothing) and
+`open_orders_unsupported` (the Fubon facade defines no `list_open_orders`, so
+a Fubon engine stays in HALT). Under `HFT_ORDER_MODE=sim` the broker account
+cannot confirm paper positions, so the store is not overwritten from it; the
+order checks still apply. `HFT_AUTO_RECOVERY_ENABLED=0` restores the legacy
+latch-and-operator path below; rollback is a restart with that flag.
+
 Since 2026-10-24 only the kill switch and the data-loss re-arm need a person.
 The two latches end on their own:
 
