@@ -10,7 +10,7 @@ Order dispatch and lifecycle: global rate limiting, API-call coalescing, global 
 
 ## Files
 
-10 Python files, no `__init__.py` (`ls src/hft_platform/order`); `dispatch_outcome.py` is not described here.
+12 Python files, no `__init__.py` (`ls src/hft_platform/order`); `dispatch_outcome.py` is not described here.
 
 | File | Key Exports | Purpose |
 |------|-------------|---------|
@@ -22,6 +22,7 @@ Order dispatch and lifecycle: global rate limiting, API-call coalescing, global 
 | `explanation.py` | `OrderExplanation` (line 47), `OrderExplanationAssembler` (line 97) | Per-order explanation records |
 | `order_token.py` | `OrderTokenAllocator`, `persist_next_boot`, `epoch_path_for` | Broker `custom_field` tokens built on a persisted boot epoch (see Broker order tokens) |
 | `broker_stall.py` | `BrokerStallTracker` (line 47) | Tracks sent, answered and abandoned broker calls, and silence time |
+| `broker_worker.py` | `BrokerCallPool`, `BrokerPoolRefused` and its subclasses `BrokerPoolSaturated`, `BrokerPoolClosed`, `BrokerPoolUnavailable` | Persistent bounded worker threads for blocking broker SDK calls; replaces the thread started per call |
 | `halt_canceller.py` | `cancel_all_live_orders(order_adapter, storm_guard) -> int` (line 31) | Enqueues CANCEL for live orders when StormGuard state is HALT (line 44) |
 | `dispatch_outcome.py` | `DispatchOutcome.NOT_SENT` | Explicit evidence that a command was refused before any broker dispatch |
 | `command_consumer.py` | `CommandConsumer`, `take_checked`, `AdapterOrderBuilder`, `LoopDispatcher`, `LoopAbortRelay`, `AbortRecord`, `DispatchNotSent` | Dedicated thread that takes compiled-kernel commands, re-checks HALT and the deadline, then builds and dispatches the order (not wired) |
@@ -111,6 +112,25 @@ first one's handling, which is the TD figure. The P99 tail sits where the consum
 run counters show 15-16 k idle sleeps per 110 k commands at gap 100 us). At a 20 us gap (one command per 10 us) the
 consumer saturates and W2 queues. One batch of runs was invalid in both consumer modes because the kernel emitted
 109996 of 110000 commands; that is the harness's own count check, not the consumer.
+
+## Broker call pool
+
+`OrderAdapter._run_blocking_call` runs every blocking SDK call (`place_order`, `cancel_order`, `update_order`, the open-order lister) on `BrokerCallPool` (`broker_worker.py`) instead of starting a `threading.Thread` per call. The thread start was about 100 us of a 213 us P50 window from risk evaluation to the SDK's `place_order` being entered (`scripts/roadmap/ledger_journal_latency.py`, baseline arm).
+
+| Property | Behaviour |
+|----------|-----------|
+| Threads | Daemon threads blocked on one `queue.SimpleQueue` built at construction. Started on first use, or by `OrderAdapter.run()` (`prestart`, 2 threads). Extra threads exit after 30 s idle, down to 2. |
+| Stuck call | An admitted call counts until it finishes, a call whose waiter timed out included. A thread is started whenever fewer threads are alive than calls are admitted, so no call waits behind one stuck in the SDK. |
+| Lanes | NEW lane: `place_order` (not FORCE_FLAT), `update_order`, the lister; at most 32 admitted calls. SAFETY lane: `cancel_order`, CANCEL and FORCE_FLAT intents, the client's own `cancel_order` when called directly (HALT defensive cancel, `drain_and_cancel`); at most 16. Thread count is at most 48. |
+| Refusal | A lane at its cap, a closed pool, or a refused thread start raises a `BrokerPoolRefused` subclass before the SDK is reached. `_call_api` books it as `order_local_reject_total{reason=broker_worker_saturated\|broker_worker_closed\|broker_worker_unavailable}`, logs `broker_worker_refused`, and returns `_GUARD_TIMEOUT` (the call was never made), so the existing paths release the strategy slot with feedback (`api_timeout`), count no circuit-breaker failure and register no phantom. |
+| Timeout and cancellation | Unchanged: `asyncio.wait_for(..., HFT_API_TIMEOUT_S)` in `_call_api`, the `_TimeoutCancelled` guard for a call that timed out before reaching the SDK, `_on_late` for a late answer, `BrokerStallTracker` registration for the whole life of the call. |
+| Results | Still delivered with `loop.call_soon_threadsafe`; the pool never touches an event loop. |
+| Lost worker | A call whose delivery raised past the adapter's closure gets `BrokerWorkerDied` through its `reject` callback, the worker ends and `worker_deaths` counts it. `BrokerWorkerDied` subclasses `OrderOutcomeUnknownError` (matched by class name in `OrderAdapter._is_outcome_unknown`), so a mutating call that ends in it is booked as an unknown outcome with a phantom candidate and no retry, unlike a refusal, which never reached the SDK. The next admission starts a replacement. |
+| Close | `OrderAdapter.close_broker_pool(timeout_ns)` (integer nanoseconds, default 5 s) refuses new calls, waits up to `timeout_ns` for admitted ones, then rejects every call that never started with `BrokerPoolClosed`. It blocks, so call it off the loop. `HFTSystem.stop_async` calls it after `drain_and_cancel` and before any broker logout. |
+
+Log timing: `Placing Order` (info) and the pending-fill `order_id_map_set` (debug) used to be rendered inside the dispatch window, about 115 us with `configure_logging()`. `OrderAdapter._defer_log` queues them with the same event and fields (`t_ns` is still the registration time) and `_flush_deferred_logs` emits them right after the broker answer returns in `_call_api`, or when `_dispatch_to_api` exits on a path that never reached the broker. A crash while the broker call is outstanding loses the `Placing Order` line.
+
+`utils/logging.py`: `credential_scrubber` memoises the per-key verdict (bounded, dropped if `_SENSITIVE_PATTERNS` is replaced) and skips a value regex only when it provably cannot match; output is identical to the previous implementation (`tests/unit/test_log_scrubber_equivalence.py`).
 
 ## Phantom-order tracking
 
