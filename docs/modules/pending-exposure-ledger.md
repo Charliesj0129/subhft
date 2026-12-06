@@ -214,3 +214,54 @@ Churn
 checks insertion ordering, bounded chunk retention and every saved replay tail.
 The 24.91 ms pressure sample above records the pre-budget implementation; the
 updated harness reports actual bounded evictions and current measured timings.
+
+
+## Durable journal (`risk/ledger_journal.py`, not wired)
+
+`LedgerJournal` persists the records this ledger returns, in sequence, with one
+writer thread doing group commit. Nothing in the services constructs it yet.
+
+- The owner loop calls `append(record)` (no IO; stores a reference in a
+  preallocated power-of-two ring and sets a `threading.Event`), then
+  `await wait_durable(seq)` before the external action the record guards
+  (dispatch after `mark_sent`, PositionStore after `begin_apply`). All waiters
+  of one batch share one future; a cancelled waiter does not cancel the others.
+- The writer drains every pending record, encodes with msgspec, issues one
+  `os.write`, and at `durability="fsync"` (default) one `fdatasync` per batch;
+  `durability="write"` survives a process crash but not an OS crash. It then
+  publishes the durable sequence via `call_soon_threadsafe`.
+- Fail-closed and sticky: a full ring, an out-of-sequence append, an encode
+  error, or a write/fsync `OSError` moves the journal to `failed`. Appends and
+  waits then raise `JournalFailedError`; `ledger_journal_failed` is logged and
+  `circuit_breaker_state{component="ledger_journal"}` is set to 1. There is no
+  dedicated metric yet: adding one needs `observability/metrics.py`, outside
+  this packet.
+- Frame: 24-byte header (magic, length, seq, payload CRC32, header CRC32) plus
+  JSON payload. `read_journal` accepts an invalid region only if no valid
+  header follows it (torn tail, including a zero-filled tail); a corrupt frame
+  before a valid one, a gap, or a reordered sequence raises
+  `JournalCorruptError`. Opening a journal truncates a torn tail.
+  `replay_ledger(path, snapshot=...)` feeds the records after the checkpoint
+  sequence to `PendingExposureLedger.replay`.
+- `close()` drains, joins the writer and closes the file; it blocks and is for
+  shutdown only.
+
+TODO, not implemented: rotation and size bound. The file grows without limit.
+The intended hand-off is to write a checkpoint atomically at sequence S (with
+the PositionStore and source-event checkpoints), then start a new journal file
+whose first record is S+1, and delete the old file only after the checkpoint
+is durable. `replay_ledger` already skips records at or below the checkpoint
+sequence.
+
+Latency: [docs/roadmap/p0/ledger-journal-latency.md](../roadmap/p0/ledger-journal-latency.md).
+On this WSL2 host the owner's <= 15% order-path budget was not met at either
+durability level.
+
+| Behavior | Test (`tests/unit/test_ledger_journal.py`) |
+|---|---|
+| Crash at every byte offset replays to the last complete record | `test_replay_after_crash_at_every_offset_equals_last_durable_record` |
+| Torn tail accepted only at the end; truncated on open | `test_read_accepts_corrupt_final_record_as_torn_tail`, `test_read_accepts_zero_filled_tail_as_torn`, `test_open_truncates_torn_tail_and_continues_sequence` |
+| Corrupt middle, gap and reorder rejected | `test_read_rejects_corrupt_middle_record_payload`, `test_read_rejects_corrupt_middle_record_header`, `test_read_rejects_sequence_gap_and_out_of_order` |
+| fsync/write error, ring full, out-of-sequence -> failed state | `test_fsync_error_enters_failed_state_and_refuses_appends`, `test_write_error_enters_failed_state_at_write_level`, `test_ring_full_enters_failed_state_without_dropping`, `test_append_out_of_sequence_enters_failed_state`, `test_failure_sets_circuit_breaker_metric` |
+| Durable-seq waits resolve in order; cancellation is isolated | `test_wait_durable_resolves_in_sequence_order`, `test_wait_durable_cancel_does_not_cancel_other_waiters` |
+| Writer stops cleanly after draining | `test_writer_thread_stops_cleanly_after_draining` |
