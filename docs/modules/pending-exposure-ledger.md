@@ -302,3 +302,112 @@ durability level.
 | fsync/write error, ring full, out-of-sequence -> failed state | `test_fsync_error_enters_failed_state_and_refuses_appends`, `test_write_error_enters_failed_state_at_write_level`, `test_ring_full_enters_failed_state_without_dropping`, `test_append_out_of_sequence_enters_failed_state`, `test_failure_sets_circuit_breaker_metric` |
 | Durable-seq waits resolve in order; cancellation is isolated | `test_wait_durable_resolves_in_sequence_order`, `test_wait_durable_cancel_does_not_cancel_other_waiters` |
 | Writer stops cleanly after draining | `test_writer_thread_stops_cleanly_after_draining` |
+
+
+## Kernel ledger (`hotpath/ledger.py`, not wired)
+
+`src/hft_platform/hotpath/ledger.py` is a numba port of the admission and
+fill-application path of this core, for P7 to call from the kernel. Nothing
+calls it yet: not `hotpath/kernel.py`, `hotpath/risk.py` or any service.
+
+All state lives in one preallocated int64 arena from `new_ledger(n_strategies,
+n_symbols, order_capacity, bucket_capacity, deal_capacity, incident_capacity)`.
+That call is the only allocation. Every `ledger_*` function is
+`njit(cache=True, nogil=True)`, takes the arena plus int64 arguments and
+returns an int64 code. One thread owns the arena, just as one event loop owns
+`PendingExposureLedger`.
+
+| Kernel function | Python method | Notes |
+|---|---|---|
+| `ledger_set_strategy_position(lg, st, sy, qty)` | `set_strategy_position` | |
+| `ledger_set_position(lg, st, sy, qty)` | `set_position` | the one account |
+| `ledger_admit(lg, st, sy, side, qty, account_limit, strategy_limit, reduce_only)` | `admit` | the issued id is in `lg[H_LAST_ID]` |
+| `ledger_mark_sent(lg, st, sy, side, oid)` | `mark_sent` | |
+| `ledger_ack(lg, st, sy, side, oid, has_cum, cum)` | `ack` without alias | `has_cum=0` means `None` |
+| `ledger_terminal(lg, st, sy, side, oid, has_cum, cum)` | `terminal` | |
+| `ledger_reject_unsent(lg, st, sy, side, oid)` | `reject_unsent` | |
+| `ledger_observe_deal(lg, st, sy, side, oid, deal_id, qty)` | `observe_deal` | deal ids are positive int64 |
+| `ledger_begin_apply(lg, st, sy, side, oid, deal_id)` | `begin_apply` | after `L_OK`, the incident id is `lg[H_SEQ]` |
+| `ledger_finish_apply` / `ledger_fail_apply(lg, st, sy, side, oid, deal_id, incident_id)` | `finish_apply` / `fail_apply` | |
+| `ledger_orphan(lg, has_account, sym, deal_id, qty)` | `orphan` | `sym=-1` means `None` |
+
+Read helpers are `ledger_frozen`, `ledger_order_row`, `ledger_deal_row` and
+`ledger_first_eligible`. `export_state` gives a Python view of the arena for
+tests and diagnostics; it allocates, so keep it off the hot path.
+
+Return codes:
+
+- `L_OK`: Python returned a record and `H_SEQ` advanced.
+- `L_NOOP`: Python returned `None`.
+- `L_REJ_*`: Python raised `ExposureLimitError` with no record; nothing changed.
+- `L_ERR_*`: Python raised `ExposureError` with no record.
+- `F_*` (from `L_FAULT_FIRST` up): Python journals an incident and raises; the kernel applies the same freeze.
+
+`FAULT_TEXT` and `REJECT_TEXT` hold the exact Python messages.
+`CAPACITY_CODES` lists the faults that Python raises as
+`ExposureLimitError`.
+
+Layout:
+
+- header
+- buckets `[NS, NY, 2]`: W, U, owner count
+- positions `[NS, NY]`: account and strategy values, their initialised flags, pending applies
+- per-symbol freeze counts
+- order pool and deal pool, each with a free stack
+- orphan pool
+- open-addressing indexes: linear probing, backward-shift deletion, table size the
+  smallest power of two at or above twice the capacity
+- min-heap of reclaimable order ids
+
+An index's home slot is a multiplicative hash of the id, masked to the table
+size. The first version used plain `order_id & mask`. Sequential ids then
+form one occupied run as long as the capacity, and every eviction scanned the
+whole run: admit plus mark_sent took about 1.8 us P50 inside njit. Hashing the
+id brought that down to the figures in the latency table below.
+
+Capacity never evicts a live order. Reclamation takes only terminal orders with
+W == U == 0, C == A and no unresolved orphan deal, lowest id first, within the
+same `RECLAIM_BUDGET` of 32 units. When nothing can be reclaimed, the
+admission faults with `order or bucket capacity` and that symbol freezes,
+exactly as in the Python core.
+
+Where the kernel differs from the Python core (each difference leaves the
+kernel narrower or more closed, never more open):
+
+- One account. The account and strategy buckets are the same array; both
+  position maps are kept and checked.
+- Strategy, symbol and side are dense indices. An index outside the arena is an
+  `invalid order identity` or `invalid order scope` fault. An orphan for a
+  symbol outside the universe is a global `invalid orphan` fault.
+- Order ids stop at `MAX_QTY - 1`, because `next_order_id` must fit in int64.
+- Not ported: broker aliases, amend, revalidate, `mark_unknown` and
+  `resolve`, orphan and fault resolution, recovery, replay and checkpoints.
+  Without them, the kernel cannot clear a freeze.
+- `pending_applies` is kept and checked. With one account, though, an open
+  apply already freezes its symbol, so the reduce-only override it guards can
+  never be reached. For the same reason, a mutation that removes the check
+  survives the tests.
+
+Evidence:
+
+- Differential run: `scripts/roadmap/kernel_ledger_diff.py diff --sequences
+  1000000 --workers 4 --seed 1` compares the decision and the complete state
+  after every operation. The final code ran 1,000,000 sequences
+  (43,910,715 operations, seeds 1..1e6, 684 s) with zero mismatches.
+  `tests/unit/hotpath/test_hotpath_ledger.py` runs the same harness on about
+  1e4 operations, plus directed cases: capacity full, reclaim order, reclaim
+  budget, reduce-only at flat, terminal before deals, duplicate and conflicting
+  deals, partial fills, overflow at `MAX_QTY`, orphans, incident exhaustion.
+- `NUMBA_DISABLE_JIT` parity: an interpreted copy of the module returns the
+  same codes and leaves a bit-identical arena after every operation.
+- No allocation: the freshly compiled LLVM IR of every ledger function contains
+  no `NRT_MemInfo_alloc` or `NRT_Allocate`. The same test shows that a
+  function that does allocate is detected.
+- Latency: `scripts/roadmap/kernel_ledger_diff.py bench --n 200000`, order
+  capacity 1024, every admission reclaims one terminal order. Three runs on
+  this WSL2 host, with no CPU isolation and other agents running:
+
+| admit + mark_sent | P50 | P99 | P99.9 |
+|---|---|---|---|
+| inside njit (TSC) | 163-178 ns | 291-295 ns | 394-1531 ns |
+| from Python (two dispatcher calls, perf_counter_ns) | 973-1285 ns | 2762-3150 ns | 16-31 us |
