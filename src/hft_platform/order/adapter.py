@@ -31,6 +31,7 @@ from hft_platform.order.broker_stall import BrokerStallTracker
 from hft_platform.order.circuit_breaker import CircuitBreaker, StrategyCircuitBreakerManager
 from hft_platform.order.deadletter import DeadLetterQueue, RejectionReason, get_dlq
 from hft_platform.order.dispatch_outcome import DispatchOutcome
+from hft_platform.order.order_token import OrderTokenAllocator, epoch_path_for
 from hft_platform.order.shadow import ShadowOrderSink
 from hft_platform.order.shadow_writer import ShadowOrderWriter
 from hft_platform.utils import jsonfast
@@ -350,7 +351,8 @@ class OrderAdapter:
         "_pending_fill_ttl_s",
         "_pending_fifo_strict",
         "_pending_fill_lock",
-        "_custom_field_counter",
+        "_token_alloc",
+        "_order_token_epoch_path",
         "_background_tasks",
         "__dict__",  # needed for test monkey-patching
     )
@@ -615,7 +617,8 @@ class OrderAdapter:
             "on",
         }
         self._pending_fill_lock = threading.Lock()  # protects _pending_fill_index across threads
-        self._custom_field_counter: int = 0
+        self._token_alloc = OrderTokenAllocator()
+        self._order_token_epoch_path: str = epoch_path_for(self._order_id_map_persist_path)
 
         # Prevent GC of fire-and-forget tasks (safety orders during HALT drain)
         self._background_tasks: set[asyncio.Task] = set()
@@ -3393,16 +3396,48 @@ class OrderAdapter:
         """
         return order_key in self.live_orders
 
-    def _next_custom_field_token(self) -> str:
-        """Allocate a 6-char broker-safe token without reusing current map keys."""
-        attempts = 0
-        while attempts <= max(len(self.order_id_map) + 1, 16):
-            token = f"{self._custom_field_counter:06X}"[-6:]
-            self._custom_field_counter += 1
-            if token not in self.order_id_map:
-                return token
-            attempts += 1
-        return f"{time.monotonic_ns() & 0xFFFFFF:06X}"
+    @property
+    def _custom_field_counter(self) -> int:
+        """Compatibility view of the sequence this boot epoch has consumed."""
+        return self._token_alloc.sequence
+
+    @_custom_field_counter.setter
+    def _custom_field_counter(self, value: int) -> None:
+        self._token_alloc.sequence = value
+
+    def boot_order_token_epoch(self) -> bool:
+        """Persist this process's token epoch once; False means order tokens are refused.
+
+        Called from system startup before orders are enabled. A caller that skips it (a
+        script or a test) gets the same boot on its first token request.
+        """
+        return self._token_alloc.boot(self._order_token_epoch_path)
+
+    def _token_in_use(self, token: str) -> bool:
+        return token in self.order_id_map
+
+    def _next_custom_field_token(self, *, safety: bool = False) -> str | None:
+        """Allocate a 6-char broker-safe token unique across boot epochs and current map keys.
+
+        Returns None, and the caller must refuse the order, when the epoch is not persisted,
+        the 64-boot epoch window is still live, the epoch's sequence is exhausted (NEW stops
+        ``SAFETY_RESERVE`` tokens early; ``safety=True`` orders use the reserve), or every
+        candidate is already mapped. A token is never reused or wrapped. See
+        ``order_token`` for the layout and capacity.
+        """
+        alloc = self._token_alloc
+        if not alloc.booted:
+            self.boot_order_token_epoch()
+        token = alloc.next_token(self._token_in_use, max(len(self.order_id_map) + 1, 16), safety=safety)
+        if token is None:
+            logger.error(
+                "order_token_refused",
+                reason=alloc.last_refusal,
+                boot_count=alloc.boot_count,
+                sequence=alloc.sequence,
+                safety=safety,
+            )
+        return token
 
     @staticmethod
     def _pending_fill_key(symbol: str, side: Side) -> str:
@@ -4971,6 +5006,18 @@ class OrderAdapter:
                 # TIF Mapping via broker codec
                 tif_str = self._broker_codec.encode_tif(intent.tif)
 
+                c_field = self._next_custom_field_token()
+                if c_field is None:
+                    self.metrics.order_reject_total.inc()
+                    await self._reject_before_dispatch(
+                        intent,
+                        RejectionReason.UNKNOWN,
+                        "order_token_unavailable",
+                        "order_token_unavailable",
+                    )
+                    self._resolve_gateway_reservation(cmd, "order_token_unavailable")
+                    return False
+
                 # D2: Pre-register sentinel to track in-flight order
                 async with self._live_orders_lock:
                     self.live_orders[order_key] = _PENDING_SENTINEL
@@ -4978,7 +5025,6 @@ class OrderAdapter:
                     self._live_orders_inserted_at[order_key] = time.monotonic()
                     self._track_live_order_intent(order_key, intent, intent.side)
 
-                c_field = self._next_custom_field_token()
                 await self._register_pending_fill(order_key, intent.symbol, intent.side, c_field)
 
                 # Broker-specific price type encoding + validation
@@ -5243,6 +5289,11 @@ class OrderAdapter:
                 price_scaled = self._force_flat_price(intent.symbol, close_side, intent.price)
                 price_float = self.price_codec.descale(intent.symbol, price_scaled)
 
+                c_field = self._next_custom_field_token(safety=True)
+                if c_field is None:
+                    self.metrics.order_reject_total.inc()
+                    return False
+
                 order_key = f"{intent.strategy_id}:{intent.intent_id}"
                 async with self._live_orders_lock:
                     self.live_orders[order_key] = _PENDING_SENTINEL
@@ -5251,7 +5302,6 @@ class OrderAdapter:
                     # FORCE_FLAT places on the closing side, not intent.side.
                     self._track_live_order_intent(order_key, intent, close_side)
 
-                c_field = self._next_custom_field_token()
                 await self._register_pending_fill(order_key, intent.symbol, close_side, c_field)
 
                 trade = await self._call_api(

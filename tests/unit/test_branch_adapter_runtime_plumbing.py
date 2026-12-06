@@ -221,14 +221,12 @@ def test_next_custom_field_token_skips_a_token_already_mapped(adapter):
     assert adapter._custom_field_counter == 2
 
 
-def test_next_custom_field_token_falls_back_to_monotonic_token_when_every_candidate_is_taken(adapter):
+def test_next_custom_field_token_refuses_when_every_candidate_is_taken(adapter):
     adapter.order_id_map = _AlwaysTakenMap()
 
     token = adapter._next_custom_field_token()
 
-    assert len(token) == 6
-    assert int(token, 16) <= 0xFFFFFF
-    assert token == token.upper()
+    assert token is None
     assert adapter._custom_field_counter == 17
 
 
