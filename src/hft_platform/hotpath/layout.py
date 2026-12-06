@@ -3,6 +3,14 @@
 Every record is one row of an int64 array, so a slot is 32 x 8 = 256 bytes,
 four cache lines, and the kernel reads it with no Python object in sight.
 Prices are scaled integers (x10000 for TAIFEX futures, Precision Law).
+
+Command rows carry three raw TSC stamps for the admission windows:
+CMD_T0_TSC is read at the top of the per-intent loop in kernel.emit_intents,
+before risk (0 when the writer is not an intent loop); CMD_DONE_TSC is read
+just before the row is published; CMD_TAKE_TSC is written by the consumer
+into its own copy of the row (kernel.take_cmd), never into the ring slot, so
+the producer's cache lines stay producer-owned. The ring slot keeps
+CMD_TAKE_TSC and every word from CMD_VIEW_WIDTH up at zero.
 """
 
 from __future__ import annotations
@@ -46,7 +54,7 @@ BOOK_ASK_PX = BOOK_BID_QTY + MAX_LEVELS
 BOOK_ASK_QTY = BOOK_ASK_PX + MAX_LEVELS
 BOOK_WIDTH = BOOK_ASK_QTY + MAX_LEVELS
 
-CMD_WIDTH = 16
+CMD_WIDTH = 32
 CMD_KIND = 0
 CMD_SYM = 1
 CMD_SIDE = 2
@@ -63,6 +71,9 @@ CMD_REASON = 12
 CMD_AUX0 = 13
 CMD_AUX1 = 14
 CMD_DONE_TSC = 15
+CMD_T0_TSC = 16
+CMD_TAKE_TSC = 17
+CMD_VIEW_WIDTH = CMD_TAKE_TSC + 1
 
 OP_NEW = 1
 OP_CANCEL_SIDE = 2

@@ -39,6 +39,8 @@ from hft_platform.hotpath.layout import (
     CMD_SG_STATE,
     CMD_SIDE,
     CMD_SYM,
+    CMD_T0_TSC,
+    CMD_TAKE_TSC,
     EV_ASK_PX,
     EV_ASK_QTY,
     EV_BID_PX,
@@ -172,6 +174,56 @@ def classify(st, s, price):
 
 
 @njit(cache=True, nogil=True, inline="always")
+def write_cmd_stamped(
+    cmds,
+    cmd_cur,
+    cmd_mask,
+    g,
+    kind,
+    s,
+    side,
+    price,
+    qty,
+    intent_id,
+    cmd_id,
+    created,
+    deadline,
+    sg,
+    dprice,
+    tsc_in,
+    reason,
+    aux0,
+    aux1,
+    t0,
+):
+    """Publish one command row: t0 is the caller's intent-start stamp, CMD_DONE_TSC is read here (t1)."""
+    head = cmd_cur[HEAD]
+    if head - load_acquire(cmd_cur, TAIL) > cmd_mask:
+        g[G_CMD_FULL] += 1
+        return False
+    row = cmds[head & cmd_mask]
+    row[CMD_KIND] = kind
+    row[CMD_SYM] = s
+    row[CMD_SIDE] = side
+    row[CMD_PRICE] = price
+    row[CMD_QTY] = qty
+    row[CMD_INTENT_ID] = intent_id
+    row[CMD_CMD_ID] = cmd_id
+    row[CMD_CREATED_NS] = created
+    row[CMD_DEADLINE_MONO] = deadline
+    row[CMD_SG_STATE] = sg
+    row[CMD_DECISION_PRICE] = dprice
+    row[CMD_INGEST_TSC] = tsc_in
+    row[CMD_REASON] = reason
+    row[CMD_AUX0] = aux0
+    row[CMD_AUX1] = aux1
+    row[CMD_T0_TSC] = t0
+    row[CMD_DONE_TSC] = rdtsc()
+    store_release(cmd_cur, HEAD, head + 1)
+    return True
+
+
+@njit(cache=True, nogil=True, inline="always")
 def write_cmd(
     cmds,
     cmd_cur,
@@ -193,29 +245,56 @@ def write_cmd(
     aux0,
     aux1,
 ):
-    head = cmd_cur[HEAD]
-    if head - load_acquire(cmd_cur, TAIL) > cmd_mask:
-        g[G_CMD_FULL] += 1
-        return False
-    row = cmds[head & cmd_mask]
-    row[CMD_KIND] = kind
-    row[CMD_SYM] = s
-    row[CMD_SIDE] = side
-    row[CMD_PRICE] = price
-    row[CMD_QTY] = qty
-    row[CMD_INTENT_ID] = intent_id
-    row[CMD_CMD_ID] = cmd_id
-    row[CMD_CREATED_NS] = created
-    row[CMD_DEADLINE_MONO] = deadline
-    row[CMD_SG_STATE] = sg
-    row[CMD_DECISION_PRICE] = dprice
-    row[CMD_INGEST_TSC] = tsc_in
-    row[CMD_REASON] = reason
-    row[CMD_AUX0] = aux0
-    row[CMD_AUX1] = aux1
-    row[CMD_DONE_TSC] = rdtsc()
-    store_release(cmd_cur, HEAD, head + 1)
-    return True
+    """Publish one command row for a writer that has no intent loop: CMD_T0_TSC stays 0 (not stamped)."""
+    return write_cmd_stamped(
+        cmds,
+        cmd_cur,
+        cmd_mask,
+        g,
+        kind,
+        s,
+        side,
+        price,
+        qty,
+        intent_id,
+        cmd_id,
+        created,
+        deadline,
+        sg,
+        dprice,
+        tsc_in,
+        reason,
+        aux0,
+        aux1,
+        0,
+    )
+
+
+@njit(cache=True, nogil=True)
+def take_cmd(cmd_slots, cursors, mask, out_row):
+    """Consume one published command: copy it into out_row, stamp CMD_TAKE_TSC, release the slot.
+
+    Returns the ring sequence number taken, -1 when nothing is published, or -2
+    when out_row (or the slot) cannot hold a stamped row; the slot stays
+    published in both of those cases. The head is read with an acquire load and
+    the slot is released with a release store only after the copy, so a row is
+    never read before the producer finished writing it, never handed out twice,
+    and never overwritten while it is being copied. The stamp goes into out_row
+    only: the consumer does not write the producer's slot. Holds no GIL.
+    """
+    tail = cursors[TAIL]
+    if load_acquire(cursors, HEAD) <= tail:
+        return -1
+    take = rdtsc()
+    row = cmd_slots[tail & mask]
+    width = row.shape[0]
+    if width <= CMD_TAKE_TSC or out_row.shape[0] < width:
+        return -2
+    for j in range(width):
+        out_row[j] = row[j]
+    out_row[CMD_TAKE_TSC] = take
+    store_release(cursors, TAIL, tail + 1)
+    return tail
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -223,11 +302,12 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
     mid_x2 = books[s, BOOK_MID_X2]
     dprice = mid_x2 // 2 if mid_x2 > 0 else 0
     for k in range(n):
+        t0 = rdtsc()
         kind = ib[k, IB_KIND]
         side = ib[k, IB_SIDE]
         if kind == IBK_CANCEL or kind == IBK_CANCEL_STALE:
             op = OP_CANCEL_SIDE_STALE if kind == IBK_CANCEL_STALE else OP_CANCEL_SIDE
-            write_cmd(
+            write_cmd_stamped(
                 cmds,
                 cmd_cur,
                 cmd_mask,
@@ -247,6 +327,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                 0,
                 0,
                 0,
+                t0,
             )
             continue
         if kind != IBK_NEW:
@@ -257,7 +338,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
         code, aux0, aux1 = risk_check_new(ctl, rk, s, side, price, 1, now_wall, now_mono)
         if code >= SLOW_FIRST:
             g[G_SLOW] += 1
-            if not write_cmd(
+            if not write_cmd_stamped(
                 cmds,
                 cmd_cur,
                 cmd_mask,
@@ -277,6 +358,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                 code,
                 aux0,
                 aux1,
+                t0,
             ):
                 r47_on_risk_feedback(st, s, side)
             continue
@@ -288,7 +370,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                 code = R_HALT_POST_APPROVE
             else:
                 deadline = now_mono + cf[CF_TTL_NS]
-                if write_cmd(
+                if write_cmd_stamped(
                     cmds,
                     cmd_cur,
                     cmd_mask,
@@ -308,12 +390,13 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                     0,
                     0,
                     0,
+                    t0,
                 ):
                     continue
                 code = R_CMD_RING_FULL
         g[G_REJECT] += 1
         r47_on_risk_feedback(st, s, side)
-        write_cmd(
+        write_cmd_stamped(
             cmds,
             cmd_cur,
             cmd_mask,
@@ -333,6 +416,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
             code,
             aux0,
             aux1,
+            t0,
         )
 
 
