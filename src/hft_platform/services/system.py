@@ -28,6 +28,7 @@ from hft_platform.ops.evidence import get_shared_autonomy_evidence_writer
 from hft_platform.ops.flatten_gate import FlattenGate, FlattenStatus
 from hft_platform.ops.manual_rearm import ManualRearmGate
 from hft_platform.ops.platform_degrade import get_shared_platform_degrade_controller
+from hft_platform.order.broker_worker import DEFAULT_CLOSE_TIMEOUT_NS
 from hft_platform.risk import daily_loss_state, kill_switch, manual_latches
 from hft_platform.risk.expiry import DEFAULT_EXPIRY_CUTOFF_MINUTE
 from hft_platform.risk.loss_exit import TRIGGER_KILL_SWITCH, LossExitController, OpenPosition, is_platform_exit
@@ -40,6 +41,14 @@ from hft_platform.utils import jsonfast
 from hft_platform.utils.logging import configure_logging
 
 logger = get_logger("system")
+
+_BROKER_POOL_CLOSE_TIMEOUT_NS = DEFAULT_CLOSE_TIMEOUT_NS
+"""How long shutdown lets the broker call pool finish the calls it admitted (in the SDK or queued behind one)
+before it rejects the unstarted rest with an outcome; the same bound the pool's own default carries."""
+
+_BROKER_POOL_SETTLE_TIMEOUT_S = 5.0
+"""How long shutdown waits for the adapter's detached safety dispatches (the CANCEL and FORCE_FLAT commands
+`drain_and_cancel` hands to background tasks) to reach the pool before the pool stops taking calls."""
 
 # Where the recorder bridge starts reading the bus: before the first event, to capture all of them. The bus is
 # told the same position at startup (reserve_consumer) so the consumed-slot release cannot pass it first.
@@ -1669,6 +1678,48 @@ class HFTSystem:
             except Exception as exc:
                 logger.warning("Broker logout failed", client=client_name, error=str(exc))
 
+    def _close_order_broker_pool(self) -> None:
+        """Close the order adapter's broker call pool; blocks up to ``_BROKER_POOL_CLOSE_TIMEOUT_NS``.
+
+        Runs after order intake has stopped and before any broker session is logged out, so that a call the
+        pool admitted is not cut off by the logout and a call it never started is answered (``BrokerPoolClosed``
+        reaches its waiter) instead of dropped. A failure here is logged and never blocks the logout: an
+        unclosed pool only costs daemon worker threads, an unclosed session costs a broker login slot.
+        Call it off the event loop (``asyncio.to_thread``): the rejected calls are delivered through
+        ``loop.call_soon_threadsafe``, which needs the loop free to run them.
+        """
+        close = getattr(getattr(self, "order_adapter", None), "close_broker_pool", None)
+        if close is None:
+            return
+        try:
+            report = close(_BROKER_POOL_CLOSE_TIMEOUT_NS)
+        except Exception as exc:
+            logger.critical("broker_pool_close_failed", error=str(exc))
+            return
+        if report.still_running:
+            logger.critical(
+                "broker_pool_closed_with_calls_still_running",
+                rejected=report.rejected,
+                still_running=report.still_running,
+            )
+        else:
+            logger.info("broker_pool_closed", rejected=report.rejected)
+
+    async def _settle_and_close_order_broker_pool(self) -> None:
+        """Let queued safety dispatches reach the broker pool, then close it off the loop.
+
+        ``drain_and_cancel`` starts the CANCEL and FORCE_FLAT commands it finds as background tasks and returns
+        without awaiting them; closing the pool before they submit would refuse the very cancels shutdown
+        wants attempted. They are awaited (bounded, not cancelled) first.
+        """
+        tasks = getattr(getattr(self, "order_adapter", None), "_background_tasks", None) or ()
+        pending = [task for task in tuple(tasks) if not task.done()]
+        if pending:
+            _done, still_pending = await asyncio.wait(pending, timeout=_BROKER_POOL_SETTLE_TIMEOUT_S)
+            if still_pending:
+                logger.warning("broker_safety_dispatch_unsettled_at_shutdown", count=len(still_pending))
+        await asyncio.to_thread(self._close_order_broker_pool)
+
     def _on_sighup(self) -> None:
         """Handle SIGHUP: reload risk config."""
         logger.info("SIGHUP received - reloading risk config")
@@ -3216,6 +3267,11 @@ class HFTSystem:
         except Exception as exc:
             logger.warning("Order drain failed during shutdown", error=str(exc))
 
+        try:
+            await self._settle_and_close_order_broker_pool()
+        except Exception as exc:
+            logger.warning("broker_pool_close_failed_shutdown", error=str(exc))
+
         # Persist order_id_map for restart-safe strategy resolution
         try:
             # Let any checkpoint already queued on the executor finish first,
@@ -3357,6 +3413,7 @@ class HFTSystem:
             # Flush recorder data before teardown to prevent silent data loss
             # (INFRA-015). Use a temporary event loop for async drain.
             self._sync_drain_recorder()
+            self._close_order_broker_pool()
             for cn in ("md_client", "order_client"):
                 self._close_broker_client(cn)
             self._teardown_bootstrap()
