@@ -301,7 +301,8 @@ def test_interpreted_kernel_drains_match_compiled(prepared, interpreted, scenari
     if scenario == "rejected":
         assert a[14][r47.G_REJECT] > 0
     if scenario == "slow":
-        assert a[14][r47.G_SLOW] > 0
+        assert a[14][r47.G_SLOW] == 0, "an unresolved row is rejected in the kernel, never handed to Python"
+        assert a[14][r47.G_REJECT] > 0
     if scenario == "full":
         assert a[14][r47.G_CMD_FULL] > 0
     if scenario == "stale":

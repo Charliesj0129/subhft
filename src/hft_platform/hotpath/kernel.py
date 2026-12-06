@@ -146,7 +146,9 @@ from hft_platform.hotpath.risk import (
     RK_NET,
     SG_HALT,
     SLOW_FIRST,
-    risk_check_new,
+    SLOW_LAST,
+    p5_post_approve_safety,
+    risk_decide_new,
 )
 
 CLK_NS_PER_TICK = 0
@@ -379,8 +381,8 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
         if is_faulted(g, ctl):
             code, aux0, aux1 = R_FAULTED, 0, 0
         else:
-            code, aux0, aux1 = risk_check_new(ctl, rk, s, side, price, qty, now_wall, now_mono)
-        if code >= SLOW_FIRST:
+            code, aux0, aux1 = risk_decide_new(ctl, rk, s, side, price, qty, now_wall, now_mono, 0, 0)
+        if SLOW_FIRST <= code <= SLOW_LAST:
             g[G_SLOW] += 1
             if not write_cmd_stamped(
                 cmds,
@@ -411,7 +413,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
             g[G_CMD_ID] += 1
             cmd_id = ctl[K_CMD_ID_BASE] + g[G_CMD_ID]
             sg = ctl[K_SG_STATE]
-            if sg == SG_HALT:
+            if sg == SG_HALT and not p5_post_approve_safety(ctl, rk, s, side, qty, 0, 0):
                 code = R_HALT_POST_APPROVE
             else:
                 deadline = now_mono + cf[CF_TTL_NS]

@@ -243,13 +243,13 @@ def test_emit_intents_checks_position_limit_with_the_intent_quantity():
     assert (int(row[L.CMD_REASON]), int(row[L.CMD_AUX0])) == (R.R_POSITION_LIMIT, -3)
 
 
-def test_slow_intent_hands_its_quantity_to_python():
+def test_stale_control_reject_carries_the_intent_quantity():
     rig = _Rig()
     rig.ctl[R.K_PUBLISH_MAX_AGE] = -1
     (row,) = rig.emit((IBK_NEW, L.SIDE_BUY, PRICE, 4))
     assert (int(row[L.CMD_KIND]), int(row[L.CMD_REASON]), int(row[L.CMD_QTY])) == (
-        L.OP_SLOW_INTENT,
-        R.S_STALE_CONTROL,
+        L.OP_REJECT,
+        R.R_STALE_CONTROL,
         4,
     )
 

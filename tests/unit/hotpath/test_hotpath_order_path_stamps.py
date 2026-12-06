@@ -101,9 +101,9 @@ def _prepare(rig: _Rig, scenario: str) -> tuple[int, int]:
     if scenario == "reject":
         rig.eng.ctl[R.K_TRADING_ENABLED] = 0
         return L.OP_REJECT, 33_000
-    if scenario == "slow":
+    if scenario == "unresolved":
         rig.eng.rk[0, R.RK_VALID] = 0
-        return L.OP_SLOW_INTENT, 33_000
+        return L.OP_REJECT, 33_000
     rig.book(33_000)
     assert [int(row[L.CMD_KIND]) for _, row in rig.take_all()] == [L.OP_NEW, L.OP_NEW]
     assert rig.eng.push_feedback(L.FBK_TRACKED, 0, v0=1, v1=1)
@@ -148,7 +148,7 @@ def test_engine_command_ring_slots_are_32_int64_words_when_built(monkeypatch: py
     assert slots.shape[1] * slots.itemsize == 256
 
 
-@pytest.mark.parametrize("scenario", ["new", "reject", "slow", "cancel", "cancel_stale"])
+@pytest.mark.parametrize("scenario", ["new", "reject", "unresolved", "cancel", "cancel_stale"])
 def test_every_command_kind_carries_t0_then_t1_then_take_when_the_kernel_publishes_it(
     monkeypatch: pytest.MonkeyPatch, scenario: str
 ) -> None:

@@ -3,10 +3,18 @@
 Every constant comes from the live RiskEngine's own validator instances
 (their caches first, their resolvers on a miss), never from YAML, so the
 kernel sees exactly what Python would have cached. Writes are ordered so a
-reader that sees a torn update can only fall to the slow path: the
+reader that sees a torn update can only fail closed: the
 daily-loss "open" flag is cleared first and set last, and the publish
-heartbeat is written after everything else. A stale heartbeat sends every
-NEW intent to the Python RiskEngine (risk.S_STALE_CONTROL).
+heartbeat is written after everything else. A stale heartbeat rejects every
+NEW in the kernel (risk.R_STALE_CONTROL, counted in K_P5_STALE_REJECTS and
+logged by the next cycle as hotpath_stale_control_rejects).
+
+Packet P5: each cycle first applies the daily-loss mutations the kernel
+requested (apply_kernel_requests: the hard latch, soft trigger or soft
+recovery DailyLossLimitValidator.check would have made on that intent),
+then publishes the full daily-loss block (publish_daily_loss_block) the
+kernel's risk_decide_new ports DailyLossLimitValidator.check over, including
+the total the next trading day starts from.
 
 Each cycle (default 10 ms) also re-derives the per-symbol limits, so a
 config reload reaches the kernel within one cycle, and re-anchors the kernel
@@ -48,6 +56,14 @@ from hft_platform.hotpath.layout import FBK_NET_POS
 from hft_platform.hotpath.r47 import G_FAULT
 from hft_platform.hotpath.risk import (
     DAY_NS,
+    DL_CLAMP,
+    DL_MODE_EXACT,
+    DL_MODE_LEGACY,
+    DLF_HALT,
+    DLF_HAS_POSITION,
+    DLF_MARK_PENDING,
+    DLF_SOFT,
+    DLF_STALE,
     K_BP_START_MONO,
     K_BP_THR_US,
     K_DL_BOUNDARY,
@@ -57,6 +73,10 @@ from hft_platform.hotpath.risk import (
     K_EXPIRY_ENABLED,
     K_HALT_EXEMPT,
     K_MAX_LOTS,
+    K_P5_EXEMPT_BYPASS,
+    K_P5_OVERFLOW_REJECTS,
+    K_P5_STALE_REJECTS,
+    K_P5_UNCERTAIN_REJECTS,
     K_PUBLISH_MAX_AGE,
     K_PUBLISH_MONO,
     K_SG_STATE,
@@ -71,6 +91,9 @@ from hft_platform.hotpath.risk import (
     RK_VALID,
     RK_VER,
     rk_write_row,
+    p5_dl_fail_closed,
+    p5_dl_write,
+    p5_read_request,
 )
 from hft_platform.risk.expiry import expiry_window_ns
 from hft_platform.risk.validators import (
@@ -222,6 +245,8 @@ class RiskPublisher:
         self._thread: threading.Thread | None = None
         ctl = hp.ctl
         set_state_sink(lambda state: store_sg_state(ctl, int(state)))
+        self._p5_applied = 0
+        self._p5_seen = {K_P5_STALE_REJECTS: 0, K_P5_EXEMPT_BYPASS: 0}
 
     def publish_constants(self, now_ns: int) -> None:
         pb = self.v[PriceBandValidator]
@@ -319,6 +344,109 @@ class RiskPublisher:
             if self._net_sent.get(s) != net and self.hp.push_feedback(FBK_NET_POS, s, v0=net):
                 self._net_sent[s] = net
 
+    def publish_slowcode_state(self, now_ns: int) -> None:
+        """P5: apply the kernel's daily-loss requests, publish the daily-loss block, export kernel counters."""
+        self.apply_kernel_requests()
+        self.publish_daily_loss_block(now_ns)
+        self.export_kernel_counters()
+
+    def apply_kernel_requests(self) -> bool:
+        """Adopt the daily-loss state the kernel decided from; True when a request was applied.
+
+        Mirrors what DailyLossLimitValidator.check does on the intent: the
+        calendar roll first, then the hard latch (sticky; a latch older than
+        the current boundary survives the roll as a pending release, as the
+        roll itself would leave it) and the soft-limit state, which a roll
+        clears, so a soft request made in an earlier trading day (its
+        boundary, K_P5_KS_DAY, is older than the validator's) is dropped.
+        A latched stop is escalated to StormGuard exactly as
+        RiskEngine.evaluate does after its validator loop.
+        """
+        ok, seq, flags, until, day = p5_read_request(self.hp.ctl)
+        if not ok or int(seq) == self._p5_applied:
+            return False
+        dl = self.v[DailyLossLimitValidator]
+        dl.roll_daily_boundary()
+        latched = False
+        if int(flags) & DLF_HALT and not dl.halt_triggered:
+            dl.halt_triggered = True
+            dl._halt_reason = "DAILY_LOSS_LIMIT"
+            if int(day) < int(dl._current_reset_boundary_ns):
+                dl._halt_release_pending = True
+            latched = True
+        if int(day) >= int(dl._current_reset_boundary_ns):
+            soft = bool(int(flags) & DLF_SOFT)
+            dl.soft_limit_active = soft
+            dl._soft_limit_cooldown_until_ns = int(until) if soft else 0
+        self._p5_applied = int(seq)
+        if latched:
+            self.risk._check_daily_loss_halt()
+        logger.info("hotpath_daily_loss_request_applied", seq=int(seq), flags=int(flags), halt_latched=latched)
+        return True
+
+    def publish_daily_loss_block(self, now_ns: int) -> None:
+        """Publish the daily-loss block risk_decide_new decides from (seqlock, one njit call)."""
+        dl = self.v[DailyLossLimitValidator]
+
+        def clamp(v: int) -> int:
+            return max(-DL_CLAMP, min(DL_CLAMP, int(v)))
+
+        flags = (
+            (DLF_MARK_PENDING if dl._mark_pending else 0)
+            | (DLF_HALT if dl.halt_triggered else 0)
+            | (DLF_STALE if dl._unrealized_stale else 0)
+            | (DLF_SOFT if dl.soft_limit_active else 0)
+            | (DLF_HAS_POSITION if dl._position_provider is not None else 0)
+        )
+        total = sum(dl._accumulated_loss.values()) + dl.daily_unrealized()
+        p5_dl_write(
+            self.hp.ctl,
+            DL_MODE_EXACT if dl._intraday_pnl_enabled else DL_MODE_LEGACY,
+            flags,
+            clamp(total),
+            clamp(dl._last_consistent_total_pnl),
+            clamp(dl._last_consistent_ts_ns),
+            clamp(dl._last_consistent_mono_ns),
+            clamp(dl._STALE_GRACE_NS),
+            clamp(dl._soft_limit_cooldown_until_ns),
+            clamp(dl._hard_limit_threshold_scaled),
+            clamp(dl._soft_limit_threshold_scaled),
+            clamp(dl._soft_recovery_threshold_scaled),
+            clamp(dl._soft_limit_cooldown_ns),
+            clamp(dl._current_reset_boundary_ns),
+            clamp(min(int(dl._unrealized_pnl), 0)),
+            self._p5_applied,
+        )
+
+    def kernel_counters(self) -> dict[str, int]:
+        """The kernel's P5 counters (each written only by the kernel thread)."""
+        ctl = self.hp.ctl
+        return {
+            "stale_control_rejects": int(ctl[K_P5_STALE_REJECTS]),
+            "halt_exempt_bypass": int(ctl[K_P5_EXEMPT_BYPASS]),
+            "daily_loss_uncertain_rejects": int(ctl[K_P5_UNCERTAIN_REJECTS]),
+            "overflow_rejects": int(ctl[K_P5_OVERFLOW_REJECTS]),
+        }
+
+    def export_kernel_counters(self) -> None:
+        """Alert on new stale-control rejects; mirror halt-exempt bypasses into StormGuard's counter."""
+        ctl = self.hp.ctl
+        stale = int(ctl[K_P5_STALE_REJECTS])
+        delta = stale - self._p5_seen[K_P5_STALE_REJECTS]
+        if delta > 0:
+            logger.error("hotpath_stale_control_rejects", count=delta, total=stale)
+        self._p5_seen[K_P5_STALE_REJECTS] = stale
+        bypass = int(ctl[K_P5_EXEMPT_BYPASS])
+        delta = bypass - self._p5_seen[K_P5_EXEMPT_BYPASS]
+        if delta > 0:
+            logger.warning("stormguard_halt_exempt_bypass", strategy_id=self.strategy_id, count=delta, source="hotpath")
+            metric = getattr(
+                getattr(self.risk.storm_guard, "metrics", None), "stormguard_halt_exempt_bypass_total", None
+            )
+            if metric is not None:
+                metric.inc(delta)
+        self._p5_seen[K_P5_EXEMPT_BYPASS] = bypass
+
     def on_pnl(self) -> None:
         """Publish at once; call right after RiskEngine.record_pnl / update_unrealized."""
         self.publish()
@@ -329,10 +457,12 @@ class RiskPublisher:
                 self.hp.reanchor_clock()
                 now_ns = timebase.now_ns()
                 self.publish_constants(now_ns)
+                self.publish_slowcode_state(now_ns)
                 self.publish_state(now_ns, time.monotonic_ns())
             except Exception:
                 self.errors += 1
                 self.hp.ctl[K_DL_OPEN_OK] = 0
+                p5_dl_fail_closed(self.hp.ctl)
                 logger.exception("hotpath_risk_publish_failed", errors=self.errors)
 
     def start(self, period_s: float = 0.01) -> None:
