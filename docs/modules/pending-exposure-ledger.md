@@ -478,3 +478,103 @@ Evidence: [docs/roadmap/p0/ledger-journal-latency.md](../roadmap/p0/ledger-journ
 | NUMBA_DISABLE_JIT parity | `test_interpreted_append_matches_compiled_append_byte_for_byte` |
 | Ledger replay mapping | `test_ledger_replay_of_recovered_records_matches_direct_ledger_state`, `test_ledger_records_rejects_*` |
 | SIGKILL during bursts (20 trials; 10,000 in the probe) | `test_sigkill_during_append_bursts_recovers_every_published_record` |
+
+## Journal mirror and state checksum (`risk/ledger_mirror.py`, `risk/ledger_checksum.py`, not wired)
+
+`LedgerMirror` replays the kernel ledger journal (64-byte records, 8 little-endian
+int64 words, `MAP_SHARED` ring; spec: `w0 seq, w1 op, w2 order_id, w3 packed, w4 qty,
+w5 price, w6 ts_ns, w7 commit = seq ^ 0x5A5A5A5A5A5A5A5A`) into an unchanged
+`PendingExposureLedger`, off the hot path, and checks it at every `CHECKPOINT`.
+Nothing constructs it yet; the production wiring passes the StormGuard HALT trigger
+as `on_halt`.
+
+```text
+ kernel writer --> [ring: slot (seq-1) % capacity] --read-only--> RingJournalSource
+                                                                      |
+              drain(max_records) <-- bounded batch, never waits ------+
+                  |  ADMIT/MARK_SENT/ACK/... -> PendingExposureLedger (unchanged)
+                  |  CHECKPOINT: state_checksum(mirror) == w3 and state_seq == w4 ?
+                  +--X--> HaltRequest(reason) --> on_halt(...)  once per epoch
+```
+
+- Source: `RingJournalSource(buffer)` takes a `bytearray`, `bytes`, `memoryview` or
+  `mmap`; slot count is `len // 64`. It only reads, so a read-only buffer works and
+  the producer is never slowed. A slot is read twice and used only if both reads
+  agree; otherwise it counts as in flight.
+- Bounded work: `drain(max_records=256)` applies at most that many records per call and
+  returns the number applied. A CHECKPOINT costs one pass over the seeded
+  (strategy, symbol) pairs. Run it from one thread or task.
+- HALT reasons (exactly one `HaltRequest` per epoch, then the mirror stops consuming):
+  `divergence`, `gap` (skipped sequence, empty slot before a committed one, writer
+  lapped the reader), `reorder` (sequence out of order or repeated), `torn_middle`
+  (invalid commit word with later records committed), `torn_tail` (invalid tail record
+  older than `torn_tail_grace_ns`, default 1 s), `unknown_op`, `decision_mismatch`
+  (the ledger raised on a committed record, including `ExposureLimitError` on ADMIT),
+  `bad_record` (malformed scope word, unknown index, non-monotonic order id, bad deal
+  id). A callback that raises is logged and retried at the next `drain` until it
+  returns once. `rearm()` starts a fresh epoch; the automatic recovery path calls it
+  after the broker snapshots are accepted, the mirror never rearms itself.
+- Metrics and logs: HALT logs `ledger_mirror_halt` and sets
+  `circuit_breaker_state{component="ledger_mirror"}` to 1. After every drain the lag is
+  exported to the existing `bus_consumer_lag` gauge: `consumer="ledger_mirror"` is
+  records behind (committed, unapplied records, found with O(log capacity) probes) and
+  `consumer="ledger_mirror_ns"` is the clock minus the writer `ts_ns` of the oldest
+  unapplied record. The writer `ts_ns` and the injected clock must share a time
+  domain. Dedicated metrics (`ledger_mirror_lag_records`, `ledger_mirror_lag_ns`,
+  `ledger_mirror_halt_total`) need `observability/metrics.py`, outside this packet.
+
+### Op interpretation (assumptions to confirm with the journal writer and kernel ledger)
+
+| Op | Ledger call | Fields used |
+|---|---|---|
+| ADMIT | `admit(scope, qty, limits)` | order_id, w3 scope, qty; limits from `MirrorConfig`; `reduce_only` is not replayed |
+| MARK_SENT, REJECT_UNSENT | `mark_sent`, `reject_unsent` | order_id |
+| ACK, TERMINAL | `ack`, `terminal` | order_id, qty = cumulative filled, -1 = none/unknown |
+| OBSERVE_DEAL | `observe_deal` | order_id, qty, **w5 = deal id** (not a price) |
+| BEGIN_APPLY, FINISH_APPLY, FAIL_APPLY | same names; the incident id is looked up in the mirror ledger | order_id, w5 = deal id |
+| RESOLVE | `mark_unknown` if still begun, then `resolve` | order_id, w5 = deal id, qty 1 applied / 0 not applied |
+| ORPHAN | `orphan(account, symbol, deal, qty)` | w3 symbol_idx (0xFFFF = unknown), qty, w5 = deal id |
+| FREEZE, UNFREEZE | mirror-side symbol freeze; ADMIT on a frozen symbol is a mismatch | w3 symbol_idx |
+| ABORT_UNCALLED | `reject_unsent` while reserved, else `terminal(cumulative=0)` | order_id |
+| SEED_POSITION | `set_strategy_position` + `set_position` | w3 scope, qty (signed) |
+| CHECKPOINT | compare checksum and state sequence | w3 checksum, w4 state sequence |
+| EPOCH_START | marker, valid only as seq 1 | none |
+
+The state sequence counts applied records except CHECKPOINT and EPOCH_START. A ledger
+call that returns `None` (an idempotent duplicate) is not a mismatch; the CHECKPOINT
+comparison catches real divergence. Orders the ledger reclaimed are dropped from the
+mirror's order map once it exceeds twice `order_capacity`; a later record for such an id
+is counted in `skipped_reclaimed` and ignored. The mirror ledger must use the same
+capacities as the writer (`ledger_capacities`).
+
+### Checksum (`risk/ledger_checksum.py`)
+
+One definition shared by the mirror and the kernel ledger. Canonical state, version 1:
+one row per (strategy_idx, symbol_idx) with any non-zero value, sorted ascending by
+that pair, exactly 7 signed int64 words per row, in this order:
+
+```text
+strategy_idx, symbol_idx, position, buy_working, buy_unapplied, sell_working, sell_unapplied
+```
+
+All-zero rows are omitted; a single account is assumed. The hash starts at
+`SEED = 0x4C45444745523031`, absorbs `CHECKSUM_VERSION` (1), the row count, then every
+row word in order with `mix(h, w)`: `x = (h ^ w) + 0x9E3779B97F4A7C15`,
+`x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9`, `x = (x ^ (x >> 27)) * 0x94D049BB133111EB`,
+`h = x ^ (x >> 31)`, all modulo 2**64 on the two's-complement image of each word. The
+result is reinterpreted as signed int64 and stored in CHECKPOINT w3. It uses only
+integer arithmetic, so it is independent of `PYTHONHASHSEED` and portable to Numba.
+Pinned vectors: empty state `5616593178511064727`; positions `{(0,1):-3,(1,0):2}` with
+buckets `{(0,1,BUY):(5,2),(0,1,SELL):(0,1),(2,2,SELL):(7,0)}` give `3063281284804317549`.
+
+| Behavior | Test |
+|---|---|
+| Pinned vectors, ctypes reference, order independence, zero rows omitted | `tests/unit/test_ledger_checksum.py`: `test_sample_state_checksum_is_pinned_and_matches_reference`, `test_checksum_ignores_dictionary_insertion_order`, `test_checksum_omits_all_zero_rows` |
+| Same value across processes and hash seeds | `test_checksum_is_identical_across_processes_and_hash_seeds` |
+| Clean stream (plain, wrapped ring, mmap, read-only) does not HALT | `tests/unit/test_ledger_mirror.py`: `test_clean_stream_applies_every_record_without_halt`, `test_clean_stream_through_wrapped_ring_has_no_halt`, `test_clean_stream_over_mmap_source_has_no_halt`, `test_read_only_source_is_consumed_without_writes` |
+| Divergence, gap, reorder, torn middle, unknown op HALT exactly once with a reason | `test_injected_divergence_halts_exactly_once_with_reason`, `test_gap_in_sequence_halts_exactly_once`, `test_reordered_records_halt_with_reorder_reason`, `test_torn_middle_record_halts_immediately`, `test_unknown_op_halts_with_reason` |
+| Torn tail waits for the grace period | `test_torn_tail_waits_for_grace_then_halts`, `test_tail_record_completed_inside_grace_is_applied` |
+| Ledger refusal is a decision mismatch | `test_admission_above_limit_is_a_decision_mismatch`, `test_transition_the_ledger_refuses_is_a_decision_mismatch` |
+| Lag records and ns exported | `test_lag_records_and_ns_are_exported_after_each_drain` |
+| Bounded batch per call | `test_drain_applies_at_most_max_records_per_call` |
+| Failed HALT callback retried; rearm | `test_halt_callback_failure_is_retried_until_delivered`, `test_rearm_starts_a_fresh_epoch_after_halt` |
