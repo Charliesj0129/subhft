@@ -502,6 +502,12 @@ SIGHUP (env wins). Metrics: `order_broker_silence_seconds`,
 - HALT → lower: requires `HFT_STORMGUARD_HALT_COOLDOWN_S` (60s) + 5 consecutive clears
 - STORM → lower: requires `HFT_STORMGUARD_STORM_COOLDOWN_S` (30s) + 5 consecutive clears
 - Component failures hold STORM with anti-flap hold (`_FEATURE_RECOVERY_HOLD_S` = 5s)
+- Boot-recovery hold: every boot with orders enabled enters HALT through
+  `engage_boot_recovery_halt` and cannot de-escalate until
+  `AutoRecoveryCoordinator` (`execution/auto_recovery.py`) calls
+  `release_boot_recovery_hold` after cancelling working orders, seeing two
+  identical quiet broker snapshots, and seeding `PositionStore` from the broker.
+  Runbook: `docs/runbooks/halt-recovery.md` ("Restart: automatic recovery")
 
 ### Who Calls StormGuard?
 
@@ -514,6 +520,7 @@ SIGHUP (env wins). Metrics: `order_broker_silence_seconds`,
 | `ReconciliationService` | `execution/reconciliation.py` | `trigger_halt("reconciliation_critical")` | Critical position mismatch |
 | `DailyLossLimitValidator` | `risk/validators.py` | `trigger_halt("daily_loss_hard")` | Hard loss limit breached |
 | `HFTSystem._safe_enqueue_exec()` | `services/system.py` | `trigger_halt("exec_queue_overflow_repeated")` | 3+ consecutive exec queue overflows |
+| `AutoRecoveryCoordinator` | `execution/auto_recovery.py` | `engage_boot_recovery_halt` / `release_boot_recovery_hold` | Every boot with orders enabled; released once the broker book is quiet and the store matches it |
 
 ### HALT Effects
 
@@ -630,10 +637,14 @@ CLOSED:     all intents blocked
 9.  ExecutionRouter + ExecutionGateway
 10. RiskEngine or GatewayService
 11. OrderAdapter
-12. Position recovery (StartupPositionVerifier)
-13. CheckpointWriter
+12. Position recovery (StartupPositionVerifier); with auto recovery on, the
+    boot HALT is engaged before the order login and a quantity mismatch
+    takes the broker quantity
+13. CheckpointWriter (deferred until auto recovery arms)
 14. ReconciliationService
 15. StrategyRunner
+15a. AutoRecoveryCoordinator (after exec_router): cancel working orders,
+     wait for quiescence, seed positions from the broker, release the hold
 16. HealthServer (/healthz, /readyz, /status)
 ```
 
