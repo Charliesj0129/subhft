@@ -37,7 +37,7 @@ from numba import njit
 
 from hft_platform.hotpath import kernel as _k
 from hft_platform.hotpath._intrinsics import load_acquire, read_tsc, store_release
-from hft_platform.hotpath.layout import CMD_WIDTH, EVENT_WIDTH, FB_WIDTH
+from hft_platform.hotpath.layout import CMD_TAKE_TSC, CMD_VIEW_WIDTH, CMD_WIDTH, EVENT_WIDTH, FB_WIDTH
 from hft_platform.hotpath.lob import new_books
 from hft_platform.hotpath.r47 import (
     CF_CLS_ENABLED,
@@ -212,6 +212,8 @@ class CommandView:
     aux0: int
     aux1: int
     done_tsc: int
+    t0_tsc: int
+    take_tsc: int
 
 
 class HotPathEngine:
@@ -361,6 +363,10 @@ class HotPathEngine:
         never resend an order. The flip side: commands after a failure are
         lost, including cancels whose TRK flag the kernel already cleared, so
         the consumer must reconcile live orders after a dispatch error.
+
+        Every view of one call shares one take_tsc, read once the head has been
+        observed; t0_tsc and done_tsc are the kernel's stamps (t0_tsc is 0 for a
+        row not written by an intent loop).
         """
         with self.cmds.consumer_lock:
             cur = self.cmds.cursors
@@ -368,9 +374,14 @@ class HotPathEngine:
             head = int(_cmd_head(cur))
             if tail == head:
                 return []
+            take = int(read_tsc())
             slots = self.cmds.slots
             mask = self.cmds.mask
-            out = [CommandView(*(int(x) for x in slots[i & mask])) for i in range(tail, head)]
+            out: list[CommandView] = []
+            for i in range(tail, head):
+                fields = slots[i & mask][:CMD_VIEW_WIDTH].tolist()
+                fields[CMD_TAKE_TSC] = take
+                out.append(CommandView(*fields))
             _cmd_release(cur, head)
         return out
 

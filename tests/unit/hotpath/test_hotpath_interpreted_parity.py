@@ -122,6 +122,7 @@ def _equal_args(left, right, *, command_index=None):
             if index == command_index:
                 a, b = a.copy(), b.copy()
                 a[:, L.CMD_DONE_TSC] = b[:, L.CMD_DONE_TSC] = 0
+                a[:, L.CMD_T0_TSC] = b[:, L.CMD_T0_TSC] = 0
             np.testing.assert_array_equal(a, b)
         else:
             assert a == b

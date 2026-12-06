@@ -237,9 +237,10 @@ def test_full_ring_refuses_the_event_counts_it_and_keeps_the_oldest_slot(clock: 
     assert world.pushed == 4
 
 
-def test_packer_refuses_a_ring_whose_row_width_is_not_an_event_row() -> None:
+@pytest.mark.parametrize("width", [L.FB_WIDTH, L.EVENT_WIDTH - 1])
+def test_packer_refuses_a_ring_whose_row_width_is_not_an_event_row(width: int) -> None:
     with pytest.raises(ValueError, match="event ring width"):
-        QuotePacker(SpscRing(8, L.CMD_WIDTH), {"TMFL6": 0}, [PRICE_SCALE])
+        QuotePacker(SpscRing(8, width), {"TMFL6": 0}, [PRICE_SCALE])
 
 
 NOW = T0_NS
