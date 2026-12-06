@@ -56,7 +56,7 @@ K_PUBLISH_MAX_AGE = 21
 K_CLK_SEQ = 22
 K_BATCH = 23
 K_FAULT_ACK = 24
-K_WIDTH = 32
+K_WIDTH = 64
 
 RK_VALID = 0
 RK_PRICE_CAP = 1
@@ -296,3 +296,512 @@ def risk_check_new(ctl, rk, s, side, price, qty, now_wall, now_mono):
     if code != R_OK and code < SLOW_FIRST and price > 0 and qty > 0 and reduces(side, qty, net):
         return S_REDUCE_BYPASS, 0, 0
     return code, aux0, aux1
+
+
+R_UNRESOLVED = 30
+R_OVERFLOW = 31
+R_DL_UNCERTAIN = 32
+R_STALE_CONTROL = 33
+R_REDUCE_UNVERIFIED = 34
+R_DL_AWAITING_MARK = 35
+R_DL_HALT = 36
+R_DL_SOFT = 37
+R_DL_HARD = 38
+R_MULT_UNAVAILABLE = 39
+P5_REJECT_FIRST = 30
+P5_REJECT_LAST = 39
+SLOW_LAST = S_REDUCE_BYPASS
+
+REASON_TEXT.update(
+    {
+        R_UNRESOLVED: "HOTPATH_RISK_ROW_UNRESOLVED",
+        R_OVERFLOW: "HOTPATH_RISK_OVERFLOW",
+        R_DL_UNCERTAIN: "HOTPATH_DAILY_LOSS_UNCERTAIN",
+        R_STALE_CONTROL: "HOTPATH_CONTROL_STALE",
+        R_REDUCE_UNVERIFIED: "STORMGUARD_REDUCE_UNVERIFIED",
+        R_DL_AWAITING_MARK: "DAILY_LOSS_AWAITING_MARK",
+        R_DL_HALT: "DAILY_LOSS_HALT_TRIGGERED",
+        R_DL_SOFT: "SOFT_LIMIT",
+        R_DL_HARD: "DAILY_LOSS_LIMIT_EXCEEDED",
+        R_MULT_UNAVAILABLE: "CONTRACT_MULTIPLIER_UNAVAILABLE",
+    }
+)
+
+K_P5_DL_VER = 40
+K_P5_DL_MODE = 41
+K_P5_DL_FLAGS = 42
+K_P5_DL_TOTAL = 43
+K_P5_DL_LAST_TOTAL = 44
+K_P5_DL_LAST_WALL = 45
+K_P5_DL_LAST_MONO = 46
+K_P5_DL_GRACE = 47
+K_P5_DL_COOLDOWN_UNTIL = 48
+K_P5_DL_HARD = 49
+K_P5_DL_SOFT = 50
+K_P5_DL_RECOVERY = 51
+K_P5_DL_COOLDOWN_NS = 52
+K_P5_DL_BOUNDARY = 53
+K_P5_DL_NEXT_TOTAL = 54
+K_P5_DL_ACK = 55
+K_P5_KS_SEQ = 56
+K_P5_KS_FLAGS = 57
+K_P5_KS_UNTIL = 58
+K_P5_KS_DAY = 59
+K_P5_STALE_REJECTS = 60
+K_P5_EXEMPT_BYPASS = 61
+K_P5_UNCERTAIN_REJECTS = 62
+K_P5_OVERFLOW_REJECTS = 63
+
+DL_MODE_LEGACY = 0
+DL_MODE_EXACT = 1
+DL_MODE_FAILED = 2
+
+DLF_MARK_PENDING = 1
+DLF_HALT = 2
+DLF_STALE = 4
+DLF_SOFT = 8
+DLF_HAS_POSITION = 16
+
+DL_READ_ATTEMPTS = 3
+DL_CLAMP = 1 << 62
+
+
+@njit(cache=True, nogil=True, inline="always")
+def sg_reduces(side, qty, net):
+    """StormGuard._intent_reduces_position: positive qty, opposite side, qty <= abs(net)."""
+    if qty <= 0 or net == 0:
+        return False
+    if net > 0:
+        return side == SIDE_SELL and qty <= net
+    if side != SIDE_BUY:
+        return False
+    if net == INT64_MIN:
+        return True
+    return qty <= -net
+
+
+@njit(cache=True, nogil=True, inline="always")
+def reduces_with_pending(side, qty, net, pending_buys, pending_sells):
+    """validators._reduces_with_pending: qty plus same-side pending must fit inside the position.
+
+    Callers validate pending_buys, pending_sells >= 0 first (worst_fill_position).
+    """
+    if qty <= 0:
+        return False
+    if net > 0 and side == SIDE_SELL:
+        return qty <= net - pending_sells
+    if net < 0 and side == SIDE_BUY:
+        room = net + pending_buys
+        if room == INT64_MIN:
+            return True
+        return qty <= -room
+    return False
+
+
+@njit(cache=True, nogil=True, inline="always")
+def p5_boundary(now_wall):
+    return ((now_wall - RESET_OFFSET_NS) // DAY_NS) * DAY_NS + RESET_OFFSET_NS
+
+
+@njit(cache=True, nogil=True)
+def p5_dl_write(
+    ctl,
+    mode,
+    flags,
+    total,
+    last_total,
+    last_wall,
+    last_mono,
+    grace,
+    cooldown_until,
+    hard,
+    soft,
+    recovery,
+    cooldown_ns,
+    boundary,
+    next_total,
+    ack,
+):
+    """Seqlock writer for the daily-loss block (single writer: RiskPublisher under its lock)."""
+    ver = ctl[K_P5_DL_VER]
+    if ver & 1:
+        ver += 1
+    store_release(ctl, K_P5_DL_VER, ver + 1)
+    fence_release()
+    ctl[K_P5_DL_MODE] = mode
+    ctl[K_P5_DL_FLAGS] = flags
+    ctl[K_P5_DL_TOTAL] = total
+    ctl[K_P5_DL_LAST_TOTAL] = last_total
+    ctl[K_P5_DL_LAST_WALL] = last_wall
+    ctl[K_P5_DL_LAST_MONO] = last_mono
+    ctl[K_P5_DL_GRACE] = grace
+    ctl[K_P5_DL_COOLDOWN_UNTIL] = cooldown_until
+    ctl[K_P5_DL_HARD] = hard
+    ctl[K_P5_DL_SOFT] = soft
+    ctl[K_P5_DL_RECOVERY] = recovery
+    ctl[K_P5_DL_COOLDOWN_NS] = cooldown_ns
+    ctl[K_P5_DL_BOUNDARY] = boundary
+    ctl[K_P5_DL_NEXT_TOTAL] = next_total
+    ctl[K_P5_DL_ACK] = ack
+    store_release(ctl, K_P5_DL_VER, ver + 2)
+
+
+@njit(cache=True, nogil=True)
+def p5_dl_fail_closed(ctl):
+    """Mark the daily-loss block failed: every opening NEW rejects with R_DL_UNCERTAIN."""
+    ver = ctl[K_P5_DL_VER]
+    if ver & 1:
+        ver += 1
+    store_release(ctl, K_P5_DL_VER, ver + 1)
+    fence_release()
+    ctl[K_P5_DL_MODE] = DL_MODE_FAILED
+    store_release(ctl, K_P5_DL_VER, ver + 2)
+
+
+@njit(cache=True, nogil=True)
+def p5_read_request(ctl):
+    """Publisher side: (ok, seq, flags, until, day) of the kernel's latest daily-loss request."""
+    seq = load_acquire(ctl, K_P5_KS_SEQ)
+    flags = ctl[K_P5_KS_FLAGS]
+    until = ctl[K_P5_KS_UNTIL]
+    day = ctl[K_P5_KS_DAY]
+    fence_acquire()
+    if load_acquire(ctl, K_P5_KS_SEQ) != seq:
+        return False, 0, 0, 0, 0
+    return True, seq, flags, until, day
+
+
+@njit(cache=True, nogil=True, inline="always")
+def p5_dl_snapshot(ctl):
+    """Seqlock snapshot of the daily-loss block; ok is False when every attempt saw a write in progress."""
+    for _ in range(DL_READ_ATTEMPTS):
+        ver = load_acquire(ctl, K_P5_DL_VER)
+        if ver & 1:
+            continue
+        mode = ctl[K_P5_DL_MODE]
+        flags = ctl[K_P5_DL_FLAGS]
+        total = ctl[K_P5_DL_TOTAL]
+        last_total = ctl[K_P5_DL_LAST_TOTAL]
+        last_wall = ctl[K_P5_DL_LAST_WALL]
+        last_mono = ctl[K_P5_DL_LAST_MONO]
+        grace = ctl[K_P5_DL_GRACE]
+        until = ctl[K_P5_DL_COOLDOWN_UNTIL]
+        hard = ctl[K_P5_DL_HARD]
+        soft = ctl[K_P5_DL_SOFT]
+        recovery = ctl[K_P5_DL_RECOVERY]
+        cooldown_ns = ctl[K_P5_DL_COOLDOWN_NS]
+        boundary = ctl[K_P5_DL_BOUNDARY]
+        next_total = ctl[K_P5_DL_NEXT_TOTAL]
+        ack = ctl[K_P5_DL_ACK]
+        fence_acquire()
+        if load_acquire(ctl, K_P5_DL_VER) == ver:
+            return (
+                True,
+                mode,
+                flags,
+                total,
+                last_total,
+                last_wall,
+                last_mono,
+                grace,
+                until,
+                hard,
+                soft,
+                recovery,
+                cooldown_ns,
+                boundary,
+                next_total,
+                ack,
+            )
+    return False, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+
+
+@njit(cache=True, nogil=True, inline="always")
+def p5_dl_request(ctl, flags, until, day):
+    """Kernel side: publish the shadow daily-loss state Python must adopt (single writer: the kernel).
+
+    day is the reset boundary the decision was made in: max(the published
+    boundary, the boundary of now), the boundary Python's check() would hold.
+    """
+    ctl[K_P5_KS_FLAGS] = flags
+    ctl[K_P5_KS_UNTIL] = until
+    ctl[K_P5_KS_DAY] = day
+    store_release(ctl, K_P5_KS_SEQ, ctl[K_P5_KS_SEQ] + 1)
+
+
+@njit(cache=True, nogil=True, inline="always")
+def p5_dl_view(ctl, snap, now_wall):
+    """Effective daily-loss state at now: the published block, rolled if a boundary passed, plus the kernel shadow.
+
+    Returns (halt, soft, until, stale, total, eff_day).
+    """
+    flags = snap[2]
+    boundary = snap[13]
+    day = p5_boundary(now_wall)
+    halt = (flags & DLF_HALT) != 0
+    eff_day = max(day, boundary)
+    if day > boundary:
+        soft = False
+        until = 0
+        stale = False
+        total = snap[14]
+    else:
+        soft = (flags & DLF_SOFT) != 0
+        until = snap[8]
+        stale = (flags & DLF_STALE) != 0
+        total = snap[3]
+    if load_acquire(ctl, K_P5_KS_SEQ) != snap[15]:
+        ks_flags = ctl[K_P5_KS_FLAGS]
+        if ks_flags & DLF_HALT:
+            halt = True
+        if ctl[K_P5_KS_DAY] >= eff_day:
+            soft = (ks_flags & DLF_SOFT) != 0
+            until = ctl[K_P5_KS_UNTIL]
+    return halt, soft, until, stale, total, eff_day
+
+
+@njit(cache=True, nogil=True, inline="always")
+def p5_dl_limits(soft, until, total, has_position, net, now_wall, hard, soft_thr, recovery, cooldown_ns):
+    """Steps f-j of DailyLossLimitValidator.check: (code, aux0, aux1, new_halt, soft, until)."""
+    if soft:
+        if -total < recovery and now_wall >= until:
+            soft = False
+            until = 0
+        elif has_position and net == 0 and now_wall >= until:
+            return R_OK, 0, 0, False, soft, until
+        else:
+            return R_DL_SOFT, -total, soft_thr, False, soft, until
+    if total >= 0:
+        return R_OK, 0, 0, False, soft, until
+    loss = -total
+    if loss >= hard:
+        return R_DL_HARD, loss, hard, True, soft, until
+    if loss >= soft_thr:
+        return R_DL_SOFT, loss, soft_thr, False, True, now_wall + cooldown_ns
+    return R_OK, 0, 0, False, soft, until
+
+
+@njit(cache=True, nogil=True, inline="always")
+def p5_daily_loss(ctl, net, now_wall, now_mono):
+    """DailyLossLimitValidator.check for an order that does not reduce: (code, aux0, aux1)."""
+    snap = p5_dl_snapshot(ctl)
+    if not snap[0] or snap[1] == DL_MODE_FAILED:
+        ctl[K_P5_UNCERTAIN_REJECTS] += 1
+        return R_DL_UNCERTAIN, 0, 0
+    if snap[1] != DL_MODE_EXACT:
+        if check_daily_loss(ctl, now_wall) != R_OK:
+            ctl[K_P5_UNCERTAIN_REJECTS] += 1
+            return R_DL_UNCERTAIN, 0, 0
+        return R_OK, 0, 0
+    halt, soft, until, stale, total, eff_day = p5_dl_view(ctl, snap, now_wall)
+    if snap[2] & DLF_MARK_PENDING:
+        return R_DL_AWAITING_MARK, 0, 0
+    grace = snap[7]
+    if stale and 0 <= now_wall - snap[5] <= grace and 0 <= now_mono - snap[6] <= grace:
+        total = snap[4]
+    if halt:
+        return R_DL_HALT, 0, 0
+    has_position = (snap[2] & DLF_HAS_POSITION) != 0
+    code, aux0, aux1, new_halt, new_soft, new_until = p5_dl_limits(
+        soft, until, total, has_position, net, now_wall, snap[9], snap[10], snap[11], snap[12]
+    )
+    if new_halt or new_soft != soft or new_until != until:
+        p5_dl_request(ctl, (DLF_HALT if new_halt else 0) | (DLF_SOFT if new_soft else 0), new_until, eff_day)
+    return code, aux0, aux1
+
+
+@njit(cache=True, nogil=True, inline="always")
+def p5_storm_guard(ctl, exempt, sgr, red, now_mono):
+    """StormGuard.validate plus the engine's reduce recheck, for a NEW."""
+    state = ctl[K_SG_STATE]
+    if state < SG_NORMAL or state > SG_HALT:
+        return R_STORM_HALT
+    reduce_only = False
+    if state == SG_HALT or state == SG_STORM:
+        if sgr:
+            reduce_only = True
+        elif not exempt:
+            return R_STORM_HALT if state == SG_HALT else R_STORM_BLOCKED
+        elif state == SG_HALT:
+            ctl[K_P5_EXEMPT_BYPASS] += 1
+    thr_us = ctl[K_BP_THR_US]
+    start = ctl[K_BP_START_MONO]
+    if thr_us > 0 and start > 0 and not exempt and not sgr and max(0, now_mono - start) >= thr_us * 1000:
+        return R_BACKPRESSURE
+    if reduce_only and not red:
+        return R_REDUCE_UNVERIFIED
+    return R_OK
+
+
+@njit(cache=True, nogil=True, inline="always")
+def p5_notional(ctl, mult, max_notional, per_sym_notional, price, qty):
+    """MaxNotional then PerSymbolNotional for an order that does not reduce."""
+    if mult <= 0:
+        return R_MULT_UNAVAILABLE, 0, 0
+    if price > INT64_MAX // mult or price * mult > INT64_MAX // qty:
+        ctl[K_P5_OVERFLOW_REJECTS] += 1
+        return R_OVERFLOW, 0, 0
+    notional = price * qty * mult
+    if notional > max_notional:
+        return R_MAX_NOTIONAL, notional, max_notional
+    if notional > per_sym_notional:
+        return R_PER_SYMBOL_NOTIONAL, notional, per_sym_notional
+    return R_OK, 0, 0
+
+
+@njit(cache=True, nogil=True, inline="always")
+def p5_position(ctl, side, qty, net, pending_buys, pending_sells):
+    """PositionLimitValidator with the pending quantities, including its reduce-only bypass."""
+    if side == SIDE_BUY:
+        current = net + pending_buys
+        if current > INT64_MAX - qty:
+            ctl[K_P5_OVERFLOW_REJECTS] += 1
+            return R_OVERFLOW, 0, 0
+        resulting = current + qty
+    else:
+        current = net - pending_sells
+        if current < INT64_MIN + qty + 1:
+            ctl[K_P5_OVERFLOW_REJECTS] += 1
+            return R_OVERFLOW, 0, 0
+        resulting = current - qty
+    if abs(resulting) > ctl[K_MAX_LOTS]:
+        same_side = (current > 0 and resulting >= 0) or (current < 0 and resulting <= 0)
+        if not (abs(resulting) < abs(current) and same_side):
+            return R_POSITION_LIMIT, resulting, ctl[K_MAX_LOTS]
+    return R_OK, 0, 0
+
+
+@njit(cache=True, nogil=True, inline="always")
+def p5_decide_row(
+    ctl,
+    valid,
+    cap,
+    max_notional,
+    per_sym_notional,
+    mult,
+    exp_start,
+    exp_end,
+    net,
+    side,
+    price,
+    qty,
+    now_wall,
+    now_mono,
+    pending_buys,
+    pending_sells,
+):
+    """The decision over one row snapshot (see risk_decide_new); never returns a slow code."""
+    if ctl[K_TRADING_ENABLED] == 0:
+        return R_DISABLED, 0, 0
+    published = ctl[K_PUBLISH_MONO]
+    if published < 0 or now_mono < published or now_mono - published > ctl[K_PUBLISH_MAX_AGE]:
+        ctl[K_P5_STALE_REJECTS] += 1
+        return R_STALE_CONTROL, 0, 0
+    if valid == 0:
+        return R_UNRESOLVED, 0, 0
+    if side != SIDE_BUY and side != SIDE_SELL:
+        return R_INVALID_SIDE, 0, 0
+    if worst_fill_position(net, pending_buys, pending_sells)[0] != R_OK:
+        ctl[K_P5_OVERFLOW_REJECTS] += 1
+        return R_OVERFLOW, 0, 0
+    sgr = sg_reduces(side, qty, net)
+    red = reduces_with_pending(side, qty, net, pending_buys, pending_sells)
+    code = p5_storm_guard(ctl, ctl[K_HALT_EXEMPT] != 0, sgr, red, now_mono)
+    if code != R_OK:
+        return code, 0, 0
+    if price <= 0:
+        return R_PRICE_ZERO, 0, 0
+    if qty <= 0:
+        return R_QTY_ZERO, 0, 0
+    if price > cap:
+        return R_PRICE_CAP, price, cap
+    if not red:
+        code, aux0, aux1 = p5_notional(ctl, mult, max_notional, per_sym_notional, price, qty)
+        if code != R_OK:
+            return code, aux0, aux1
+    code, aux0, aux1 = p5_position(ctl, side, qty, net, pending_buys, pending_sells)
+    if code != R_OK or red:
+        return code, aux0, aux1
+    code, aux0, aux1 = p5_daily_loss(ctl, net, now_wall, now_mono)
+    if code != R_OK:
+        return code, aux0, aux1
+    if ctl[K_EXPIRY_ENABLED] != 0 and exp_start <= now_wall < exp_end:
+        return R_EXPIRY, 0, 0
+    return R_OK, 0, 0
+
+
+@njit(cache=True, nogil=True, inline="always")
+def risk_decide_new(ctl, rk, s, side, price, qty, now_wall, now_mono, pending_buys, pending_sells):
+    """Exact kernel decision for one NEW (P5): the RiskEngine.evaluate verdict, never a slow code.
+
+    pending_buys / pending_sells are the strategy's outstanding same-symbol
+    quantities, excluding this order (0, 0 matches today's assembly, which
+    wires no pending provider into RiskEngine).
+
+    risk_decide_new returns every NEW decision inside the kernel; no code it
+    returns is a slow code, so nothing reaches OP_SLOW_INTENT. It mirrors
+    RiskEngine.evaluate for a NEW intent with the production validator list:
+    StormGuard.validate (state policy, halt-exempt rule, back-pressure), the
+    engine's STORMGUARD_REDUCE_UNVERIFIED recheck, then PriceBand, MaxNotional,
+    PerSymbolNotional, PositionLimit, DailyLossLimit and ExpiringContract.
+
+    What used to be a slow code:
+      S_UNRESOLVED     -> R_UNRESOLVED (fail closed: the row was never published)
+      S_EXEMPT         -> StormGuard._validate_locked ported (HALT/STORM: reducing
+                          first, then the halt-exempt bypass; HALT_EXEMPT counted
+                          in K_P5_EXEMPT_BYPASS like stormguard_halt_exempt_bypass_total)
+      S_OVERFLOW       -> R_OVERFLOW (int64 overflow, negative pending) or
+                          R_MULT_UNAVAILABLE (CONTRACT_MULTIPLIER_UNAVAILABLE)
+      S_DAILY_LOSS     -> DailyLossLimitValidator.check ported over the published
+                          daily-loss block (K_P5_DL_*); the next trading day's
+                          total is published ahead (K_P5_DL_NEXT_TOTAL) so a
+                          boundary crossing is decided in the kernel; a torn or
+                          failed block rejects with R_DL_UNCERTAIN, and a block
+                          never published (mode 0) falls back to the K_DL_*
+                          summary, rejecting with R_DL_UNCERTAIN where it is not open
+      S_STALE_CONTROL  -> R_STALE_CONTROL, counted in K_P5_STALE_REJECTS
+      S_REDUCE_BYPASS  -> reduces_with_pending (validators._reduces_with_pending)
+                          and sg_reduces (StormGuard._intent_reduces_position)
+                          computed from the kernel net and the pending buy/sell
+                          quantities passed in
+
+    Daily-loss mutations: where DailyLossLimitValidator.check would latch the
+    hard stop, trigger the soft limit or release a recovered soft limit, the
+    kernel records the resulting state in kernel-owned words (K_P5_KS_*) and
+    bumps K_P5_KS_SEQ; until the publisher acknowledges that sequence
+    (K_P5_DL_ACK) the kernel decides from that shadow state. RiskPublisher
+    applies the same mutation to the validator on its next cycle or on_pnl.
+
+    The daily-loss block is a seqlock (K_P5_DL_VER odd while written). Kernel
+    counters K_P5_* are written only by the kernel thread.
+    """
+    r = rk[s]
+    ok, valid, cap, max_notional, per_sym, mult, exp_start, exp_end = rk_read_row(r)
+    if not ok:
+        return R_TORN_ROW, 0, 0
+    return p5_decide_row(
+        ctl,
+        valid,
+        cap,
+        max_notional,
+        per_sym,
+        mult,
+        exp_start,
+        exp_end,
+        r[RK_NET],
+        side,
+        price,
+        qty,
+        now_wall,
+        now_mono,
+        pending_buys,
+        pending_sells,
+    )
+
+
+@njit(cache=True, nogil=True, inline="always")
+def p5_post_approve_safety(ctl, rk, s, side, qty, pending_buys, pending_sells):
+    """RiskEngine.create_command's HALT safety test: halt-exempt, or the command reduces with pending."""
+    if ctl[K_HALT_EXEMPT] != 0:
+        return True
+    return reduces_with_pending(side, qty, rk[s, RK_NET], pending_buys, pending_sells)
