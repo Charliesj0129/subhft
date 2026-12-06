@@ -149,3 +149,66 @@ Time from the start of `os.write` to the return of `fdatasync` (fsync arms) or
   which makes the baseline larger (~240 us) than a pure in-loop path; a faster
   baseline would make the relative increase larger, not smaller.
 - No tuning was applied to make either arm pass.
+
+
+## P4: in-window hot-path journal (`hotpath/journal.py`), 2026-12-06
+
+Design change from P1: the order path no longer waits for any IO. The kernel
+commits a 64-byte record into a mlocked MAP_SHARED ring on tmpfs (`/dev/shm`)
+with a release store; process-crash durability comes from tmpfs surviving the
+process, and an off-path drainer thread makes records OS-crash durable with
+batched `fdatasync` to ext4 segment files. Nothing here is wired into the
+kernel or the services yet.
+
+Command (WSL2 host, load average ~17 from other agents during the runs; one
+journal per run, capacity 65,536, drainer running, 64 chunks of 4,096 appends
+with 2 ms gaps, TSC per append including two `rdtsc` reads):
+
+    uv run python scripts/roadmap/journal_crash_probe.py bench --disk-dir <dir> --out <file>
+
+| Run | Segment dir | Append P50 ns | P99 ns | P99.9 ns | Max ns | fdatasync P50 us | P99 us | Max us | Records/batch |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | /tmp (ext4) | 81.1 | 104.3 | 433.4 | 100016.6 | 3249.2 | 14652.6 | 27646.8 | 1016.1 |
+| 2 | /tmp (ext4) | 64.0 | 79.8 | 274.8 | 81669.1 | 3087.9 | 11451.6 | 19094.1 | 1016.1 |
+| 3 | /dev/shm (control) | 64.0 | 78.3 | 312.4 | 55998.9 | 90.8 | 278.8 | 1100.1 | 1016.1 |
+
+- Target < 0.1 us P50 for the compiled append: met in all three runs
+  (64-81 ns, including the TSC read overhead). The TSC-to-ns scale is
+  calibrated per run against `perf_counter_ns` over 200 ms; run 1 measured
+  0.483 ns/tick against 0.377 in runs 2-3, so run 1's ns values are likely
+  inflated by the loaded host during calibration.
+- The 56-100 us maxima are single preemptions of the benchmark thread on a
+  shared WSL2 host (no CPU isolation); P99.9 stays under 0.45 us.
+- fdatasync cost is paid by the drainer only. It bounds drain throughput
+  (~1,000 records per 3 ms batch here), and so how fast a burst can refill
+  the ring, not the append latency. The ring holds `capacity` records not yet
+  fsynced; a burst larger than that is refused (R_JOURNAL_FULL), never dropped.
+- Not measured: THESHOW hardware, an isolated core, and the cost inside the
+  real kernel admission window (journal not wired).
+
+### Crash acceptance (10,000 SIGKILLs)
+
+    uv run python scripts/roadmap/journal_crash_probe.py crash --trials 10000 --disk-dir <dir> --out <file>
+
+Each trial forks a writer (capacity 256, segments of 200 records, fdatasync on)
+that appends a deterministic order-lifecycle stream in compiled bursts and
+release-stores each committed sequence into a witness word; the parent kills
+it with SIGKILL after a random 0-2 ms or 0-40 ms delay. Every tenth trial also
+simulates an OS crash: the ring is deleted and the last segment is truncated
+at a random byte at or after the last fsynced record.
+
+| Result | Value |
+|---|---:|
+| Trials / SIGKILLed | 10,000 / 10,000 |
+| Failures (published record lost, prefix mismatch, fold mismatch, ledger replay mismatch, wrong gap) | 0 |
+| Recoveries that needed ring records beyond the disk | 8,194 |
+| Torn tails accepted (ring slot or segment end) | 556 |
+| Ledger replay checks (`PendingExposureLedger.replay` vs a ledger driven directly) | 400 |
+| OS-crash trials; gap reported max / mean records | 1,000; 256 / 155.3 |
+| Appends refused while the ring was full (retried, none dropped) | 796,182 |
+| Wall time | 320.3 s |
+
+"Replay equals the writer's state" is checked against the deterministic
+stream: the writer's state at the last recovered record is the stream prefix
+of that length, so the parent recomputes it rather than reading it from the
+killed process.

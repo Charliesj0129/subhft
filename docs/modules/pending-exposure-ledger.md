@@ -411,3 +411,70 @@ Evidence:
 |---|---|---|---|
 | inside njit (TSC) | 163-178 ns | 291-295 ns | 394-1531 ns |
 | from Python (two dispatcher calls, perf_counter_ns) | 973-1285 ns | 2762-3150 ns | 16-31 us |
+
+## Hot-path journal (`hotpath/journal.py`, not wired)
+
+The in-window journal for the compiled order path (packet P4). Record layout and
+op codes follow the shared record spec: eight int64 words per record (seq, op,
+order_id, packed strategy/symbol/side, qty, price x10000, ts_ns, commit word
+`seq ^ 0x5A5A5A5A5A5A5A5A`). `risk/ledger_journal.py` stays as the
+thread-based reference; this module reuses its `JournalError` and
+`JournalCorruptError` and its torn-tail rule.
+
+- `journal_append` (numba, `nogil`, single producer): refuse if `J_FULL` is
+  set; claim slot `(seq - 1) & mask`; store the commit word 0, release fence,
+  write w0..w6, release-store the commit word, advance `J_NEXT`. Returns the
+  sequence, or 0 when refused. No allocation, no IO. Measured 64-81 ns P50.
+- Ring: `HotpathJournal` creates the ring file with `O_EXCL` (an existing ring
+  is a crashed epoch's recovery input), maps it `MAP_SHARED` and mlocks it.
+  mlock failure: `mlock_policy="refuse"` raises `JournalMlockError`;
+  `"warn"` logs `hotpath_journal_mlock_failed` and continues, with the risk
+  that ring pages are swapped out and an append takes a major page fault in the
+  admission window. Default: `HFT_JOURNAL_MLOCK` if set, else `refuse` when
+  `HFT_ORDER_MODE=live`, else `warn`.
+- Full ring: a slot is reused only after the drainer has fsynced the record it
+  held (`J_RELEASED`). With no free slot the append sets `J_FULL` and refuses;
+  the flag is sticky (every later append is refused) until the drainer has
+  drained the ring to half capacity and clears it. The kernel reads it with
+  `journal_full(ctl)` and reports `R_JOURNAL_FULL` (value 15 in this module,
+  to be reconciled with the kernel reason table when wired). Metrics:
+  `circuit_breaker_state{component="hotpath_journal"}` is 1 for each full
+  episode and `risk_reject_total{reason="R_JOURNAL_FULL",strategy="hotpath"}`
+  counts refusals; both children are created at 0.
+- Drainer thread: copies the committed run in sequence order to
+  `journal-e<epoch>-s<first_seq>.seg` files (64-byte header, then raw records),
+  one `fdatasync` per batch, rotation every `segment_records` records (the new
+  segment's header and directory entry are synced first). An `OSError` stops
+  the drainer, sets the breaker gauge to 1 and leaves the records in the ring.
+  `sync_stats()` reports batch P50/P99/max.
+- Recovery: `recover(ring_path, segment_dir)` reads the segments, then the ring
+  (process crash) and returns contiguous records `1..last_seq`. Without the ring
+  (OS crash) it returns the fsynced prefix and `gap` = sequences known to be
+  missing (from `expected_last_seq` or stranded ring records), for broker
+  reconciliation to close. An uncommitted record is accepted only as the final
+  record of the last segment or the ring slot of the next sequence; any other
+  invalid record, a sequence gap, a record in the wrong ring slot, or a ring
+  record that differs from its disk copy raises `JournalCorruptError`. The
+  commit word guards the sequence only; there is no payload checksum.
+- Replay: `ledger_records` / `replay_pending_ledger` map SEED_POSITION
+  (`set_strategy_position` + `set_position`), ADMIT, MARK_SENT, REJECT_UNSENT,
+  ACK and TERMINAL (w4 = cumulative, -1 = none) onto
+  `PendingExposureLedger.replay` for one account. ADMIT is replayed with
+  unlimited limits (the kernel already decided). EPOCH_START and CHECKPOINT are
+  skipped; the deal, orphan, freeze and abort ops need identifiers the 64-byte
+  record does not carry and raise `JournalReplayError`.
+
+Evidence: [docs/roadmap/p0/ledger-journal-latency.md](../roadmap/p0/ledger-journal-latency.md)
+(P4 section; 10,000-SIGKILL run and append micro-bench).
+
+| Behavior | Test (`tests/unit/hotpath/test_hotpath_journal.py`) |
+|---|---|
+| Record layout, commit word | `test_append_writes_spec_layout_and_commit_word_last` |
+| Ring full: sticky refusal, cleared by the drainer, metrics | `test_append_refuses_when_ring_full_and_refusal_is_sticky`, `test_drainer_clears_full_at_half_capacity_and_reports_metrics` |
+| Rotation, batched fdatasync, fdatasync error | `test_drainer_rotates_segments_with_one_fdatasync_per_batch`, `test_drainer_fdatasync_error_keeps_records_in_ring_and_trips_breaker` |
+| Process crash / OS crash recovery and gap | `test_recover_process_crash_takes_undrained_records_from_ring`, `test_recover_os_crash_truncated_segment_returns_synced_prefix_and_gap` |
+| Torn tail only at the end; gaps and corruption rejected | `test_read_segments_*`, `test_read_ring_*`, `test_recover_rejects_ring_and_disk_disagreement` |
+| mlock policy | `test_mlock_failure_refuses_under_refuse_policy`, `test_mlock_failure_warns_and_continues_under_warn_policy`, `test_default_mlock_policy_refuses_in_live_and_warns_otherwise` |
+| NUMBA_DISABLE_JIT parity | `test_interpreted_append_matches_compiled_append_byte_for_byte` |
+| Ledger replay mapping | `test_ledger_replay_of_recovered_records_matches_direct_ledger_state`, `test_ledger_records_rejects_*` |
+| SIGKILL during bursts (20 trials; 10,000 in the probe) | `test_sigkill_during_append_bursts_recovers_every_published_record` |
