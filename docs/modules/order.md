@@ -10,7 +10,7 @@ Order dispatch and lifecycle: global rate limiting, API-call coalescing, global 
 
 ## Files
 
-10 Python files, no `__init__.py` (`ls src/hft_platform/order`).
+10 Python files, no `__init__.py` (`ls src/hft_platform/order`); `dispatch_outcome.py` is not described here.
 
 | File | Key Exports | Purpose |
 |------|-------------|---------|
@@ -20,6 +20,7 @@ Order dispatch and lifecycle: global rate limiting, API-call coalescing, global 
 | `shadow.py` | `ShadowOrderSink` (line 27) | Shadow-mode sink; reads `HFT_ORDER_SHADOW_MODE` (line 36) |
 | `shadow_writer.py` | `ShadowOrderWriter` (line 31) | Writer used by the shadow sink |
 | `explanation.py` | `OrderExplanation` (line 47), `OrderExplanationAssembler` (line 97) | Per-order explanation records |
+| `order_token.py` | `OrderTokenAllocator`, `persist_next_boot`, `epoch_path_for` | Broker `custom_field` tokens built on a persisted boot epoch (see Broker order tokens) |
 | `broker_stall.py` | `BrokerStallTracker` (line 47) | Tracks sent, answered and abandoned broker calls, and silence time |
 | `halt_canceller.py` | `cancel_all_live_orders(order_adapter, storm_guard) -> int` (line 31) | Enqueues CANCEL for live orders when StormGuard state is HALT (line 44) |
 | `dispatch_outcome.py` | `DispatchOutcome.NOT_SENT` | Explicit evidence that a command was refused before any broker dispatch |
@@ -120,6 +121,22 @@ A mutating call (place or update) that times out has an unknown outcome. The bro
 - Expired-entry retention: `_EXPIRED_PHANTOM_RETENTION_S = 4 * 3600.0` (adapter.py:40, used at 2175).
 - A NEW-order timeout is an unknown outcome, not a rejection. The comment at adapter.py:1120 says not to inflate `order_reject_total` there. `order_outcome_unknown_total` is referenced in 2 source files.
 - Late-booking names present in source: `_late_place_reporter`, `_bind_late_trade`, `_release_unsent_phantom`, `release_stale_phantom_pendings` (3 files), `resolve_phantom_fill` (2 files), metric `phantom_bound_total` (2 files). The outcome each one books: NOT VERIFIED beyond the names.
+
+## Broker order tokens (`custom_field`)
+
+Every broker order carries a 6-character uppercase hex token that the broker echoes on order and fill reports and that `order_id_map` resolves back to the order key. A counter that restarted at 0 in each process could re-issue a token an earlier process already sent, so a late echo of the old order resolved to a new one. Tokens now come from a boot epoch persisted on disk (`order_token.py`).
+
+- Layout: 24 bits as 6 uppercase hex digits, `epoch (6 bits) | sequence (18 bits)`. Shioaji `custom_field` allows 6 characters and Fubon `user_def` (`feed_adapter/fubon/order_codec.py`, `USER_DEF_MAX_LEN = 10`, `encode_user_def`) allows 1-10 ASCII letters or digits, so 6 uppercase hex digits satisfy both. Tokens stay hex; the Fubon alphabet is not used.
+- Epoch: the persisted boot count modulo 64, stored in `order_token_epoch.json` beside the `HFT_ORDER_ID_MAP_PERSIST_PATH` file (no new variable). `persist_next_boot` takes an exclusive file lock, reads the count, writes the next one to a temp file, fsyncs it, renames it over the state file and fsyncs the directory. The first boot of an empty state directory is epoch 0, which issues `000000`, `000001`, ... as the old counter did.
+- Where it runs: `boot_order_token_epoch` (adapter.py:3343) is called once from system startup (`_boot_order_token_epoch`, system.py:118, called at system.py:1204 before the order path starts). A caller that skips it (a script or a test) gets the same boot on its first token request. A second call never increments again.
+- Capacity: 262,144 tokens per boot. The last 256 are a reserve for FORCE_FLAT, so NEW orders get 261,888 per boot. Tokens of the last 63 boots never repeat. Boot `n` and boot `n + 64` share epoch bits, so the state file also keeps the wall-clock time of the last 64 boots and a boot whose 64-boots-earlier twin is younger than 24 h (`ECHO_GUARD_NS`, the default `order_id_map` TTL) is refused; missing history for that twin is refused too. A candidate already in `order_id_map` is skipped whatever its epoch (the existing uniqueness check).
+- Fail closed, never wrap (`_next_custom_field_token`, adapter.py:3354, returns None and logs `order_token_refused` with the reason):
+  - `epoch_not_persisted`: the directory or file cannot be created, read, parsed, fsynced or renamed, or the state file is corrupt (it is left untouched). No token is issued for the life of the process; a restart retries.
+  - `epoch_window_live`: 64 boots inside 24 h.
+  - `sequence_exhausted`: NEW stops at 261,888 tokens; FORCE_FLAT may use the reserve; nothing is issued at 262,144. The sequence is never reset inside a boot.
+  - `token_space_blocked`: more than `max(len(order_id_map) + 1, 16)` consecutive candidates were already mapped. The old fallback token built from `monotonic_ns` is gone, because it was not checked against live tokens.
+- What is refused: a NEW is refused before any live-order state is created (adapter.py:4939), booked as a local reject with reason `unknown` and detail `order_token_unavailable`, and its gateway dedup entry and exposure reservation are released. A FORCE_FLAT is refused the same way (adapter.py:5215) when no token can be issued, including when the epoch is unusable. CANCEL and AMEND never ask for a token and are unaffected.
+- Not verified against a broker: the 6-character Shioaji limit is taken from the vendor documentation and the old token format; the Fubon limit is the `USER_DEF_MAX_LEN` constant.
 
 ## Dispatch path
 

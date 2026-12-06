@@ -115,6 +115,27 @@ _STATE_NOT_SUPPLIED: Any = object()
 DEFAULT_MTM_INCOMPLETE_REPEAT_TICKS = 3600
 
 
+async def _boot_order_token_epoch(order_adapter: Any) -> bool:
+    """Persist the broker order-token epoch before the order path starts.
+
+    The adapter increments and fsyncs the epoch once; every token of this process is built
+    on it, so a token cannot repeat one an earlier process sent. When the epoch cannot be
+    persisted the adapter refuses NEW and FORCE_FLAT orders and keeps CANCEL and AMEND
+    open; this logs that state once at startup. A restart retries.
+    """
+    boot = getattr(order_adapter, "boot_order_token_epoch", None)
+    if not callable(boot):
+        return True
+    ready = await asyncio.to_thread(boot)
+    if ready is False:
+        logger.critical(
+            "order_token_epoch_unavailable",
+            detail="order tokens are refused until a restart persists a new epoch",
+        )
+        return False
+    return True
+
+
 def _mtm_repeat_ticks_from_env() -> int:
     """Read ``HFT_MTM_INCOMPLETE_REPEAT_TICKS``; ``<= 0`` means edges only.
 
@@ -1266,6 +1287,7 @@ class HFTSystem:
                     logger.warning("Startup fill reconciliation failed", error=str(exc))
 
             if orders_enabled:
+                await _boot_order_token_epoch(self.order_adapter)
                 self._start_service("exec_router", self.exec_service.run())
                 # CE-M2: start GatewayService when enabled; otherwise start RiskEngine standalone
                 if self.gateway_service is not None:
