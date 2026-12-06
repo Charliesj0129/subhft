@@ -45,7 +45,7 @@ from numba import njit
 from hft_platform.hotpath import layout as L
 from hft_platform.hotpath import r47 as K
 from hft_platform.hotpath import risk as R
-from hft_platform.hotpath._intrinsics import cpu_relax, load_acquire, rdtsc
+from hft_platform.hotpath._intrinsics import cpu_relax, load_acquire, rdtsc, read_tsc
 from hft_platform.hotpath.engine import HotPathEngine
 from hft_platform.hotpath.kernel import take_cmd
 from hft_platform.hotpath.layout import (
@@ -57,6 +57,7 @@ from hft_platform.hotpath.layout import (
     EV_EXCH_TS,
 )
 from hft_platform.hotpath.ring import SpscRing, ring_claim, ring_commit
+from hft_platform.order.command_consumer import AdapterOrderBuilder, CommandConsumer, take_checked
 
 R47_PARAMS: dict[str, Any] = {
     "spread_threshold_pts": 5,
@@ -89,6 +90,9 @@ LEVEL_QTY = 3
 REC_COLUMNS = 5
 PERCENTILES = (50.0, 99.0, 99.9, 99.99)
 WINDOWS = ("W1", "W2", "ING")
+COMMAND_WINDOWS = (*WINDOWS, "TD")
+COMMAND_IDLE_SLEEP_NS = 100_000
+COMMAND_SPIN_NS = 50_000
 SPIN_BUDGET = 2_000_000_000
 DEFAULT_CPUS = (2, 4, 6)
 CAVEATS = (
@@ -98,6 +102,15 @@ CAVEATS = (
     "The consumer spins on take_cmd, so W2 has no thread wake-up cost; it is a floor, not a forecast.",
     "Workload is NEW intents only (BUY and SELL per book), R47 cooldown 0 and max_pos 1e9 in the harness.",
     "Producer gap is a fixed interval, not a market arrival process; ING includes event-ring wait.",
+)
+COMMAND_CAVEATS = (
+    "--consumer-impl command: the real CommandConsumer thread (order/command_consumer.py), not the pure spin.",
+    "It spins 50 us after the last activity, then polls once per 100 us sleep: a command that arrives after a quiet "
+    "gap longer than the spin window includes the sleep wake-up in W2 (gap-us above ~25 is the sleep regime).",
+    "HALT and deadline are re-checked inside the compiled take; the builder makes a real OrderIntent and OrderCommand "
+    "from the ints, the dispatcher is a no-op stamp: no broker, adapter or network is reached.",
+    "TD = a Python read_tsc() inside the dispatcher minus CMD_TAKE_TSC: the checks plus the order build plus the "
+    "dispatch call, GIL-bound; read_tsc() is a numba call, so TD includes about one dispatcher call of overhead.",
 )
 
 
@@ -251,10 +264,14 @@ def run_pinned(cpu: int | None, fn: Callable[..., Any], args: tuple, sink: list)
     sink.append(fn(*args))
 
 
-def warm_harness_kernels(tmpl: np.ndarray) -> None:
+def warm_harness_kernels(tmpl: np.ndarray, command: bool = False) -> None:
     events = SpscRing(1 << 4, L.EVENT_WIDTH)
     cmds = SpscRing(1 << 4, L.CMD_WIDTH)
     out = np.zeros(2, dtype=np.int64)
+    if command:
+        ctl, _ = R.new_control(1)
+        take_checked(cmds.slots, cmds.cursors, cmds.mask, np.zeros(L.CMD_WIDTH, dtype=np.int64), ctl, np.zeros(4), 0)
+        read_tsc()
     produce(events.slots, events.cursors, events.mask, tmpl, 0, 0, 0, 1, out)
     consume(
         cmds.slots, cmds.cursors, cmds.mask, np.zeros((0, REC_COLUMNS), dtype=np.int64), np.ones(4, dtype=np.int64), 1
@@ -275,13 +292,16 @@ def stats_ns(values: np.ndarray) -> dict[str, float]:
     }
 
 
-def windows_ns(rec: np.ndarray, ns_per_tick: float) -> dict[str, np.ndarray]:
+def windows_ns(rec: np.ndarray, ns_per_tick: float, dispatch_tsc: np.ndarray | None = None) -> dict[str, np.ndarray]:
     t0, t1, take, ingest = rec[:, 2], rec[:, 3], rec[:, 4], rec[:, 1]
-    return {
+    out = {
         "W1": (t1 - t0).astype(np.float64) * ns_per_tick,
         "W2": (take - t0).astype(np.float64) * ns_per_tick,
         "ING": (t1 - ingest).astype(np.float64) * ns_per_tick,
     }
+    if dispatch_tsc is not None:
+        out["TD"] = (dispatch_tsc - take).astype(np.float64) * ns_per_tick
+    return out
 
 
 def wait_for(predicate: Callable[[], bool], timeout_s: float) -> bool:
@@ -291,6 +311,46 @@ def wait_for(predicate: Callable[[], bool], timeout_s: float) -> bool:
             return True
         time.sleep(0.001)
     return predicate()
+
+
+def build_command_consumer(
+    eng: HotPathEngine,
+    rec: np.ndarray,
+    dispatch_tsc: np.ndarray,
+    taken: list[int],
+    aborted: list[Any],
+    others: list[Any],
+    cpu: int | None,
+) -> CommandConsumer:
+    """The real CommandConsumer on the engine's ring; records the same five columns as consume, plus the dispatch stamp."""
+    stamp = [0]
+    cap = rec.shape[0]
+
+    def dispatch(cmd: Any) -> None:
+        stamp[0] = int(read_tsc())
+
+    def observe(row: np.ndarray, verdict: int) -> None:
+        n = taken[0]
+        if n < cap:
+            rec[n, 0] = row[CMD_KIND]
+            rec[n, 1] = row[CMD_INGEST_TSC]
+            rec[n, 2] = row[CMD_T0_TSC]
+            rec[n, 3] = row[CMD_DONE_TSC]
+            rec[n, 4] = row[CMD_TAKE_TSC]
+            dispatch_tsc[n] = stamp[0]
+        taken[0] = n + 1
+
+    return CommandConsumer.from_engine(
+        eng,
+        builder=AdapterOrderBuilder("R47", eng.symbols),
+        dispatch=dispatch,
+        on_abort=aborted.append,
+        on_other=others.append,
+        observer=observe,
+        spin_ns=COMMAND_SPIN_NS,
+        idle_sleep_ns=COMMAND_IDLE_SLEEP_NS,
+        cpu=cpu,
+    )
 
 
 def run_once(args: argparse.Namespace, cpus: Cpus, tmpl: np.ndarray, run_index: int) -> dict[str, Any]:
@@ -314,6 +374,13 @@ def run_once(args: argparse.Namespace, cpus: Cpus, tmpl: np.ndarray, run_index: 
     cmds, events = eng.cmds, eng.events
     consumer_sink: list[Any] = []
     producer_sink: list[Any] = []
+    commander: CommandConsumer | None = None
+    dispatch_tsc = np.zeros(total, dtype=np.int64)
+    taken_count = [0]
+    aborted: list[Any] = []
+    others: list[Any] = []
+    if args.consumer_impl == "command":
+        commander = build_command_consumer(eng, rec, dispatch_tsc, taken_count, aborted, others, cpus.consumer)
     consumer = threading.Thread(
         target=run_pinned,
         args=(
@@ -335,7 +402,10 @@ def run_once(args: argparse.Namespace, cpus: Cpus, tmpl: np.ndarray, run_index: 
         name="orderpath-producer",
     )
     eng.start(cpu=cpus.kernel)
-    consumer.start()
+    if commander is not None:
+        commander.start()
+    else:
+        consumer.start()
     time.sleep(0.05)
     started = time.monotonic()
     producer.start()
@@ -343,15 +413,19 @@ def run_once(args: argparse.Namespace, cpus: Cpus, tmpl: np.ndarray, run_index: 
         eng.reanchor_clock()
         producer.join(0.005)
     drained = wait_for(lambda: events.depth() == 0, 30.0)
-    consumer.join(30.0)
-    if consumer.is_alive():
-        stop[0] = 1
-        consumer.join(5.0)
+    if commander is not None:
+        wait_for(lambda: taken_count[0] >= total, 30.0)
+        commander.stop(abort_pending=False)
+    else:
+        consumer.join(30.0)
+        if consumer.is_alive():
+            stop[0] = 1
+            consumer.join(5.0)
     elapsed = time.monotonic() - started
     eng.reanchor_clock()
     eng.stop()
     g = eng.state["g"]
-    taken = int(consumer_sink[0]) if consumer_sink else -1
+    taken = taken_count[0] if commander is not None else (int(consumer_sink[0]) if consumer_sink else -1)
     counters = {
         "events_pushed": int(prod_out[1]),
         "producer_full_ring_spins": int(prod_out[0]),
@@ -364,7 +438,13 @@ def run_once(args: argparse.Namespace, cpus: Cpus, tmpl: np.ndarray, run_index: 
         "event_ring_drained": bool(drained),
         "wall_s": round(elapsed, 2),
     }
+    if commander is not None:
+        counters["command_consumer"] = commander.stats()
     problems = []
+    if commander is not None and (aborted or others or commander.died is not None):
+        problems.append(
+            f"command consumer aborted {len(aborted)}, routed {len(others)} others, died={commander.died!r}"
+        )
     if prod_out[1] != n_events or not producer_sink or producer_sink[0] != n_events:
         problems.append("producer did not push every event")
     if taken != total:
@@ -377,7 +457,7 @@ def run_once(args: argparse.Namespace, cpus: Cpus, tmpl: np.ndarray, run_index: 
         raise RuntimeError(f"run {run_index} invalid: {'; '.join(problems)}; counters={counters}")
     ns_per_tick = eng.ns_per_tick
     measured = rec[args.warmup :]
-    w = windows_ns(measured, ns_per_tick)
+    w = windows_ns(measured, ns_per_tick, dispatch_tsc[args.warmup :] if commander is not None else None)
     return {
         "run": run_index,
         "ns_per_tick_initial": initial_rate,
@@ -388,7 +468,7 @@ def run_once(args: argparse.Namespace, cpus: Cpus, tmpl: np.ndarray, run_index: 
             "take_before_t1": int((measured[:, 4] < measured[:, 3]).sum()),
             "t0_unstamped": int((measured[:, 2] <= 0).sum()),
         },
-        "windows": {name: stats_ns(w[name]) for name in WINDOWS},
+        "windows": {name: stats_ns(w[name]) for name in w},
         "_samples": w,
     }
 
@@ -422,13 +502,13 @@ def environment(cpus: Cpus, pin_note: str, reserved: list[int]) -> dict[str, Any
 
 
 def pool(runs: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
-    return {name: stats_ns(np.concatenate([r["_samples"][name] for r in runs])) for name in WINDOWS}
+    return {name: stats_ns(np.concatenate([r["_samples"][name] for r in runs])) for name in runs[0]["_samples"]}
 
 
 def markdown(report: dict[str, Any]) -> str:
     cfg = report["config"]
     lines = [
-        f"consumer spin: {cfg['consumer_spin']}; producer gap: {cfg['gap_us']} us; "
+        f"consumer: {cfg['consumer_impl']}, spin: {cfg['consumer_spin']}; producer gap: {cfg['gap_us']} us; "
         f"warm-up {cfg['warmup_commands']} then {cfg['measured_commands']} measured NEW commands per run",
         "",
         "| Run | Window | n | P50 us | P99 us | P99.9 us | P99.99 us | max us |",
@@ -440,10 +520,10 @@ def markdown(report: dict[str, Any]) -> str:
         return f"| {label} | {name} | {s['n']} | " + " | ".join(f"{c / 1000.0:.3f}" for c in cells) + " |"
 
     for run in report["runs"]:
-        for name in WINDOWS:
-            lines.append(row(str(run["run"]), name, run["windows"][name]))
-    for name in WINDOWS:
-        lines.append(row("pooled", name, report["pooled"][name]))
+        for name, stats in run["windows"].items():
+            lines.append(row(str(run["run"]), name, stats))
+    for name, stats in report["pooled"].items():
+        lines.append(row("pooled", name, stats))
     lines.append("")
     lines.append("Limits: " + " ".join(report["caveats"]))
     return "\n".join(lines)
@@ -461,6 +541,12 @@ def main() -> int:
         default="pause",
         help="empty-poll loop of the consumer: with a PAUSE instruction (as the kernel idle loop) or pure busy",
     )
+    parser.add_argument(
+        "--consumer-impl",
+        choices=("spin", "command"),
+        default="spin",
+        help="spin: the pure nogil take_cmd loop (default); command: the real order/command_consumer.py thread",
+    )
     parser.add_argument("--cpus", default=None, help="kernel,producer,consumer logical CPUs, or 'none'")
     parser.add_argument("--json", default=None, help="write the JSON report here (default: print it to stdout)")
     args = parser.parse_args()
@@ -470,12 +556,15 @@ def main() -> int:
     cpus, pin_note = plan_cpus(args.cpus)
     reserved = reserve_cpus(cpus)
     tmpl = event_templates()
-    warm_harness_kernels(tmpl)
+    warm_harness_kernels(tmpl, args.consumer_impl == "command")
     runs = []
     for index in range(1, args.runs + 1):
         result = run_once(args, cpus, tmpl, index)
         runs.append(result)
         sys.stderr.write(f"run {index}/{args.runs} done: {result['counters']}\n")
+    caveats = list(CAVEATS)
+    if args.consumer_impl == "command":
+        caveats = [c for c in caveats if "spins on take_cmd" not in c] + list(COMMAND_CAVEATS)
     report = {
         "schema": 1,
         "environment": environment(cpus, pin_note, reserved),
@@ -485,12 +574,13 @@ def main() -> int:
             "measured_commands": args.measured,
             "gap_us": args.gap_us,
             "consumer_spin": args.consumer_spin,
+            "consumer_impl": args.consumer_impl,
             "r47_params": R47_PARAMS,
             "command": " ".join(sys.argv),
         },
         "runs": [{k: v for k, v in r.items() if k != "_samples"} for r in runs],
         "pooled": pool(runs),
-        "caveats": list(CAVEATS),
+        "caveats": caveats,
     }
     print(markdown(report))
     text = json.dumps(report, indent=2, sort_keys=True)
