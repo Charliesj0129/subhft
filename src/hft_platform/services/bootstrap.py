@@ -32,6 +32,7 @@ from hft_platform.ops.platform_inputs import PlatformDegradeInputs
 from hft_platform.ops.strategy_governor import parse_persisted_quarantines
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.recorder.worker import RecorderService
+from hft_platform.risk.admission import MODE_ENFORCE, bind_risk_engine, pending_ledger_mode, refuse_multiple_accounts
 from hft_platform.risk.engine import RiskEngine
 from hft_platform.risk.storm_guard import StormGuard
 from hft_platform.services.market_data import MarketDataService
@@ -440,6 +441,24 @@ class SystemBootstrapper:
         except Exception as exc:
             logger.debug("operation_fallback", error=str(exc))
             return
+
+    def _wire_pending_admission(self, risk_engine: RiskEngine, order_client: Any) -> None:
+        """Bind one SharedAdmission to the risk engine when HFT_PENDING_LEDGER=enforce.
+
+        off (default) builds nothing, so the assembly is the pre-ledger one. enforce
+        refuses startup when more than one trading account is configured; the
+        gateway, when enabled, receives the same object via risk_engine.admission.
+        The account is read from get_default_account_id() at each admission,
+        because the broker session is not authenticated yet at boot.
+        """
+        if pending_ledger_mode() != MODE_ENFORCE:
+            return
+        refuse_multiple_accounts(self.settings)
+        account_provider = getattr(order_client, "get_default_account_id", None)
+        if not callable(account_provider):
+            raise RuntimeError("HFT_PENDING_LEDGER=enforce needs a broker with get_default_account_id()")
+        bind_risk_engine(risk_engine, account_provider)
+        logger.info("pending_admission_enforced")
 
     def _check_session_ownership(self, role: str) -> bool:
         """Non-blocking preflight: warn if another runtime already holds the feed session.
@@ -1127,6 +1146,7 @@ class SystemBootstrapper:
             position_provider=position_store,
             storm_guard=storm_guard,
         )
+        self._wire_pending_admission(risk_engine, order_client)
         # Late-bind risk_engine to router (created after router due to dependency order)
         exec_service.set_risk_engine(risk_engine)
         # Late-bind phantom resolver for orphaned fill auto-reconciliation.
@@ -1180,6 +1200,7 @@ class SystemBootstrapper:
                 dedup_store=dedup_store,
                 storm_guard=storm_guard,
                 policy=gateway_policy,
+                admission=risk_engine.admission,
             )
 
         # StrategyRunner: use intent_channel when gateway enabled, else risk_queue

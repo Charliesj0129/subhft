@@ -775,6 +775,60 @@ class PendingExposureLedger:
         self._positions[key] = qty
         return self._record("set_position", account, strategy, symbol, qty)
 
+    def observe_position(self, account: str, strategy: str, symbol: str, qty: int) -> dict[str, Any] | None:
+        """Adopt an externally settled position for a single-account book.
+
+        Additive API for SharedAdmission: the platform PositionStore is the
+        position truth and fills are applied there, so admission copies the
+        settled net into both the account and the strategy position before each
+        decision. Valid only while one trading account is configured, because the
+        strategy total is set equal to the account position. Returns None when the
+        position is unchanged, else the journal record.
+        """
+        scope = (account or None, symbol or None)
+        self._number(qty, scope, True)
+        if not account or not strategy or not symbol:
+            self._fault(scope, "invalid observed position")
+        key = (account, strategy, symbol)
+        strategy_key = (strategy, symbol)
+        if self._positions.get(key) == qty and self._strategy_positions.get(strategy_key) == qty:
+            return None
+        if self._pending_applies.get(strategy_key):
+            self._fault((account, symbol), "observed position during unfinished apply")
+        new_keys = (key not in self._positions) + (strategy_key not in self._strategy_positions)
+        if new_keys and max(len(self._positions), len(self._strategy_positions)) + 1 > self.bucket_capacity:
+            self._fault((account, symbol), "position capacity", True)
+        self._strategy_positions[strategy_key] = qty
+        self._positions[key] = qty
+        return self._record("observe_position", account, strategy, symbol, qty)
+
+    def settle_external(self, key: OrderKey, cumulative: int) -> dict[str, Any] | None:
+        """Retire filled quantity that the external PositionStore has already applied.
+
+        Additive API for SharedAdmission: moves the fill delta out of working
+        exposure without booking it as unapplied, because observe_position
+        carries the settled position. Call only after the PositionStore applied
+        the fill; calling earlier under-counts exposure until the next observation.
+        """
+        key = self._key(key)
+        if self._reclaimed(key):
+            return None
+        order = self._order(key)
+        self._number(cumulative, (key[0], key[2]))
+        if order.u or order.d:
+            self._fault((key[0], key[2]), "external settlement mixed with ledger deals")
+        if cumulative == order.c:
+            return None
+        if cumulative < order.c or cumulative > order.q or cumulative - order.c > order.w:
+            self._fault((key[0], key[2]), "contradictory cumulative fill")
+        delta = cumulative - order.c
+        self._change(key, -delta, 0)
+        order.c = cumulative
+        order.a += delta
+        order.w -= delta
+        self._eligible_order(key, order)
+        return self._record("settle_external", key, cumulative)
+
     def position(self, account: str, strategy: str, symbol: str) -> int:
         return self._positions[(account, strategy, symbol)]
 
@@ -1493,6 +1547,8 @@ class PendingExposureLedger:
         allowed = {
             "set_strategy_position",
             "set_position",
+            "observe_position",
+            "settle_external",
             "admit",
             "amend_reserve",
             "amend_confirm",

@@ -149,6 +149,7 @@ class RiskEngine:
         "_oq_full_consecutive",
         "_oq_full_halt_threshold",
         "_seen_new_ledger",
+        "_admission",
         "__dict__",
     )
 
@@ -253,6 +254,7 @@ class RiskEngine:
         self._oq_full_consecutive: int = 0
         self._oq_full_halt_threshold: int = int(os.getenv("HFT_ORDER_QUEUE_FULL_HALT_THRESHOLD", "3"))
         self._seen_new_ledger = RefusalReleaseLedger()
+        self._admission: Any | None = None
         self._greeks_provider = greeks_provider
         self._greeks_validator: Any | None = None
         self._configure_greeks(self.config)
@@ -678,7 +680,7 @@ class RiskEngine:
                                 )
                             except asyncio.QueueFull:
                                 self.metrics.rejection_sink_overflow_total.inc()
-                    else:
+                    elif self._admit_command(cmd, intent, first_sight):
                         try:
                             self.order_queue.put_nowait(cmd)
                             self._oq_full_consecutive = 0
@@ -811,7 +813,13 @@ class RiskEngine:
 
         decision = self.evaluate(intent)
         if decision.approved:
-            return True
+            admission = getattr(self, "_admission", None)
+            if admission is None:
+                return True
+            admitted, reason = admission.revalidate(cmd)
+            if admitted:
+                return True
+            decision = RiskDecision(approved=False, intent=intent, reason_code=reason)
         logger.warning(
             "risk_dlq_revalidation_rejected",
             cmd_id=cmd.cmd_id,
@@ -827,7 +835,12 @@ class RiskEngine:
 
         Sets ``was_approved=True`` so the strategy can distinguish
         "risk-approved but never dispatched" from "risk-rejected".
+        With pending admission enforced, the command's reservation is released
+        first: every caller passes a command that will never be sent.
         """
+        admission = getattr(self, "_admission", None)
+        if admission is not None:
+            admission.release(cmd)
         if self._rejection_sink is None:
             logger.error(
                 "dlq_rejection_no_sink",
@@ -1194,6 +1207,52 @@ class RiskEngine:
         )
         self._emit_trace("risk_command", intent, {"cmd_id": int(cmd_id), "deadline_ns": int(deadline)})
         return cmd
+
+    @property
+    def admission(self) -> Any | None:
+        """The SharedAdmission bound under HFT_PENDING_LEDGER=enforce, else None."""
+        return getattr(self, "_admission", None)
+
+    def attach_admission(self, admission: Any | None) -> None:
+        """Bind the shared pending-exposure admission (boot only, before run())."""
+        self._admission = admission
+
+    def _admit_command(self, cmd: OrderCommand, intent: OrderIntent, first_sight: bool) -> bool:
+        """Reserve pending exposure before cmd is queued; True when it may be queued.
+
+        Without an admission (HFT_PENDING_LEDGER=off) this returns True and the
+        path is the pre-ledger one. A refusal is booked and fed back like any
+        post-approval rejection.
+        """
+        admission = getattr(self, "_admission", None)
+        if admission is None:
+            return True
+        admitted, reason = admission.admit(cmd)
+        if admitted:
+            return True
+        logger.warning(
+            "risk_admission_rejected",
+            cmd_id=cmd.cmd_id,
+            strategy_id=intent.strategy_id,
+            symbol=intent.symbol,
+            reason=reason,
+        )
+        self._emit_reject_metric(intent.strategy_id, reason)
+        if self._rejection_sink is not None and self._may_send_feedback(intent, first_sight, reason):
+            try:
+                self._rejection_sink.put_nowait(
+                    RiskFeedback(
+                        intent_id=getattr(intent, "intent_id", 0),
+                        strategy_id=getattr(intent, "strategy_id", ""),
+                        symbol=getattr(intent, "symbol", ""),
+                        reason_code=reason,
+                        timestamp_ns=timebase.now_ns(),
+                        side=_feedback_side(intent),
+                    )
+                )
+            except asyncio.QueueFull:
+                self.metrics.rejection_sink_overflow_total.inc()
+        return False
 
     def _is_halt_exempt(self, strategy_id: str) -> bool:
         """Check if a strategy is halt-exempt via StormGuard's public API.
