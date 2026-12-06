@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable, Iterable
 from datetime import datetime as _datetime
 from datetime import timezone as _timezone
+from functools import partial, wraps
 from typing import Any, Dict, NamedTuple, TypeAlias, TypeGuard, cast
 from zoneinfo import ZoneInfo
 
@@ -187,6 +188,32 @@ def _get_trace_sampler() -> Any | None:
         return None
 
 
+def _release_unsent_on_refusal(gate: Callable[..., Any]) -> Callable[..., Any]:
+    """Release the admission reservation of a command the gate did not accept.
+
+    Under HFT_PENDING_LEDGER=enforce every outcome but True frees the command's
+    reservation, and so does an exception; SharedAdmission keeps it when the order
+    was already marked sent, because then it may exist at the broker. Without an
+    admission (off) the gate runs untouched.
+    """
+
+    @wraps(gate)
+    async def execute_with_outcome(self: Any, cmd: OrderCommand) -> Any:
+        admission = getattr(self, "_admission", None)
+        if admission is None:
+            return await gate(self, cmd)
+        try:
+            outcome = await gate(self, cmd)
+        except Exception:
+            admission.release(cmd)
+            raise
+        if outcome is not True:
+            admission.release(cmd)
+        return outcome
+
+    return execute_with_outcome
+
+
 class OrderAdapter:
     __slots__ = (
         "config_path",
@@ -270,6 +297,7 @@ class OrderAdapter:
         "_dedup_store",
         "_gateway_exposure",
         "_gateway_dedup",
+        "_admission",
         "_cancel_inflight_targets",
         "_cancel_inflight_max",
         "_cancel_inflight_ttl_s",
@@ -522,6 +550,7 @@ class OrderAdapter:
         self._gateway_enabled = _gateway_on
         self._gateway_exposure = None
         self._gateway_dedup = None
+        self._admission: Any | None = None
         self._dedup_store: IdempotencyStore | None = None if _gateway_on else IdempotencyStore(persist_enabled=False)
 
         # Phantom order tracking: timed-out mutating calls that may have succeeded at broker
@@ -627,6 +656,38 @@ class OrderAdapter:
     def set_rejection_sink(self, sink: asyncio.Queue) -> None:
         """Inject rejection feedback queue so strategies learn about dispatch failures."""
         self._rejection_sink = sink
+
+    def set_admission(self, admission: Any | None) -> None:
+        """Bind the SharedAdmission built under HFT_PENDING_LEDGER=enforce.
+
+        None (the off default) leaves every admission hook below a no-op.
+        """
+        self._admission = admission
+
+    def _admission_release(self, cmd: OrderCommand) -> None:
+        """Release the admission reservation of a command that never reached the broker.
+
+        SharedAdmission refuses it once mark_sent ran, so calling this on a path
+        that may have sent keeps the reservation.
+        """
+        admission = getattr(self, "_admission", None)
+        if admission is not None:
+            admission.release(cmd)
+
+    def _admission_broker_refused(self, cmd: OrderCommand) -> None:
+        """Retire the reservation of an order the broker call answered with an error and no order."""
+        admission = getattr(self, "_admission", None)
+        if admission is not None:
+            admission.terminal(int(cmd.cmd_id), 0)
+
+    def _admission_terminal_for_key(self, order_key: str) -> None:
+        """Retire the reservation of an order proven gone at the broker, once its fills are applied."""
+        admission = getattr(self, "_admission", None)
+        if admission is None:
+            return
+        cmd_id = admission.cmd_id_for(order_key)
+        if cmd_id is not None:
+            admission.terminal_when_applied(cmd_id, self.filled_qty_for(order_key))
 
     def set_storm_guard(self, storm_guard: Any) -> None:
         """Inject StormGuard reference for live HALT checks (M1 gap closure).
@@ -1973,6 +2034,8 @@ class OrderAdapter:
         The RiskFeedback reason stays ``live_order_ttl_expired``: the strategy
         keys its late-terminal dedup on that exact code (r47_maker.py:751).
         """
+        if verified:
+            self._admission_terminal_for_key(key)
         if self._send_dispatch_rejection(intent, "live_order_ttl_expired", phantom_pending=False, side=side):
             self._mark_finished(key)  # the order's own terminal, if it ever comes, releases nothing
         reason = "live_order_ttl_expired_verified_gone" if verified else "live_order_released_unverified"
@@ -2400,6 +2463,7 @@ class OrderAdapter:
     def _release_unsent_phantom(self, intent: OrderIntent) -> None:
         """The SDK answered that no order exists: hand the pending slot back now."""
         order_key = f"{intent.strategy_id}:{intent.intent_id}"
+        self._admission_terminal_for_key(order_key)
         record = self._pop_phantom_record(order_key)
         if record is None:
             return  # the TTL sweep already settled the slot
@@ -2971,6 +3035,7 @@ class OrderAdapter:
                         RejectionReason.DEADLINE_EXCEEDED,
                         "DEADLINE_EXPIRED",
                     )
+                    self._admission_release(cmd)
                     self._release_slot_feedback(cmd.intent, "dispatch_deadline_expired")
                     self.order_queue.task_done()
                     continue
@@ -4098,6 +4163,7 @@ class OrderAdapter:
         """Preserve the boolean interface used by the legacy risk path."""
         return (await self.execute_with_outcome(cmd)) is True
 
+    @_release_unsent_on_refusal
     async def execute_with_outcome(self, cmd: OrderCommand) -> bool | DispatchOutcome:
         """The single pre-dispatch gate every order path goes through.
 
@@ -4106,6 +4172,10 @@ class OrderAdapter:
         Returns True when accepted, NOT_SENT for a proven local refusal, and
         False when the outcome is not proven. Local refusals are booked and,
         for a NEW, fed back to the strategy.
+
+        With pending admission enforced, any outcome but True releases the
+        command's reservation; SharedAdmission keeps it when the order was
+        already marked sent.
         """
         intent = cmd.intent
 
@@ -4958,6 +5028,10 @@ class OrderAdapter:
                 # post-dispatch check is safe because there is no HALT source.
                 ticket_id = self._begin_dispatch_ticket(intent)
                 trade: Any = None
+                admission = getattr(self, "_admission", None)
+                send_hooks: dict[str, Any] = (
+                    {} if admission is None else {"before_send": partial(admission.mark_sent, int(cmd.cmd_id))}
+                )
                 try:
                     trade = await self._call_api(
                         "place_order",
@@ -4974,6 +5048,7 @@ class OrderAdapter:
                         price_type=price_type,
                         intent=intent,
                         **order_params,
+                        **send_hooks,
                     )
                 finally:
                     # F-D1: ticket MUST be closed even when the broker call
@@ -5050,6 +5125,8 @@ class OrderAdapter:
                     #     reached the broker. Keep the slot held (Bug 23) and let
                     #     the phantom TTL release it, or a fill claim it.
                     #   None, no phantom -> nothing reached the broker: release.
+                    if not _is_timeout and not _phantom_pending:
+                        self._admission_broker_refused(cmd)
                     self._send_dispatch_rejection(
                         intent,
                         _fail_reason,
@@ -5686,8 +5763,11 @@ class OrderAdapter:
 
         The dedup half is separate because ``_add_to_dlq`` already commits the
         gateway record for the HALT-skip and deadline refusals, and a second
-        commit is refused with a warning (first commit wins).
+        commit is refused with a warning (first commit wins). The admission
+        reservation of the same command is released here for the same reason: this
+        is the one place every locally dropped command passes.
         """
+        self._admission_release(cmd)
         intent = cmd.intent
         if self._gateway_exposure is not None:
             if intent.intent_type == IntentType.NEW and intent.idempotency_key:
@@ -5881,6 +5961,8 @@ class OrderAdapter:
                             self._dedup_commit(item.intent.idempotency_key, True, "dispatched", item.cmd_id)
                             if self._gateway_dedup is not None:
                                 self._gateway_dedup.commit(item.intent.idempotency_key, True, "dispatched", item.cmd_id)
+                        else:
+                            self._admission_release(item)
                         # Reached here = dispatch finished without cancel.
                         # On a CancelledError flight from _dispatch_to_api,
                         # this remove is skipped and the outer handler at
@@ -5890,6 +5972,7 @@ class OrderAdapter:
                         except ValueError:
                             pass
                     except Exception:
+                        self._admission_release(item)
                         await self._handle_dispatch_exception(intent=item.intent, cmd_id=item.cmd_id)
                         try:
                             self._api_inflight.remove(item)
@@ -5914,9 +5997,11 @@ class OrderAdapter:
                 # snapshot items), not just _api_pending.
                 for orphaned in self._api_pending.values():
                     self._dedup_release(orphaned.intent.idempotency_key)
+                    self._admission_release(orphaned)
                 self._api_pending.clear()
                 for orphaned in self._api_inflight:
                     self._dedup_release(orphaned.intent.idempotency_key)
+                    self._admission_release(orphaned)
                 self._api_inflight.clear()
 
     def _release_pending_on_cancel(self) -> None:
@@ -5944,6 +6029,7 @@ class OrderAdapter:
                 self._dedup_release(orphaned.intent.idempotency_key)
             except Exception:  # noqa: BLE001 — dedup release must never raise
                 pass
+            self._admission_release(orphaned)
             released += 1
         self._api_pending.clear()
         for orphaned in self._api_inflight:
@@ -5951,6 +6037,7 @@ class OrderAdapter:
                 self._dedup_release(orphaned.intent.idempotency_key)
             except Exception:  # noqa: BLE001 — dedup release must never raise
                 pass
+            self._admission_release(orphaned)
             released += 1
         self._api_inflight.clear()
         if released:
@@ -6061,6 +6148,7 @@ class OrderAdapter:
         *args: Any,
         intent: OrderIntent | None = None,
         max_retries: int = 2,
+        before_send: Callable[[], None] | None = None,
         **kwargs: Any,
     ) -> Any | None:
         try:
@@ -6074,6 +6162,8 @@ class OrderAdapter:
         is_mutating = op in _MUTATING_OPS
 
         try:
+            if before_send is not None:
+                before_send()
             for attempt in range(max_retries + 1):
                 # For mutating operations, wrap the broker call with a
                 # cancellation guard so a timed-out thread cannot actually
