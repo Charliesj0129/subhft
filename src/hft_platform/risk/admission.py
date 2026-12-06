@@ -38,10 +38,26 @@ shared journal record spec):
 - sums(account, strategy, symbol, side) -> read only, no record
 
 Every record a backend returns is handed to the journal sink before the command
-is published; a sink failure refuses the admission. Lifecycle hooks
-(mark_sent, terminal, fill_applied) are exposed for the order and execution
-paths; until they are wired, an admitted order keeps its reservation until a
-restart, which fails closed (over-counts, never under-counts).
+is published; a sink failure refuses the admission.
+
+Lifecycle hooks, called by the order and execution paths under enforce (never
+raise: a ledger or journal failure is logged and the reservation is kept, which
+fails closed, over-counting and never under-counting):
+
+- mark_sent(cmd_id): OrderAdapter, after the API guard is acquired and right
+  before the first broker attempt. From here the order may exist at the broker,
+  so release() refuses it.
+- release(cmd): the command is proven never sent (refused before mark_sent).
+- fill_applied(cmd_id, cumulative): ExecutionRouter, only after PositionStore
+  applied the fill. Cumulative never goes backwards, so a repeat is a no-op.
+- terminal_when_applied(cmd_id, target): ExecutionRouter, on a cancel, reject,
+  expire or filled status. The reservation is retired once the fills the broker
+  reports (target) have been applied; a terminal that arrives before its deals
+  is held until they land. terminal() retires it at once.
+
+Every path ends in one retirement: the reservation leaves the by-command index
+the first time it is released, so a second hook for the same command finds
+nothing to retire.
 """
 
 from __future__ import annotations
@@ -201,6 +217,11 @@ class SharedAdmission:
         "_journal",
         "_capacity",
         "_by_cmd",
+        "_by_order",
+        "_order_of",
+        "_sent",
+        "_applied",
+        "_deferred",
         "_account",
     )
 
@@ -224,6 +245,11 @@ class SharedAdmission:
         self._journal = journal if journal is not None else _discard_record
         self._capacity = capacity
         self._by_cmd: dict[int, tuple[str, str, str, str, int]] = {}
+        self._by_order: dict[str, int] = {}
+        self._order_of: dict[int, tuple[str, int]] = {}
+        self._sent: set[int] = set()
+        self._applied: dict[int, int] = {}
+        self._deferred: dict[int, int] = {}
         self._account = ""
 
     @property
@@ -234,6 +260,19 @@ class SharedAdmission:
     def reserved(self, cmd_id: int) -> bool:
         """True while the command holds a reservation."""
         return int(cmd_id) in self._by_cmd
+
+    def cmd_id_for(self, order_key: str) -> int | None:
+        """The command holding a reservation for the order key "strategy_id:intent_id", else None."""
+        return self._by_order.get(order_key)
+
+    def quantity(self, cmd_id: int) -> int:
+        """Quantity the command reserved (0 when it holds no reservation)."""
+        held = self._order_of.get(int(cmd_id))
+        return held[1] if held is not None else 0
+
+    def applied(self, cmd_id: int) -> int:
+        """Cumulative quantity already settled for the command (0 when none or not reserved)."""
+        return self._applied.get(int(cmd_id), 0)
 
     def __len__(self) -> int:
         return len(self._by_cmd)
@@ -322,6 +361,9 @@ class SharedAdmission:
             self._release_key(key)
             return False, R_JOURNAL
         self._by_cmd[cmd_id] = key
+        order_key = f"{intent.strategy_id}:{intent.intent_id}"
+        self._order_of[cmd_id] = (order_key, qty)
+        self._by_order[order_key] = cmd_id
         if not self._account:
             self._account = account
         return True, OK
@@ -357,32 +399,118 @@ class SharedAdmission:
         except ExposureError:
             logger.error("admission_release_failed", order_id=key[4])
 
+    def _forget(self, cmd_id: int) -> tuple[str, str, str, str, int] | None:
+        """Drop every index entry of the command; the single place a reservation leaves the book."""
+        key = self._by_cmd.pop(cmd_id, None)
+        held = self._order_of.pop(cmd_id, None)
+        if held is not None and self._by_order.get(held[0]) == cmd_id:
+            del self._by_order[held[0]]
+        self._sent.discard(cmd_id)
+        self._applied.pop(cmd_id, None)
+        self._deferred.pop(cmd_id, None)
+        return key
+
     def release(self, cmd: Any) -> bool:
-        """Release the reservation of a command proven never sent; True when one was held."""
-        key = self._by_cmd.pop(int(cmd.cmd_id), None)
+        """Release the reservation of a command proven never sent; True when one was released.
+
+        Refused (False, reservation kept) once mark_sent ran: after that the order
+        may exist at the broker and only a fill or a terminal status may retire it.
+        """
+        cmd_id = int(cmd.cmd_id)
+        intent = cmd.intent
+        held = self._order_of.get(cmd_id)
+        if held is None or held[0] != f"{intent.strategy_id}:{intent.intent_id}":
+            return False
+        return self.release_id(cmd_id)
+
+    def release_id(self, cmd_id: int) -> bool:
+        """release() by command id; same refusal after mark_sent."""
+        cmd_id = int(cmd_id)
+        if cmd_id not in self._by_cmd:
+            return False
+        if cmd_id in self._sent:
+            logger.warning("admission_release_refused_after_send", cmd_id=cmd_id)
+            return False
+        key = self._forget(cmd_id)
         if key is None:
             return False
         self._release_key(key)
         return True
 
     def mark_sent(self, cmd_id: int) -> None:
-        """Order-path hook: the command was handed to the broker."""
-        key = self._by_cmd.get(int(cmd_id))
-        if key is not None:
+        """Order-path hook: the command is about to be handed to the broker."""
+        cmd_id = int(cmd_id)
+        key = self._by_cmd.get(cmd_id)
+        if key is None:
+            return
+        self._sent.add(cmd_id)
+        try:
             self._emit(self._backend.mark_sent(key))
+        except Exception as exc:
+            logger.error("admission_hook_failed", op="mark_sent", error_type=type(exc).__name__)
 
     def fill_applied(self, cmd_id: int, cumulative: int) -> None:
-        """Execution hook: call after PositionStore applied the fill (cumulative filled qty)."""
-        key = self._by_cmd.get(int(cmd_id))
-        if key is not None:
-            self._emit(self._backend.settle_external(key, cumulative))
+        """Execution hook: call after PositionStore applied the fill (cumulative filled qty).
+
+        A cumulative that does not exceed what is already settled is a repeat and
+        settles nothing, so a duplicate or replayed fill cannot retire the
+        reservation twice. Reaching the reserved quantity, or the quantity a held
+        terminal waits for, retires it.
+        """
+        cmd_id = int(cmd_id)
+        key = self._by_cmd.get(cmd_id)
+        if key is None:
+            return
+        cumulative = int(cumulative)
+        if cumulative > self._applied.get(cmd_id, 0):
+            try:
+                self._emit(self._backend.settle_external(key, cumulative))
+            except Exception as exc:
+                logger.error("admission_hook_failed", op="fill_applied", error_type=type(exc).__name__)
+                return
+            self._applied[cmd_id] = cumulative
+        applied = self._applied.get(cmd_id, 0)
+        target = self._deferred.get(cmd_id)
+        if applied >= self._order_of[cmd_id][1] or (target is not None and applied >= target):
+            self.terminal(cmd_id, applied)
 
     def terminal(self, cmd_id: int, cumulative: int) -> None:
-        """Execution hook: the order is terminal with the given cumulative fill."""
-        key = self._by_cmd.pop(int(cmd_id), None)
-        if key is not None:
+        """Execution hook: the order is terminal with the given cumulative fill.
+
+        Retires the reservation at once; a cumulative below what is already
+        settled is raised to it.
+        """
+        cmd_id = int(cmd_id)
+        if cmd_id not in self._by_cmd:
+            return
+        cumulative = max(int(cumulative), self._applied.get(cmd_id, 0))
+        key = self._forget(cmd_id)
+        if key is None:
+            return
+        try:
             self._emit(self._backend.settle_external(key, cumulative))
             self._emit(self._backend.terminal(key, cumulative))
+        except Exception as exc:
+            logger.error("admission_hook_failed", op="terminal", error_type=type(exc).__name__)
+
+    def terminal_when_applied(self, cmd_id: int, target: int) -> bool:
+        """Retire the reservation once the fills a terminal status reports have been applied.
+
+        target is the cumulative fill the broker reports for the terminal order.
+        True when the reservation was retired now; False when it stays held for
+        deals that have not been applied yet (fill_applied retires it), or when
+        there is nothing to retire.
+        """
+        cmd_id = int(cmd_id)
+        if cmd_id not in self._by_cmd:
+            return False
+        applied = self._applied.get(cmd_id, 0)
+        target = int(target)
+        if applied >= target:
+            self.terminal(cmd_id, applied)
+            return True
+        self._deferred[cmd_id] = target
+        return False
 
     def pending_quantities(self, symbol: str, strategy_id: str) -> tuple[int, int]:
         """Working (buys, sells) reserved for the pinned account."""

@@ -21,6 +21,7 @@ from hft_platform.execution.normalizer import ExecutionNormalizer, RawExecEvent
 from hft_platform.execution.positions import PositionStore
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.recorder.wal import WALWriter
+from hft_platform.risk.admission import SharedAdmission
 from hft_platform.utils import jsonfast
 
 logger = get_logger("execution.router")
@@ -222,6 +223,50 @@ class ExecutionRouter:
         # topic carries no fill quantity, so the router is the only place that
         # sees both the deal (fills) and the order status (cancel/reject).
         self._fill_tracker: Optional[Any] = None
+        self._admission: Optional[SharedAdmission] = None
+        self._bind_admission()
+
+    def _bind_admission(self) -> None:
+        """Adopt the risk engine's SharedAdmission (None when off) and hand it to the fill tracker.
+
+        Every admission hook of the router is a no-op while it is None. Called whenever the
+        risk engine or the tracker is bound, whatever the order, so the OrderAdapter (the
+        tracker) holds the same object the router settles fills against.
+        """
+        admission = getattr(self._risk_engine, "admission", None)
+        self._admission = admission if isinstance(admission, SharedAdmission) else None
+        bind = getattr(self._fill_tracker, "set_admission", None)
+        if self._admission is not None and callable(bind):
+            bind(self._admission)
+
+    def _admission_fill_applied(self, fill: Any, order_key: Optional[str]) -> None:
+        """Settle the fill against the admission reservation; call only after PositionStore applied it."""
+        admission = self._admission
+        if admission is None:
+            return
+        key = order_key or self._resolve_order_key_for_fill(fill)
+        cmd_id = admission.cmd_id_for(key) if key else None
+        if cmd_id is not None:
+            admission.fill_applied(cmd_id, admission.applied(cmd_id) + int(fill.qty))
+
+    def _admission_order_terminal(self, order_event: Any) -> None:
+        """Retire the reservation on a cancel, reject, expire or filled status.
+
+        The reservation is held until the fills the broker reports for the order have been
+        applied, so a status that arrives before its deals (or while a deal sits in the
+        orphan DLQ) releases nothing early.
+        """
+        admission = self._admission
+        if admission is None or int(order_event.status) < _FIRST_TERMINAL_STATUS:
+            return
+        key = str(getattr(order_event, "client_order_id", "") or "")
+        cmd_id = admission.cmd_id_for(key) if key else None
+        if cmd_id is None:
+            return
+        target = int(order_event.filled_qty)
+        if int(order_event.status) == _FIRST_TERMINAL_STATUS:
+            target = max(target, int(order_event.submitted_qty), admission.quantity(cmd_id))
+        admission.terminal_when_applied(cmd_id, target)
 
     def set_fill_tracker(self, tracker: Any) -> None:
         """Inject the object that finishes orders on fills.
@@ -230,6 +275,7 @@ class ExecutionRouter:
         ``filled_qty_for(order_key) -> int`` (``OrderAdapter`` provides both).
         """
         self._fill_tracker = tracker
+        self._bind_admission()
 
     def _apply_fill_ledger(self, order_event: Any) -> None:
         """Give an order status event the filled quantity the broker did not send.
@@ -276,6 +322,7 @@ class ExecutionRouter:
     def set_risk_engine(self, risk_engine: object) -> None:
         """Set or replace the risk engine reference (late-bind from bootstrap)."""
         self._risk_engine = risk_engine
+        self._bind_admission()
 
     def set_phantom_resolver(self, resolver: Callable[[Any], Optional[str]]) -> None:
         """Inject phantom order resolver for orphaned fill auto-reconciliation.
@@ -744,6 +791,7 @@ class ExecutionRouter:
 
                         # OrderStatus 3=FILLED, 4=CANCELLED, 5=FAILED
                         if int(order_event.status) >= 3:
+                            self._admission_order_terminal(order_event)
                             handler = self.terminal_handler
                             if callable(handler):
                                 result = handler(order_event.strategy_id, order_event.order_id)
@@ -886,6 +934,7 @@ class ExecutionRouter:
                         else:
                             delta = self.position_store.on_fill(fill_event)
                         self._register_fill_dedup_key(_dedup_key)
+                        self._admission_fill_applied(fill_event, _order_key)
 
                         if self._risk_engine is not None:
                             pnl_delta = _net_pnl_delta(delta.realized_pnl - _pre_realized, fill_event)
@@ -983,6 +1032,7 @@ class ExecutionRouter:
                     if order_event:
                         self._publish_nowait(order_event)
                         if int(order_event.status) >= 3:
+                            self._admission_order_terminal(order_event)
                             handler = self.terminal_handler
                             if callable(handler):
                                 result = handler(order_event.strategy_id, order_event.order_id)
@@ -1079,6 +1129,7 @@ class ExecutionRouter:
                                 )
                                 delta = self.position_store.on_fill(fill_event)
                                 self._register_fill_dedup_key(_dedup_key)
+                                self._admission_fill_applied(fill_event, _drain_order_key)
                                 drained += 1
                                 # Persist fill via recorder queue (mapped) or WAL fallback
                                 if self._recorder_queue is not None and self._symbol_metadata is not None:
@@ -1210,6 +1261,7 @@ class ExecutionRouter:
                     continue
                 in_flight = None
                 self._register_fill_dedup_key(_dedup_key)
+                self._admission_fill_applied(fill, None)
                 applied += 1
         finally:
             try:
@@ -1310,6 +1362,7 @@ class ExecutionRouter:
                         continue
                     in_flight = None
                     self._register_fill_dedup_key(_dedup_key)
+                    self._admission_fill_applied(fill, _order_key)
                     if self._risk_engine is not None and delta is not None:
                         pnl_delta_dlq = _net_pnl_delta(delta.realized_pnl - _pre_realized_dlq, fill)
                         if pnl_delta_dlq != 0:
