@@ -90,10 +90,10 @@ from hft_platform.hotpath.risk import (
     RK_PRICE_CAP,
     RK_VALID,
     RK_VER,
-    rk_write_row,
     p5_dl_fail_closed,
     p5_dl_write,
     p5_read_request,
+    rk_write_row,
 )
 from hft_platform.risk.expiry import expiry_window_ns
 from hft_platform.risk.validators import (
