@@ -252,7 +252,6 @@ def broker_session_is_mock(client: Any) -> bool:
         return True
 
 
-
 def _log_escalation_end(task: asyncio.Task[AttemptResult]) -> None:
     """Surface an escalation task that ended by an exception; ``run`` itself never raises one."""
     if task.cancelled():
@@ -261,6 +260,7 @@ def _log_escalation_end(task: asyncio.Task[AttemptResult]) -> None:
     exc = task.exception()
     if exc is not None:
         logger.critical("auto_recovery_escalation_crashed", error=repr(exc))
+
 
 class AutoRecoveryCoordinator:
     """Drives one boot from HALT to armed, or keeps HALT and retries."""
