@@ -288,15 +288,17 @@ class AutoRecoveryCoordinator:
         self.consecutive_failures = 0
         self.armed = False
         self._stopped = False
+        self._running = False
+        self._escalation_task: asyncio.Task[AttemptResult] | None = None
 
     @property
     def positions_comparable(self) -> bool:
         """False under a paper order path, where account positions cannot confirm the platform's."""
         return self._order_mode not in _NON_COMPARABLE_ORDER_MODES
 
-    def engage(self) -> None:
+    def engage(self, reason: str = BOOT_HALT_REASON) -> None:
         """Boot into HALT under the boot-recovery hold, before any order service starts."""
-        self._guard.engage_boot_recovery_halt(BOOT_HALT_REASON)
+        self._guard.engage_boot_recovery_halt(reason)
         self.metrics.boot_hold.set(1)
         self.metrics.state.set(STATE_RECOVERING)
         logger.warning(
@@ -309,21 +311,48 @@ class AutoRecoveryCoordinator:
         """Ask ``run`` to stop retrying; the hold is left as it is."""
         self._stopped = True
 
+    def escalate(self, reason: str) -> bool:
+        """Re-enter recovery on a running system: HALT, cancel every working order, rearm on broker truth.
+
+        For a condition the order path cannot settle itself (a reservation held on a terminal the
+        broker never identified). The same sequence a boot runs: ``engage`` (HALT under the
+        boot-recovery hold), then ``run`` as a task, which arms only after the broker book is empty and
+        quiescent and the store matches it. True when a recovery is running, started now or already in
+        flight; False when there is no running event loop to host it, in which case nothing changed.
+        """
+        if self._running:
+            return True
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        self._running = True
+        self.armed = False
+        self._stopped = False
+        self.consecutive_failures = 0
+        self.engage(reason)
+        self._escalation_task = loop.create_task(self.run(), name="auto_recovery_escalation")
+        return True
+
     async def run(self) -> AttemptResult:
         """Attempt until armed or stopped, backing off exponentially between failures."""
         last = AttemptResult(armed=False, result=RESULT_INTERNAL_ERROR, detail="not_started")
-        while not self._stopped:
-            try:
-                last = await self.run_attempt()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.exception("auto_recovery_attempt_crashed")
-                last = self._fail(RESULT_INTERNAL_ERROR, repr(exc), 0)
-            if last.armed:
-                return last
-            await self._sleep(self.backoff_ms(self.consecutive_failures) / 1000)
-        return last
+        self._running = True
+        try:
+            while not self._stopped:
+                try:
+                    last = await self.run_attempt()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.exception("auto_recovery_attempt_crashed")
+                    last = self._fail(RESULT_INTERNAL_ERROR, repr(exc), 0)
+                if last.armed:
+                    return last
+                await self._sleep(self.backoff_ms(self.consecutive_failures) / 1000)
+            return last
+        finally:
+            self._running = False
 
     def backoff_ms(self, failures: int) -> int:
         """Delay in milliseconds before the next attempt after *failures* consecutive failures."""

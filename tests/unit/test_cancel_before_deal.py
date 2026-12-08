@@ -358,11 +358,13 @@ def test_broker_gone_replaces_an_unknown_hold():
     assert book.count("terminal") == 1
 
 
-def test_broker_gone_replaces_an_earlier_known_target():
+def test_broker_gone_keeps_an_earlier_known_target_until_its_deals_land():
     book = _Book(qty=3)
     assert book.shared.terminal_when_applied(CMD_ID, 2) is False
     assert book.shared.terminal_held(CMD_ID) is True
-    assert book.shared.terminal_when_applied(CMD_ID, 0, broker_gone=True) is True
+    assert book.shared.terminal_when_applied(CMD_ID, 0, broker_gone=True) is False
+    assert book.shared.reserved(CMD_ID)
+    book.shared.fill_applied(CMD_ID, 2)
     assert not book.shared.reserved(CMD_ID)
     assert book.count("terminal") == 1
 

@@ -18,6 +18,7 @@ from hft_platform.order.order_token import (
     COMPONENT_RECOVERY_DEFERRED,
     CORRUPT_SUFFIX,
     ECHO_GUARD_NS,
+    HEARTBEAT_SLACK_NS,
     REFUSAL_NOT_PERSISTED,
     SEQUENCE_BITS,
     OrderTokenAllocator,
@@ -81,8 +82,8 @@ def test_corrupt_state_older_than_the_echo_guard_is_moved_aside_and_tokens_resum
     assert json.loads(state_path.read_bytes()) == {"v": 1, "boot": 0, "recent_ns": [_NOW]}
 
 
-def test_corrupt_state_exactly_one_echo_guard_old_is_recovered(state_path):
-    _write_corrupt(state_path, _NOW - ECHO_GUARD_NS)
+def test_corrupt_state_exactly_one_echo_guard_plus_the_slack_old_is_recovered(state_path):
+    _write_corrupt(state_path, _NOW - ECHO_GUARD_NS - HEARTBEAT_SLACK_NS)
 
     alloc = _boot(state_path, _NOW)
 
@@ -111,7 +112,7 @@ def test_deferred_recovery_reports_the_time_the_echo_guard_is_met(state_path):
         persist_next_boot(str(state_path), _NOW)
 
     assert raised.value.reason == REFUSAL_NOT_PERSISTED
-    assert raised.value.retry_at_ns == mtime_ns + ECHO_GUARD_NS
+    assert raised.value.retry_at_ns == mtime_ns + HEARTBEAT_SLACK_NS + ECHO_GUARD_NS
 
 
 def test_refusal_inside_the_echo_guard_repeats_on_every_restart_until_the_guard_is_met(state_path):
@@ -120,7 +121,7 @@ def test_refusal_inside_the_echo_guard_repeats_on_every_restart_until_the_guard_
 
     first = _boot(state_path, _NOW)
     second = _boot(state_path, _NOW + 10 * _HOUR_NS)
-    third = _boot(state_path, mtime_ns + ECHO_GUARD_NS)
+    third = _boot(state_path, mtime_ns + HEARTBEAT_SLACK_NS + ECHO_GUARD_NS)
 
     assert (first.ready, second.ready) == (False, False)
     assert third.ready is True
@@ -130,7 +131,7 @@ def test_refusal_inside_the_echo_guard_repeats_on_every_restart_until_the_guard_
 
 def test_refused_allocator_recovers_in_process_once_the_echo_guard_has_elapsed(state_path):
     mtime_ns = _NOW - _HOUR_NS
-    clear_at_ns = mtime_ns + ECHO_GUARD_NS
+    clear_at_ns = mtime_ns + HEARTBEAT_SLACK_NS + ECHO_GUARD_NS
     _write_corrupt(state_path, mtime_ns)
     clock = [_NOW]
     alloc = OrderTokenAllocator()
@@ -268,7 +269,7 @@ def test_deferred_recovery_logs_critical_and_counts_a_metric(state_path, stub_re
     deferred = [e for e in logs if e["event"] == "order_token_epoch_state_corrupt_recovery_deferred"]
     assert len(deferred) == 1
     assert deferred[0]["log_level"] == "critical"
-    assert deferred[0]["retry_at_ns"] == _NOW - _HOUR_NS + ECHO_GUARD_NS
+    assert deferred[0]["retry_at_ns"] == _NOW - _HOUR_NS + HEARTBEAT_SLACK_NS + ECHO_GUARD_NS
     counter = stub_registry.get.return_value.startup_warnings_total
     counter.labels.assert_called_once_with(component=COMPONENT_RECOVERY_DEFERRED)
     counter.labels.return_value.inc.assert_called_once_with()

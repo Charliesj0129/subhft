@@ -250,12 +250,15 @@ class ExecutionRouter:
         if cmd_id is not None:
             admission.fill_applied(cmd_id, admission.applied(cmd_id) + int(fill.qty))
 
-    def _broker_terminal_fill(self, raw: Any) -> Optional[int]:
-        """The final fill count the broker's own terminal status reports, or None when it reports none."""
+    def _broker_terminal_fill(self, raw: Any, admitted_quantity: Optional[int] = None) -> Optional[int]:
+        """The final fill count the broker's own terminal status reports, or None when it reports none.
+
+        Trusted only when the status holds the order at the quantity the admission reserved for it.
+        """
         reader = getattr(self.normalizer, "terminal_filled_qty", None)
         if raw is None or not callable(reader):
             return None
-        reported = reader(raw)
+        reported = reader(raw, admitted_quantity)
         return reported if type(reported) is int and reported >= 0 else None
 
     def _admission_order_terminal(self, order_event: Any, raw: Any = None) -> None:
@@ -282,7 +285,7 @@ class ExecutionRouter:
         if status == _FIRST_TERMINAL_STATUS:
             target = max(target, int(order_event.submitted_qty), admission.quantity(cmd_id))
         elif status == _CANCELLED_STATUS:
-            reported = self._broker_terminal_fill(raw)
+            reported = self._broker_terminal_fill(raw, admission.quantity(cmd_id))
             if reported is None:
                 admission.terminal_unknown(cmd_id, str(getattr(order_event, "order_id", "") or ""))
                 return

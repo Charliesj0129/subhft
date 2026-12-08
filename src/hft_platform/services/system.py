@@ -207,6 +207,9 @@ def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
         on_armed=lambda: _on_auto_recovery_armed(system),
     )
     system.auto_recovery.engage()
+    binder = getattr(getattr(system, "order_adapter", None), "set_restart_recovery", None)
+    if callable(binder):
+        binder(system.auto_recovery)
     return True
 
 

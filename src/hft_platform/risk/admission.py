@@ -542,15 +542,14 @@ class SharedAdmission:
         A terminal that repeats an earlier one never lowers the target it already holds,
         so a late reject after a cancel that reported fills cannot retire the reservation
         before those deals land. broker_gone=True is for a caller that asked the broker and
-        found the order gone: its target replaces any earlier hold, UNKNOWN included.
+        found the order gone: its target replaces an UNKNOWN hold, but never lowers a known
+        target a status already fixed (the deals that status reported must still land).
         """
         cmd_id = int(cmd_id)
         if cmd_id not in self._by_cmd:
             return False
         applied = self._applied.get(cmd_id, 0)
-        target = int(target)
-        if not broker_gone:
-            target = max(target, self._deferred.get(cmd_id, 0))
+        target = max(int(target), self._deferred.get(cmd_id, 0))
         self._unknown.pop(cmd_id, None)
         if applied >= target:
             self.terminal(cmd_id, applied)
@@ -578,6 +577,10 @@ class SharedAdmission:
             self._unknown[cmd_id] = (str(broker_id or ""), time.monotonic_ns())
             logger.warning("admission_terminal_unknown_held", cmd_id=cmd_id)
         return True
+
+    def unknown_held(self, cmd_id: int) -> bool:
+        """True while the reservation is held on an UNKNOWN terminal target (no status has fixed one since)."""
+        return int(cmd_id) in self._unknown
 
     def unknown_terminals(self, older_than_ns: int = 0) -> list[tuple[int, str]]:
         """(cmd_id, broker order id) of reservations held UNKNOWN for at least older_than_ns nanoseconds."""

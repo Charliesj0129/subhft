@@ -319,12 +319,15 @@ class ExecutionNormalizer:
                     return quantity
         return None
 
-    def terminal_filled_qty(self, raw: RawExecEvent) -> int | None:
+    def terminal_filled_qty(self, raw: RawExecEvent, admitted_quantity: int | None = None) -> int | None:
         """Final filled quantity a CANCELLED status itself reports, or None when it reports none.
 
         The status block carries the quantity the order was held at and the quantity the broker
         cancelled; what is left was traded: filled = order_quantity - cancel_quantity. Both must be
-        present, strictly positive and consistent (cancelled <= held). A cancel quantity of zero is
+        present, strictly positive and consistent (cancelled <= held). When ``admitted_quantity`` is
+        given (the quantity the admission reserved for the command), the held quantity must equal it:
+        an order the broker holds at another quantity (an amend, a partial replace, a status of
+        another order) says nothing about what traded against the admitted lots. A cancel quantity of zero is
         not read as "nothing cancelled": a cancelled order with nothing cancelled contradicts itself,
         and a payload that leaves the field at its default says nothing about the fills. None means
         the fill count is UNKNOWN, never zero, so the caller must not retire anything on it.
@@ -338,6 +341,8 @@ class ExecutionNormalizer:
         held = self._first_positive_qty(holders, fm.order_quantity_keys())
         cancelled = self._first_positive_qty(holders, fm.cancel_quantity_keys())
         if held is None or cancelled is None or cancelled > held:
+            return None
+        if admitted_quantity is not None and held != admitted_quantity:
             return None
         return held - cancelled
 

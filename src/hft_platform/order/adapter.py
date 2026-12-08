@@ -59,6 +59,9 @@ _AMBIGUOUS_MATCH = object()
 # this it is held like a failed lookup and released at the max hold.
 _STALE_RECANCEL_CAP = 3
 _UNKNOWN_TERMINAL_GRACE_NS = 5_000_000_000
+# Broker listings an UNKNOWN terminal hold with no broker order id may cost before it is handed to
+# automatic restart recovery: an id-less hold can never be matched against a listing.
+_UNKNOWN_EMPTY_ID_MAX_LISTINGS = 3
 # Keys whose claim left the expired-claim ledger unsettled (evicted, aged out). A
 # Trade that still comes for one is cancelled and its order marked finished, so
 # its terminal cannot free the strategy's slot a second time.
@@ -88,6 +91,19 @@ def _phantom_side(side: Any) -> int:
         return int(side)
     except (TypeError, ValueError):
         return -1
+
+
+def _unknown_hold_state(owner: Any) -> tuple[dict[int, int], set[int]]:
+    """Lazy accessor for the id-less UNKNOWN hold counters (an adapter built with ``__new__`` has none)."""
+    listings = getattr(owner, "_unknown_empty_id_listings", None)
+    if listings is None:
+        listings = {}
+        owner._unknown_empty_id_listings = listings
+    escalated = getattr(owner, "_unknown_escalated", None)
+    if escalated is None:
+        escalated = set()
+        owner._unknown_escalated = escalated
+    return listings, escalated
 
 
 class _PhantomClaim(NamedTuple):
@@ -340,6 +356,9 @@ class OrderAdapter:
         # Broker search for TTL-expired phantoms (``_settle_expired_phantoms``).
         "_phantom_lookup_task",
         "_unknown_requery_task",
+        "_unknown_empty_id_listings",
+        "_unknown_escalated",
+        "_restart_recovery",
         "_phantom_lookup_timeout_s",
         "_phantom_lookup_max_hold_s",
         # order_key -> _StaleVerify: stale live orders held for the broker search
@@ -598,6 +617,9 @@ class OrderAdapter:
         # slot; after this long the old unconditional release applies.
         self._phantom_lookup_task: asyncio.Task[None] | None = None
         self._unknown_requery_task: asyncio.Task[int] | None = None
+        self._unknown_empty_id_listings: dict[int, int] = {}
+        self._unknown_escalated: set[int] = set()
+        self._restart_recovery: Any | None = None
         self._phantom_lookup_timeout_s = float(os.getenv("HFT_PHANTOM_LOOKUP_TIMEOUT_S", "15"))
         self._phantom_lookup_max_hold_s = float(os.getenv("HFT_PHANTOM_LOOKUP_MAX_HOLD_S", "1800"))
         # The same search covers stale live orders that carry broker ids: such an
@@ -725,10 +747,70 @@ class OrderAdapter:
         if cmd_id is not None:
             admission.terminal_when_applied(cmd_id, self.filled_qty_for(order_key), broker_gone=True)
 
+    def set_restart_recovery(self, recovery: Any | None) -> None:
+        """Bind the automatic restart recovery coordinator an id-less UNKNOWN hold escalates to.
+
+        None leaves the escalation at a StormGuard HALT, which blocks new orders until a restart.
+        """
+        self._restart_recovery = recovery
+
+    def _settle_escalated_unknowns(self, admission: Any) -> None:
+        """Retire the escalated UNKNOWN holds once restart recovery has re-armed on a quiescent broker.
+
+        Recovery only arms after every working order is cancelled and two identical snapshots show no
+        order and the store matches the broker's positions, so an order it left behind is gone.
+        Holds a fill or terminal already retired are forgotten.
+        """
+        listings, escalated = _unknown_hold_state(self)
+        for cmd_id in [c for c in listings if not admission.unknown_held(c)]:
+            listings.pop(cmd_id, None)
+        if not escalated:
+            return
+        recovery = getattr(self, "_restart_recovery", None)
+        armed = getattr(recovery, "armed", False) is True
+        for cmd_id in list(escalated):
+            if not admission.unknown_held(cmd_id):
+                escalated.discard(cmd_id)
+            elif armed:
+                order_key = admission.order_key_of(cmd_id)
+                if order_key is not None:
+                    admission.terminal_when_applied(cmd_id, self.filled_qty_for(order_key), broker_gone=True)
+                escalated.discard(cmd_id)
+
+    def _escalate_unknown_hold(self, cmd_id: int, order_key: str) -> None:
+        """Hand an id-less UNKNOWN hold to automatic restart recovery: HALT, cancel every working order, rearm.
+
+        The reservation stays held (fail closed) until recovery re-arms. Without a coordinator bound
+        (``set_restart_recovery``) the escalation is a StormGuard HALT only. Re-listing stops either way.
+        """
+        _, escalated = _unknown_hold_state(self)
+        escalated.add(cmd_id)
+        reason = "UNKNOWN_TERMINAL_HOLD: broker order id empty"
+        logger.critical(
+            "unknown_terminal_hold_escalated_to_restart_recovery",
+            cmd_id=cmd_id,
+            order_key=order_key,
+            listings=_UNKNOWN_EMPTY_ID_MAX_LISTINGS,
+        )
+        escalate = getattr(getattr(self, "_restart_recovery", None), "escalate", None)
+        if callable(escalate):
+            try:
+                if escalate(reason):
+                    return
+            except (RuntimeError, OSError, ValueError, TypeError, AttributeError):
+                logger.error("restart_recovery_escalation_failed", cmd_id=cmd_id, exc_info=True)
+        halt = getattr(getattr(self, "_storm_guard", None), "trigger_halt", None)
+        if callable(halt):
+            halt(reason)
+
     def _start_unknown_terminal_requery(self) -> None:
         """Start the one background broker listing for reservations held on a terminal without a fill count."""
         admission = getattr(self, "_admission", None)
-        if admission is None or not admission.unknown_terminals(_UNKNOWN_TERMINAL_GRACE_NS):
+        if admission is None:
+            return
+        self._settle_escalated_unknowns(admission)
+        escalated = _unknown_hold_state(self)[1]
+        if not [c for c, _ in admission.unknown_terminals(_UNKNOWN_TERMINAL_GRACE_NS) if c not in escalated]:
             return
         task = getattr(self, "_unknown_requery_task", None)
         if task is None or task.done():
@@ -749,7 +831,8 @@ class OrderAdapter:
         admission = getattr(self, "_admission", None)
         if admission is None:
             return 0
-        held = admission.unknown_terminals(_UNKNOWN_TERMINAL_GRACE_NS)
+        listings, escalated = _unknown_hold_state(self)
+        held = [h for h in admission.unknown_terminals(_UNKNOWN_TERMINAL_GRACE_NS) if h[0] not in escalated]
         if not held:
             return 0
         trades = await self._list_open_orders_once()
@@ -760,8 +843,17 @@ class OrderAdapter:
             working |= self._broker_ids_of(trade)
         retired = 0
         for cmd_id, broker_id in held:
+            if not admission.unknown_held(cmd_id):
+                continue
             order_key = admission.order_key_of(cmd_id)
-            if order_key is None or not broker_id or broker_id in working:
+            if order_key is None:
+                continue
+            if not broker_id:
+                listings[cmd_id] = listings.get(cmd_id, 0) + 1
+                if listings[cmd_id] >= _UNKNOWN_EMPTY_ID_MAX_LISTINGS:
+                    self._escalate_unknown_hold(cmd_id, order_key)
+                continue
+            if broker_id in working:
                 continue
             if admission.terminal_when_applied(cmd_id, self.filled_qty_for(order_key), broker_gone=True):
                 retired += 1
@@ -1909,6 +2001,12 @@ class OrderAdapter:
         with the same contract, side, quantity and price, not bound to any
         platform order, is a match; two or more are ambiguous and the slot is
         held.
+
+        A listed order that carries neither an echoed token nor a contract to compare (a Fubon
+        ``FubonOrderRecord`` whose row echoed no ``user_def``: its product code is not the trading
+        symbol) can be this phantom or not and nothing here can tell; one such order in the listing
+        holds the slot (``_AMBIGUOUS_MATCH``) unless another listed order carries the token. The
+        phantom is judged gone only when its token, or its broker id, is proven absent.
         """
         intent = record.intent
         token = self._custom_field_token_for(order_key)
@@ -1923,6 +2021,7 @@ class OrderAdapter:
         # order on the same account) and must never be taken over.
         echoes = any(self._sdk_field(self._sdk_field(t, "order"), "custom_field") for t in trades)
         candidates: list[Any] = []
+        unverifiable = False
         for trade in trades:
             if id(trade) in claimed:
                 continue
@@ -1930,11 +2029,16 @@ class OrderAdapter:
             if self._trade_bound_elsewhere(trade, order_key):
                 continue
             field = self._sdk_field(order, "custom_field")
+            contract = self._sdk_field(trade, "contract")
             if echoes:
                 if token and field and str(field) == token:
                     return trade
+                if not field and not self._sdk_field(contract, "code"):
+                    unverifiable = True
                 continue
-            contract = self._sdk_field(trade, "contract")
+            if not self._sdk_field(contract, "code"):
+                unverifiable = True
+                continue
             raw_action = self._sdk_field(order, "action")
             if str(self._sdk_field(contract, "code") or "") not in {code, intent.symbol}:
                 continue
@@ -1946,9 +2050,9 @@ class OrderAdapter:
             if price is None or self.price_codec.scale(intent.symbol, price) != intent.price:
                 continue
             candidates.append(trade)
-        if len(candidates) == 1:
+        if len(candidates) == 1 and not unverifiable:
             return candidates[0]
-        return _AMBIGUOUS_MATCH if candidates else None
+        return _AMBIGUOUS_MATCH if candidates or unverifiable else None
 
     def _trade_bound_elsewhere(self, trade: Any, order_key: str) -> bool:
         """True when one of the trade's broker ids already maps to another platform order."""
@@ -6001,21 +6105,21 @@ class OrderAdapter:
         commit is refused with a warning (first commit wins). The admission
         reservation of the same command is released here for the same reason: this
         is the one place every locally dropped command passes.
+
+        Every NEW, keyed or not, is released by identity under ``order_key_for``: the admission
+        retire hook above has already released the record of a keyless one, and a second release
+        that fell back to notional subtraction would take other orders' exposure.
         """
         self._admission_release(cmd)
         intent = cmd.intent
         if self._gateway_exposure is not None:
-            if intent.intent_type == IntentType.NEW and intent.idempotency_key:
-                self._gateway_exposure.release_by_command(intent.idempotency_key, cmd)
+            if intent.intent_type == IntentType.NEW:
+                self._gateway_exposure.release_by_command(order_key_for(intent), cmd)
             elif intent.intent_type == IntentType.AMEND:
                 self._gateway_exposure.release_amend_command(
                     ExposureKey.from_intent(intent, account="default"),
                     intent.target_order_id or intent.idempotency_key,
                     cmd,
-                )
-            elif intent.intent_type == IntentType.NEW:
-                self._gateway_exposure.release_exposure(
-                    ExposureKey.from_intent(intent, account="default"), intent, order_key=intent.idempotency_key
                 )
 
     def _store_pending(self, cmd: OrderCommand) -> None:
