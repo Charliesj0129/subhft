@@ -2810,7 +2810,14 @@ class OrderAdapter:
         return self._get_broker_pool().close(timeout_ns)
 
     def _refuse_broker_call(self, op: str, intent: OrderIntent | None, refusal: BrokerPoolRefused) -> object:
-        """Book a call the broker pool refused; it never reached the SDK, so it is answered like a guard timeout."""
+        """Book a call the broker pool refused; it never reached the SDK, so it is answered like a guard timeout.
+
+        Under enforce a refused place_order has already been marked sent (the hook runs before the pool
+        submit), and release() refuses a sent command. The refusal proves no order exists, so its
+        reservation is retired here, once, with nothing filled.
+        """
+        if op == "place_order" and intent is not None:
+            self._admission_terminal_for_key(f"{intent.strategy_id}:{intent.intent_id}")
         reason = refusal.reason
         try:
             self.metrics.order_local_reject_total.labels(reason=reason).inc()
