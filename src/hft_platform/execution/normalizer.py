@@ -295,6 +295,52 @@ class ExecutionNormalizer:
             logger.error("Order normalization failed", error=str(e), data=d)
             return None
 
+    @staticmethod
+    def _positive_qty(value: Any) -> int | None:
+        """A strictly positive whole quantity from an int or a decimal string; anything else is None."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value if value > 0 else None
+        if isinstance(value, str):
+            text = value.strip()
+            if text.isascii() and text.isdecimal():
+                number = int(text)
+                return number if number > 0 else None
+        return None
+
+    def _first_positive_qty(self, holders: tuple[Any, ...], keys: tuple[str, ...]) -> int | None:
+        for holder in holders:
+            if holder is None:
+                continue
+            for key in keys:
+                quantity = self._positive_qty(self._payload_get(holder, key))
+                if quantity is not None:
+                    return quantity
+        return None
+
+    def terminal_filled_qty(self, raw: RawExecEvent) -> int | None:
+        """Final filled quantity a CANCELLED status itself reports, or None when it reports none.
+
+        The status block carries the quantity the order was held at and the quantity the broker
+        cancelled; what is left was traded: filled = order_quantity - cancel_quantity. Both must be
+        present, strictly positive and consistent (cancelled <= held). A cancel quantity of zero is
+        not read as "nothing cancelled": a cancelled order with nothing cancelled contradicts itself,
+        and a payload that leaves the field at its default says nothing about the fills. None means
+        the fill count is UNKNOWN, never zero, so the caller must not retire anything on it.
+        """
+        d, _ = self._unwrap_data(raw)
+        if not isinstance(d, dict):
+            return None
+        status_payload = d.get("status")
+        holders = (status_payload if isinstance(status_payload, dict) else None, d)
+        fm = self.field_map
+        held = self._first_positive_qty(holders, fm.order_quantity_keys())
+        cancelled = self._first_positive_qty(holders, fm.cancel_quantity_keys())
+        if held is None or cancelled is None or cancelled > held:
+            return None
+        return held - cancelled
+
     def _record_unattributed_order(self, *, ord_no: str, seq_no: str, other_id: str, custom_field: str) -> None:
         """Count (and once per shape, describe) an order we cannot attribute.
 

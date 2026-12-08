@@ -58,6 +58,7 @@ _AMBIGUOUS_MATCH = object()
 # Re-cancels a stale live order gets while the broker still lists it open; past
 # this it is held like a failed lookup and released at the max hold.
 _STALE_RECANCEL_CAP = 3
+_UNKNOWN_TERMINAL_GRACE_NS = 5_000_000_000
 # Keys whose claim left the expired-claim ledger unsettled (evicted, aged out). A
 # Trade that still comes for one is cancelled and its order marked finished, so
 # its terminal cannot free the strategy's slot a second time.
@@ -338,6 +339,7 @@ class OrderAdapter:
         "_phantom_lock",
         # Broker search for TTL-expired phantoms (``_settle_expired_phantoms``).
         "_phantom_lookup_task",
+        "_unknown_requery_task",
         "_phantom_lookup_timeout_s",
         "_phantom_lookup_max_hold_s",
         # order_key -> _StaleVerify: stale live orders held for the broker search
@@ -595,6 +597,7 @@ class OrderAdapter:
         # later and took R47 to -2 against max_pos=1). A failed search keeps the
         # slot; after this long the old unconditional release applies.
         self._phantom_lookup_task: asyncio.Task[None] | None = None
+        self._unknown_requery_task: asyncio.Task[int] | None = None
         self._phantom_lookup_timeout_s = float(os.getenv("HFT_PHANTOM_LOOKUP_TIMEOUT_S", "15"))
         self._phantom_lookup_max_hold_s = float(os.getenv("HFT_PHANTOM_LOOKUP_MAX_HOLD_S", "1800"))
         # The same search covers stale live orders that carry broker ids: such an
@@ -720,7 +723,49 @@ class OrderAdapter:
             return
         cmd_id = admission.cmd_id_for(order_key)
         if cmd_id is not None:
-            admission.terminal_when_applied(cmd_id, self.filled_qty_for(order_key))
+            admission.terminal_when_applied(cmd_id, self.filled_qty_for(order_key), broker_gone=True)
+
+    def _start_unknown_terminal_requery(self) -> None:
+        """Start the one background broker listing for reservations held on a terminal without a fill count."""
+        admission = getattr(self, "_admission", None)
+        if admission is None or not admission.unknown_terminals(_UNKNOWN_TERMINAL_GRACE_NS):
+            return
+        task = getattr(self, "_unknown_requery_task", None)
+        if task is None or task.done():
+            self._unknown_requery_task = asyncio.get_running_loop().create_task(
+                self.requery_unknown_terminals(), name="unknown_terminal_requery"
+            )
+
+    async def requery_unknown_terminals(self) -> int:
+        """Settle reservations a CANCELLED status held UNKNOWN, after asking the broker what it still works.
+
+        One listing of the broker's working orders (update_status + list_trades, the lookup the
+        phantom and stale-order sweeps use). A held order the listing does not show is gone: its
+        reservation retires once the deals this platform has applied are in, and the broker has
+        had the grace period to deliver the rest. An order the listing still shows, an order with
+        no broker id, a failed listing or a client that cannot list leave the reservation held.
+        Returns the number of reservations retired.
+        """
+        admission = getattr(self, "_admission", None)
+        if admission is None:
+            return 0
+        held = admission.unknown_terminals(_UNKNOWN_TERMINAL_GRACE_NS)
+        if not held:
+            return 0
+        trades = await self._list_open_orders_once()
+        if trades is None:
+            return 0
+        working: set[str] = set()
+        for trade in trades:
+            working |= self._broker_ids_of(trade)
+        retired = 0
+        for cmd_id, broker_id in held:
+            order_key = admission.order_key_of(cmd_id)
+            if order_key is None or not broker_id or broker_id in working:
+                continue
+            if admission.terminal_when_applied(cmd_id, self.filled_qty_for(order_key), broker_gone=True):
+                retired += 1
+        return retired
 
     def set_storm_guard(self, storm_guard: Any) -> None:
         """Inject StormGuard reference for live HALT checks (M1 gap closure).
@@ -1197,6 +1242,7 @@ class OrderAdapter:
                 await self.check_unconfirmed_cancels()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("check_unconfirmed_cancels_error", error=str(exc))
+            self._start_unknown_terminal_requery()
         if now_mono - self._live_orders_last_sweep_s < 60.0:
             return 0
         self._live_orders_last_sweep_s = now_mono

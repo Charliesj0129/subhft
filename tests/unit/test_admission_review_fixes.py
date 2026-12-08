@@ -399,14 +399,21 @@ def _position_store() -> MagicMock:
     return store
 
 
+def _raw_for(item: Any) -> RawExecEvent:
+    if isinstance(item, OrderEvent):
+        remaining = max(0, item.submitted_qty - item.filled_qty)
+        status_block = {"order_quantity": item.submitted_qty, "cancel_quantity": remaining}
+        return RawExecEvent(topic="order", data={"status": status_block}, ingest_ts_ns=10_000)
+    return RawExecEvent(topic="deal", data={}, ingest_ts_ns=10_000)
+
+
 async def _drive(router: ExecutionRouter, *items: Any) -> None:
     fills = iter([item for item in items if isinstance(item, FillEvent)])
     orders = iter([item for item in items if isinstance(item, OrderEvent)])
     router.normalizer.normalize_fill = lambda raw: next(fills)
     router.normalizer.normalize_order = lambda raw: next(orders)
     for item in items:
-        topic = "deal" if isinstance(item, FillEvent) else "order"
-        router.raw_queue.put_nowait(RawExecEvent(topic=topic, data={}, ingest_ts_ns=10_000))
+        router.raw_queue.put_nowait(_raw_for(item))
     router.running = True
     task = asyncio.create_task(router._run_router_loop())
     await router.raw_queue.join()
