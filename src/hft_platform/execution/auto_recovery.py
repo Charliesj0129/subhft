@@ -252,6 +252,16 @@ def broker_session_is_mock(client: Any) -> bool:
         return True
 
 
+
+def _log_escalation_end(task: asyncio.Task[AttemptResult]) -> None:
+    """Surface an escalation task that ended by an exception; ``run`` itself never raises one."""
+    if task.cancelled():
+        logger.warning("auto_recovery_escalation_cancelled")
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.critical("auto_recovery_escalation_crashed", error=repr(exc))
+
 class AutoRecoveryCoordinator:
     """Drives one boot from HALT to armed, or keeps HALT and retries."""
 
@@ -308,8 +318,11 @@ class AutoRecoveryCoordinator:
         )
 
     def stop(self) -> None:
-        """Ask ``run`` to stop retrying; the hold is left as it is."""
+        """Ask ``run`` to stop retrying and cancel an escalation task still running; the hold is left as it is."""
         self._stopped = True
+        task = self._escalation_task
+        if task is not None and not task.done():
+            task.cancel()
 
     def escalate(self, reason: str) -> bool:
         """Re-enter recovery on a running system: HALT, cancel every working order, rearm on broker truth.
@@ -320,7 +333,9 @@ class AutoRecoveryCoordinator:
         quiescent and the store matches it. True when a recovery is running, started now or already in
         flight; False when there is no running event loop to host it, in which case nothing changed.
         """
-        if self._running:
+        if self._stopped:
+            return False
+        if self._running or self._boot_run_pending():
             return True
         try:
             loop = asyncio.get_running_loop()
@@ -328,11 +343,16 @@ class AutoRecoveryCoordinator:
             return False
         self._running = True
         self.armed = False
-        self._stopped = False
         self.consecutive_failures = 0
         self.engage(reason)
-        self._escalation_task = loop.create_task(self.run(), name="auto_recovery_escalation")
+        task = loop.create_task(self.run(), name="auto_recovery_escalation")
+        task.add_done_callback(_log_escalation_end)
+        self._escalation_task = task
         return True
+
+    def _boot_run_pending(self) -> bool:
+        """True between ``engage`` at boot and the boot ``run`` arming: that run will cancel and rearm."""
+        return not self.armed and getattr(self._guard, "boot_recovery_hold", False) is True
 
     async def run(self) -> AttemptResult:
         """Attempt until armed or stopped, backing off exponentially between failures."""

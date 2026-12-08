@@ -3185,6 +3185,9 @@ class HFTSystem:
         self.exec_service.running = False
         self.risk_engine.running = False
         self.recon_service.running = False
+        _recovery = getattr(self, "auto_recovery", None)
+        if _recovery is not None:
+            _recovery.stop()
 
         # Drain RingBufferBus before stopping StrategyRunner consumer so that
         # events already published but not yet processed are not lost.

@@ -750,7 +750,8 @@ class OrderAdapter:
     def set_restart_recovery(self, recovery: Any | None) -> None:
         """Bind the automatic restart recovery coordinator an id-less UNKNOWN hold escalates to.
 
-        None leaves the escalation at a StormGuard HALT, which blocks new orders until a restart.
+        None leaves the escalation at a plain StormGuard HALT, which de-escalates after its cooldown like any
+        other trigger; the escalated reservation then stays held until a restart.
         """
         self._restart_recovery = recovery
 
@@ -781,7 +782,8 @@ class OrderAdapter:
         """Hand an id-less UNKNOWN hold to automatic restart recovery: HALT, cancel every working order, rearm.
 
         The reservation stays held (fail closed) until recovery re-arms. Without a coordinator bound
-        (``set_restart_recovery``) the escalation is a StormGuard HALT only. Re-listing stops either way.
+        (``set_restart_recovery``) the escalation is a plain StormGuard HALT that lifts after its cooldown,
+        and the reservation stays held until a restart. Re-listing stops either way.
         """
         _, escalated = _unknown_hold_state(self)
         escalated.add(cmd_id)
