@@ -98,6 +98,17 @@ def test_engage_boots_into_held_halt_when_enabled(monkeypatch: pytest.MonkeyPatc
     assert system.auto_recovery is not None
 
 
+def test_engage_binds_the_coordinator_to_the_order_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HFT_AUTO_RECOVERY_ENABLED", raising=False)
+    system = _boot_system()
+    bound: list[Any] = []
+    system.order_adapter = SimpleNamespace(set_restart_recovery=bound.append)
+
+    assert system_module._engage_auto_recovery(system, "live") is True
+
+    assert bound == [system.auto_recovery]
+
+
 def test_engage_disabled_keeps_legacy_path(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HFT_AUTO_RECOVERY_ENABLED", "0")
     system = _boot_system()

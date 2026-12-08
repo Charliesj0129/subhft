@@ -278,7 +278,8 @@ def test_the_allocator_writes_its_heartbeat_from_a_background_thread(state_path,
     def spy(epoch_path: str) -> None:
         real(epoch_path)
         writers.append(threading.get_ident())
-        written.set()
+        if len(writers) >= 2:
+            written.set()
 
     monkeypatch.setattr(order_token, "touch_heartbeat", spy)
     alloc = OrderTokenAllocator()
@@ -287,8 +288,8 @@ def test_the_allocator_writes_its_heartbeat_from_a_background_thread(state_path,
     assert written.wait(5.0)
     alloc.close()
 
-    assert writers
-    assert threading.get_ident() not in writers
+    assert writers[0] == threading.get_ident()
+    assert threading.get_ident() not in writers[1:]
     assert os.path.exists(order_token.heartbeat_path_for(str(state_path)))
 
 
@@ -310,7 +311,7 @@ def test_two_processes_booting_together_on_one_state_dir_never_share_an_epoch(st
 
 def test_deferred_boot_retry_runs_off_the_calling_thread_and_refuses_until_it_finishes(state_path, monkeypatch):
     mtime_ns = _NOW - _HOUR_NS
-    clear_at_ns = mtime_ns + ECHO_GUARD_NS
+    clear_at_ns = mtime_ns + order_token.HEARTBEAT_SLACK_NS + ECHO_GUARD_NS
     _write_corrupt(state_path, mtime_ns)
     clock = [_NOW]
     alloc = OrderTokenAllocator()
@@ -360,7 +361,7 @@ def test_deferred_boot_retry_that_fails_keeps_refusing_and_does_not_spin(state_p
         raise PermissionError("denied")
 
     monkeypatch.setattr(order_token, "persist_next_boot", broken)
-    clock[0] = mtime_ns + ECHO_GUARD_NS
+    clock[0] = mtime_ns + order_token.HEARTBEAT_SLACK_NS + ECHO_GUARD_NS
 
     assert alloc.next_token(_free) is None
     alloc.join_retry()

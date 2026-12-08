@@ -42,10 +42,12 @@ Exhaustion and failure (fail closed, never wrap)
   bound on the last issuance is older than ``ECHO_GUARD_NS``. The state file's mtime is only the
   last boot START, so it is not enough: a process that ran for days keeps issuing tokens long after
   it. A live allocator therefore touches a heartbeat file (``<state>.alive``) every
-  ``HEARTBEAT_INTERVAL_MS`` milliseconds from a background thread, never from the event loop; its mtime
-  bounds the last issuance to within ``HEARTBEAT_SLACK_NS``. When the newest bound (state file mtime,
-  or heartbeat mtime plus the slack) is older than the guard, the file is renamed to
-  ``<name>.corrupt-<now_ns>`` (never deleted, never overwritten), a fresh history starts at boot 0,
+  ``HEARTBEAT_INTERVAL_MS`` milliseconds from a background thread, never from the event loop, and once on
+  the boot path before the first token is issued; its mtime bounds the last issuance to within
+  ``HEARTBEAT_SLACK_NS``. A heartbeat write that fails makes ``next_token`` refuse (``heartbeat_not_written``)
+  until a later write succeeds: tokens issued with no bound advancing would void the proof below. When the
+  newest bound (state file mtime, or heartbeat mtime, each plus the slack) is older than the guard, the file is
+  renamed to ``<name>.corrupt-<now_ns>`` (never deleted, never overwritten), a fresh history starts at boot 0,
   and the event is logged critical and counted on ``startup_warnings_total``. When it is not, the
   file is left in place and tokens are refused until the newest bound plus ``ECHO_GUARD_NS``. The
   allocator retries by itself once that time has passed, on a worker thread: ``next_token`` keeps
@@ -89,6 +91,7 @@ EPOCH_FILE_NAME = "order_token_epoch.json"
 CORRUPT_SUFFIX = ".corrupt-"
 HEARTBEAT_SUFFIX = ".alive"
 HEARTBEAT_INTERVAL_MS = 30_000
+HEARTBEAT_RETRY_MS = 1_000
 HEARTBEAT_SLACK_NS = 120 * 1_000_000_000
 DEFAULT_MAX_SKIPS = 16
 
@@ -97,6 +100,7 @@ REFUSAL_NOT_PERSISTED = "epoch_not_persisted"
 REFUSAL_WINDOW_LIVE = "epoch_window_live"
 REFUSAL_EXHAUSTED = "sequence_exhausted"
 REFUSAL_BLOCKED = "token_space_blocked"
+REFUSAL_HEARTBEAT = "heartbeat_not_written"
 
 COMPONENT_QUARANTINED = "order_token_epoch_quarantined"
 COMPONENT_RECOVERY_DEFERRED = "order_token_epoch_recovery_deferred"
@@ -149,12 +153,22 @@ def touch_heartbeat(epoch_path: str) -> None:
             os.close(dir_fd)
 
 
-def _heartbeat_loop(epoch_path: str, stop: threading.Event, interval_ms: int) -> None:
-    while not stop.wait(interval_ms / 1000):
+def _heartbeat_loop(
+    epoch_path: str, stop: threading.Event, interval_ms: int, failed: threading.Event | None = None
+) -> None:
+    """Touch the heartbeat every interval; ``failed`` is set while the last write failed, which retries sooner."""
+    flag = failed if failed is not None else threading.Event()
+    wait_ms = min(interval_ms, HEARTBEAT_RETRY_MS) if flag.is_set() else interval_ms
+    while not stop.wait(wait_ms / 1000):
         try:
             touch_heartbeat(epoch_path)
         except OSError as exc:
+            flag.set()
+            wait_ms = min(interval_ms, HEARTBEAT_RETRY_MS)
             logger.error("order_token_heartbeat_failed", path=epoch_path, error=str(exc))
+        else:
+            flag.clear()
+            wait_ms = interval_ms
 
 
 def _heartbeat_mtime_ns(epoch_path: str) -> int | None:
@@ -227,6 +241,7 @@ def _recover_corrupt_state(path: str, now_ns: int, cause: TokenEpochError) -> tu
     long-running process issued. The heartbeat file's mtime does, to within ``HEARTBEAT_SLACK_NS``.
     When the newest of the two bounds is at least ``ECHO_GUARD_NS`` old, no token of the lost
     history was issued in the last 24 h and any epoch is safe: the fresh history starts at boot 0.
+    Both bounds carry the slack: a token is issued up to one heartbeat interval after the write it follows.
     A younger bound proves nothing, so the file is left untouched and
     ``TokenEpochError.retry_at_ns`` says when the same proof will hold.
 
@@ -235,7 +250,7 @@ def _recover_corrupt_state(path: str, now_ns: int, cause: TokenEpochError) -> tu
         OSError: the file cannot be stat-ed or renamed; the caller refuses tokens.
     """
     mtime_ns = os.stat(path).st_mtime_ns
-    clear_at_ns = mtime_ns + ECHO_GUARD_NS
+    clear_at_ns = mtime_ns + HEARTBEAT_SLACK_NS + ECHO_GUARD_NS
     alive_ns = _heartbeat_mtime_ns(path)
     if alive_ns is not None:
         clear_at_ns = max(clear_at_ns, alive_ns + HEARTBEAT_SLACK_NS + ECHO_GUARD_NS)
@@ -265,6 +280,24 @@ def _recover_corrupt_state(path: str, now_ns: int, cause: TokenEpochError) -> tu
         age_s=(now_ns - max(mtime_ns, alive_ns or 0)) // 1_000_000_000,
     )
     return -1, []
+
+
+def _boot_epoch(path: str, now_ns: int) -> tuple[int, bool, bool]:
+    """``persist_next_boot`` plus the first heartbeat write: ``(boot_count, window_clear, heartbeat_written)``.
+
+    Runs on the boot path (a thread, never the event loop) so the heartbeat bound exists before the
+    first token is issued. A failed write is reported, not raised: the allocator refuses tokens until
+    its heartbeat thread manages one.
+    """
+    boot_count, window_clear = persist_next_boot(path, now_ns)
+    if not window_clear:
+        return boot_count, window_clear, True
+    try:
+        touch_heartbeat(path)
+    except OSError as exc:
+        logger.error("order_token_heartbeat_failed", path=path, error=str(exc))
+        return boot_count, window_clear, False
+    return boot_count, window_clear, True
 
 
 def persist_next_boot(path: str, now_ns: int) -> tuple[int, bool]:
@@ -321,7 +354,8 @@ class OrderTokenAllocator:
 
     Not thread-safe by design: the order adapter calls it from the event loop only. Two worker
     threads exist and touch nothing the loop reads except one reference each: the heartbeat that
-    bounds the last issuance, and the retry of a boot a corrupt state file deferred. Until ``boot``
+    bounds the last issuance (it sets or clears one Event that ``next_token`` reads), and the retry of a
+    boot a corrupt state file deferred. Until ``boot``
     has succeeded every call to ``next_token`` returns None.
     """
 
@@ -339,6 +373,7 @@ class OrderTokenAllocator:
         "_retry_done",
         "_hb_thread",
         "_hb_stop",
+        "_hb_failed",
         "__weakref__",
     )
 
@@ -353,9 +388,10 @@ class OrderTokenAllocator:
         self._clock: Callable[[], int] = timebase.now_ns
         self._retry_at_ns = 0
         self._retry_thread: threading.Thread | None = None
-        self._retry_done: tuple[int, bool, TokenEpochError | None] | None = None
+        self._retry_done: tuple[int, bool, bool, TokenEpochError | None] | None = None
         self._hb_thread: threading.Thread | None = None
         self._hb_stop = threading.Event()
+        self._hb_failed = threading.Event()
 
     @property
     def booted(self) -> bool:
@@ -381,11 +417,11 @@ class OrderTokenAllocator:
         self._clock = now_ns
         self._retry_at_ns = 0
         try:
-            boot_count, window_clear = persist_next_boot(path, now_ns())
+            boot_count, window_clear, heartbeat_written = _boot_epoch(path, now_ns())
         except TokenEpochError as exc:
             self._boot_failed(exc)
             return False
-        return self._boot_succeeded(boot_count, window_clear)
+        return self._boot_succeeded(boot_count, window_clear, heartbeat_written)
 
     def close(self) -> None:
         """Stop the heartbeat thread; the heartbeat file then ages like any other bound."""
@@ -410,7 +446,7 @@ class OrderTokenAllocator:
             retry_at_ns=exc.retry_at_ns,
         )
 
-    def _boot_succeeded(self, boot_count: int, window_clear: bool) -> bool:
+    def _boot_succeeded(self, boot_count: int, window_clear: bool, heartbeat_written: bool = True) -> bool:
         self._retry_at_ns = 0
         self.boot_count = boot_count
         self._prefix = (boot_count % EPOCH_WINDOW) << SEQUENCE_BITS
@@ -428,6 +464,10 @@ class OrderTokenAllocator:
             return False
         self._refusal = ""
         self.last_refusal = ""
+        if heartbeat_written:
+            self._hb_failed.clear()
+        else:
+            self._hb_failed.set()
         self._start_heartbeat()
         logger.info(
             "order_token_epoch_booted",
@@ -444,7 +484,7 @@ class OrderTokenAllocator:
         stop = threading.Event()
         thread = threading.Thread(
             target=_heartbeat_loop,
-            args=(self._path, stop, HEARTBEAT_INTERVAL_MS),
+            args=(self._path, stop, HEARTBEAT_INTERVAL_MS, self._hb_failed),
             name="order-token-heartbeat",
             daemon=True,
         )
@@ -459,11 +499,11 @@ class OrderTokenAllocator:
         if done is not None:
             self._retry_done = None
             self._retry_thread = None
-            boot_count, window_clear, error = done
+            boot_count, window_clear, heartbeat_written, error = done
             if error is not None:
                 self._boot_failed(error)
             else:
-                self._boot_succeeded(boot_count, window_clear)
+                self._boot_succeeded(boot_count, window_clear, heartbeat_written)
             return
         if self._retry_thread is None and self._clock() >= self._retry_at_ns:
             thread = threading.Thread(
@@ -477,14 +517,14 @@ class OrderTokenAllocator:
 
     def _run_retry(self, path: str, clock: Callable[[], int]) -> None:
         try:
-            boot_count, window_clear = persist_next_boot(path, clock())
+            boot_count, window_clear, heartbeat_written = _boot_epoch(path, clock())
         except TokenEpochError as exc:
-            self._retry_done = (-1, False, exc)
+            self._retry_done = (-1, False, True, exc)
         except Exception as exc:
             detail = f"epoch retry failed: {type(exc).__name__}: {exc}"
-            self._retry_done = (-1, False, TokenEpochError(REFUSAL_NOT_PERSISTED, detail))
+            self._retry_done = (-1, False, True, TokenEpochError(REFUSAL_NOT_PERSISTED, detail))
         else:
-            self._retry_done = (boot_count, window_clear, None)
+            self._retry_done = (boot_count, window_clear, heartbeat_written, None)
 
     def next_token(
         self,
@@ -507,6 +547,9 @@ class OrderTokenAllocator:
             self._poll_retry()
         if self._refusal:
             self.last_refusal = self._refusal
+            return None
+        if self._hb_failed.is_set():
+            self.last_refusal = REFUSAL_HEARTBEAT
             return None
         limit = SEQUENCE_CAPACITY if safety else SEQUENCE_CAPACITY - SAFETY_RESERVE
         skips = 0

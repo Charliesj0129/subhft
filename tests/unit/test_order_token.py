@@ -93,7 +93,7 @@ def test_boot_fsyncs_the_state_file_and_its_directory(state_path, monkeypatch):
 
     _boot(state_path)
 
-    assert len(synced) == 2
+    assert len(synced) == 4
 
 
 def test_boot_runs_once_per_allocator(state_path):
