@@ -24,8 +24,8 @@ Fail-closed refusals:
   ``list_open_orders()`` with ``[]`` by construction. Under
   ``HFT_ORDER_MODE=live`` that empty list is not evidence, so the hold stays.
 * ``open_orders_unsupported``: the client class defines no
-  ``list_open_orders`` (the Fubon facade today). Working orders cannot be
-  enumerated, so the hold stays.
+  ``list_open_orders`` (a client without one; both Fubon clients define it).
+  Working orders cannot be enumerated, so the hold stays.
 * ``broker_query_failed``: any listing or position query error, ``None``
   positions, or a recorded ``last_positions_error``.
 

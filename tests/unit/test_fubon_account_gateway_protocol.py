@@ -96,11 +96,17 @@ class TestLowLevelQueries:
 
 
 class TestGetPositions:
-    def test_returns_single_positions(self, gateway: FubonAccountGateway, sdk: MagicMock) -> None:
+    def test_single_positions_returns_the_raw_rows(self, gateway: FubonAccountGateway, sdk: MagicMock) -> None:
         positions = [_position("TMFK6", 2), _position("TXFK6", 1)]
         sdk.futopt_accounting.query_single_position.return_value = ok(positions)
 
-        assert gateway.get_positions() == positions
+        assert gateway.get_single_positions() == positions
+
+    def test_untranslatable_rows_mean_unknown_not_flat(self, gateway: FubonAccountGateway, sdk: MagicMock) -> None:
+        positions = [_position("TMFK6", 2), _position("TXFK6", 1)]
+        sdk.futopt_accounting.query_single_position.return_value = ok(positions)
+
+        assert gateway.get_positions() is None
 
     def test_confirmed_flat_book_is_an_empty_list_not_none(self, gateway: FubonAccountGateway, sdk: MagicMock) -> None:
         sdk.futopt_accounting.query_single_position.return_value = ok([])
