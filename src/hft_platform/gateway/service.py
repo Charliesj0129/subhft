@@ -105,6 +105,9 @@ class GatewayService:
 
         self._execute_with_outcome = vars(type(order_adapter)).get("execute_with_outcome")
         self._exposure = exposure_store
+        bind_retire = getattr(admission, "set_retire_hook", None)
+        if callable(bind_retire):
+            bind_retire(self._release_retired_exposure)
         if self._execute_with_outcome is not None and hasattr(order_adapter, "_gateway_exposure"):
             order_adapter._gateway_exposure = exposure_store
         self._dedup = dedup_store
@@ -588,6 +591,16 @@ class GatewayService:
                 else:
                     accepted = await execute_with_outcome(self._order_adapter, cmd)
             except Exception:
+                self._release_refused_exposure(
+                    cmd,
+                    is_typed_view,
+                    intent_type_value,
+                    exp_key,
+                    intent,
+                    _order_key,
+                    _target_order_key,
+                    _reservation_id,
+                )
                 raise
             if accepted is True:
                 self._dispatched += 1
@@ -632,6 +645,17 @@ class GatewayService:
                     if self._admission is not None:
                         self._admission.release(cmd)
                     self._release_exposure(
+                        is_typed_view,
+                        intent_type_value,
+                        exp_key,
+                        intent,
+                        _order_key,
+                        _target_order_key,
+                        _reservation_id,
+                    )
+                else:
+                    self._release_refused_exposure(
+                        cmd,
                         is_typed_view,
                         intent_type_value,
                         exp_key,
@@ -711,6 +735,45 @@ class GatewayService:
         self._record_latency(t0)
         self._update_channel_depth_metric()
         return False
+
+    def _release_retired_exposure(self, cmd: Any) -> None:
+        """Retire hook of the shared admission: give back the per-order exposure of a retired NEW command.
+
+        Identity-checked (release_by_command), so a newer reservation under the same key is never touched,
+        and a repeat finds nothing to release.
+        """
+        intent = cmd.intent
+        order_key = getattr(intent, "idempotency_key", "")
+        if order_key and int(intent.intent_type) == int(IntentType.NEW):
+            self._exposure.release_by_command(order_key, cmd)
+
+    def _release_refused_exposure(
+        self,
+        cmd: Any,
+        is_typed_view: bool,
+        intent_type_value: int,
+        exp_key: ExposureKey,
+        intent: Any,
+        order_key: str,
+        target_order_key: str,
+        reservation_id: object | None,
+    ) -> None:
+        """Give back the step-3 exposure of a command the order gate refused or raised on, under enforce.
+
+        Without the shared admission the exposure stays until the TTL sweep, as before. With it the
+        sweep is off, so the exposure must leave with the reservation: released here when the command
+        never reached the broker (admission.release succeeds), kept while the reservation is held
+        because the order may exist, and then released by the retire hook when a fill or terminal ends it.
+        """
+        admission = self._admission
+        if admission is None:
+            return
+        admission.release(cmd)
+        if admission.reserved(int(cmd.cmd_id)):
+            return
+        self._release_exposure(
+            is_typed_view, intent_type_value, exp_key, intent, order_key, target_order_key, reservation_id
+        )
 
     # ── Rejection feedback ──────────────────────────────────────────────
 

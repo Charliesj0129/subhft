@@ -57,7 +57,13 @@ fails closed, over-counting and never under-counting):
 
 Every path ends in one retirement: the reservation leaves the by-command index
 the first time it is released, so a second hook for the same command finds
-nothing to retire.
+nothing to retire. The retire hook (set_retire_hook) runs at that single point,
+so whatever is tied to the reservation, such as the gateway's per-order exposure,
+leaves with it exactly once.
+
+A NEW whose order key (strategy_id:intent_id) already belongs to a live command
+is refused with ADMISSION_DUPLICATE: admitting it would overwrite the by-order
+index and orphan the live reservation, which no fill or terminal could then find.
 """
 
 from __future__ import annotations
@@ -222,6 +228,8 @@ class SharedAdmission:
         "_sent",
         "_applied",
         "_deferred",
+        "_cmd_of",
+        "_on_retire",
         "_account",
     )
 
@@ -250,7 +258,18 @@ class SharedAdmission:
         self._sent: set[int] = set()
         self._applied: dict[int, int] = {}
         self._deferred: dict[int, int] = {}
+        self._cmd_of: dict[int, Any] = {}
+        self._on_retire: Callable[[Any], None] | None = None
         self._account = ""
+
+    def set_retire_hook(self, hook: Callable[[Any], None] | None) -> None:
+        """Register the callback run with the command each time a reservation retires (boot only).
+
+        The gateway uses it to give back the per-order exposure it reserved for the command, so the
+        exposure leaves the book exactly when the reservation does: a fill that reaches the reserved
+        quantity, a terminal status, a broker refusal, or a release of a never-sent command.
+        """
+        self._on_retire = hook
 
     @property
     def account(self) -> str:
@@ -332,6 +351,9 @@ class SharedAdmission:
         cmd_id = int(cmd.cmd_id)
         if cmd_id in self._by_cmd:
             return False, R_DUPLICATE
+        order_key = f"{intent.strategy_id}:{intent.intent_id}"
+        if order_key in self._by_order:
+            return False, R_DUPLICATE
         if len(self._by_cmd) >= self._capacity:
             return False, R_CAPACITY
         account, reason = self._derive_account()
@@ -361,9 +383,9 @@ class SharedAdmission:
             self._release_key(key)
             return False, R_JOURNAL
         self._by_cmd[cmd_id] = key
-        order_key = f"{intent.strategy_id}:{intent.intent_id}"
         self._order_of[cmd_id] = (order_key, qty)
         self._by_order[order_key] = cmd_id
+        self._cmd_of[cmd_id] = cmd
         if not self._account:
             self._account = account
         return True, OK
@@ -408,6 +430,12 @@ class SharedAdmission:
         self._sent.discard(cmd_id)
         self._applied.pop(cmd_id, None)
         self._deferred.pop(cmd_id, None)
+        cmd = self._cmd_of.pop(cmd_id, None)
+        if key is not None and cmd is not None and self._on_retire is not None:
+            try:
+                self._on_retire(cmd)
+            except Exception as exc:
+                logger.error("admission_retire_hook_failed", cmd_id=cmd_id, error_type=type(exc).__name__)
         return key
 
     def release(self, cmd: Any) -> bool:
