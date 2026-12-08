@@ -5128,7 +5128,7 @@ class OrderAdapter:
                     self.metrics.order_reject_total.inc()
                     await self._reject_before_dispatch(
                         intent,
-                        RejectionReason.UNKNOWN,
+                        RejectionReason.ORDER_TOKEN_UNAVAILABLE,
                         "order_token_unavailable",
                         "order_token_unavailable",
                     )

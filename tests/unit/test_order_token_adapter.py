@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -18,6 +18,7 @@ from hft_platform.contracts.strategy import (
     StormGuardState,
 )
 from hft_platform.order.adapter import OrderAdapter
+from hft_platform.order.deadletter import RejectionReason
 from hft_platform.order.order_token import (
     REFUSAL_EXHAUSTED,
     REFUSAL_NOT_PERSISTED,
@@ -187,6 +188,23 @@ async def test_new_order_refusal_releases_the_gateway_reservation(live, tmp_path
     assert ok is False
     live._gateway_dedup.commit.assert_called_once_with("k1", False, "order_token_unavailable", 0)
     live._gateway_exposure.release_by_command.assert_called_once_with("k1", cmd)
+
+
+@pytest.mark.asyncio
+async def test_order_token_refusal_is_labelled_order_token_unavailable_not_unknown(live, tmp_path):
+    _make_epoch_unpersistable(live, tmp_path)
+    live._audit_writer = MagicMock()
+    labels = live.metrics.order_local_reject_total.labels
+    labels.reset_mock()
+
+    ok = await live._dispatch_to_api(_cmd(_intent()))
+
+    assert ok is False
+    assert RejectionReason.ORDER_TOKEN_UNAVAILABLE.value == "order_token_unavailable"
+    labels.assert_any_call(reason="order_token_unavailable")
+    assert call(reason="unknown") not in labels.call_args_list
+    audit_row = live._audit_writer.log_risk_decision.call_args.args[0]
+    assert audit_row["reason_code"] == "ADAPTER_ORDER_TOKEN_UNAVAILABLE"
 
 
 @pytest.mark.asyncio

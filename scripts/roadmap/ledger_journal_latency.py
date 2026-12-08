@@ -92,6 +92,7 @@ def _build(workdir: Path) -> tuple[Any, Any, _StubBroker]:
     )
     symbols = workdir / "symbols.yaml"
     symbols.write_text("symbols:\n  - code: '2330'\n    exchange: 'TSE'\n    price_scale: 10000\n")
+    os.environ["HFT_ORDER_ID_MAP_PERSIST_PATH"] = str(workdir / "order_id_map.jsonl")
     engine = RiskEngine(str(risk_cfg), asyncio.Queue(), asyncio.Queue(), position_provider=lambda *_: 0)
     broker = _StubBroker()
     adapter = OrderAdapter(
