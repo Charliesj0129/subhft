@@ -273,5 +273,33 @@ matches today's assembly with no pending provider).
 
 Limits: the random population draws from the unit fuzz dimensions, not production traffic; the
 SG daily-loss escalation and hold release that `evaluate` performs are left to the supervisor's
-`_check_daily_loss_halt` tick; a revoked halt exemption reaches the kernel on the next publish
-cycle (up to one cycle late); config-reload failure (`RISK_CONFIG_RELOAD_FAILED`) is not modelled.
+`_check_daily_loss_halt` tick.
+
+### Config-reload state and halt-exemption revocation reach the kernel at once
+
+Two Python states used to reach `risk_decide_new` late or not at all; both now arrive in the moment
+they change (`tests/unit/hotpath/test_hotpath_config_and_exemption_sink.py`).
+
+- Config reload: `RiskEngine.set_config_state_sink` (installed by `RiskPublisher`) sets
+  `ctl[K_CONFIG_STATE]` (word 25) under the engine's config lock when a reload begins, the same
+  moment `evaluate` starts rejecting every intent but CANCEL / FORCE_FLAT with
+  `RISK_CONFIG_RELOAD_FAILED`. `risk_decide_new` rejects NEW with `R_CONFIG_RELOAD` (41, same
+  reason text) while it is set. The word is cleared only by a publish cycle that started after the
+  reload finished, completed without raising, and saw no newer reload (generation check under the same
+  lock), so the kernel never decides from rows published before the reloaded config: it rejects up to
+  one cycle longer than `evaluate` does, never shorter. A reload that lands mid-`evaluate`
+  (`RISK_CONFIG_CHANGED`) leaves the word set the same way.
+- Halt exemption: `StormGuard.set_halt_exempt_sink` (installed by `RiskPublisher`) clears
+  `ctl[K_HALT_EXEMPT]` before `revoke_halt_exemption` returns, under StormGuard's lock, and the
+  per-cycle mirror of the word runs under that lock too, so a cycle that read the set before a revoke
+  cannot write the stale 1 back. The next `risk_decide_new` after the revoke sees it.
+- Fail closed: a sink that raises never aborts the revocation. StormGuard logs
+  `halt_exempt_sink_failed` and calls the failure sink, which sets `ctl[K_EXEMPT_SYNC_FAULT]`
+  (word 26); `risk_decide_new` then rejects every NEW with `R_EXEMPT_SYNC` (42,
+  `HOTPATH_HALT_EXEMPT_SYNC_FAILED`) until a publish cycle rewrites `K_HALT_EXEMPT` from the
+  exemption set and clears the word. A config sink that raises is logged and never aborts the reload;
+  the next cycle's snapshot sets the word again if the engine is still in a failed reload.
+
+Remaining limits: only one sink per StormGuard and per RiskEngine (a second publisher replaces the
+first); a grant still reaches the kernel on the next publish cycle (late in the fail-closed direction);
+`risk_check_new` (the pre-P5 decision, used by the shadow scripts) does not read the two new words.

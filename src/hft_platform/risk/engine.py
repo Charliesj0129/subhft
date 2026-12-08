@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from numbers import Integral
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 from structlog import get_logger
@@ -143,6 +143,7 @@ class RiskEngine:
         "_config_reload_lock",
         "_config_state_lock",
         "_config_generation",
+        "_config_state_sink",
         "_rejection_sink",
         "_greeks_validator",
         "_greeks_provider",
@@ -188,6 +189,7 @@ class RiskEngine:
         self._config_reload_lock = threading.Lock()
         self._config_state_lock = threading.Lock()
         self._config_generation = 0
+        self._config_state_sink: Callable[[bool], None] | None = None
 
         # Validators — Bug 21: share position_provider so each validator can bypass
         # its gate when the order strictly reduces |net_position| (cover / exit).
@@ -477,17 +479,42 @@ class RiskEngine:
         if has_thresholds(self.config):
             reload_thresholds(self.config)
 
+    def set_config_state_sink(self, sink: Callable[[bool], None] | None) -> None:
+        """Mirror the config-reload state into an external control word, synchronously.
+
+        The sink is called with True the moment a reload begins (every intent
+        except CANCEL / FORCE_FLAT is then rejected with RISK_CONFIG_RELOAD_FAILED),
+        with False when the reload finished and was not superseded, and once here
+        with the current state. It runs under ``_config_state_lock``, so it must
+        not block or take locks; a sink that raises is logged and never aborts the
+        reload, and the reader's next periodic mirror covers the missed call.
+        """
+        with self._config_state_lock:
+            self._config_state_sink = sink
+            self._notify_config_state(self._config_reload_failed)
+
+    def _notify_config_state(self, inconsistent: bool) -> None:
+        sink = self._config_state_sink
+        if sink is None:
+            return
+        try:
+            sink(inconsistent)
+        except Exception as exc:
+            logger.error("risk_config_state_sink_failed", inconsistent=inconsistent, error=repr(exc))
+
     def _begin_config_reload(self) -> int | None:
         with self._config_state_lock:
             acquired = self._config_reload_lock.acquire(blocking=False)
             self._config_reload_failed = True
             self._config_generation += 1
+            self._notify_config_state(True)
             return self._config_generation if acquired else None
 
     def _finish_config_reload(self, generation: int) -> bool:
         with self._config_state_lock:
             if self._config_generation == generation:
                 self._config_reload_failed = False
+                self._notify_config_state(False)
                 return True
             return False
 
