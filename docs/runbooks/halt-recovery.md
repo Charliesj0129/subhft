@@ -206,11 +206,43 @@ to `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS`, default 60000 ms). Watch:
 
 Two results never clear by retrying alone: `mock_in_live` (no SDK session
 under `HFT_ORDER_MODE=live`, where an empty order list proves nothing) and
-`open_orders_unsupported` (the Fubon facade defines no `list_open_orders`, so
-a Fubon engine stays in HALT). Under `HFT_ORDER_MODE=sim` the broker account
+`open_orders_unsupported` (the client class defines no `list_open_orders`;
+both Fubon clients define one, see below). Under `HFT_ORDER_MODE=sim` the broker account
 cannot confirm paper positions, so the store is not overwritten from it; the
 order checks still apply. `HFT_AUTO_RECOVERY_ENABLED=0` restores the legacy
 latch-and-operator path below; rollback is a restart with that flag.
+
+#### Fubon open-order listing
+
+The Fubon clients list working orders with `sdk.futopt.get_order_results`, queried once per
+market (`Future`, `FutureNight`, `Option`, `OptionNight`). The answer holds every order of the
+day, so each row is mapped by status in `feed_adapter/fubon/open_orders.py` and only orders
+not proven closed are returned (with the broker order number, sequence number and `user_def`
+token; cancel hands the SDK the row the listing carried):
+
+| Status | State | Returned |
+|---|---|---|
+| 0, 4, 10 | open | yes |
+| 30 cancelled, 40 cancelled after a partial fill, 50 filled, 90 failed | closed, only with the fill evidence the status implies (40 and 50 need `filled_lot` > 0, 90 needs it 0 or absent) | no |
+| anything else, a missing or non-integer status, or a closed status without its evidence | unknown | yes |
+
+Fail closed: an error envelope, `None` or a non-list from any one market, no SDK session or no
+account raises, so the attempt ends `broker_query_failed` and recovery retries. An unknown order is
+cancelled once and then keeps the book non-quiescent (`not_quiescent`), so the engine stays in HALT.
+Prices are scaled int x10000, quantities int lots, and the exchange time is `date` plus
+`last_time` read as Taipei time.
+
+Only statuses 10 and 30 appear in the SDK's own examples; 0, 4, 40, 50 and 90 are unconfirmed.
+Before trusting rearm on Fubon, run `scripts/roadmap/fubon_open_orders_probe.py` on the TEST
+environment (read-only: login, `get_order_results`, logout; it refuses live mode and any host but
+`neoapitest.fbs.com.tw`) with at least one order in each state, and compare the printed `state`
+with what the broker shows. A wrong code keeps HALT; the case to catch is a working order whose
+code the table lists as closed.
+
+Known limit: the recovery position check reads each broker position's `code` and `quantity`, and
+the Fubon account gateway returns SDK `Position` rows (`symbol`, `orig_lots`, `buy_sell`), so a
+Fubon account that holds a position still ends `broker_query_failed`. Rearm on Fubon is reachable
+only with a flat account until those positions are translated.
 
 Since 2026-10-24 only the kill switch and the data-loss re-arm need a person.
 The two latches end on their own:
