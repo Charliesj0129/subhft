@@ -23,7 +23,7 @@ from hft_platform.core.rate_limiter import PerSymbolRateLimiter, PerSymbolRateRe
 from hft_platform.feed_adapter.normalizer import SymbolMetadata
 from hft_platform.feed_adapter.protocol import BrokerOrderCodec
 from hft_platform.gateway.dedup import IdempotencyStore, RefusalReleaseLedger
-from hft_platform.gateway.exposure import ExposureKey
+from hft_platform.gateway.exposure import ExposureKey, order_key_for
 from hft_platform.observability.latency import LatencyRecorder
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.ops.platform_degrade import get_shared_platform_degrade_controller
@@ -699,6 +699,19 @@ class OrderAdapter:
         admission = getattr(self, "_admission", None)
         if admission is not None:
             admission.terminal(int(cmd.cmd_id), 0)
+
+    def _admission_refused_for_key(self, order_key: str) -> None:
+        """Retire, with nothing filled, the reservation of an order the broker pool refused before the SDK saw it.
+
+        The refusal proves no order exists, so the retirement does not wait for fills: a stale fill ledger
+        entry under a reused key must not keep the reservation held.
+        """
+        admission = getattr(self, "_admission", None)
+        if admission is None:
+            return
+        cmd_id = admission.cmd_id_for(order_key)
+        if cmd_id is not None:
+            admission.terminal(cmd_id, 0)
 
     def _admission_terminal_for_key(self, order_key: str) -> None:
         """Retire the reservation of an order proven gone at the broker, once its fills are applied."""
@@ -2817,7 +2830,7 @@ class OrderAdapter:
         reservation is retired here, once, with nothing filled.
         """
         if op == "place_order" and intent is not None:
-            self._admission_terminal_for_key(f"{intent.strategy_id}:{intent.intent_id}")
+            self._admission_refused_for_key(f"{intent.strategy_id}:{intent.intent_id}")
         reason = refusal.reason
         try:
             self.metrics.order_local_reject_total.labels(reason=reason).inc()
@@ -5110,7 +5123,7 @@ class OrderAdapter:
                 _canonical_pt = str(_raw_pt).strip().upper()
                 if self._gateway_enabled and _canonical_pt in _MARKET_PRICE_TYPES:
                     if self._gateway_exposure is not None:
-                        self._gateway_exposure.release_by_command(intent.idempotency_key, cmd)
+                        self._gateway_exposure.release_by_command(order_key_for(intent), cmd)
                     if self._gateway_dedup is not None:
                         self._gateway_dedup.commit(intent.idempotency_key, False, "gateway_unbounded_market_order", 0)
                     await self._reject_before_dispatch(

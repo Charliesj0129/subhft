@@ -142,6 +142,8 @@ def test_refused_allocator_recovers_in_process_once_the_echo_guard_has_elapsed(s
     assert state_path.read_bytes() == _CORRUPT
 
     clock[0] = clear_at_ns
+    assert alloc.next_token(_free) is None
+    alloc.join_retry()
     token = alloc.next_token(_free)
 
     assert token == "000000"
