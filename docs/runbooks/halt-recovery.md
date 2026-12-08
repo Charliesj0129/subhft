@@ -239,10 +239,27 @@ environment (read-only: login, `get_order_results`, logout; it refuses live mode
 with what the broker shows. A wrong code keeps HALT; the case to catch is a working order whose
 code the table lists as closed.
 
-Known limit: the recovery position check reads each broker position's `code` and `quantity`, and
-the Fubon account gateway returns SDK `Position` rows (`symbol`, `orig_lots`, `buy_sell`), so a
-Fubon account that holds a position still ends `broker_query_failed`. Rearm on Fubon is reachable
-only with a flat account until those positions are translated.
+#### Fubon positions
+
+The recovery position check reads each broker position's `code` and `quantity`. The Fubon account
+gateway (`feed_adapter/fubon/account_gateway.py`) reads `query_single_position` and folds its SDK
+`Position` rows into one record per trading symbol:
+
+| SDK row | Record |
+|---|---|
+| `symbol` (product code, for example `FITX`) plus `expiry_date` (and `strike_price`, `call_put` for options) | `code`, the trading symbol from `sdk.futopt.convert_symbol` (`TXFL6`) |
+| `buy_sell` (`Buy` or `Sell`) and `orig_lots` | `quantity`, signed int lots (long +, short -), summed over the symbol's rows |
+| `price` (cost) | `price`, scaled int x10000, volume-weighted over the net side; 0 when flat or a row has none |
+
+A long and a short row of one symbol net to one record; an empty list is a flat book. Fail closed:
+an unknown direction, a non-integer or negative `orig_lots`, a `tradable_lot` above `orig_lots`, an unreadable
+price, a symbol that `convert_symbol` cannot map (or a two-leg spread row), an error envelope or no
+SDK session all make `get_positions()` return `None`, so the attempt ends `broker_query_failed` and recovery
+retries. A Fubon account that holds a position now reaches rearm with the broker positions as truth.
+
+Unconfirmed against a live response: `orig_lots` is read as the lots held (`tradable_lot` shrinks while a closing
+order rests, and recovery cancels working orders before it reads positions), and `convert_symbol` is the only
+product-to-contract mapping; a product it rejects keeps HALT.
 
 Since 2026-10-24 only the kill switch and the data-loss re-arm need a person.
 The two latches end on their own:

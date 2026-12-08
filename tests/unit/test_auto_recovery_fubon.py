@@ -56,6 +56,29 @@ def _row(order_no: str, status: int, *, filled_lot: int = 0, user_def: str = "A1
     )
 
 
+class _Pyo3Side:
+    """A fubon_neo BSAction stand-in: no .name, str() is "BSAction.Buy"."""
+
+    def __init__(self, member: str) -> None:
+        self._text = f"BSAction.{member}"
+
+    def __str__(self) -> str:
+        return self._text
+
+
+def _position_row(product: str, side: str, lots: int, price: float = 20000.0) -> SimpleNamespace:
+    return SimpleNamespace(
+        symbol=product,
+        expiry_date="202612",
+        buy_sell=_Pyo3Side(side),
+        price=price,
+        orig_lots=lots,
+        tradable_lot=lots,
+        is_spread=False,
+        position_kind=1,
+    )
+
+
 class _Book:
     """The broker's order book as the SDK reports it: every order of the day, its status updated in place."""
 
@@ -227,3 +250,80 @@ async def test_fubon_run_keeps_retrying_after_a_failed_listing_then_rearms(sdk: 
     assert coordinator.attempts == 3
     assert fake.sleeps[:2] == [1.0, 2.0]
     assert guard.boot_recovery_hold is False
+
+
+@pytest.mark.asyncio
+async def test_fubon_non_flat_account_rearms_with_broker_positions_as_truth(sdk: MagicMock, guard: StormGuard) -> None:
+    _Book(sdk, [])
+    sdk.futopt_accounting.query_single_position.return_value = ok(
+        [_position_row("FITX", "Buy", 2), _position_row("FITX", "Sell", 1), _position_row("FIMTX", "Sell", 3)]
+    )
+    store = PositionStore()
+    coordinator = _coordinator(_fubon(sdk), store, guard, FakeTime())
+    assert _held(guard)
+
+    result = await coordinator.run_attempt()
+
+    assert result.armed and result.result == RESULT_ARMED
+    assert store.net_qty_for_symbol("TXFL6") == 1
+    assert store.net_qty_for_symbol("MXFL6") == -3
+    assert {c["symbol"] for c in result.corrections} == {"TXFL6", "MXFL6"}
+    assert guard.boot_recovery_hold is False
+    guard.update()
+    assert guard.state == StormGuardState.NORMAL
+
+
+@pytest.mark.asyncio
+async def test_fubon_broker_positions_replace_a_stale_local_lot(sdk: MagicMock, guard: StormGuard) -> None:
+    _Book(sdk, [])
+    sdk.futopt_accounting.query_single_position.return_value = ok([_position_row("FITX", "Buy", 2)])
+    store = PositionStore()
+    store.load_recovery("ACC", "MXFL6", net_qty=1, avg_price_scaled=200_000_000, strategy_id="r47")
+    coordinator = _coordinator(_fubon(sdk), store, guard, FakeTime())
+
+    result = await coordinator.run_attempt()
+
+    assert result.armed and result.result == RESULT_ARMED
+    assert store.net_qty_for_symbol("TXFL6") == 2
+    assert store.net_qty_for_symbol("MXFL6") == 0
+
+
+@pytest.mark.asyncio
+async def test_fubon_stays_halt_when_a_position_row_has_an_unknown_direction(sdk: MagicMock, guard: StormGuard) -> None:
+    _Book(sdk, [])
+    sdk.futopt_accounting.query_single_position.return_value = ok([_position_row("FITX", "FdayTrade", 1)])
+    store = PositionStore()
+    coordinator = _coordinator(_fubon(sdk), store, guard, FakeTime())
+
+    result = await coordinator.run_attempt()
+
+    assert result.armed is False
+    assert result.result == RESULT_BROKER_QUERY_FAILED
+    assert _held(guard)
+    assert store.net_qty_for_symbol("TXFL6") == 0
+
+
+@pytest.mark.asyncio
+async def test_fubon_stays_halt_when_a_position_product_cannot_be_converted(sdk: MagicMock, guard: StormGuard) -> None:
+    _Book(sdk, [])
+    sdk.futopt_accounting.query_single_position.return_value = ok([_position_row("TMF", "Buy", 1)])
+    coordinator = _coordinator(_fubon(sdk), PositionStore(), guard, FakeTime())
+
+    result = await coordinator.run_attempt()
+
+    assert result.armed is False
+    assert result.result == RESULT_BROKER_QUERY_FAILED
+    assert _held(guard)
+
+
+@pytest.mark.asyncio
+async def test_fubon_stays_halt_when_the_position_query_fails(sdk: MagicMock, guard: StormGuard) -> None:
+    _Book(sdk, [])
+    sdk.futopt_accounting.query_single_position.return_value = fail("session expired")
+    coordinator = _coordinator(_fubon(sdk), PositionStore(), guard, FakeTime())
+
+    result = await coordinator.run_attempt()
+
+    assert result.armed is False
+    assert result.result == RESULT_BROKER_QUERY_FAILED
+    assert _held(guard)
