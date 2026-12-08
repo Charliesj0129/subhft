@@ -104,7 +104,7 @@ class FakeBroker:
 
 
 class FubonLikeBroker:
-    """A facade whose class defines no ``list_open_orders`` (Fubon today)."""
+    """A facade whose class defines no ``list_open_orders``."""
 
     def __init__(self) -> None:
         self.cancel_calls = 0

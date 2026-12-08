@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import re
+from collections.abc import Sequence
 from typing import Any, Callable
 
 import structlog
@@ -410,6 +411,14 @@ class FubonClientFacade:
 
     def cancel_order(self, trade: Any) -> Any:
         return self._order_gateway.cancel_order(trade)
+
+    def list_open_orders(self) -> list[Any]:
+        """Orders that may still rest at the broker (open or unknown status); raises when the broker cannot answer."""
+        return self._order_gateway.list_open_orders()
+
+    def list_orders(self, markets: Sequence[str] | None = None) -> list[Any]:
+        """Today's orders with their open/closed/unknown state, closed ones included (read-only)."""
+        return self._order_gateway.list_orders(markets)
 
     def update_order(
         self,

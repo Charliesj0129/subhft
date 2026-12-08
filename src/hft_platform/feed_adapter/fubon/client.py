@@ -252,6 +252,10 @@ class FubonClient:
         """Delegate to FubonOrderGateway.cancel_order."""
         return self._order_gateway.cancel_order(trade)
 
+    def list_open_orders(self) -> list[Any]:
+        """Delegate to FubonOrderGateway.list_open_orders (raises when the broker cannot answer)."""
+        return self._order_gateway.list_open_orders()
+
     def update_order(
         self,
         trade: Any,
