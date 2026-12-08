@@ -28,6 +28,7 @@ logger = get_logger("execution.router")
 
 # FILLED, CANCELLED and FAILED are the terminal statuses (IntEnum order).
 _FIRST_TERMINAL_STATUS = int(OrderStatus.FILLED)
+_CANCELLED_STATUS = int(OrderStatus.CANCELLED)
 
 
 def _net_pnl_delta(gross_realized_delta: int, fill: Any) -> int:
@@ -249,23 +250,45 @@ class ExecutionRouter:
         if cmd_id is not None:
             admission.fill_applied(cmd_id, admission.applied(cmd_id) + int(fill.qty))
 
-    def _admission_order_terminal(self, order_event: Any) -> None:
+    def _broker_terminal_fill(self, raw: Any) -> Optional[int]:
+        """The final fill count the broker's own terminal status reports, or None when it reports none."""
+        reader = getattr(self.normalizer, "terminal_filled_qty", None)
+        if raw is None or not callable(reader):
+            return None
+        reported = reader(raw)
+        return reported if type(reported) is int and reported >= 0 else None
+
+    def _admission_order_terminal(self, order_event: Any, raw: Any = None) -> None:
         """Retire the reservation on a cancel, reject, expire or filled status.
 
         The reservation is held until the fills the broker reports for the order have been
         applied, so a status that arrives before its deals (or while a deal sits in the
-        orphan DLQ) releases nothing early.
+        orphan DLQ) releases nothing early. The platform's own applied-deal ledger
+        (order_event.filled_qty) only counts deals already seen, so a CANCELLED takes its
+        target from the status itself (order_quantity - cancel_quantity); a CANCELLED that
+        carries no usable quantity holds the reservation UNKNOWN until the deals reach the
+        reserved quantity or OrderAdapter re-queries the broker. A reject that follows a
+        terminal already holding the reservation changes nothing.
         """
         admission = self._admission
-        if admission is None or int(order_event.status) < _FIRST_TERMINAL_STATUS:
+        status = int(order_event.status)
+        if admission is None or status < _FIRST_TERMINAL_STATUS:
             return
         key = str(getattr(order_event, "client_order_id", "") or "")
         cmd_id = admission.cmd_id_for(key) if key else None
         if cmd_id is None:
             return
         target = int(order_event.filled_qty)
-        if int(order_event.status) == _FIRST_TERMINAL_STATUS:
+        if status == _FIRST_TERMINAL_STATUS:
             target = max(target, int(order_event.submitted_qty), admission.quantity(cmd_id))
+        elif status == _CANCELLED_STATUS:
+            reported = self._broker_terminal_fill(raw)
+            if reported is None:
+                admission.terminal_unknown(cmd_id, str(getattr(order_event, "order_id", "") or ""))
+                return
+            target = max(target, reported)
+        elif admission.terminal_held(cmd_id):
+            return
         admission.terminal_when_applied(cmd_id, target)
 
     def set_fill_tracker(self, tracker: Any) -> None:
@@ -791,7 +814,7 @@ class ExecutionRouter:
 
                         # OrderStatus 3=FILLED, 4=CANCELLED, 5=FAILED
                         if int(order_event.status) >= 3:
-                            self._admission_order_terminal(order_event)
+                            self._admission_order_terminal(order_event, raw)
                             handler = self.terminal_handler
                             if callable(handler):
                                 result = handler(order_event.strategy_id, order_event.order_id)
@@ -1032,7 +1055,7 @@ class ExecutionRouter:
                     if order_event:
                         self._publish_nowait(order_event)
                         if int(order_event.status) >= 3:
-                            self._admission_order_terminal(order_event)
+                            self._admission_order_terminal(order_event, raw)
                             handler = self.terminal_handler
                             if callable(handler):
                                 result = handler(order_event.strategy_id, order_event.order_id)

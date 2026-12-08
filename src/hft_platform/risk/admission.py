@@ -53,7 +53,13 @@ fails closed, over-counting and never under-counting):
 - terminal_when_applied(cmd_id, target): ExecutionRouter, on a cancel, reject,
   expire or filled status. The reservation is retired once the fills the broker
   reports (target) have been applied; a terminal that arrives before its deals
-  is held until they land. terminal() retires it at once.
+  is held until they land. A later terminal never lowers an earlier target.
+  terminal() retires it at once.
+- terminal_unknown(cmd_id, broker_id): ExecutionRouter, on a cancel whose status
+  carries no fill count. The reservation is held with an UNKNOWN target: only
+  deals reaching the reserved quantity, a later terminal that reports its fills,
+  or terminal_when_applied(..., broker_gone=True) after the broker was asked
+  (OrderAdapter.requery_unknown_terminals) retire it.
 
 Every path ends in one retirement: the reservation leaves the by-command index
 the first time it is released, so a second hook for the same command finds
@@ -69,6 +75,7 @@ index and orphan the live reservation, which no fill or terminal could then find
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
@@ -228,6 +235,7 @@ class SharedAdmission:
         "_sent",
         "_applied",
         "_deferred",
+        "_unknown",
         "_cmd_of",
         "_on_retire",
         "_account",
@@ -258,6 +266,7 @@ class SharedAdmission:
         self._sent: set[int] = set()
         self._applied: dict[int, int] = {}
         self._deferred: dict[int, int] = {}
+        self._unknown: dict[int, tuple[str, int]] = {}
         self._cmd_of: dict[int, Any] = {}
         self._on_retire: Callable[[Any], None] | None = None
         self._account = ""
@@ -430,6 +439,7 @@ class SharedAdmission:
         self._sent.discard(cmd_id)
         self._applied.pop(cmd_id, None)
         self._deferred.pop(cmd_id, None)
+        self._unknown.pop(cmd_id, None)
         cmd = self._cmd_of.pop(cmd_id, None)
         if key is not None and cmd is not None and self._on_retire is not None:
             try:
@@ -521,24 +531,63 @@ class SharedAdmission:
         except Exception as exc:
             logger.error("admission_hook_failed", op="terminal", error_type=type(exc).__name__)
 
-    def terminal_when_applied(self, cmd_id: int, target: int) -> bool:
+    def terminal_when_applied(self, cmd_id: int, target: int, *, broker_gone: bool = False) -> bool:
         """Retire the reservation once the fills a terminal status reports have been applied.
 
         target is the cumulative fill the broker reports for the terminal order.
         True when the reservation was retired now; False when it stays held for
         deals that have not been applied yet (fill_applied retires it), or when
         there is nothing to retire.
+
+        A terminal that repeats an earlier one never lowers the target it already holds,
+        so a late reject after a cancel that reported fills cannot retire the reservation
+        before those deals land. broker_gone=True is for a caller that asked the broker and
+        found the order gone: its target replaces any earlier hold, UNKNOWN included.
         """
         cmd_id = int(cmd_id)
         if cmd_id not in self._by_cmd:
             return False
         applied = self._applied.get(cmd_id, 0)
         target = int(target)
+        if not broker_gone:
+            target = max(target, self._deferred.get(cmd_id, 0))
+        self._unknown.pop(cmd_id, None)
         if applied >= target:
             self.terminal(cmd_id, applied)
             return True
         self._deferred[cmd_id] = target
         return False
+
+    def terminal_held(self, cmd_id: int) -> bool:
+        """True while a terminal status holds the reservation for deals (known target or UNKNOWN)."""
+        cmd_id = int(cmd_id)
+        return cmd_id in self._deferred or cmd_id in self._unknown
+
+    def terminal_unknown(self, cmd_id: int, broker_id: str = "") -> bool:
+        """Hold the reservation of an order whose terminal status reported no fill count.
+
+        The target is UNKNOWN, never zero: nothing retires it but the deals reaching the reserved
+        quantity (fill_applied), a terminal that reports its fills (terminal_when_applied), or
+        terminal_when_applied(..., broker_gone=True) after the broker was asked. An earlier terminal
+        that already fixed a target keeps it. True when the reservation is held.
+        """
+        cmd_id = int(cmd_id)
+        if cmd_id not in self._by_cmd:
+            return False
+        if cmd_id not in self._deferred and cmd_id not in self._unknown:
+            self._unknown[cmd_id] = (str(broker_id or ""), time.monotonic_ns())
+            logger.warning("admission_terminal_unknown_held", cmd_id=cmd_id)
+        return True
+
+    def unknown_terminals(self, older_than_ns: int = 0) -> list[tuple[int, str]]:
+        """(cmd_id, broker order id) of reservations held UNKNOWN for at least older_than_ns nanoseconds."""
+        cutoff = time.monotonic_ns() - older_than_ns
+        return [(cmd_id, held[0]) for cmd_id, held in self._unknown.items() if held[1] <= cutoff]
+
+    def order_key_of(self, cmd_id: int) -> str | None:
+        """The order key "strategy_id:intent_id" the command reserved under, else None."""
+        held = self._order_of.get(int(cmd_id))
+        return held[0] if held is not None else None
 
     def pending_quantities(self, symbol: str, strategy_id: str) -> tuple[int, int]:
         """Working (buys, sells) reserved for the pinned account."""
