@@ -34,6 +34,21 @@ def _ttl_release_enabled() -> bool:
     return pending_ledger_mode() != MODE_ENFORCE
 
 
+def order_key_for(intent: Any) -> str:
+    """The per-order exposure key of a NEW intent: its idempotency key, else the admission order key.
+
+    A runner-built intent carries no idempotency key. The admission ledger names such an order
+    "strategy_id:intent_id"; the exposure record uses the same name, so every admitted NEW has a
+    per-order record and the retire hook can find it.
+    """
+    key = getattr(intent, "idempotency_key", "") or ""
+    if key:
+        return str(key)
+    strategy_id = getattr(intent, "strategy_id", "")
+    intent_id = getattr(intent, "intent_id", 0)
+    return f"{strategy_id}:{intent_id}"
+
+
 class ExposureLimitError(RuntimeError):
     """Raised when ExposureStore cannot admit a new symbol entry after eviction."""
 
@@ -349,8 +364,9 @@ class ExposureStore:
 
         - CANCEL: no-op (CANCEL does not reserve exposure).
         - AMEND: rolls back the delta committed by check_and_update.
-        - NEW: releases via per-order tracking if order_key provided,
-          otherwise falls back to notional subtraction.
+        - NEW: releases via per-order tracking if order_key provided; a keyless intent releases the
+          record named by ``order_key_for`` unless another command owns it, and only a store with
+          no such record falls back to notional subtraction.
         """
         if intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT):
             return
@@ -365,6 +381,14 @@ class ExposureStore:
         if _ok:
             self.release_by_order(_ok)
             return
+
+        derived = order_key_for(intent)
+        with self._lock:
+            if derived in self._order_notionals:
+                owner = getattr(self._order_commands.get(derived), "intent", None)
+                if owner is None or owner is intent:
+                    self._release_by_order_locked(derived)
+                return
 
         # Legacy fallback: release by notional value
         notional = intent.price * intent.qty
@@ -439,9 +463,8 @@ class ExposureStore:
         """Check whether a reservation owns a command with the same order key."""
         with self._lock:
             command = self._order_commands.get(order_key)
-            return (
-                command is not None and getattr(getattr(command, "intent", None), "idempotency_key", None) == order_key
-            )
+            intent = getattr(command, "intent", None)
+            return intent is not None and order_key_for(intent) == order_key
 
     def release_by_command(self, order_key: str, command: Any) -> int:
         """Release only the reservation owned by this locally rejected command."""

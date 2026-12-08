@@ -32,7 +32,7 @@ from hft_platform.gateway.channel import (
     TypedIntentEnvelope,
 )
 from hft_platform.gateway.dedup import IdempotencyStore, RefusalReleaseLedger
-from hft_platform.gateway.exposure import ExposureKey, ExposureLimitError, ExposureStore
+from hft_platform.gateway.exposure import ExposureKey, ExposureLimitError, ExposureStore, order_key_for
 from hft_platform.gateway.policy import GatewayPolicy
 from hft_platform.observability.metrics import cap_reject_reason
 from hft_platform.order.dispatch_outcome import DispatchOutcome
@@ -422,7 +422,9 @@ class GatewayService:
         # canonical symbol from ``intent.contract.display()`` when set
         # (Gate 3) so bucketing is stable across structured/legacy intents.
         exp_key = ExposureKey.from_intent(intent, account="default")
-        _order_key = key  # idempotency_key — used for per-order exposure tracking
+        _order_key = key
+        if not _order_key and intent_type_value == int(IntentType.NEW):
+            _order_key = order_key_for(intent)
         _target_order_key = getattr(intent, "target_order_id", "") or ""
         _reservation_id = object() if intent_type_value == int(IntentType.AMEND) else None
         _reservation_arg = {"reservation_id": _reservation_id} if _reservation_id is not None else {}
@@ -743,9 +745,8 @@ class GatewayService:
         and a repeat finds nothing to release.
         """
         intent = cmd.intent
-        order_key = getattr(intent, "idempotency_key", "")
-        if order_key and int(intent.intent_type) == int(IntentType.NEW):
-            self._exposure.release_by_command(order_key, cmd)
+        if int(intent.intent_type) == int(IntentType.NEW):
+            self._exposure.release_by_command(order_key_for(intent), cmd)
 
     def _release_refused_exposure(
         self,
