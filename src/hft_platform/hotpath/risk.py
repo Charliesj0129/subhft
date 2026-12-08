@@ -56,6 +56,8 @@ K_PUBLISH_MAX_AGE = 21
 K_CLK_SEQ = 22
 K_BATCH = 23
 K_FAULT_ACK = 24
+K_CONFIG_STATE = 25
+K_EXEMPT_SYNC_FAULT = 26
 K_WIDTH = 64
 
 RK_VALID = 0
@@ -308,6 +310,8 @@ R_DL_HALT = 36
 R_DL_SOFT = 37
 R_DL_HARD = 38
 R_MULT_UNAVAILABLE = 39
+R_CONFIG_RELOAD = 41
+R_EXEMPT_SYNC = 42
 P5_REJECT_FIRST = 30
 P5_REJECT_LAST = 39
 SLOW_LAST = S_REDUCE_BYPASS
@@ -324,6 +328,8 @@ REASON_TEXT.update(
         R_DL_SOFT: "SOFT_LIMIT",
         R_DL_HARD: "DAILY_LOSS_LIMIT_EXCEEDED",
         R_MULT_UNAVAILABLE: "CONTRACT_MULTIPLIER_UNAVAILABLE",
+        R_CONFIG_RELOAD: "RISK_CONFIG_RELOAD_FAILED",
+        R_EXEMPT_SYNC: "HOTPATH_HALT_EXEMPT_SYNC_FAILED",
     }
 )
 
@@ -672,6 +678,22 @@ def p5_position(ctl, side, qty, net, pending_buys, pending_sells):
 
 
 @njit(cache=True, nogil=True, inline="always")
+def p5_control_gate(ctl, now_mono):
+    """Control-plane preconditions of a NEW: armed, fresh heartbeat, consistent config, exemption in sync."""
+    if ctl[K_TRADING_ENABLED] == 0:
+        return R_DISABLED
+    published = ctl[K_PUBLISH_MONO]
+    if published < 0 or now_mono < published or now_mono - published > ctl[K_PUBLISH_MAX_AGE]:
+        ctl[K_P5_STALE_REJECTS] += 1
+        return R_STALE_CONTROL
+    if load_acquire(ctl, K_CONFIG_STATE) != 0:
+        return R_CONFIG_RELOAD
+    if load_acquire(ctl, K_EXEMPT_SYNC_FAULT) != 0:
+        return R_EXEMPT_SYNC
+    return R_OK
+
+
+@njit(cache=True, nogil=True, inline="always")
 def p5_decide_row(
     ctl,
     valid,
@@ -691,12 +713,9 @@ def p5_decide_row(
     pending_sells,
 ):
     """The decision over one row snapshot (see risk_decide_new); never returns a slow code."""
-    if ctl[K_TRADING_ENABLED] == 0:
-        return R_DISABLED, 0, 0
-    published = ctl[K_PUBLISH_MONO]
-    if published < 0 or now_mono < published or now_mono - published > ctl[K_PUBLISH_MAX_AGE]:
-        ctl[K_P5_STALE_REJECTS] += 1
-        return R_STALE_CONTROL, 0, 0
+    code = p5_control_gate(ctl, now_mono)
+    if code != R_OK:
+        return code, 0, 0
     if valid == 0:
         return R_UNRESOLVED, 0, 0
     if side != SIDE_BUY and side != SIDE_SELL:
@@ -760,6 +779,15 @@ def risk_decide_new(ctl, rk, s, side, price, qty, now_wall, now_mono, pending_bu
                           never published (mode 0) falls back to the K_DL_*
                           summary, rejecting with R_DL_UNCERTAIN where it is not open
       S_STALE_CONTROL  -> R_STALE_CONTROL, counted in K_P5_STALE_REJECTS
+      (new)            -> R_CONFIG_RELOAD while K_CONFIG_STATE is set: RiskEngine
+                          rejects every non-cancel intent with RISK_CONFIG_RELOAD_FAILED
+                          (or RISK_CONFIG_CHANGED when a reload lands mid-evaluate)
+                          until a reload completes; RiskEngine sets the word the moment
+                          a reload begins and RiskPublisher clears it only after it
+                          republished every limit from the reloaded config
+      (new)            -> R_EXEMPT_SYNC while K_EXEMPT_SYNC_FAULT is set: a halt-exempt
+                          revocation could not be written to K_HALT_EXEMPT, so no NEW is
+                          decided until RiskPublisher re-reads the exemption set
       S_REDUCE_BYPASS  -> reduces_with_pending (validators._reduces_with_pending)
                           and sg_reduces (StormGuard._intent_reduces_position)
                           computed from the kernel net and the pending buy/sell

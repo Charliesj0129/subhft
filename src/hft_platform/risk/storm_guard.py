@@ -214,6 +214,8 @@ class StormGuard:
         "_state_lock",
         "_session_active",
         "_halt_exempt_strategies",
+        "_halt_exempt_sink",
+        "_halt_exempt_failure_sink",
         "_position_provider",
         "_target_state_reason",
         "_feature_failure_active",
@@ -332,6 +334,8 @@ class StormGuard:
         env_exempt = os.getenv("HFT_STORMGUARD_HALT_EXEMPT_STRATEGIES", "")
         env_set = frozenset(s.strip() for s in env_exempt.split(",") if s.strip()) if env_exempt else frozenset()
         self._halt_exempt_strategies: frozenset[str] = halt_exempt_strategies or env_set
+        self._halt_exempt_sink: Callable[[str], None] | None = None
+        self._halt_exempt_failure_sink: Callable[[str], None] | None = None
         # Bug 21 (2026-04-17): allow reducing orders through HALT/STORM even when
         # strategy is not on exempt list. Prevents deadlock where strategy stuck
         # with open position can't cover because StormGuard is blocking.
@@ -1690,14 +1694,51 @@ class StormGuard:
         """Public API: check if a strategy is halt-exempt."""
         return strategy_id in self._halt_exempt_strategies
 
+    def set_halt_exempt_sink(
+        self,
+        sink: Callable[[str], None] | None,
+        on_failure: Callable[[str], None] | None = None,
+    ) -> None:
+        """Mirror every halt-exemption revocation into an external control word, synchronously.
+
+        The sink is called with the revoked strategy id under ``_state_lock`` from
+        ``revoke_halt_exemption``, after the exemption set changed and before the
+        revocation returns, so a compiled reader sees it on its next decision.
+        It must not block or take locks. A sink that raises never aborts the
+        revocation: the failure is logged and ``on_failure`` (same contract, same
+        thread) is called so the reader can fail closed; if that raises too it is
+        logged and the revocation still completes.
+        """
+        with self._state_lock:
+            self._halt_exempt_sink = sink
+            self._halt_exempt_failure_sink = on_failure
+
+    def _notify_halt_exempt_revoked(self, strategy_id: str) -> None:
+        sink = self._halt_exempt_sink
+        if sink is None:
+            return
+        try:
+            sink(strategy_id)
+        except Exception as exc:
+            logger.error("halt_exempt_sink_failed", strategy_id=strategy_id, error=repr(exc))
+            failure = self._halt_exempt_failure_sink
+            if failure is None:
+                return
+            try:
+                failure(strategy_id)
+            except Exception as failure_exc:
+                logger.error("halt_exempt_failure_sink_failed", strategy_id=strategy_id, error=repr(failure_exc))
+
     def revoke_halt_exemption(self, strategy_id: str) -> bool:
         """Runtime kill switch: revoke halt-exempt status for a strategy.
 
-        Thread-safe. Uses frozenset replacement under lock.
+        Thread-safe. Uses frozenset replacement under lock; the halt-exempt sink
+        (set_halt_exempt_sink) has run before this returns.
         """
         with self._state_lock:
             if strategy_id in self._halt_exempt_strategies:
                 self._halt_exempt_strategies = self._halt_exempt_strategies - {strategy_id}
+                self._notify_halt_exempt_revoked(strategy_id)
                 logger.warning("halt_exempt_revoked", strategy_id=strategy_id)
                 return True
             return False

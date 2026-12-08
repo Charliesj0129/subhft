@@ -34,6 +34,24 @@ installs a StormGuard state sink (store_sg_state) that _transition calls
 under StormGuard's lock, and the per-cycle mirror store is taken under the
 same lock, so a stale cycle can never overwrite a newer HALT.
 
+A halt-exemption revocation reaches ctl[K_HALT_EXEMPT] the same way: the
+publisher installs StormGuard's halt-exempt sink, which clears the word
+before revoke_halt_exemption returns, and the per-cycle mirror of the word
+runs under StormGuard's lock too, so a cycle that read the exemption set
+before a revoke can never write the stale 1 back. A sink that raises sets
+ctl[K_EXEMPT_SYNC_FAULT] through the failure sink and risk_decide_new rejects
+NEW (R_EXEMPT_SYNC) until the next cycle has rewritten K_HALT_EXEMPT from the
+exemption set under that lock and cleared the fault.
+
+The RiskEngine config-reload state reaches ctl[K_CONFIG_STATE] the same way:
+the publisher installs RiskEngine's config state sink, which sets the word
+under the engine's config lock the moment a reload begins (RiskEngine then
+rejects every intent but CANCEL / FORCE_FLAT), and risk_decide_new rejects NEW
+(R_CONFIG_RELOAD) while it is set. The word is cleared only by a publish
+cycle that began after the reload finished and completed every limit
+publication from the reloaded validators, under the same lock and only if no
+further reload began meanwhile; a cycle that raises leaves it set.
+
 K_TRADING_ENABLED is set only by arm_trading, which arms when the caller
 asserts every precondition explicitly, and the sticky kernel fault (see
 kernel.emit_intents) is cleared only by reset_fault.
@@ -66,10 +84,12 @@ from hft_platform.hotpath.risk import (
     DLF_STALE,
     K_BP_START_MONO,
     K_BP_THR_US,
+    K_CONFIG_STATE,
     K_DL_BOUNDARY,
     K_DL_ESCALATE,
     K_DL_OPEN_OK,
     K_DL_VALID_UNTIL,
+    K_EXEMPT_SYNC_FAULT,
     K_EXPIRY_ENABLED,
     K_HALT_EXEMPT,
     K_MAX_LOTS,
@@ -236,6 +256,14 @@ class RiskPublisher:
         set_state_sink = getattr(risk_engine.storm_guard, "set_state_sink", None)
         if set_state_sink is None:
             raise UnsupportedRiskConfigError("StormGuard has no state sink: HALT would reach the kernel a cycle late")
+        set_exempt_sink = getattr(risk_engine.storm_guard, "set_halt_exempt_sink", None)
+        if set_exempt_sink is None:
+            raise UnsupportedRiskConfigError(
+                "StormGuard has no halt-exempt sink: a revoked exemption would reach the kernel a cycle late"
+            )
+        set_config_sink = getattr(risk_engine, "set_config_state_sink", None)
+        if set_config_sink is None:
+            raise UnsupportedRiskConfigError("RiskEngine has no config state sink: a failed reload would be invisible")
         self.errors = 0
         self._net_sent: dict[int, int] = {}
         self._net_want: dict[int, int] = {}
@@ -245,8 +273,44 @@ class RiskPublisher:
         self._thread: threading.Thread | None = None
         ctl = hp.ctl
         set_state_sink(lambda state: store_sg_state(ctl, int(state)))
+        set_exempt_sink(self._on_exempt_revoked, self._on_exempt_sink_failed)
+        set_config_sink(self._on_config_state)
         self._p5_applied = 0
         self._p5_seen = {K_P5_STALE_REJECTS: 0, K_P5_EXEMPT_BYPASS: 0}
+
+    def _on_exempt_revoked(self, strategy_id: str) -> None:
+        if strategy_id == self.strategy_id:
+            _store_word(self.hp.ctl, K_HALT_EXEMPT, 0)
+
+    def _on_exempt_sink_failed(self, strategy_id: str) -> None:
+        _store_word(self.hp.ctl, K_EXEMPT_SYNC_FAULT, 1)
+
+    def _on_config_state(self, inconsistent: bool) -> None:
+        if inconsistent:
+            _store_word(self.hp.ctl, K_CONFIG_STATE, 1)
+
+    def _config_epoch(self) -> int | None:
+        """The reload generation this cycle publishes from, or None while the engine's config is not usable."""
+        risk = self.risk
+        with risk._config_state_lock:
+            if risk._config_reload_failed:
+                _store_word(self.hp.ctl, K_CONFIG_STATE, 1)
+                return None
+            return int(risk._config_generation)
+
+    def _settle_config(self, epoch: int | None) -> None:
+        """Clear K_CONFIG_STATE once every limit came from the config of generation epoch and it is still current."""
+        if epoch is None:
+            return
+        risk = self.risk
+        with risk._config_state_lock:
+            if not risk._config_reload_failed and int(risk._config_generation) == epoch:
+                _store_word(self.hp.ctl, K_CONFIG_STATE, 0)
+
+    def _mirror_halt_exempt(self, sg: Any) -> None:
+        ctl = self.hp.ctl
+        _store_word(ctl, K_HALT_EXEMPT, 1 if self.strategy_id in sg._halt_exempt_strategies else 0)
+        _store_word(ctl, K_EXEMPT_SYNC_FAULT, 0)
 
     def publish_constants(self, now_ns: int) -> None:
         pb = self.v[PriceBandValidator]
@@ -309,10 +373,11 @@ class RiskPublisher:
         lock = getattr(sg, "_state_lock", None)
         if lock is None:
             store_sg_state(ctl, int(sg.state))
+            self._mirror_halt_exempt(sg)
         else:
             with lock:
                 store_sg_state(ctl, int(sg.state))
-        ctl[K_HALT_EXEMPT] = 1 if self.strategy_id in sg._halt_exempt_strategies else 0
+                self._mirror_halt_exempt(sg)
         ctl[K_BP_THR_US] = int(sg.thresholds.broker_backpressure_silence_us)
         silence = int(self.broker_silence_ns()) if self.broker_silence_ns is not None else 0
         ctl[K_BP_START_MONO] = now_mono - silence if silence > 0 else 0
@@ -454,11 +519,13 @@ class RiskPublisher:
     def publish(self) -> None:
         with self._lock:
             try:
+                epoch = self._config_epoch()
                 self.hp.reanchor_clock()
                 now_ns = timebase.now_ns()
                 self.publish_constants(now_ns)
                 self.publish_slowcode_state(now_ns)
                 self.publish_state(now_ns, time.monotonic_ns())
+                self._settle_config(epoch)
             except Exception:
                 self.errors += 1
                 self.hp.ctl[K_DL_OPEN_OK] = 0
