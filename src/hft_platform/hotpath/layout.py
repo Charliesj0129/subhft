@@ -9,8 +9,20 @@ CMD_T0_TSC is read at the top of the per-intent loop in kernel.emit_intents,
 before risk (0 when the writer is not an intent loop); CMD_DONE_TSC is read
 just before the row is published; CMD_TAKE_TSC is written by the consumer
 into its own copy of the row (kernel.take_cmd), never into the ring slot, so
-the producer's cache lines stay producer-owned. The ring slot keeps
-CMD_TAKE_TSC and every word from CMD_VIEW_WIDTH up at zero.
+the producer's cache lines stay producer-owned.
+
+Order-window stamps (raw TSC, 0 = the stage was not stamped):
+  EV_CB_TSC        event word: the broker callback's stamp, passed to
+                   QuotePacker (cb_tsc), before the ring commit
+  CMD_CB_TSC       producer: EV_CB_TSC carried from the event row
+  CMD_R47_T0/T1    producer: read around the kernel R47 on_stats call
+  CMD_VERDICT_TSC  consumer: take_checked, after the HALT/deadline checks, nogil
+  CMD_GIL_TSC      consumer: after take_checked returns and the GIL is held
+  CMD_SDK_TSC      consumer: where the SDK place_order call is (or would be) made
+The producer writes words up to CMD_R47_T1 into the slot (0 when not
+stamped). CMD_TAKE_TSC and the consumer words CMD_VERDICT_TSC..CMD_SDK_TSC
+are written into the consumer's copy only, so the ring slot keeps them at
+zero. CMD_VIEW_WIDTH bounds the fields HotPathEngine.take_commands exposes.
 """
 
 from __future__ import annotations
@@ -32,6 +44,7 @@ EV_ASK_QTY = EV_ASK_PX + MAX_LEVELS
 EV_LAST_PX = EV_ASK_QTY + MAX_LEVELS
 EV_LAST_QTY = EV_LAST_PX + 1
 EV_LOCAL_TS = EV_LAST_QTY + 1
+EV_CB_TSC = EV_LOCAL_TS + 1
 
 KIND_TICK = 1
 KIND_BIDASK = 2
@@ -74,6 +87,12 @@ CMD_DONE_TSC = 15
 CMD_T0_TSC = 16
 CMD_TAKE_TSC = 17
 CMD_VIEW_WIDTH = CMD_TAKE_TSC + 1
+CMD_CB_TSC = 18
+CMD_R47_T0 = 19
+CMD_R47_T1 = 20
+CMD_VERDICT_TSC = 21
+CMD_GIL_TSC = 22
+CMD_SDK_TSC = 23
 
 OP_NEW = 1
 OP_CANCEL_SIDE = 2

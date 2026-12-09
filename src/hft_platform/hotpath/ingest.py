@@ -27,11 +27,15 @@ from hft_platform.feed_adapter.normalizer import (
     _extract_ts_ns,
     _nonnegative_quantity,
 )
-from hft_platform.hotpath.layout import EVENT_WIDTH, KIND_BIDASK, KIND_TICK, MAX_LEVELS
+from hft_platform.hotpath.layout import EV_CB_TSC, EV_LOCAL_TS, EVENT_WIDTH, KIND_BIDASK, KIND_TICK, MAX_LEVELS
 from hft_platform.hotpath.ring import SpscRing, ring_claim, ring_commit
 
 _ROW = struct.Struct(f"<{EVENT_WIDTH}q")
 _ZERO_LEVELS = (0,) * MAX_LEVELS
+_TRAILING_ZEROS = (0,) * (EVENT_WIDTH - EV_CB_TSC - 1)
+
+if EV_CB_TSC != EV_LOCAL_TS + 1:
+    raise ImportError("QuotePacker packs EV_CB_TSC right after EV_LOCAL_TS")
 
 
 @dataclass(slots=True)
@@ -99,7 +103,17 @@ class QuotePacker:
             self.counters.pushed += 1
         return True
 
-    def push_bidask(self, symbol: str, ts_val: Any, bid_px: Any, bid_qty: Any, ask_px: Any, ask_qty: Any) -> bool:
+    def push_bidask(
+        self,
+        symbol: str,
+        ts_val: Any,
+        bid_px: Any,
+        bid_qty: Any,
+        ask_px: Any,
+        ask_qty: Any,
+        cb_tsc: int = 0,
+    ) -> bool:
+        """Pack one BidAsk; cb_tsc is the broker callback's raw TSC stamp (EV_CB_TSC), 0 = unstamped."""
         sym = self.symbol_ids.get(symbol)
         if sym is None:
             self.counters.unknown_symbol += 1
@@ -134,12 +148,13 @@ class QuotePacker:
             0,
             0,
             local_ts,
-            0,
-            0,
+            cb_tsc,
+            *_TRAILING_ZEROS,
         )
         return self._commit(values)
 
-    def push_tick(self, symbol: str, ts_val: Any, close: Any, volume: Any) -> bool:
+    def push_tick(self, symbol: str, ts_val: Any, close: Any, volume: Any, cb_tsc: int = 0) -> bool:
+        """Pack one Tick; cb_tsc is the broker callback's raw TSC stamp (EV_CB_TSC), 0 = unstamped."""
         sym = self.symbol_ids.get(symbol)
         if sym is None:
             self.counters.unknown_symbol += 1
@@ -175,12 +190,13 @@ class QuotePacker:
             price,
             vol,
             local_ts,
-            0,
-            0,
+            cb_tsc,
+            *_TRAILING_ZEROS,
         )
         return self._commit(values)
 
-    def push_payload(self, payload: Any) -> bool:
+    def push_payload(self, payload: Any, cb_tsc: int = 0) -> bool:
+        """Pack an SDK quote object; cb_tsc is the broker callback's raw TSC stamp, 0 = unstamped."""
         symbol = getattr(payload, "code", None) or getattr(payload, "Code", None)
         if not symbol:
             self.counters.unknown_symbol += 1
@@ -196,7 +212,8 @@ class QuotePacker:
                 getattr(payload, "bid_volume", None),
                 getattr(payload, "ask_price", None),
                 getattr(payload, "ask_volume", None),
+                cb_tsc,
             )
         close = getattr(payload, "close", None)
         vol = getattr(payload, "volume", None)
-        return self.push_tick(symbol, ts_val, close, vol)
+        return self.push_tick(symbol, ts_val, close, vol, cb_tsc)

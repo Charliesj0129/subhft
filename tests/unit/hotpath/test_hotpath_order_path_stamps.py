@@ -4,6 +4,10 @@ Command rows are 32 words wide. emit_intents reads CMD_T0_TSC at the top of the 
 risk) and the writer reads CMD_DONE_TSC (t1) just before it publishes; take_cmd copies one published row
 into a caller-owned row, stamps CMD_TAKE_TSC there, and releases the slot with one release store. The
 consumer never writes the producer's slot, so the ring keeps CMD_TAKE_TSC at zero.
+
+Order-window stamps: QuotePacker carries the broker callback's stamp in EV_CB_TSC, the kernel copies it to
+CMD_CB_TSC and brackets R47 with CMD_R47_T0/CMD_R47_T1; the consumer stamps CMD_VERDICT_TSC (nogil),
+CMD_GIL_TSC and CMD_SDK_TSC into its own row only, and the WindowRecorder keeps a fixed ring of them.
 """
 
 from __future__ import annotations
@@ -17,11 +21,20 @@ from numba import njit
 
 from hft_platform.hotpath import layout as L
 from hft_platform.hotpath import risk as R
-from hft_platform.hotpath._intrinsics import cpu_relax
+from hft_platform.hotpath import window_recorder as WR
+from hft_platform.hotpath._intrinsics import cpu_relax, read_tsc
 from hft_platform.hotpath.engine import HotPathEngine
 from hft_platform.hotpath.ingest import QuotePacker
-from hft_platform.hotpath.kernel import take_cmd, write_cmd
-from hft_platform.hotpath.ring import HEAD, SpscRing, ring_claim, ring_publish
+from hft_platform.hotpath.kernel import take_cmd, write_cmd, write_cmd_traced
+from hft_platform.hotpath.ring import HEAD, TAIL, SpscRing, ring_claim, ring_publish
+from hft_platform.order.command_consumer import (
+    V_ABORT_HALT,
+    V_GO,
+    AdapterOrderBuilder,
+    CommandConsumer,
+    take_checked,
+)
+from scripts.roadmap import theshow_window as TW
 from tests.unit.hotpath._r47_lockstep import (
     MS,
     PRICE_SCALE,
@@ -52,6 +65,9 @@ SHAPE: dict[str, Any] = {
 
 SPIN_BUDGET = 100_000_000
 STAMPED = (L.CMD_T0_TSC, L.CMD_DONE_TSC, L.CMD_TAKE_TSC)
+PRODUCER_WINDOW = (L.CMD_CB_TSC, L.CMD_INGEST_TSC, L.CMD_R47_T0, L.CMD_R47_T1, L.CMD_T0_TSC, L.CMD_DONE_TSC)
+CONSUMER_WORDS = (L.CMD_TAKE_TSC, L.CMD_VERDICT_TSC, L.CMD_GIL_TSC, L.CMD_SDK_TSC)
+FULL_WINDOW = (*PRODUCER_WINDOW, *CONSUMER_WORDS)
 
 
 class _Rig:
@@ -75,12 +91,12 @@ class _Rig:
         self.eng.set_clock(self.clock.wall, self.clock.mono)
         self.eng.drain()
 
-    def book(self, mid: int, half: int = 3) -> None:
+    def book(self, mid: int, half: int = 3, cb_tsc: int = 0) -> None:
         self.clock.advance(10 * MS)
         self.eng.set_clock(self.clock.wall, self.clock.mono)
         bids = [(mid - half - k, 3) for k in range(5)]
         asks = [(mid + half + 1 + k, 2) for k in range(5)]
-        assert self.packer.push_payload(make_bidask(self.clock.wall, bids, asks))
+        assert self.packer.push_payload(make_bidask(self.clock.wall, bids, asks), cb_tsc=cb_tsc)
         self.eng.drain()
 
     def take_all(self) -> list[tuple[int, np.ndarray]]:
@@ -154,13 +170,17 @@ def test_every_command_kind_carries_t0_then_t1_then_take_when_the_kernel_publish
 ) -> None:
     rig = _Rig(monkeypatch)
     expected_kind, mid = _prepare(rig, scenario)
-    rig.book(mid)
+    cb = int(read_tsc())
+    rig.book(mid, cb_tsc=cb)
     taken = rig.take_all()
     kinds = [int(row[L.CMD_KIND]) for _, row in taken]
     assert expected_kind in kinds
     for idx, row in taken:
         t0, t1, take = (int(row[c]) for c in STAMPED)
         assert 0 < t0 <= t1 <= take, f"{scenario} seq {idx}: t0={t0} t1={t1} take={take}"
+        chain = [int(row[c]) for c in PRODUCER_WINDOW]
+        assert chain[0] == cb
+        assert all(0 < a <= b for a, b in zip(chain, chain[1:])), f"{scenario} seq {idx}: {chain}"
         assert int(rig.eng.cmds.slots[idx & rig.eng.cmds.mask][L.CMD_TAKE_TSC]) == 0
 
 
@@ -336,3 +356,185 @@ def test_take_cmd_hands_every_row_out_once_and_whole_when_a_producer_laps_a_smal
     assert not any(t.is_alive() for t in threads)
     assert results == {"produced": 0, "bad": 0}
     assert (ring.head(), ring.tail()) == (n, n)
+
+
+def _consumer(rig: _Rig, recorder: WR.WindowRecorder | None, sent: list[Any], aborted: list[Any]) -> CommandConsumer:
+    return CommandConsumer.from_engine(
+        rig.eng,
+        builder=AdapterOrderBuilder("R47", rig.eng.symbols),
+        dispatch=sent.append,
+        on_abort=aborted.append,
+        recorder=recorder,
+    )
+
+
+def _ordered(values: list[int]) -> bool:
+    return all(0 < a <= b for a, b in zip(values, values[1:]))
+
+
+def test_order_window_layout_uses_reserved_words_and_the_event_callback_word_is_free() -> None:
+    assert (L.CMD_CB_TSC, L.CMD_R47_T0, L.CMD_R47_T1) == (18, 19, 20)
+    assert (L.CMD_VERDICT_TSC, L.CMD_GIL_TSC, L.CMD_SDK_TSC) == (21, 22, 23)
+    assert L.CMD_SDK_TSC < L.CMD_WIDTH
+    events = {name: value for name, value in vars(L).items() if name.startswith("EV_")}
+    assert L.EV_CB_TSC == L.EV_LOCAL_TS + 1 < L.EVENT_WIDTH
+    assert list(events.values()).count(L.EV_CB_TSC) == 1
+
+
+def test_quote_packer_writes_the_callback_stamp_into_the_event_row_and_zero_when_unstamped() -> None:
+    ring = SpscRing(8, L.EVENT_WIDTH)
+    packer = QuotePacker(ring, {SYMBOL: 0}, [PRICE_SCALE])
+    cb = int(read_tsc())
+    assert packer.push_bidask(SYMBOL, None, [100.0], [1], [101.0], [1], cb)
+    assert packer.push_tick(SYMBOL, None, 100.0, 1, cb_tsc=cb + 1)
+    assert packer.push_bidask(SYMBOL, None, [100.0], [1], [101.0], [1])
+    assert packer.push_tick(SYMBOL, None, 100.0, 1)
+    rows = ring.slots[:4]
+    assert [int(v) for v in rows[:, L.EV_CB_TSC]] == [cb, cb + 1, 0, 0]
+    assert all(0 < int(r[L.EV_CB_TSC]) <= int(r[L.EV_INGEST_TSC]) for r in rows[:2])
+    assert not rows[:, L.EV_CB_TSC + 1 :].any()
+
+
+def test_kernel_commands_carry_r47_stamps_and_a_zero_callback_stamp_when_the_event_was_unstamped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _Rig(monkeypatch)
+    rig.book(33_000)
+    taken = rig.take_all()
+    assert [int(row[L.CMD_KIND]) for _, row in taken] == [L.OP_NEW, L.OP_NEW]
+    for _, row in taken:
+        assert int(row[L.CMD_CB_TSC]) == 0
+        assert _ordered([int(row[c]) for c in PRODUCER_WINDOW[1:]])
+
+
+def test_write_cmd_clears_stale_producer_stamps_when_it_reuses_a_slot() -> None:
+    ring = SpscRing(1, L.CMD_WIDTH)
+    g = np.zeros(256, dtype=np.int64)
+    assert write_cmd_traced(
+        ring.slots, ring.cursors, ring.mask, g, L.OP_NEW, 0, 0, 1, 1, 7, 7, 0, 0, 0, 0, 0, 0, 0, 0, 5, 11, 12, 13
+    )
+    traced = ring.slots[0].copy()
+    assert [int(traced[c]) for c in (L.CMD_T0_TSC, L.CMD_CB_TSC, L.CMD_R47_T0, L.CMD_R47_T1)] == [5, 11, 12, 13]
+    ring.cursors[TAIL] = ring.cursors[HEAD]
+    assert write_cmd(ring.slots, ring.cursors, ring.mask, g, L.OP_NEW, 0, 0, 1, 1, 8, 8, 0, 0, 0, 0, 0, 0, 0, 0)
+    row = ring.slots[0]
+    assert int(row[L.CMD_INTENT_ID]) == 8
+    assert not row[L.CMD_VIEW_WIDTH :].any()
+
+
+def test_consumer_stamps_verdict_gil_and_sdk_in_path_order_and_never_in_the_ring_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _Rig(monkeypatch)
+    recorder = WR.WindowRecorder(8, ns_per_tick=1.0)
+    sent: list[Any] = []
+    aborted: list[Any] = []
+    consumer = _consumer(rig, recorder, sent, aborted)
+    cb = int(read_tsc())
+    rig.book(33_000, cb_tsc=cb)
+    assert consumer.step() == V_GO
+    assert consumer.step() == V_GO
+    assert len(sent) == 2 and aborted == []
+    rows = recorder.snapshot()
+    assert rows.shape == (2, WR.WR_WIDTH)
+    for rec in rows:
+        assert int(rec[WR.WR_KIND]) == L.OP_NEW and int(rec[WR.WR_VERDICT]) == V_GO
+        chain = [int(rec[c]) for c in TW.STAMPS]
+        assert chain[0] == cb
+        assert _ordered(chain), chain
+    slots = rig.eng.cmds.slots[:2]
+    assert not slots[:, list(CONSUMER_WORDS)].any()
+    assert (slots[:, L.CMD_CB_TSC] == cb).all()
+
+
+def test_consumer_leaves_the_sdk_stamp_zero_when_a_new_is_aborted_before_the_sdk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _Rig(monkeypatch)
+    recorder = WR.WindowRecorder(8)
+    sent: list[Any] = []
+    aborted: list[Any] = []
+    consumer = _consumer(rig, recorder, sent, aborted)
+    rig.book(33_000, cb_tsc=int(read_tsc()))
+    rig.eng.ctl[R.K_SG_STATE] = R.SG_HALT
+    assert consumer.step() == V_ABORT_HALT
+    rec = recorder.snapshot()[0]
+    assert sent == [] and len(aborted) == 1
+    assert int(rec[WR.WR_VERDICT]) == V_ABORT_HALT
+    assert 0 < int(rec[WR.WR_TAKE]) <= int(rec[WR.WR_VERDICT_TSC]) <= int(rec[WR.WR_GIL])
+    assert int(rec[WR.WR_SDK]) == 0
+    report = TW.report(recorder.snapshot(), 1.0)
+    assert report["counts"]["measured"] == 0 and report["counts"]["new_not_go"] == 1
+
+
+def test_take_checked_skips_the_verdict_stamp_when_the_row_is_too_narrow_for_it() -> None:
+    ring = SpscRing(4, L.CMD_TAKE_TSC + 1)
+    head = ring_claim(ring.cursors, ring.mask)
+    ring.slots[head & ring.mask][L.CMD_KIND] = L.OP_CANCEL_SIDE
+    ring_publish(ring.cursors, head)
+    out = np.zeros(L.CMD_TAKE_TSC + 1, dtype=np.int64)
+    ctl, _ = R.new_control(1)
+    assert take_checked(ring.slots, ring.cursors, ring.mask, out, ctl, np.zeros(4), 0) == V_GO
+    assert int(out[L.CMD_TAKE_TSC]) > 0
+    assert (ring.head(), ring.tail()) == (1, 1)
+
+
+def test_window_recorder_overwrites_the_oldest_row_and_keeps_its_preallocated_buffer() -> None:
+    recorder = WR.WindowRecorder(4)
+    buf = recorder.buf
+    row = np.zeros(L.CMD_WIDTH, dtype=np.int64)
+    for i in range(1, 7):
+        row[L.CMD_CMD_ID] = i
+        row[L.CMD_SDK_TSC] = 100 + i
+        assert recorder.record(row, V_GO)
+    rows = recorder.snapshot()
+    assert recorder.buf is buf and buf.shape == (4, WR.WR_WIDTH)
+    assert recorder.count == 6
+    assert [int(v) for v in rows[:, WR.WR_CMD_ID]] == [4, 5, 6]
+    assert [int(v) for v in rows[:, WR.WR_SDK]] == [104, 105, 106]
+
+
+def test_window_recorder_refuses_a_row_too_narrow_for_the_consumer_stamps() -> None:
+    recorder = WR.WindowRecorder(4)
+    assert not recorder.record(np.zeros(L.CMD_SDK_TSC, dtype=np.int64), V_GO)
+    assert recorder.count == 0
+    assert recorder.snapshot().shape == (0, WR.WR_WIDTH)
+    with pytest.raises(ValueError):
+        WR.WindowRecorder(3)
+
+
+def _synthetic_row(cmd_id: int, base: int, kind: int = L.OP_NEW) -> np.ndarray:
+    row = np.zeros(L.CMD_WIDTH, dtype=np.int64)
+    row[L.CMD_KIND] = kind
+    row[L.CMD_CMD_ID] = cmd_id
+    for step, col in enumerate(FULL_WINDOW):
+        row[col] = base + 10 * step
+    row[L.CMD_R47_T1] = row[L.CMD_R47_T0] + 7
+    row[L.CMD_GIL_TSC] = row[L.CMD_VERDICT_TSC] + 3
+    row[L.CMD_SDK_TSC] = row[L.CMD_GIL_TSC] + 20
+    return row
+
+
+def test_theshow_window_subtracts_the_gil_wait_and_the_r47_call_from_callback_to_sdk(tmp_path: Any) -> None:
+    recorder = WR.WindowRecorder(8, ns_per_tick=2.0)
+    for i in range(3):
+        assert recorder.record(_synthetic_row(i + 1, 1000 * (i + 1)), V_GO)
+    assert recorder.record(_synthetic_row(9, 9000, kind=L.OP_CANCEL_SIDE), V_GO)
+    unstamped = _synthetic_row(10, 10_000)
+    unstamped[L.CMD_CB_TSC] = 0
+    assert recorder.record(unstamped, V_GO)
+    path = tmp_path / "window.npz"
+    assert recorder.dump(path)["rows"] == 5
+    stamps, rate, meta = WR.load_dump(path)
+    assert rate == 2.0 and meta == {"recorded": 5, "capacity": 8}
+    rows, counts = TW.select_new(stamps)
+    assert counts == {"rows": 5, "new": 4, "new_not_go": 0, "new_unstamped": 1, "measured": 3}
+    ticks = TW.window_ticks(rows)
+    raw = rows[:, WR.WR_SDK] - rows[:, WR.WR_CB]
+    assert (ticks["raw"] == raw).all()
+    assert (ticks["window"] == raw - 3 - 7).all()
+    assert (ticks["r47"] == 7).all() and (ticks["verdict_gil"] == 3).all() and (ticks["gil_sdk"] == 20).all()
+    report = TW.report(stamps, rate)
+    assert report["windows"]["window"]["p50_ns"] == float(ticks["window"][0]) * 2.0
+    assert report["out_of_order"] == 0
+    assert TW.main([str(path)]) == 0
