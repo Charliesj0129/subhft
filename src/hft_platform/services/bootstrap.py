@@ -26,6 +26,8 @@ from hft_platform.feature.engine import FeatureEngine
 from hft_platform.feature.profile import load_feature_profile_registry
 from hft_platform.feature.rollout import load_feature_rollout_controller
 from hft_platform.feed_adapter.normalizer import SymbolMetadata
+from hft_platform.hotpath.assembly import MODE_OFF as HOTPATH_OFF
+from hft_platform.hotpath.assembly import load_hotpath_config
 from hft_platform.observability.latency import LatencyRecorder
 from hft_platform.ops.manual_rearm import ManualRearmGate
 from hft_platform.ops.platform_inputs import PlatformDegradeInputs
@@ -341,6 +343,7 @@ class SystemBootstrapper:
         self._lease_refresh_lost: bool = False
         self._on_lease_lost: Any | None = None  # callback: storm_guard.trigger_halt
         self._last_role: str = "engine"
+        self.hotpath_assembly: Any | None = None
 
     def _get_runtime_role(self) -> str:
         raw = os.getenv("HFT_RUNTIME_ROLE", "engine").strip().lower().replace("-", "_")
@@ -459,6 +462,33 @@ class SystemBootstrapper:
             raise RuntimeError("HFT_PENDING_LEDGER=enforce needs a broker with get_default_account_id()")
         bind_risk_engine(risk_engine, account_provider)
         logger.info("pending_admission_enforced")
+
+    def _wire_hotpath(
+        self,
+        strategy_runner: Any,
+        family_resolver: Any,
+        price_scale_provider: Any,
+        order_client: Any,
+    ) -> Any | None:
+        """Build the compiled hot-path assembly when hotpath.mode is shadow or enforce.
+
+        off (default) returns before anything is built or imported, so the service graph is the
+        pre-switch one. enforce raises HotpathBootRefused (startup refused) when a precondition fails.
+        The engine itself is built later, on the assembly thread, once R47's contract is resolved.
+        """
+        config = load_hotpath_config()
+        if config.mode == HOTPATH_OFF:
+            return None
+        from hft_platform.hotpath.assembly import build_hotpath_assembly
+
+        return build_hotpath_assembly(
+            settings=self.settings,
+            strategies=list(getattr(strategy_runner, "strategies", None) or ()),
+            family_resolver=family_resolver,
+            price_scale=price_scale_provider.price_scale,
+            order_client=order_client,
+            config=config,
+        )
 
     def _check_session_ownership(self, role: str) -> bool:
         """Non-blocking preflight: warn if another runtime already holds the feed session.
@@ -1272,6 +1302,7 @@ class SystemBootstrapper:
         # fragile alias-dict propagation that was the Bug 12 root cause.
         if hasattr(order_adapter, "set_contract_resolver"):
             order_adapter.set_contract_resolver(family_resolver)
+        self.hotpath_assembly = self._wire_hotpath(strategy_runner, family_resolver, price_scale_provider, order_client)
 
         # After broker login+subscription, re-resolve strategy/governor symbols with alias map
         md_service._post_connect_hooks.append(strategy_runner.resolve_symbol_aliases)

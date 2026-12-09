@@ -903,6 +903,7 @@ class HFTSystem:
 
         self.bootstrapper = SystemBootstrapper(self.settings)
         self.registry = self.bootstrapper.build()
+        self.hotpath_assembly: Any = getattr(self.bootstrapper, "hotpath_assembly", None)
         self.order_mode = resolve_order_mode()
 
         self.bus = self.registry.bus
@@ -1346,6 +1347,10 @@ class HFTSystem:
             else:
                 logger.info("quote_only_service_plane_active", services=["health_server", "recorder", "md"])
 
+            _hotpath = getattr(self, "hotpath_assembly", None)
+            if _hotpath is not None:
+                _hotpath.start()
+
             # Start AuditWriter flush tasks (singleton, lazy-created by RiskEngine/StormGuard)
             try:
                 from hft_platform.recorder.audit import get_audit_writer
@@ -1707,6 +1712,26 @@ class HFTSystem:
             )
         else:
             logger.info("broker_pool_closed", rejected=report.rejected)
+
+    def _stop_hotpath_sync(self) -> None:
+        """Stop the hot path in order: command consumer, kernel, journal close. Blocking; never raises.
+
+        Runs before the order broker pool closes and before any broker logout, so no hot-path thread can
+        outlive the broker session. A thread that does not stop is logged critical.
+        """
+        assembly = getattr(self, "hotpath_assembly", None)
+        if assembly is None:
+            return
+        try:
+            assembly.stop()
+        except Exception as exc:
+            logger.critical("hotpath_stop_failed", error=str(exc))
+
+    async def _stop_hotpath(self) -> None:
+        """Async wrapper of _stop_hotpath_sync: the thread joins run off the event loop."""
+        if getattr(self, "hotpath_assembly", None) is None:
+            return
+        await asyncio.to_thread(self._stop_hotpath_sync)
 
     async def _settle_and_close_order_broker_pool(self) -> None:
         """Let queued safety dispatches reach the broker pool, then close it off the loop.
@@ -3265,6 +3290,8 @@ class HFTSystem:
         except Exception as exc:
             logger.warning("fill_dlq_persist_failed_shutdown", error=str(exc))
 
+        await self._stop_hotpath()
+
         # H1: Drain in-flight orders and checkpoint positions before shutdown
         try:
             await asyncio.wait_for(self.order_adapter.drain_and_cancel(), timeout=10.0)
@@ -3419,6 +3446,7 @@ class HFTSystem:
             # Flush recorder data before teardown to prevent silent data loss
             # (INFRA-015). Use a temporary event loop for async drain.
             self._sync_drain_recorder()
+            self._stop_hotpath_sync()
             self._close_order_broker_pool()
             for cn in ("md_client", "order_client"):
                 self._close_broker_client(cn)
