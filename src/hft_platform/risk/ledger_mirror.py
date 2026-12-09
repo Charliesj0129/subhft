@@ -16,8 +16,10 @@ ring of 8 little-endian int64 words:
 The record for seq s lives in slot (s - 1) % capacity, so the ring starts at slot 0
 and wraps. The mirror only ever reads the source; it takes no lock and never writes
 the ring, so it cannot block or slow the producer. Each drain() call applies at most
-max_records records and returns, so a caller that shares an event loop or the GIL
-with the mirror gets control back after a bounded amount of work.
+max_records records (and, with budget_ns, stops after that much time) and returns,
+so a caller that shares an event loop or the GIL with the mirror gets control back
+after a bounded amount of work; drain_tick is the event-loop timer entry point.
+A HotpathJournal ring is read with RingJournalSource(journal.recs).
 
 How a record becomes a ledger call (the interpretation of the spec's generic words,
 kept in one table so a spec change is a local edit):
@@ -77,6 +79,7 @@ sets circuit_breaker_state{component="ledger_mirror"} to 1.
 from __future__ import annotations
 
 import struct
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -98,6 +101,8 @@ UNKNOWN_IDX: Final = 0xFFFF
 LOOKAHEAD: Final = 8
 READ_RETRIES: Final = 3
 DEFAULT_BATCH: Final = 256
+TIMER_MAX_RECORDS: Final = 16
+TIMER_BUDGET_NS: Final = 500_000
 DEFAULT_TORN_TAIL_GRACE_NS: Final = 1_000_000_000
 SIDE_NAMES: Final = ("BUY", "SELL")
 METRIC_COMPONENT: Final = "ledger_mirror"
@@ -347,21 +352,41 @@ class LedgerMirror:
         self._publish(0, 0)
         self._set_breaker(0)
 
-    def drain(self, max_records: int = DEFAULT_BATCH) -> int:
-        """Apply up to max_records committed records and return how many were applied."""
+    def drain(self, max_records: int = DEFAULT_BATCH, *, budget_ns: int | None = None) -> int:
+        """Apply up to max_records committed records and return how many were applied.
+
+        budget_ns, when given, also stops the call once that much monotonic time
+        has passed after a record was applied, so one call costs about one
+        record more than the budget whatever max_records is.
+        """
         if max_records < 1:
             raise ValueError("max_records must be positive")
+        if budget_ns is not None and budget_ns < 1:
+            raise ValueError("budget_ns must be positive")
         if self._halt is not None and not self._halt_delivered:
             self._deliver_halt()
         applied = 0
         if self._halt is None:
+            deadline = None if budget_ns is None else time.perf_counter_ns() + budget_ns
             while applied < max_records:
                 status = self._step()
                 if status != _APPLIED:
                     break
                 applied += 1
+                if deadline is not None and time.perf_counter_ns() >= deadline:
+                    break
         self._update_lag()
         return applied
+
+    def drain_tick(self) -> int:
+        """Event-loop timer entry: drain(TIMER_MAX_RECORDS, budget_ns=TIMER_BUDGET_NS).
+
+        No IO except structlog and metric updates; a call applies at most 16
+        records and stops early after 0.5 ms. The timer period times 16 must
+        stay above the journal's peak record rate, or the writer laps the
+        mirror (ring capacity records behind) and the mirror HALTs with gap.
+        """
+        return self.drain(TIMER_MAX_RECORDS, budget_ns=TIMER_BUDGET_NS)
 
     def _step(self) -> int:
         expected = self._expected

@@ -1089,6 +1089,63 @@ def ledger_set_position(lg, st, sy, qty):
     return _record(lg)
 
 
+_CK_SEED = np.uint64(0x4C45444745523031)
+_CK_GAMMA = np.uint64(0x9E3779B97F4A7C15)
+_CK_MUL_A = np.uint64(0xBF58476D1CE4E5B9)
+_CK_MUL_B = np.uint64(0x94D049BB133111EB)
+_CK_S30 = np.uint64(30)
+_CK_S27 = np.uint64(27)
+_CK_S31 = np.uint64(31)
+_CK_VERSION = 1
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _ck_mix(state, word):
+    x = (state ^ np.uint64(word)) + _CK_GAMMA
+    x = (x ^ (x >> _CK_S30)) * _CK_MUL_A
+    x = (x ^ (x >> _CK_S27)) * _CK_MUL_B
+    return x ^ (x >> _CK_S31)
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _ck_row(lg, st, sy):
+    pp = _pos(lg, st, sy)
+    b = _bk(lg, st, sy, SIDE_BUY)
+    s = _bk(lg, st, sy, SIDE_SELL)
+    return lg[pp + P_ACC], lg[b + BK_W], lg[b + BK_U], lg[s + BK_W], lg[s + BK_U]
+
+
+@njit(cache=True, nogil=True)
+def ledger_checksum(lg):
+    """risk/ledger_checksum.state_checksum of the arena, version 1, without allocating.
+
+    One canonical row per (strategy, symbol) with a non-zero account position or
+    bucket value, in (strategy, symbol) order: the CHECKPOINT w3 value the
+    ledger mirror recomputes from its replayed PendingExposureLedger.
+    """
+    ns = lg[H_NS]
+    ny = lg[H_NY]
+    rows = 0
+    for st in range(ns):
+        for sy in range(ny):
+            pos, bw, bu, sw, su = _ck_row(lg, st, sy)
+            if pos != 0 or bw != 0 or bu != 0 or sw != 0 or su != 0:
+                rows += 1
+    h = _ck_mix(_ck_mix(_CK_SEED, _CK_VERSION), rows)
+    for st in range(ns):
+        for sy in range(ny):
+            pos, bw, bu, sw, su = _ck_row(lg, st, sy)
+            if pos != 0 or bw != 0 or bu != 0 or sw != 0 or su != 0:
+                h = _ck_mix(h, st)
+                h = _ck_mix(h, sy)
+                h = _ck_mix(h, pos)
+                h = _ck_mix(h, bw)
+                h = _ck_mix(h, bu)
+                h = _ck_mix(h, sw)
+                h = _ck_mix(h, su)
+    return np.int64(h)
+
+
 _ORDER_EXPORT = (O_ST, O_SY, O_SIDE, O_Q, O_W, O_U, O_A, O_C, O_D, O_STATE, O_NDEALS, O_ORPHANS)
 
 

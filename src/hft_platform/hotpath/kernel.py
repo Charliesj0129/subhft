@@ -132,6 +132,7 @@ from hft_platform.hotpath.risk import (
     K_CMD_ID_BASE,
     K_FAULT_ACK,
     K_INTENT_ID_BASE,
+    K_JOURNAL_FULL,
     K_MONO0,
     K_NOW_MONO,
     K_NOW_WALL,
@@ -142,6 +143,7 @@ from hft_platform.hotpath.risk import (
     R_CMD_RING_FULL,
     R_FAULTED,
     R_HALT_POST_APPROVE,
+    R_JOURNAL_FULL,
     R_OK,
     RK_NET,
     SG_HALT,
@@ -336,7 +338,9 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
     that still cannot be written, latches the sticky fault (raise_fault), so
     no intent leaves the kernel silently. While a fault is latched every NEW
     is rejected with R_FAULTED (pending released as for any reject) and
-    cancels keep flowing.
+    cancels keep flowing. While the ledger journal reports full
+    (ctl[K_JOURNAL_FULL], published by HotpathJournal.attach_full_flag) every
+    NEW is rejected with R_JOURNAL_FULL the same way; cancels keep flowing.
     """
     mid_x2 = books[s, BOOK_MID_X2]
     dprice = mid_x2 // 2 if mid_x2 > 0 else 0
@@ -380,6 +384,8 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
         intent_id = ctl[K_INTENT_ID_BASE] + g[G_INTENT_SEQ]
         if is_faulted(g, ctl):
             code, aux0, aux1 = R_FAULTED, 0, 0
+        elif load_acquire(ctl, K_JOURNAL_FULL) != 0:
+            code, aux0, aux1 = R_JOURNAL_FULL, 0, 0
         else:
             code, aux0, aux1 = risk_decide_new(ctl, rk, s, side, price, qty, now_wall, now_mono, 0, 0)
         if SLOW_FIRST <= code <= SLOW_LAST:

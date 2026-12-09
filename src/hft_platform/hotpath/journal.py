@@ -22,6 +22,19 @@ J_FULL and refuses; J_FULL stays set (every append is refused, R_JOURNAL_FULL)
 until the drainer has emptied the ring to half capacity, and is never cleared
 by the producer. Nothing is dropped: a refused record was never claimed.
 
+The state sequence (journal_state_seq, the ledger mirror's numbering) is every
+committed record except CHECKPOINT and EPOCH_START; the producer counts only
+those two in J_NON_STATE, so a common append pays no extra store. journal_append_state adds a
+CHECKPOINT (w3 = hotpath.ledger.ledger_checksum of the kernel arena, w4 = the
+state sequence) after every J_CKPT_EVERY transitions; the mirror recomputes the
+checksum with risk/ledger_checksum.py and HALTs on a difference.
+
+A kernel that does not append itself learns the full state through a word it
+already reads: attach_full_flag(ctl, K_JOURNAL_FULL) makes the journal store 1
+there on every refusal and whenever the drainer sees J_FULL or fails, and 0
+only when the drainer clears J_FULL; kernel.emit_intents rejects NEW with
+R_JOURNAL_FULL while it is set.
+
 Exactly one thread may produce at a time. HotpathJournal.append serialises
 Python callers with a lock; the compiled kernel calls journal_append directly
 and then no Python caller may append.
@@ -62,6 +75,8 @@ import structlog
 from numba import njit
 
 from hft_platform.hotpath._intrinsics import fence_release, load_acquire, rdtsc, store_release
+from hft_platform.hotpath.ledger import ledger_checksum
+from hft_platform.hotpath.risk import R_JOURNAL_FULL as R_JOURNAL_FULL
 from hft_platform.observability.metrics import get_metrics
 from hft_platform.risk.ledger_journal import JournalCorruptError, JournalError
 
@@ -93,8 +108,6 @@ OP_EPOCH_START: Final = 17
 SIDE_BUY: Final = 0
 SIDE_SELL: Final = 1
 
-R_JOURNAL_FULL: Final = 40
-
 RING_MAGIC: Final = 0x4A524E47_48465431
 SEG_MAGIC: Final = 0x4A534547_48465431
 VERSION: Final = 1
@@ -104,9 +117,15 @@ H_VERSION: Final = 1
 H_CAPACITY: Final = 2
 H_EPOCH: Final = 3
 J_NEXT: Final = 16
+J_NON_STATE: Final = 17
+J_CKPT_EVERY: Final = 18
 J_RELEASED: Final = 32
 J_FULL: Final = 48
 J_REFUSED: Final = 56
+
+DEFAULT_SHM_DIR: Final = "/dev/shm"
+SEGMENT_SUBDIR: Final = "hotpath_journal"
+DEFAULT_CHECKPOINT_EVERY: Final = 256
 
 MLOCK_REFUSE: Final = "refuse"
 MLOCK_WARN: Final = "warn"
@@ -123,6 +142,10 @@ class JournalFullError(JournalError):
 
 class JournalMlockError(JournalError):
     """mlock failed and the policy is to refuse."""
+
+
+class JournalRingSpaceError(JournalError):
+    """The ring directory (a tmpfs such as /dev/shm) is missing or has too little free space."""
 
 
 class JournalReplayError(JournalError):
@@ -166,6 +189,41 @@ def journal_append(ctl, recs, mask, op, order_id, packed, qty, price, ts_ns) -> 
     recs[base + 6] = ts_ns
     store_release(recs, base + 7, seq ^ COMMIT_XOR)
     ctl[J_NEXT] = seq + 1
+    if op == OP_CHECKPOINT or op == OP_EPOCH_START:
+        ctl[J_NON_STATE] += 1
+    return seq
+
+
+@njit(cache=True, nogil=True)
+def journal_state_seq(ctl) -> int:
+    """Committed records except CHECKPOINT and EPOCH_START: the ledger mirror's state sequence."""
+    return ctl[J_NEXT] - 1 - ctl[J_NON_STATE]
+
+
+@njit(cache=True, nogil=True)
+def journal_checkpoint(ctl, recs, mask, lg, ts_ns) -> int:
+    """Append CHECKPOINT now: w3 = ledger_checksum(lg), w4 = the journal state sequence.
+
+    Returns the CHECKPOINT sequence, or 0 when refused (R_JOURNAL_FULL).
+    """
+    return journal_append(ctl, recs, mask, OP_CHECKPOINT, 0, ledger_checksum(lg), journal_state_seq(ctl), 0, ts_ns)
+
+
+@njit(cache=True, nogil=True)
+def journal_append_state(ctl, recs, mask, lg, op, order_id, packed, qty, price, ts_ns) -> int:
+    """Append one ledger transition, then a CHECKPOINT every ctl[J_CKPT_EVERY] transitions.
+
+    lg is the kernel ledger arena after the transition was applied. The state
+    sequence counts every committed record except CHECKPOINT and EPOCH_START,
+    the numbering the ledger mirror uses. A refused CHECKPOINT is skipped; the
+    next one is due after another J_CKPT_EVERY transitions. Returns the
+    transition's sequence, or 0 when it was refused (R_JOURNAL_FULL).
+    """
+    seq = journal_append(ctl, recs, mask, op, order_id, packed, qty, price, ts_ns)
+    if seq != 0 and op != OP_CHECKPOINT and op != OP_EPOCH_START:
+        every = ctl[J_CKPT_EVERY]
+        if every > 0 and journal_state_seq(ctl) % every == 0:
+            journal_checkpoint(ctl, recs, mask, lg, ts_ns)
     return seq
 
 
@@ -244,6 +302,45 @@ def _fsync_dir(path: str) -> None:
         os.close(fd)
 
 
+def check_ring_space(ring_path: str | os.PathLike[str], size: int) -> None:
+    """Refuse a ring whose directory is missing or cannot hold size bytes.
+
+    tmpfs accepts ftruncate beyond its free space (the file is sparse), so
+    without this check a too-small /dev/shm shows up later as a failed mlock or
+    a SIGBUS on the first append that touches an unbacked page.
+    """
+    directory = os.path.dirname(os.path.abspath(os.fspath(ring_path)))
+    if not os.path.isdir(directory):
+        raise JournalRingSpaceError(
+            f"journal ring directory {directory} is missing; mount a tmpfs there (for example /dev/shm)"
+        )
+    stats = os.statvfs(directory)
+    free = stats.f_bavail * stats.f_frsize
+    if free < size:
+        raise JournalRingSpaceError(
+            f"journal ring directory {directory} has {free} bytes free and the ring needs {size}; "
+            "raise the container shm_size or lower the journal capacity"
+        )
+
+
+def shm_paths(
+    name: str, wal_dir: str | os.PathLike[str], *, epoch: int, shm_dir: str | os.PathLike[str] = DEFAULT_SHM_DIR
+) -> tuple[str, str]:
+    """Ring path on tmpfs and segment directory under the WAL directory for one journal epoch.
+
+    The ring file is per epoch (an existing ring is the previous epoch's
+    recovery input); the segment directory is shared by every epoch of name,
+    and segment file names carry the epoch.
+    """
+    if not name or os.sep in name or name.startswith("."):
+        raise ValueError(f"journal name must be a plain file name component, got {name!r}")
+    if epoch < 1:
+        raise ValueError("epoch must be positive")
+    ring_path = os.path.join(os.fspath(shm_dir), f"hft-hotpath-journal-{name}-e{epoch:06d}.ring")
+    segment_dir = os.path.join(os.fspath(wal_dir), SEGMENT_SUBDIR, name)
+    return ring_path, segment_dir
+
+
 class HotpathJournal:
     """Owner of one journal epoch: the mlocked tmpfs ring and the drainer thread.
 
@@ -287,6 +384,8 @@ class HotpathJournal:
         "_batches",
         "_reported_refused",
         "_was_full",
+        "_full_flag",
+        "_full_index",
         "drainer_error",
     )
 
@@ -302,11 +401,14 @@ class HotpathJournal:
         fsync: bool = True,
         idle_wait_s: float = 0.0002,
         mlock_policy: str | None = None,
+        checkpoint_every: int = DEFAULT_CHECKPOINT_EVERY,
     ) -> None:
         if capacity <= 0 or capacity & (capacity - 1):
             raise ValueError(f"journal capacity must be a power of two, got {capacity}")
         if epoch < 1 or segment_records < 1 or batch_max < 1:
             raise ValueError("epoch, segment_records and batch_max must be positive")
+        if checkpoint_every < 0:
+            raise ValueError("checkpoint_every must be zero (off) or positive")
         policy = default_mlock_policy() if mlock_policy is None else mlock_policy
         if policy not in (MLOCK_REFUSE, MLOCK_WARN):
             raise ValueError(f"mlock_policy must be {MLOCK_REFUSE!r} or {MLOCK_WARN!r}, got {policy!r}")
@@ -320,6 +422,7 @@ class HotpathJournal:
         self.fsync = fsync
         self.idle_wait_s = idle_wait_s
         size = (HEADER_WORDS + capacity * REC_WORDS) * 8
+        check_ring_space(self.ring_path, size)
         os.makedirs(self.segment_dir, exist_ok=True)
         self._fd = os.open(self.ring_path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
         try:
@@ -352,6 +455,10 @@ class HotpathJournal:
         self.ctl[H_EPOCH] = epoch
         self.ctl[J_NEXT] = 1
         self.ctl[J_RELEASED] = 0
+        self.ctl[J_NON_STATE] = 0
+        self.ctl[J_CKPT_EVERY] = checkpoint_every
+        self._full_flag: np.ndarray | None = None
+        self._full_index = 0
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -396,10 +503,71 @@ class HotpathJournal:
     def refused(self) -> int:
         return int(self.ctl[J_REFUSED])
 
+    @property
+    def state_seq(self) -> int:
+        """Committed records except CHECKPOINT and EPOCH_START (the mirror's state sequence)."""
+        return int(journal_state_seq(self.ctl))
+
+    @classmethod
+    def in_shm(
+        cls,
+        name: str,
+        wal_dir: str | os.PathLike[str],
+        *,
+        epoch: int = 1,
+        shm_dir: str | os.PathLike[str] = DEFAULT_SHM_DIR,
+        **kwargs: Any,
+    ) -> HotpathJournal:
+        """Ring on tmpfs (shm_dir, default /dev/shm), group-committed segments under wal_dir; see shm_paths."""
+        ring_path, segment_dir = shm_paths(name, wal_dir, epoch=epoch, shm_dir=shm_dir)
+        return cls(ring_path, segment_dir, epoch=epoch, **kwargs)
+
+    def attach_full_flag(self, flag: np.ndarray, index: int) -> None:
+        """Publish the full state into flag[index] (the kernel's ctl[K_JOURNAL_FULL]).
+
+        Stored 1 by a refused append, by every drainer pass that sees J_FULL and
+        when the drainer fails; stored 0 only when the drainer clears J_FULL.
+        The current state is published at once.
+        """
+        if flag.dtype != np.int64 or flag.ndim != 1 or not 0 <= index < flag.shape[0]:
+            raise ValueError("full flag must be a 1-d int64 array and index inside it")
+        self._full_flag = flag
+        self._full_index = index
+        self._publish_full(1 if self.drainer_error is not None or self.ctl[J_FULL] else 0)
+
+    def _publish_full(self, value: int) -> None:
+        flag = self._full_flag
+        if flag is not None:
+            store_release_py(flag, self._full_index, value)
+
     def append(self, op: int, order_id: int, packed: int, qty: int, price: int, ts_ns: int) -> int:
         """Python-side append under the producer lock; raises JournalFullError when refused."""
         with self._lock:
             seq = journal_append(self.ctl, self.recs, self.mask, op, order_id, packed, qty, price, ts_ns)
+            if seq == 0:
+                self._publish_full(1)
+        if seq == 0:
+            raise JournalFullError(METRIC_REASON)
+        return int(seq)
+
+    def append_state(
+        self, lg: np.ndarray, op: int, order_id: int, packed: int, qty: int, price: int, ts_ns: int
+    ) -> int:
+        """append for a ledger transition already applied to lg, plus the CHECKPOINT when one is due."""
+        with self._lock:
+            seq = journal_append_state(self.ctl, self.recs, self.mask, lg, op, order_id, packed, qty, price, ts_ns)
+            if seq == 0:
+                self._publish_full(1)
+        if seq == 0:
+            raise JournalFullError(METRIC_REASON)
+        return int(seq)
+
+    def checkpoint(self, lg: np.ndarray, ts_ns: int) -> int:
+        """Append a CHECKPOINT of lg now; raises JournalFullError when refused."""
+        with self._lock:
+            seq = journal_checkpoint(self.ctl, self.recs, self.mask, lg, ts_ns)
+            if seq == 0:
+                self._publish_full(1)
         if seq == 0:
             raise JournalFullError(METRIC_REASON)
         return int(seq)
@@ -523,6 +691,8 @@ class HotpathJournal:
         refused = int(self.ctl[J_REFUSED])
         full = bool(self.ctl[J_FULL])
         metrics = get_metrics()
+        if full:
+            self._publish_full(1)
         if (full or refused > self._reported_refused) and not self._was_full:
             self._was_full = True
             logger.error("hotpath_journal_full", path=self.ring_path, drained=self._drained, refused=refused)
@@ -536,6 +706,7 @@ class HotpathJournal:
             self._reported_refused = refused
         if full and int(self.ctl[J_NEXT]) - 1 - self._drained <= self.capacity // 2:
             self.ctl[J_FULL] = 0
+            self._publish_full(0)
             full = False
         if self._was_full and not full:
             self._was_full = False
@@ -552,6 +723,7 @@ class HotpathJournal:
                     self._stop.wait(self.idle_wait_s)
         except OSError as exc:
             self.drainer_error = exc
+            self._publish_full(1)
             logger.error("hotpath_journal_drainer_failed", error=type(exc).__name__, drained=self._drained)
             metrics = get_metrics()
             if metrics is not None:
