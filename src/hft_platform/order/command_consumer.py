@@ -30,6 +30,12 @@ HALT predicate: ctl[K_SG_STATE] is SG_HALT or outside the known states (fail clo
 the row's stamped CMD_SG_STATE is SG_HALT. It applies to OP_NEW only: cancels and other kinds are never blocked
 by HALT or by the deadline. The adapter re-checks HALT and the deadline again before its own SDK call.
 
+Order-window stamps (layout.py): take_checked writes CMD_VERDICT_TSC into out_row after the checks (nogil);
+step() writes CMD_GIL_TSC once take_checked has returned and the GIL is held again; _send writes CMD_SDK_TSC
+just before the dispatcher call, where the SDK place_order call is (or will be) made. All three go into the
+consumer's private row, never into the ring slot. An optional WindowRecorder copies the stamps of every settled
+command into its preallocated ring (off the order path: after the dispatch).
+
 INTRINSIC_ACQUIRE, INTRINSIC_TSC and INTRINSIC_RELAX alias the numba intrinsics as Any, so mypy does not type-check the
 compiled bodies (numba resolves the same objects at compile time).
 
@@ -57,20 +63,24 @@ from hft_platform.hotpath.layout import (
     CMD_CREATED_NS,
     CMD_DEADLINE_MONO,
     CMD_DECISION_PRICE,
+    CMD_GIL_TSC,
     CMD_INTENT_ID,
     CMD_KIND,
     CMD_PRICE,
     CMD_QTY,
+    CMD_SDK_TSC,
     CMD_SG_STATE,
     CMD_SIDE,
     CMD_SYM,
     CMD_TAKE_TSC,
+    CMD_VERDICT_TSC,
     FBK_RISK_FEEDBACK,
     OP_NEW,
     SIDE_BUY,
 )
 from hft_platform.hotpath.ring import SpscRing
 from hft_platform.hotpath.risk import K_SG_STATE, SG_HALT, SG_NORMAL
+from hft_platform.hotpath.window_recorder import WindowRecorder
 
 logger = structlog.get_logger(__name__)
 
@@ -114,7 +124,8 @@ def take_checked(slots: Any, cursors: Any, mask: int, out_row: Any, ctl: Any, cl
     when nothing was published, V_BAD_RING when the ring or out_row cannot hold a stamped row (the slot stays
     published), otherwise the verdict for the row now in out_row: V_GO, V_ABORT_HALT or V_ABORT_DEADLINE. The
     slot is released by take_cmd before the checks run; the checks read only the private copy and the control
-    word. Only OP_NEW is checked; every other kind is V_GO.
+    word. Only OP_NEW is checked; every other kind is V_GO. When out_row is wide enough, CMD_VERDICT_TSC is
+    stamped into it once the verdict is known.
     """
     start = INTRINSIC_TSC()
     while True:
@@ -126,14 +137,17 @@ def take_checked(slots: Any, cursors: Any, mask: int, out_row: Any, ctl: Any, cl
         if INTRINSIC_TSC() - start >= spin_ticks:
             return V_IDLE
         INTRINSIC_RELAX()
-    if out_row[CMD_KIND] != OP_NEW:
-        return V_GO
-    if halt_raised(ctl, out_row):
-        return V_ABORT_HALT
-    deadline = out_row[CMD_DEADLINE_MONO]
-    if deadline != 0 and clock_now(ctl, clk)[1] > deadline:
-        return V_ABORT_DEADLINE
-    return V_GO
+    verdict = V_GO
+    if out_row[CMD_KIND] == OP_NEW:
+        if halt_raised(ctl, out_row):
+            verdict = V_ABORT_HALT
+        else:
+            deadline = out_row[CMD_DEADLINE_MONO]
+            if deadline != 0 and clock_now(ctl, clk)[1] > deadline:
+                verdict = V_ABORT_DEADLINE
+    if out_row.shape[0] > CMD_VERDICT_TSC:
+        out_row[CMD_VERDICT_TSC] = INTRINSIC_TSC()
+    return verdict
 
 
 class AbortRecord(NamedTuple):
@@ -270,6 +284,7 @@ class CommandConsumer:
         push_feedback: Callable[..., bool] | None = None,
         on_other: Callable[[Sequence[int]], None] | None = None,
         observer: Callable[[np.ndarray, int], None] | None = None,
+        recorder: WindowRecorder | None = None,
         tsc_hz: int | None = None,
         spin_ns: int = DEFAULT_SPIN_NS,
         idle_sleep_ns: int = DEFAULT_IDLE_SLEEP_NS,
@@ -297,6 +312,8 @@ class CommandConsumer:
         self._push_feedback = push_feedback
         self._on_other = on_other
         self._observer = observer
+        self._recorder = recorder
+        self._stamped = ring.slots.shape[1] > CMD_SDK_TSC
         self._cpu = cpu
         self._spin_ticks = spin_ns * hz // NS_PER_S
         self._idle_sleep_s = idle_sleep_ns / NS_PER_S
@@ -395,6 +412,8 @@ class CommandConsumer:
         verdict = int(take_checked(self._slots, self._cursors, self._mask, self._row, self._ctl, self._clk, spin_ticks))
         if verdict < 0:
             return verdict
+        if self._stamped:
+            self._row[CMD_GIL_TSC] = read_tsc()
         self._settle(verdict)
         return verdict
 
@@ -435,6 +454,11 @@ class CommandConsumer:
             else:
                 self._send(fields)
         finally:
+            if self._recorder is not None:
+                try:
+                    self._recorder.record(row, verdict)
+                except Exception:
+                    logger.exception("command_consumer_recorder_error")
             if self._observer is not None:
                 try:
                     self._observer(row, verdict)
@@ -445,6 +469,8 @@ class CommandConsumer:
         sent_phase = False
         try:
             cmd = self._builder(fields)
+            if self._stamped:
+                self._row[CMD_SDK_TSC] = read_tsc()
             sent_phase = True
             self._dispatch(cmd)
         except DispatchNotSent as exc:

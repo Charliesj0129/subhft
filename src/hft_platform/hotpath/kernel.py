@@ -25,6 +25,7 @@ from hft_platform.hotpath.layout import (
     BOOK_SPREAD,
     CMD_AUX0,
     CMD_AUX1,
+    CMD_CB_TSC,
     CMD_CMD_ID,
     CMD_CREATED_NS,
     CMD_DEADLINE_MONO,
@@ -35,6 +36,8 @@ from hft_platform.hotpath.layout import (
     CMD_KIND,
     CMD_PRICE,
     CMD_QTY,
+    CMD_R47_T0,
+    CMD_R47_T1,
     CMD_REASON,
     CMD_SG_STATE,
     CMD_SIDE,
@@ -45,6 +48,7 @@ from hft_platform.hotpath.layout import (
     EV_ASK_QTY,
     EV_BID_PX,
     EV_BID_QTY,
+    EV_CB_TSC,
     EV_INGEST_TSC,
     EV_KIND,
     EV_LAST_PX,
@@ -182,6 +186,66 @@ def classify(st, s, price):
 
 
 @njit(cache=True, nogil=True, inline="always")
+def write_cmd_traced(
+    cmds,
+    cmd_cur,
+    cmd_mask,
+    g,
+    kind,
+    s,
+    side,
+    price,
+    qty,
+    intent_id,
+    cmd_id,
+    created,
+    deadline,
+    sg,
+    dprice,
+    tsc_in,
+    reason,
+    aux0,
+    aux1,
+    t0,
+    cb,
+    r47_t0,
+    r47_t1,
+):
+    """Publish one command row with every producer stamp: t0 (intent start), cb and r47_t0/r47_t1 (0 = unstamped).
+
+    CMD_DONE_TSC (t1) is read here, just before the release store. Every producer word is written on every
+    publish, so a reused slot never carries a previous row's stamp.
+    """
+    head = cmd_cur[HEAD]
+    if head - load_acquire(cmd_cur, TAIL) > cmd_mask:
+        g[G_CMD_FULL] += 1
+        return False
+    row = cmds[head & cmd_mask]
+    row[CMD_KIND] = kind
+    row[CMD_SYM] = s
+    row[CMD_SIDE] = side
+    row[CMD_PRICE] = price
+    row[CMD_QTY] = qty
+    row[CMD_INTENT_ID] = intent_id
+    row[CMD_CMD_ID] = cmd_id
+    row[CMD_CREATED_NS] = created
+    row[CMD_DEADLINE_MONO] = deadline
+    row[CMD_SG_STATE] = sg
+    row[CMD_DECISION_PRICE] = dprice
+    row[CMD_INGEST_TSC] = tsc_in
+    row[CMD_REASON] = reason
+    row[CMD_AUX0] = aux0
+    row[CMD_AUX1] = aux1
+    row[CMD_T0_TSC] = t0
+    row[CMD_CB_TSC] = cb
+    row[CMD_R47_T0] = r47_t0
+    row[CMD_R47_T1] = r47_t1
+    row[CMD_DONE_TSC] = rdtsc()
+    store_release(cmd_cur, HEAD, head + 1)
+    return True
+
+
+@njit(cache=True, nogil=True, inline="always")
 def write_cmd_stamped(
     cmds,
     cmd_cur,
@@ -204,31 +268,35 @@ def write_cmd_stamped(
     aux1,
     t0,
 ):
-    """Publish one command row: t0 is the caller's intent-start stamp, CMD_DONE_TSC is read here (t1)."""
-    head = cmd_cur[HEAD]
-    if head - load_acquire(cmd_cur, TAIL) > cmd_mask:
-        g[G_CMD_FULL] += 1
-        return False
-    row = cmds[head & cmd_mask]
-    row[CMD_KIND] = kind
-    row[CMD_SYM] = s
-    row[CMD_SIDE] = side
-    row[CMD_PRICE] = price
-    row[CMD_QTY] = qty
-    row[CMD_INTENT_ID] = intent_id
-    row[CMD_CMD_ID] = cmd_id
-    row[CMD_CREATED_NS] = created
-    row[CMD_DEADLINE_MONO] = deadline
-    row[CMD_SG_STATE] = sg
-    row[CMD_DECISION_PRICE] = dprice
-    row[CMD_INGEST_TSC] = tsc_in
-    row[CMD_REASON] = reason
-    row[CMD_AUX0] = aux0
-    row[CMD_AUX1] = aux1
-    row[CMD_T0_TSC] = t0
-    row[CMD_DONE_TSC] = rdtsc()
-    store_release(cmd_cur, HEAD, head + 1)
-    return True
+    """Publish one command row: t0 is the caller's intent-start stamp, CMD_DONE_TSC is read here (t1).
+
+    The callback and R47 stamps stay 0 (not stamped).
+    """
+    return write_cmd_traced(
+        cmds,
+        cmd_cur,
+        cmd_mask,
+        g,
+        kind,
+        s,
+        side,
+        price,
+        qty,
+        intent_id,
+        cmd_id,
+        created,
+        deadline,
+        sg,
+        dprice,
+        tsc_in,
+        reason,
+        aux0,
+        aux1,
+        t0,
+        0,
+        0,
+        0,
+    )
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -331,8 +399,14 @@ def acknowledge_fault(ctl, g):
 
 
 @njit(cache=True, nogil=True, inline="always")
-def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, now_wall, now_mono, tsc_in):
+def emit_intents_traced(
+    n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, now_wall, now_mono, tsc_in, cb, r47_t0, r47_t1
+):
     """Risk-check and publish the n intent rows of one R47 decision.
+
+    cb is the event's broker-callback stamp and r47_t0/r47_t1 bracket the R47
+    call that produced the rows; every row of the decision carries all three
+    (0 = unstamped).
 
     Command space for all n rows is checked first; a shortfall, or any row
     that still cannot be written, latches the sticky fault (raise_fault), so
@@ -352,7 +426,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
         side = ib[k, IB_SIDE]
         if kind == IBK_CANCEL or kind == IBK_CANCEL_STALE:
             op = OP_CANCEL_SIDE_STALE if kind == IBK_CANCEL_STALE else OP_CANCEL_SIDE
-            if not write_cmd_stamped(
+            if not write_cmd_traced(
                 cmds,
                 cmd_cur,
                 cmd_mask,
@@ -373,6 +447,9 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                 0,
                 0,
                 t0,
+                cb,
+                r47_t0,
+                r47_t1,
             ):
                 raise_fault(g)
             continue
@@ -390,7 +467,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
             code, aux0, aux1 = risk_decide_new(ctl, rk, s, side, price, qty, now_wall, now_mono, 0, 0)
         if SLOW_FIRST <= code <= SLOW_LAST:
             g[G_SLOW] += 1
-            if not write_cmd_stamped(
+            if not write_cmd_traced(
                 cmds,
                 cmd_cur,
                 cmd_mask,
@@ -411,6 +488,9 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                 aux0,
                 aux1,
                 t0,
+                cb,
+                r47_t0,
+                r47_t1,
             ):
                 raise_fault(g)
                 r47_on_risk_feedback(st, s, side)
@@ -423,7 +503,7 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                 code = R_HALT_POST_APPROVE
             else:
                 deadline = now_mono + cf[CF_TTL_NS]
-                if write_cmd_stamped(
+                if write_cmd_traced(
                     cmds,
                     cmd_cur,
                     cmd_mask,
@@ -444,12 +524,15 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
                     0,
                     0,
                     t0,
+                    cb,
+                    r47_t0,
+                    r47_t1,
                 ):
                     continue
                 code = R_CMD_RING_FULL
         g[G_REJECT] += 1
         r47_on_risk_feedback(st, s, side)
-        if not write_cmd_stamped(
+        if not write_cmd_traced(
             cmds,
             cmd_cur,
             cmd_mask,
@@ -470,8 +553,19 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
             aux0,
             aux1,
             t0,
+            cb,
+            r47_t0,
+            r47_t1,
         ):
             raise_fault(g)
+
+
+@njit(cache=True, nogil=True, inline="always")
+def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, now_wall, now_mono, tsc_in):
+    """emit_intents_traced without the callback and R47 stamps (both stay 0)."""
+    emit_intents_traced(
+        n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, now_wall, now_mono, tsc_in, 0, 0, 0
+    )
 
 
 CMD_RESERVE = 8
@@ -543,10 +637,29 @@ def process_event(
     if enabled and cmd_mask + 1 - (cmd_cur[HEAD] - load_acquire(cmd_cur, TAIL)) < CMD_RESERVE:
         g[G_CMD_FULL] += 1
     elif enabled:
+        r47_t0 = rdtsc()
         n = r47_on_stats(st, fl, g, cf, cff, s, mid_x2, books[s, BOOK_SPREAD], imb[s], now_wall, ib)
+        r47_t1 = rdtsc()
         if n > 0:
-            emit_intents(
-                n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, now_wall, now_mono, ev[EV_INGEST_TSC]
+            emit_intents_traced(
+                n,
+                ib,
+                books,
+                st,
+                g,
+                cf,
+                ctl,
+                rk,
+                cmds,
+                cmd_cur,
+                cmd_mask,
+                s,
+                now_wall,
+                now_mono,
+                ev[EV_INGEST_TSC],
+                ev[EV_CB_TSC],
+                r47_t0,
+                r47_t1,
             )
     if mid_x2 == 0:
         if st[s, ST_FE_HAS_PREV] == 0:
