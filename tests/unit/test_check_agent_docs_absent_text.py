@@ -35,3 +35,23 @@ def test_agent_docs_check_fails_on_memory_notes_without_a_routing_table(tmp_path
 def test_agent_docs_check_fails_on_a_path_that_does_not_exist(tmp_path):
     (tmp_path / "AGENTS.md").write_text("See `docs/nowhere.md`.\n")
     assert cad.main(["--root", str(tmp_path)]) == 1
+
+
+def test_agent_docs_check_fails_when_the_root_file_outgrows_its_budget(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("x" * (cad.TEXT_BUDGET["AGENTS.md"] + 1))
+    assert cad.main(["--root", str(tmp_path)]) == 1
+
+
+def test_repository_project_skills_each_have_ablation_evidence():
+    """A project skill comes back only with an ablation record that kept it (`skill-kept: <name>`)."""
+    kept = set()
+    for record in (ROOT / "docs/agent-harness").glob("*.md"):
+        kept |= {
+            line.split(":", 1)[1].strip() for line in record.read_text().splitlines() if line.startswith("skill-kept:")
+        }
+    skills = {p.parent.name for p in (ROOT / ".agent/skills").glob("*/SKILL.md")}
+    assert sorted(skills - kept) == []
+
+
+def test_agent_docs_check_repository_root_text_is_within_budget():
+    assert cad.main(["--root", str(ROOT)]) == 0

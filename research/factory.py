@@ -370,7 +370,7 @@ _LOCAL_RESEARCH_REF_ALIASES: dict[str, str] = {
     "memory/backtest_method_reliability": "docs/runbooks/backtest-engine-selection.md",
     "r47_backtest_data_regression": "docs/incidents/2026-04-24-r47-backtest-credibility-audit.md",
     "r47_maker_strategy": "research/alphas/r47_maker_pivot/manifest.yaml",
-    "r47_structural_properties": ".agent/skills/hft-mm-design/SKILL.md",
+    "r47_structural_properties": "docs/research/r47-structural-properties.md",
     "r47_tmfd6_economics": "outputs/team_artifacts/alpha-research/r47_tmfd6_economics.md",
     "r7_summary C66 hedge-cost-dominance lesson": (
         "outputs/team_artifacts/alpha-research/archive/"

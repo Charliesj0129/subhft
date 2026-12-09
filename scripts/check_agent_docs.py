@@ -237,6 +237,21 @@ def check_memory_table(root: Path, drift: set[str], errors: list[str], seen: set
         errors.append(f"memory-table: README routing table lists `{name}` which does not exist")
 
 
+#: Context budget for always-loaded agent text (bytes). The 2026-12-09 ablation
+#: (docs/agent-harness/ablation-2026-12-09.md) found no measurable gain from
+#: 14.7 KB of root rules plus 30 skills over the minimal root file. Raising a
+#: budget or adding a skill needs a new ablation that clears the pre-registered
+#: rule, not a larger number here.
+TEXT_BUDGET = {"AGENTS.md": 2500, "CLAUDE.md": 300}
+
+
+def check_text_budget(root: Path, errors: list[str]) -> None:
+    for name, limit in TEXT_BUDGET.items():
+        path = root / name
+        if path.is_file() and path.stat().st_size > limit:
+            errors.append(f"budget: {name} is {path.stat().st_size} bytes (budget {limit}); see the ablation record")
+
+
 def load_known_drift(root: Path) -> set[str]:
     path = root / KNOWN_DRIFT_FILE
     if not path.is_file():
@@ -267,6 +282,7 @@ def main(argv: list[str] | None = None) -> int:
     check_path_refs(root, drift, errors, seen)
     check_skills(root, drift, errors, warnings, seen)
     check_memory_table(root, drift, errors, seen)
+    check_text_budget(root, errors)
 
     for line in errors:
         print(f"ERROR {line}")
