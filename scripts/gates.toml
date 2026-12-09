@@ -1,0 +1,118 @@
+# Gate registry: every check/guard/gate script, its make target, and whether CI runs it.
+#
+# Contract (enforced by tests/unit/test_gate_registry_contract.py):
+#   * `--help` exits 0; an unknown flag exits 2 (argparse).
+#   * Exit 0 = pass, 1 = findings, 2 = usage or environment error.
+#   * `make <target>` runs the script; ci = true means .github/workflows/ci.yml
+#     runs `make <target>` (or `make <via>`, a target that has it as a prerequisite). ci = false needs a reason a reviewer can check.
+#   * A new scripts/check_*.py, *_guard.py, *_gate.py or *_scan.py fails the test
+#     until it is registered here.
+
+[gate.agent-docs-check]
+script = "scripts/check_agent_docs.py"
+ci = true
+via = "harness-check"
+
+[gate.arch-gate]
+script = "scripts/arch_conformance_gate.py"
+ci = true
+
+[gate.coverage-domain]
+script = "scripts/check_coverage_domains.py"
+ci = true
+
+[gate.discipline]
+script = "scripts/check_discipline.py"
+ci = true
+
+[gate.discipline-hft]
+script = "scripts/check_discipline.py"
+ci = true
+
+[gate.float-gate]
+script = "scripts/check_float_in_financial_paths.py"
+ci = true
+
+[gate.test-assertion-check]
+script = "scripts/check_test_assertions.py"
+ci = true
+
+[gate.test-collection-check]
+script = "scripts/check_test_collection.py"
+ci = true
+
+[gate.test-name-check]
+script = "scripts/check_test_naming.py"
+ci = true
+
+[gate.test-quality-pattern-check]
+script = "scripts/check_test_quality_patterns.py"
+ci = true
+
+[gate.dead-config-scan]
+script = "scripts/dead_config_scan.py"
+ci = true
+
+[gate.dead-metrics-scan]
+script = "scripts/dead_metrics_scan.py"
+ci = true
+
+[gate.docs-contract-check]
+script = "scripts/docs_contract_check.py"
+ci = true
+
+[gate.env-vars-guard]
+script = "scripts/env_var_reference_guard.py"
+ci = true
+
+[gate.research-check]
+script = "scripts/research_check.py"
+ci = true
+
+[gate.benchmark-darwin-gate]
+script = "scripts/benchmark_gate.py"
+ci = true
+
+[gate.harness-check]
+script = "scripts/check_agent_docs.py"
+ci = true
+
+[gate.callback-latency-report]
+script = "scripts/callback_latency_guard.py"
+ci = false
+reason = "reads a live Prometheus; operator report"
+
+[gate.feature-canary-report]
+script = "scripts/feature_canary_guard.py"
+ci = false
+reason = "reads a live Prometheus; operator report"
+
+[gate.ch-query-guard-check]
+script = "scripts/ch_query_guard.py"
+ci = false
+reason = "checks operator-supplied SQL before it runs against ClickHouse"
+
+[gate.canary-evaluate]
+script = "scripts/code_canary_gate.py"
+ci = false
+reason = "release operation on a running deployment"
+
+[gate.deploy-drift-check]
+script = "scripts/deploy_drift_guard.py"
+ci = false
+reason = "compares a deployment host against a snapshot"
+
+[gate.release-channel-gate]
+script = "scripts/release_channel_guard.py"
+ci = false
+reason = "release operation on a running deployment"
+
+[gate.release-first-ops-gate]
+script = "scripts/release_first_ops_gate.py"
+ci = false
+reason = "release operation on a running deployment"
+
+[gate.broad-except-audit]
+script = "scripts/audit_broad_except.py"
+ci = false
+reason = "report-only inventory (docs/architecture/hot-path-broad-except-inventory.md); HFT-D001/D003 gate the same code"

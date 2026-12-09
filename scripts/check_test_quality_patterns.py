@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
 import sys
 from pathlib import Path
@@ -74,15 +75,12 @@ def _collect_violations(py_file: Path, node: ast.FunctionDef | ast.AsyncFunction
     for child in ast.walk(node):
         if isinstance(child, ast.Assert) and _is_tautological_or_assert(child.test):
             violations.append(
-                f"  {py_file}:{child.lineno} {node.name}: tautological assertion "
-                f"('{ast.unparse(child.test)}')"
+                f"  {py_file}:{child.lineno} {node.name}: tautological assertion ('{ast.unparse(child.test)}')"
             )
         if isinstance(child, ast.Try):
             for handler in child.handlers:
                 if _is_blanket_except_pass(handler):
-                    violations.append(
-                        f"  {py_file}:{handler.lineno} {node.name}: blanket 'except Exception: pass'"
-                    )
+                    violations.append(f"  {py_file}:{handler.lineno} {node.name}: blanket 'except Exception: pass'")
     return violations
 
 
@@ -108,10 +106,7 @@ def main() -> int:
         print("Weak test quality patterns found:")
         for line in violations:
             print(line)
-        print(
-            "\nReplace tautologies and blanket swallow blocks with assertions that "
-            "prove a concrete postcondition."
-        )
+        print("\nReplace tautologies and blanket swallow blocks with assertions that prove a concrete postcondition.")
         return 1
 
     print("No weak test quality patterns found.")
@@ -119,4 +114,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(
+        description="Detect weak test assertion patterns. Exit 0 pass, 1 findings, 2 usage."
+    ).parse_args()
     sys.exit(main())

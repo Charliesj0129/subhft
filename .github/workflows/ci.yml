@@ -138,6 +138,9 @@ jobs:
       - name: Guard env vars reference coverage
         run: make env-vars-guard
 
+      - name: Agent harness gate (agent docs, hooks, gate registry)
+        run: make harness-check
+
       - name: Docs contract report (report mode, never fails the build)
         run: make docs-contract-check
         continue-on-error: true
