@@ -75,6 +75,30 @@ def read_event() -> dict:
     return e if isinstance(e, dict) else {}
 
 
+def project_root(start: str | None = None) -> str:
+    """Nearest ancestor of `start` (default: cwd) holding a `.git` entry, else `start`.
+
+    Markers and checkers used to be opened relative to the process cwd, so a tool
+    call issued from `tests/` saw no delegation window at all and the scope guard
+    allowed every write. The repository root, not the cwd, owns those files.
+    """
+    cur = os.path.abspath(start or os.getcwd())
+    probe = cur
+    while True:
+        if os.path.exists(os.path.join(probe, ".git")):
+            return probe
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return cur
+        probe = parent
+
+
+def event_cwd(event: dict) -> str:
+    """The directory the tool call runs in: the event's `cwd`, else the process cwd."""
+    cwd = event.get("cwd")
+    return cwd if isinstance(cwd, str) and os.path.isdir(cwd) else os.getcwd()
+
+
 def block(reason: str) -> None:
     """PreToolUse: exit 2 denies the call; stderr goes back to the model."""
     print(reason, file=sys.stderr)

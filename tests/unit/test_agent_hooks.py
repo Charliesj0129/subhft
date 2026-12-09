@@ -1755,3 +1755,50 @@ def test_hooks_leave_a_quoted_ampersand_in_a_harmless_command_alone(tmp_path):
         assert r.returncode == 0, f"read-only command blocked: {cmd!r} -> {r.stderr}"
     r = _gate(tmp_path, 'git commit -m "notes & gh pr merge 7 later"')
     assert r.returncode == 0, f"a quoted mention was read as a merge: {r.stderr}"
+
+
+# --- repository-root resolution (2026-12-09) -----------------------------------
+
+
+def test_scope_guard_blocks_subagent_write_issued_from_a_subdirectory(tmp_path):
+    (tmp_path / ".git").mkdir()
+    _setup_delegation(tmp_path)
+    sub = tmp_path / "tests"
+    sub.mkdir()
+    event = {
+        "agent_type": "hft-executor",
+        "cwd": str(sub),
+        "tool_input": {"file_path": "unit/test_other.py"},
+    }
+    r = run_hook("scope_guard.py", event, sub)
+    assert r.returncode == 2
+    assert "tests/unit/test_other.py" in r.stderr
+
+
+def test_scope_guard_allows_listed_path_given_relative_to_a_subdirectory(tmp_path):
+    (tmp_path / ".git").mkdir()
+    _setup_delegation(tmp_path)
+    sub = tmp_path / "tests"
+    sub.mkdir()
+    event = {"agent_type": "hft-executor", "cwd": str(sub), "tool_input": {"file_path": "unit/test_foo.py"}}
+    r = run_hook("scope_guard.py", event, sub)
+    assert r.returncode == 0, r.stderr
+
+
+def test_commit_audit_finds_the_marker_from_a_subdirectory(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "a.txt").write_text("a")
+    subprocess.run(["git", "add", "a.txt"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x"], cwd=tmp_path, check=True)
+    (tmp_path / "c.txt").write_text("c")
+    subprocess.run(["git", "add", "c.txt"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "y"], cwd=tmp_path, check=True)
+    rt = tmp_path / ".agent/runtime"
+    rt.mkdir(parents=True)
+    (rt / "commit-allowlist.json").write_text(json.dumps({"allowed": ["b.txt"]}))
+    sub = tmp_path / "docs"
+    sub.mkdir()
+    event = {"cwd": str(sub), "tool_input": {"command": "git commit -m x"}}
+    r = run_hook("commit_audit.py", event, sub)
+    assert r.returncode == 2
+    assert "c.txt" in r.stderr
