@@ -185,7 +185,10 @@ def _lint_skill_dir(skill_dir: Path, report: Callable[[str, str], None], warning
 def check_skills(root: Path, drift: set[str], errors: list[str], warnings: list[str], seen: set[str]) -> None:
     skills = root / ".agent/skills"
     if not skills.is_dir():
-        errors.append("skills: .agent/skills is missing")
+        # No project skills is a valid state; a link left pointing at nothing is not.
+        for link in _SKILL_LINKS:
+            if (root / link).is_symlink():
+                errors.append(f"skills: `{link}` links to a missing .agent/skills")
         return
 
     def report(name: str, message: str) -> None:
@@ -210,7 +213,9 @@ def check_memory_table(root: Path, drift: set[str], errors: list[str], seen: set
     memory = root / ".agent/memory"
     readme = memory / "README.md"
     if not readme.is_file():
-        errors.append("memory-table: .agent/memory/README.md is missing")
+        # No memory notes at all is valid; notes without the routing table are not.
+        if any(memory.glob("*.md")):
+            errors.append("memory-table: .agent/memory/README.md is missing")
         return
     listed: set[str] = set()
     for line in readme.read_text(encoding="utf-8").splitlines():
