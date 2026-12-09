@@ -73,6 +73,16 @@ ci = true
 script = "scripts/benchmark_gate.py"
 ci = true
 
+[gate.suppressions-check]
+script = "scripts/check_suppressions.py"
+ci = true
+via = "harness-check"
+
+[gate.commit-msg-check]
+script = "scripts/check_commit_msg.py"
+ci = false
+reason = "runs on every commit at the pre-commit commit-msg stage; CI sees squash-merge titles only"
+
 [gate.harness-check]
 script = "scripts/check_agent_docs.py"
 ci = true

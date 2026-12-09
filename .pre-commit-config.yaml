@@ -1,3 +1,4 @@
+default_install_hook_types: [pre-commit, commit-msg]
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.14.10
@@ -19,6 +20,11 @@ repos:
         language: system
         types: [python]
         pass_filenames: true
+      - id: conventional-commit
+        name: Conventional commit subject
+        entry: uv run python scripts/check_commit_msg.py
+        language: system
+        stages: [commit-msg]
       - id: conflict-markers
         name: Detect conflict markers (AWG-03)
         entry: bash -c 'grep -rn "<<<<<<< \|=======\|>>>>>>> " "$@" && echo "BLOCKED: conflict markers found" && exit 1 || exit 0'

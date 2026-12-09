@@ -123,7 +123,7 @@ format-check: ## Check code formatting without changes
 typecheck: ## Run mypy type checker
 	uv run mypy
 
-discipline: ## Run AST-based discipline enforcement (9 rules)
+discipline: ## Run AST-based discipline enforcement (HFT-* rules in scripts/check_discipline.py)
 	uv run python scripts/check_discipline.py --ci
 
 discipline-strict: ## Run discipline enforcement in strict mode (warnings block too)
@@ -148,8 +148,14 @@ git-session-check: ## Full git hygiene check (worktrees, branches, stash, confli
 agent-docs-check: ## Verify agent governing docs match the tree (paths, skill index, memory table)
 	$(PY) scripts/check_agent_docs.py
 
-harness-check: agent-docs-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
-	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py
+suppressions-check: ## No new reasonless noqa/type-ignore in src (ratchet: scripts/suppression_baseline.json)
+	$(PY) scripts/check_suppressions.py
+
+commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
+	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
+
+harness-check: agent-docs-check suppressions-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
+	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
 	$(PY) scripts/audit_broad_except.py

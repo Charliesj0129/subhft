@@ -418,7 +418,7 @@ _MONEY_FIELD_PATTERNS: tuple[str, ...] = (
     "premium",
 )
 
-# Domains where money values must be Decimal/scaled-int per CLAUDE.md Law 4.
+# Domains where money values must be scaled-int (Law 4).
 _MONEY_DOMAIN_PARTS = frozenset({"contracts", "order", "execution", "risk"})
 
 # Files exempt from HFT-P004. Scenario / what-if simulation code legitimately
@@ -468,7 +468,7 @@ def check_no_float_money(tree: ast.Module, path: Path) -> list[Violation]:
     """HFT-P004: float annotation on money-related field in price-precision domains.
 
     Enforces CLAUDE.md Law 4 (Precision): never use float for prices, balances,
-    fees, P&L, or notionals. Use Decimal or scaled int (x10000).
+    fees, P&L, or notionals. Use scaled int (x10000).
 
     Scope: contracts/, order/, execution/, risk/ (excluding stress_test.py).
     """
@@ -497,7 +497,7 @@ def check_no_float_money(tree: ast.Module, path: Path) -> list[Violation]:
                     line=node.lineno,
                     severity=Severity.HIGH,
                     rule_id="HFT-P004",
-                    message=f"'{name}: float' violates Law 4 (Precision); use Decimal or scaled int x10000",
+                    message=f"'{name}: float' violates Law 4 (Precision); use scaled int x10000",
                 ))
 
         # Function parameter annotations:  def buy(price: float, ...)
@@ -517,7 +517,7 @@ def check_no_float_money(tree: ast.Module, path: Path) -> list[Violation]:
                             rule_id="HFT-P004",
                             message=(
                                 f"parameter '{arg.arg}: float' violates Law 4 (Precision); "
-                                "use Decimal or scaled int x10000"
+                                "use scaled int x10000"
                             ),
                         ))
 
@@ -557,6 +557,60 @@ def check_file_size(tree: ast.Module, path: Path) -> list[Violation]:
         )]
     return []
 
+_BROKER_SDKS = ("shioaji", "fubon_neo")
+
+
+def check_broker_sdk_imports(tree: ast.Module, path: Path) -> list[Violation]:
+    """HFT-A004: broker SDK imported outside feed_adapter/ (platform code uses BrokerProtocol)."""
+    if "feed_adapter" in path.parts or _is_test_file(path) or "hft_platform" not in path.parts:
+        return []
+    violations: list[Violation] = []
+    for node in ast.walk(tree):
+        names: list[str] = []
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            names = [node.module]
+        for name in names:
+            if name.split(".", 1)[0] in _BROKER_SDKS:
+                violations.append(Violation(
+                    file=str(path),
+                    line=node.lineno,
+                    severity=Severity.HIGH,
+                    rule_id="HFT-A004",
+                    message=f"broker SDK '{name}' imported outside feed_adapter/; use BrokerProtocol",
+                ))
+    return violations
+
+
+def check_hot_path_decimal(tree: ast.Module, path: Path) -> list[Violation]:
+    """HFT-P005: Decimal constructed on the hot path (Law 4: scaled int, not Decimal).
+
+    Annotations and isinstance checks are allowed; building a Decimal is the
+    per-tick allocation and slow arithmetic the law forbids.
+    """
+    if not _is_hot_path(path) or _is_test_file(path):
+        return []
+    violations: list[Violation] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        is_decimal = (isinstance(f, ast.Name) and f.id == "Decimal") or (
+            isinstance(f, ast.Attribute) and f.attr == "Decimal" and isinstance(f.value, ast.Name)
+            and f.value.id == "decimal"
+        )
+        if is_decimal:
+            violations.append(Violation(
+                file=str(path),
+                line=node.lineno,
+                severity=Severity.HIGH,
+                rule_id="HFT-P005",
+                message="Decimal(...) on hot path; use scaled int x10000 (core/pricing.py at the boundary)",
+            ))
+    return violations
+
+
 ALL_CHECKS = [
     check_silent_except,
     check_pytest_in_sys_modules,
@@ -565,6 +619,8 @@ ALL_CHECKS = [
     check_no_float_money,
     check_except_without_reraise,
     check_file_size,
+    check_broker_sdk_imports,
+    check_hot_path_decimal,
 ]
 
 
@@ -654,8 +710,8 @@ def print_report(
 # D-rules (D001/D002/D003) are reported but non-blocking in default mode.
 # Only architecture (A*) and performance (P*) rules cause CI failure.
 _BLOCKING_RULES = frozenset({
-    "HFT-A001", "HFT-A002", "HFT-A003",
-    "HFT-P001", "HFT-P002", "HFT-P003", "HFT-P004",
+    "HFT-A001", "HFT-A002", "HFT-A003", "HFT-A004",
+    "HFT-P001", "HFT-P002", "HFT-P003", "HFT-P004", "HFT-P005",
 })
 
 
