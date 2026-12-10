@@ -4,7 +4,7 @@
 # Usage:
 #   scripts/check_git_preconditions.sh [--pre-merge|--post-merge|--session-start|--session-end|--narrow-commit|--full]
 #
-# --narrow-commit (SAFE-WITH-CARE support, see .agent/skills/git-safety):
+# --narrow-commit (SAFE-WITH-CARE support):
 #   gate for a path-scoped local commit in a legitimately dirty tree. Dirty
 #   tree is a warning, not a blocker; instead the staged set must exactly
 #   match ALLOWED_PATHS (space-separated, exported by the caller). Fail-closed

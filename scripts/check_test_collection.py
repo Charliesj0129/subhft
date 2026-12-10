@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import subprocess
 import sys
 
@@ -26,4 +27,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(
+        description="Report pytest collection errors in tests/unit (warn-only: exits 0). Exit 2 on usage error."
+    ).parse_args()
     sys.exit(main())
