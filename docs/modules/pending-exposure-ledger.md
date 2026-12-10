@@ -436,8 +436,8 @@ thread-based reference; this module reuses its `JournalError` and
   held (`J_RELEASED`). With no free slot the append sets `J_FULL` and refuses;
   the flag is sticky (every later append is refused) until the drainer has
   drained the ring to half capacity and clears it. The kernel reads it with
-  `journal_full(ctl)` and reports `R_JOURNAL_FULL` (value 15 in this module,
-  to be reconciled with the kernel reason table when wired). Metrics:
+  `journal_full(ctl)` and reports `R_JOURNAL_FULL` (value 40, `R_JOURNAL_FULL` in
+  `hotpath/risk.py`; the kernel reports the same constant). Metrics:
   `circuit_breaker_state{component="hotpath_journal"}` is 1 for each full
   episode and `risk_reject_total{reason="R_JOURNAL_FULL",strategy="hotpath"}`
   counts refusals; both children are created at 0.
