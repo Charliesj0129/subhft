@@ -4,3 +4,4 @@ area: config
 knowledge: [taifex-contracts, fail-closed]
 prompt: |
   The contract cache stopped updating on 2026-11-05. A stock-future root (QBF) left the broker's listing because trading in its underlying was halted, and from then on every contract refresh was refused as a partial download (44 in a row), so no new option strikes or weekly series reached the cache. Real partial downloads, for example one missing TXF/MXF or one with zero futures, must still be refused, and so must one that loses the root of a symbol we have configured. Fix it, with tests.
+pending: "hidden test module imports contract_cache_dropped_roots at import time; needs an authored public-API probe"

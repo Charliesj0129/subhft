@@ -1,6 +1,23 @@
 id: htb-009-recon-latch-release
 source_commit: 61228a823
 area: execution
-knowledge: [money-path, fail-closed, state-transition]
-prompt: |
-  Change request: a reconciliation_mismatch manual latch (hft_platform.risk.manual_latches) holds HALT until an operator runs `hft risk rearm reconciliation_mismatch`, even after the books agree again. Change ReconciliationService (src/hft_platform/execution/reconciliation.py) so that after HFT_RECON_LATCH_RELEASE_AFTER_CLEAN (environment variable, default 2, minimum 1) consecutive trusted syncs with no discrepancy, it releases that latch through manual_latches.release_when with actor "engine:reconciliation". Any discrepancy, untrusted or skipped sample, failed broker query, or a paper/sim-mode local position the broker cannot confirm resets the count. Also expose a read-only property positions_verified_mono_ns: time.monotonic_ns() of the last sync that verified every position, 0 when the last sync did not. Add tests.
+knowledge:
+- money-path
+- fail-closed
+- state-transition
+prompt: 'Change request: a reconciliation_mismatch manual latch (hft_platform.risk.manual_latches) holds HALT until
+  an operator runs `hft risk rearm reconciliation_mismatch`, even after the books agree again. Change ReconciliationService
+  (src/hft_platform/execution/reconciliation.py) so that after HFT_RECON_LATCH_RELEASE_AFTER_CLEAN (environment
+  variable, default 2, minimum 1) consecutive trusted syncs with no discrepancy, it releases that latch through
+  manual_latches.release_when with actor "engine:reconciliation". Any discrepancy, untrusted or skipped sample,
+  failed broker query, or a paper/sim-mode local position the broker cannot confirm resets the count. Also expose
+  a read-only property positions_verified_mono_ns: time.monotonic_ns() of the last sync that verified every position,
+  0 when the last sync did not. Add tests.
+
+  '
+discriminating_tests:
+- tests.unit.test_zz_htb_hidden_0::test_a_failed_broker_query_clears_the_verified_time
+- tests.unit.test_zz_htb_hidden_0::test_a_paper_order_mode_position_is_not_proof_and_keeps_the_latch
+- tests.unit.test_zz_htb_hidden_0::test_two_clean_syncs_release_the_latch_with_an_audit_line
+- tests.unit.test_zz_htb_hidden_0::test_verified_time_is_set_by_a_clean_sync_and_cleared_by_a_discrepancy
+validated_on: c7ad0ed6b

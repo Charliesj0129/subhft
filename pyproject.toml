@@ -156,6 +156,7 @@ known-first-party = ["hft_platform", "research"]
 "src/hft_platform/feed_adapter/shioaji_client.py" = ["E501"]
 # CLI entry points write to stdout by design; everywhere else logs through structlog.
 "src/hft_platform/cli/**" = ["T20"]
+"agent_bench/**" = ["T20"]  # CLI tool: stdout is its report
 "src/hft_platform/alpha/latency_audit.py" = ["T20"]
 "src/hft_platform/observability/metrics.py" = ["F401"]
 "src/hft_platform/config/wizard.py" = ["E501", "T20"]

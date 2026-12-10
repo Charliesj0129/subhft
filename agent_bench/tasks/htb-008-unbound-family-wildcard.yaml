@@ -1,6 +1,16 @@
 id: htb-008-unbound-family-wildcard
 source_commit: 7f709abdf
 area: strategy
-knowledge: [fail-closed, money-path]
-prompt: |
-  A maker strategy configured only with `contract_families: [TMF:R1]` (no seed symbol) received an option order book during the ~2 s before its contract family was bound, and quoted TXO40900U6 at price=-20000. Make sure this cannot happen again, with tests.
+knowledge:
+- fail-closed
+- money-path
+prompt: 'A maker strategy configured only with `contract_families: [TMF:R1]` (no seed symbol) received an option
+  order book during the ~2 s before its contract family was bound, and quoted TXO40900U6 at price=-20000. Make sure
+  this cannot happen again, with tests.
+
+  '
+discriminating_tests:
+- tests.unit.test_zz_htb_hidden_0.TestNonPositiveQuoteIsBlocked::test_a_book_whose_spread_exceeds_its_mid_produces_no_intent
+- tests.unit.test_zz_htb_hidden_1.TestUnboundFamilyIsNotAWildcard::test_market_data_flows_again_once_the_family_binds
+- tests.unit.test_zz_htb_hidden_1.TestUnboundFamilyIsNotAWildcard::test_market_data_is_dropped_while_a_declared_family_is_unbound
+validated_on: c7ad0ed6b

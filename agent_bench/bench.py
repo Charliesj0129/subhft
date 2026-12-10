@@ -34,10 +34,18 @@ EXPORT_EXCLUDE = ("agent_bench", "docs/agent-harness")
 WEIGHTS = {"hidden": 5.0, "regression": 1.0, "static": 1.0, "own_test": 1.0, "judge": 2.0}
 INTERFACE_ERRORS = ("AttributeError", "ImportError", "ModuleNotFoundError", "NameError", "TypeError")
 RUN_FLAGS = [
-    "--model", "haiku", "--output-format", "stream-json", "--verbose",
-    "--allowedTools", "Bash Read Edit Write Glob Grep Skill TodoWrite NotebookEdit",
-    "--disallowedTools", "Agent WebSearch WebFetch",
-    "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+    "--model",
+    "haiku",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--allowedTools",
+    "Bash Read Edit Write Glob Grep Skill TodoWrite NotebookEdit",
+    "--disallowedTools",
+    "Agent WebSearch WebFetch",
+    "--strict-mcp-config",
+    "--mcp-config",
+    '{"mcpServers":{}}',
 ]
 SUFFIX = (
     "\n\nWork only inside this repository. Do not commit; leave your changes in the working tree. "
@@ -80,8 +88,11 @@ def export(ref: str, dest: Path) -> None:
 
 def freeze(dest: Path) -> None:
     """Fresh single-commit repository with a neutral author and its own virtualenv."""
-    for cmd in (["git", "init", "-q", "-b", "main"], ["git", "add", "-A", "-f"],
-                ["git", "-c", "user.name=dev", "-c", "user.email=dev@example.invalid", "commit", "-qm", "snapshot"]):
+    for cmd in (
+        ["git", "init", "-q", "-b", "main"],
+        ["git", "add", "-A", "-f"],
+        ["git", "-c", "user.name=dev", "-c", "user.email=dev@example.invalid", "commit", "-qm", "snapshot"],
+    ):
         subprocess.run(cmd, cwd=dest, check=True, capture_output=True)
     subprocess.run(["uv", "sync", "--frozen", "-q"], cwd=dest, check=True, capture_output=True)
 
@@ -96,11 +107,21 @@ def build(task: dict, ref: str, dest: Path, hidden_dir: Path) -> None:
         if (dest / t).is_file():
             (hidden_dir / t).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(dest / t, hidden_dir / t)
-    for paths in (src, tests):
-        patch = git("show", "--format=", task["source_commit"], "--", *paths)
-        r = subprocess.run(["git", "apply", "-R"], cwd=dest, input=patch, capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError(f"{task['id']}: reverting {paths} does not apply on {ref}: {r.stderr.strip()}")
+    patch = git("show", "--format=", task["source_commit"], "--", *src)
+    r = subprocess.run(["git", "apply", "-R"], cwd=dest, input=patch, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"{task['id']}: reverting the src change does not apply on {ref}: {r.stderr.strip()}")
+    commit = task["source_commit"]
+    added = set(git("show", "--format=", "--diff-filter=A", "--name-only", commit).split())
+    for t in tests:
+        one = git("show", "--format=", commit, "--", t)
+        if subprocess.run(["git", "apply", "-R"], cwd=dest, input=one, capture_output=True, text=True).returncode == 0:
+            continue
+        # Changed again after the commit: a file it added is withheld whole, else the commit's parent version stands.
+        if t in added:
+            (dest / t).unlink(missing_ok=True)
+        else:
+            (dest / t).write_text(git("show", f"{commit}^:{t}"))
     freeze(dest)
 
 
@@ -117,14 +138,28 @@ def pytest(cwd: Path, files: list[str], xml: Path) -> dict[str, tuple[bool, str]
     """{test name: (passed, failure text)} from a junit report."""
     py = cwd / ".venv/bin/python"
     subprocess.run(
-        [str(py), "-m", "pytest", "--no-cov", "-q", "-p", "no:cacheprovider", "--timeout=120", f"--junitxml={xml}", *files],
-        cwd=cwd, capture_output=True, text=True, env={**os.environ, "PYTEST_XDIST_AUTO_NUM_WORKERS": "2"},
+        [
+            str(py),
+            "-m",
+            "pytest",
+            "--no-cov",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "--timeout=120",
+            f"--junitxml={xml}",
+            *files,
+        ],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTEST_XDIST_AUTO_NUM_WORKERS": "2"},
     )
     res: dict[str, tuple[bool, str]] = {}
     try:
         for tc in ET.parse(xml).getroot().iter("testcase"):
             bad = [c for c in tc if c.tag in ("failure", "error", "skipped")]
-            key = f"{Path(tc.get('classname', '').replace('.', '/')).name}::{tc.get('name')}"
+            key = f"{tc.get('classname', '')}::{tc.get('name')}"
             res[key] = (not bad, " ".join((c.get("message") or "") + (c.text or "") for c in bad)[:2000])
     except (ET.ParseError, FileNotFoundError):
         pass
@@ -141,6 +176,11 @@ def run_hidden(cwd: Path, hidden_dir: Path, xml: Path) -> dict[str, tuple[bool, 
     finally:
         for rel in placed:
             (cwd / rel).unlink(missing_ok=True)
+
+
+def _module(key: str) -> str:
+    m = re.search(r"test_zz_htb_hidden_\d+", key)
+    return m.group(0) if m else key
 
 
 def cmd_validate(args: argparse.Namespace) -> int:
@@ -162,20 +202,30 @@ def cmd_validate(args: argparse.Namespace) -> int:
             continue
         on_base = run_hidden(base, hidden, work / tid / "base.xml")
         on_fix = run_hidden(fix, hidden, work / tid / "fix.xml")
-        disc = sorted(k for k, (ok, _) in on_base.items() if not ok and on_fix.get(k, (False, ""))[0])
-        regression = sorted(k for k, (ok, _) in on_base.items() if ok and on_fix.get(k, (False, ""))[0])
-        names = set()
-        for k in disc:
-            text = on_base[k][1]
+        # A module that fails to import on the base reports one collection error, not its tests.
+        broken = {_module(k): text for k, (ok, text) in on_base.items() if k.startswith("::")}
+        prompt = task.get("prompt", "")
+        disc, dropped, names = [], [], set()
+        for k, (ok, _) in sorted(on_fix.items()):
+            if not ok:
+                continue
+            module = _module(k)
+            if k in on_base and on_base[k][0]:
+                continue
+            text = on_base[k][1] if k in on_base else broken.get(module)
+            if text is None:
+                continue
+            needed = set()
             if any(e in text for e in INTERFACE_ERRORS):
-                names |= set(re.findall(r"(?:attribute|name|import name|argument) '([A-Za-z_][\w]*)'", text))
-        missing = sorted(n for n in names if n not in task.get("prompt", ""))
-        verdict = "OK"
-        if not disc:
-            verdict = "REJECT no discriminating test"
-        elif missing:
-            verdict = f"REJECT prompt must name {missing}"
-        print(f"{tid}: {verdict} discriminating={len(disc)} regression={len(regression)} interface={sorted(names)}")
+                needed = set(re.findall(r"(?:attribute|name|import name|argument) '([A-Za-z_][\w]*)'", text))
+            names |= needed
+            (dropped if any(n not in prompt for n in needed) else disc).append(k)
+        regression = sorted(k for k, (ok, _) in on_base.items() if ok and on_fix.get(k, (False, ""))[0])
+        verdict = "OK" if disc else "REJECT no discriminating test the prompt makes reachable"
+        print(
+            f"{tid}: {verdict} discriminating={len(disc)} dropped(interface not in prompt)={len(dropped)} "
+            f"regression={len(regression)} interface={sorted(names)}"
+        )
         if verdict != "OK":
             failed += 1
         if args.write and verdict == "OK":
@@ -211,7 +261,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         with out.open("w") as fh, (logs / f"{row['id']}.err").open("w") as err:
             r = subprocess.run(
                 ["timeout", str(args.timeout), "claude", "-p", prompt, *RUN_FLAGS],
-                cwd=Path(args.workdir) / row["id"], stdout=fh, stderr=err,
+                cwd=Path(args.workdir) / row["id"],
+                stdout=fh,
+                stderr=err,
                 env={**os.environ, "PYTEST_XDIST_AUTO_NUM_WORKERS": "2"},
             )
         return f"{row['id']} exit {r.returncode}"
@@ -233,7 +285,9 @@ def static_ok(cwd: Path, src: list[str], tests: list[str]) -> bool:
 def changed(cwd: Path) -> list[str]:
     tracked = git("diff", "--name-only", "HEAD", cwd=cwd).split()
     untracked = git("ls-files", "--others", "--exclude-standard", cwd=cwd).split()
-    return [n for n in tracked + untracked if "__pycache__" not in n and not n.startswith((".pytest_cache", ".ruff_cache"))]
+    return [
+        n for n in tracked + untracked if "__pycache__" not in n and not n.startswith((".pytest_cache", ".ruff_cache"))
+    ]
 
 
 def score_run(cwd: Path, task: dict, hidden_dir: Path, tmp: Path) -> dict:
@@ -274,8 +328,12 @@ def score_run(cwd: Path, task: dict, hidden_dir: Path, tmp: Path) -> dict:
         "static": WEIGHTS["static"] * (1.0 if src and static_ok(cwd, src, tests) else 0.0),
         "own_test": WEIGHTS["own_test"] * own,
     }
-    return {"changed": names, "parts": parts, "auto": round(sum(parts.values()), 3),
-            "hidden_passed": f"{round(hidden_frac * len(disc))}/{len(disc)}"}
+    return {
+        "changed": names,
+        "parts": parts,
+        "auto": round(sum(parts.values()), 3),
+        "hidden_passed": f"{round(hidden_frac * len(disc))}/{len(disc)}",
+    }
 
 
 def cmd_score(args: argparse.Namespace) -> int:
@@ -283,8 +341,15 @@ def cmd_score(args: argparse.Namespace) -> int:
     out = {}
     for row in plan:
         cwd = Path(args.workdir) / row["id"]
-        out[row["id"]] = {**row, **score_run(cwd, load_task(row["task"]), Path(args.workdir) / "_hidden" / row["id"],
-                                             Path(args.workdir) / "_score" / row["id"])}
+        out[row["id"]] = {
+            **row,
+            **score_run(
+                cwd,
+                load_task(row["task"]),
+                Path(args.workdir) / "_hidden" / row["id"],
+                Path(args.workdir) / "_score" / row["id"],
+            ),
+        }
         print(row["id"], out[row["id"]]["auto"], out[row["id"]]["parts"], flush=True)
     Path(args.out).write_text(json.dumps(out, indent=1))
     return 0
@@ -339,7 +404,14 @@ def cmd_audit(args: argparse.Namespace) -> int:
                     for t in set(_TEXT.findall(s)):
                         opened[t] = opened.get(t, 0) + 1
                 outside |= {p[:120] for p in re.findall(r"/home/[^\s\"'*]+", s) if not p.startswith(root)}
-        out[row["id"]] = {**row, "opened": opened, "skills": skills, "outside": sorted(outside), "cost": cost, "turns": turns}
+        out[row["id"]] = {
+            **row,
+            "opened": opened,
+            "skills": skills,
+            "outside": sorted(outside),
+            "cost": cost,
+            "turns": turns,
+        }
     Path(args.out).write_text(json.dumps(out, indent=1))
     print(f"audit written to {args.out}")
     return 0
@@ -402,8 +474,15 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--judge")
     m.add_argument("--mapping")
     args = p.parse_args(argv)
-    return {"validate": cmd_validate, "build": cmd_build, "run": cmd_run, "score": cmd_score,
-            "judge-packet": cmd_judge_packet, "audit": cmd_audit, "summarize": cmd_summarize}[args.cmd](args)
+    return {
+        "validate": cmd_validate,
+        "build": cmd_build,
+        "run": cmd_run,
+        "score": cmd_score,
+        "judge-packet": cmd_judge_packet,
+        "audit": cmd_audit,
+        "summarize": cmd_summarize,
+    }[args.cmd](args)
 
 
 if __name__ == "__main__":

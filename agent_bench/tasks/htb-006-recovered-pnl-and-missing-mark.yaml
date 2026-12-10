@@ -1,6 +1,21 @@
 id: htb-006-recovered-pnl-and-missing-mark
 source_commit: 64cf98c5e
 area: risk
-knowledge: [money-path, fail-closed, restart]
-prompt: |
-  An adversarial review of the daily-loss risk path found three defects. (1) Closing a recovered position (restored from the checkpoint with 20,000 NTD of realized history) at zero PnL is booked as +20,000 realized PnL today. (2) Right after a restart restore and before the first mark-to-market, an opening order reads the whole opening mark as today's loss and latches the daily stop; until the first mark the unrealized part must count as nothing and opening orders must be refused with reason DAILY_LOSS_AWAITING_MARK, not latched. (3) The position checkpoint identity is built before the broker login, so it falls back to the broker id for every account; it must be bound to the logged-in account (or to an empty account that matches no checkpoint). Fix all three, with tests.
+knowledge:
+- money-path
+- fail-closed
+- restart
+prompt: 'An adversarial review of the daily-loss risk path found three defects. (1) Closing a recovered position
+  (restored from the checkpoint with 20,000 NTD of realized history) at zero PnL is booked as +20,000 realized PnL
+  today. (2) Right after a restart restore and before the first mark-to-market, an opening order reads the whole
+  opening mark as today''s loss and latches the daily stop; until the first mark the unrealized part must count
+  as nothing and opening orders must be refused with reason DAILY_LOSS_AWAITING_MARK, not latched. (3) The position
+  checkpoint identity is built before the broker login, so it falls back to the broker id for every account; it
+  must be bound to the logged-in account (or to an empty account that matches no checkpoint). Fix all three, with
+  tests.
+
+  '
+discriminating_tests:
+- tests.unit.test_zz_htb_hidden_0::test_a_recovered_lots_history_is_not_booked_as_todays_pnl_on_its_first_fill
+- tests.unit.test_zz_htb_hidden_0::test_an_opening_order_before_the_first_mark_after_a_restore_does_not_latch_the_stop
+validated_on: c7ad0ed6b
