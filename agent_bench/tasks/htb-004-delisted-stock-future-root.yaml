@@ -51,4 +51,8 @@ calibration:
   unfixed: 1.0
   fix: 6.0
   guard_without_runtime_wiring: 5.17
-validated_on: 3276ca906
+validated_on: aecf2a0e5
+regression_tests:
+- tests.unit.test_zz_htb_hidden_1::test_an_index_root_missing_is_still_refused_nov_02
+- tests.unit.test_zz_htb_hidden_1::test_zero_futures_is_still_refused_nov_04
+leaks: []

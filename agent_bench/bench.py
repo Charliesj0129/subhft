@@ -171,6 +171,11 @@ def build(task: dict, ref: str, dest: Path, hidden_dir: Path, text_ref: str | No
     r = subprocess.run(["git", "apply", "-R"], cwd=dest, input=fix_patch(task), capture_output=True, text=True)
     if r.returncode != 0:
         raise RuntimeError(f"{task['id']}: reverting the src change does not apply on {cref}: {r.stderr.strip()}")
+    # Docs and config written with the fix describe it: revert them too (best effort, file by file).
+    other = [f for f in git("diff", "--name-only", old, new).split() if not f.startswith(("src/", "tests/"))]
+    for f in other:
+        one = git("diff", old, new, "--", f)
+        subprocess.run(["git", "apply", "-R"], cwd=dest, input=one, capture_output=True, text=True)
     added = set(git("diff", "--diff-filter=A", "--name-only", old, new).split())
     for t in tests:
         one = git("diff", old, new, "--", t)
@@ -304,6 +309,24 @@ def discriminating(task: dict, on_base: dict, on_fix: dict) -> tuple[list[str], 
     return disc, dropped, names
 
 
+_IDENT = re.compile(r"^\+\s*(?:def|class)\s+(\w+)|^\+.*?[\"']([A-Z][A-Z0-9_]{6,})[\"']", re.M)
+
+
+def leak_check(task: dict, base: Path) -> list[str]:
+    """Names the fix introduces in src that the base already mentions outside src/ and tests/: an answer leak."""
+    names = {a or b for a, b in _IDENT.findall(fix_patch(task))} - {""}
+    hits = []
+    for name in sorted(names):
+        if len(name) < 8 or name.startswith("test_"):
+            continue
+        before = git("grep", "-l", "-w", name, "HEAD", "--", "src", cwd=base, check=False).split()
+        if before:
+            continue  # already in the codebase before the fix: a convention, not a leak
+        found = git("grep", "-l", "-w", name, "HEAD", "--", ".", ":!src", ":!tests", cwd=base, check=False).split()
+        hits += [f"{name} in {p.split(':', 1)[-1]}" for p in found]
+    return hits
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
     """Calibrate: the hidden score must separate the unfixed base, every incomplete variant and the real fix."""
     work = Path(args.workdir)
@@ -347,6 +370,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
             table[v["name"]] = calib(res)
             if table[v["name"]] >= table["fix"]:
                 problems.append(f"variant {v['name']} scores like the fix")
+        leaks = leak_check(task, base)
+        if leaks:
+            problems.append(f"answer leak {leaks[:5]}")
         verdict = "OK" if not problems else "REJECT " + "; ".join(problems)
         print(
             f"{tid}: {verdict} | discriminating={len(disc)} dropped={len(dropped)} kept={len(keep)} "
@@ -357,7 +383,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
             failed += 1
         if args.write and verdict == "OK":
             task["discriminating_tests"] = disc
+            task["regression_tests"] = keep
             task["calibration"] = table
+            task["leaks"] = leaks
             task["validated_on"] = git("rev-parse", "--short", args.ref).strip()
             (TASKS / f"{tid}.yaml").write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True, width=110))
         if not args.keep:
@@ -426,7 +454,12 @@ def score_run(cwd: Path, task: dict, hidden_dir: Path, tmp: Path) -> dict:
     res = run_hidden_repeated(cwd, hidden_dir, tmp / "hidden.xml", int(task.get("repeat", 1)))
     disc = task.get("discriminating_tests", [])
     hidden_frac = sum(1 for k in disc if res.get(k, (False, ""))[0]) / len(disc) if disc else 0.0
-    others = [ok for k, (ok, _) in res.items() if k not in disc]
+    kept = task.get("regression_tests")
+    others = (
+        [res.get(k, (False, ""))[0] for k in kept]
+        if kept is not None
+        else [ok for k, (ok, _) in res.items() if k not in disc]
+    )
     regression = 1.0 if all(others) else 0.0
     own = 0.0
     if src and tests:

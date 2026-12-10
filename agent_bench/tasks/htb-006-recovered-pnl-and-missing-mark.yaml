@@ -60,4 +60,8 @@ calibration:
   fix: 6.0
   pnl_only: 2.25
   pnl_and_mark_no_identity: 3.5
-validated_on: 3276ca906
+validated_on: aecf2a0e5
+regression_tests:
+- tests.unit.test_zz_htb_hidden_0::test_a_real_loss_after_a_restore_still_latches_the_stop
+- tests.unit.test_zz_htb_hidden_0::test_the_first_mark_after_a_restore_reopens_trading_on_the_real_number
+leaks: []

@@ -35,4 +35,8 @@ calibration:
   fix: 6.0
   base_filter_only: 4.33
   maker_guard_only: 2.67
-validated_on: 3276ca906
+validated_on: aecf2a0e5
+regression_tests:
+- tests.unit.test_zz_htb_hidden_0.TestNonPositiveQuoteIsBlocked::test_a_normal_futures_book_still_quotes_both_sides
+- tests.unit.test_zz_htb_hidden_1.TestUnboundFamilyIsNotAWildcard::test_an_explicit_symbol_list_still_filters_without_any_family
+leaks: []

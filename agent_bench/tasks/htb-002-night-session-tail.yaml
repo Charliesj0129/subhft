@@ -43,4 +43,18 @@ calibration:
   unfixed: 1.0
   fix: 6.0
   first_attempt_f744e2a3d: 5.0
-validated_on: 3276ca906
+validated_on: aecf2a0e5
+regression_tests:
+- tests.unit.test_zz_htb_hidden_0.TestTheDaysThatMustStayClosed::test_a_midweek_tail_was_never_broken_and_still_works
+- tests.unit.test_zz_htb_hidden_0.TestTheDaysThatMustStayClosed::test_monday_daytime_is_open
+- tests.unit.test_zz_htb_hidden_0.TestTheDaysThatMustStayClosed::test_monday_small_hours_are_closed
+- tests.unit.test_zz_htb_hidden_0.TestTheDaysThatMustStayClosed::test_sunday_is_closed_all_day
+- tests.unit.test_zz_htb_hidden_0.TestTheFridayNightTail::test_saturday_daytime_is_still_closed
+- tests.unit.test_zz_htb_hidden_0.TestTheFridayNightTail::test_the_friday_evening_leg_still_works
+- tests.unit.test_zz_htb_hidden_0.TestTheFridayNightTail::test_the_tail_ends_when_the_session_does
+- tests.unit.test_zz_htb_hidden_0.TestTheTailDoesNotOverrideEverything::test_a_malformed_window_is_ignored_not_treated_as_a_tail
+- tests.unit.test_zz_htb_hidden_0.TestTheTailDoesNotOverrideEverything::test_a_window_set_with_no_cross_midnight_leg_has_no_tail
+- tests.unit.test_zz_htb_hidden_0.TestTheTailDoesNotOverrideEverything::test_an_unconfigured_service_still_allows_everything
+- tests.unit.test_zz_htb_hidden_0.TestTheTailHonoursReconnectDays::test_a_tail_whose_owning_day_is_disabled_is_closed
+- tests.unit.test_zz_htb_hidden_0.TestTheTailHonoursReconnectDays::test_sunday_small_hours_stay_closed_when_the_calendar_is_down
+leaks: []

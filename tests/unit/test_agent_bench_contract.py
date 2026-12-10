@@ -31,6 +31,8 @@ def test_active_tasks_are_validated_and_name_a_real_commit():
         task = yaml.safe_load(path.read_text())
         assert task["id"] == path.stem
         assert task["discriminating_tests"], path.name
+        assert "regression_tests" in task, path.name
+        assert task.get("leaks") == [], path.name
         assert task["prompt"].strip()
         assert len(task["source_commit"]) >= 7
 

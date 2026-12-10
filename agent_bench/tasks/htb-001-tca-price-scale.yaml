@@ -23,4 +23,15 @@ calibration:
   unfixed: 1.0
   fix: 6.0
   incomplete_arrival_only: 1.0
-validated_on: 3276ca906
+validated_on: aecf2a0e5
+regression_tests:
+- tests.unit.test_zz_htb_hidden_0::test_fill_record_carries_the_trace_id_the_router_stamped
+- tests.unit.test_zz_htb_hidden_0::test_fill_record_trace_id_is_empty_when_the_router_did_not_stamp_one
+- tests.unit.test_zz_htb_hidden_0::test_fill_tca_prices_stay_zero_when_unstamped
+- tests.unit.test_zz_htb_hidden_0::test_map_bidask_event
+- tests.unit.test_zz_htb_hidden_0::test_map_bidask_ndarray_levels_use_direct_scale_path
+- tests.unit.test_zz_htb_hidden_0::test_map_bidask_non_snapshot_dict_levels
+- tests.unit.test_zz_htb_hidden_0::test_map_order_and_fill
+- tests.unit.test_zz_htb_hidden_0::test_map_tick_event
+- tests.unit.test_zz_htb_hidden_0::test_map_unknown_event_returns_none
+leaks: []

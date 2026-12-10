@@ -61,4 +61,8 @@ calibration:
   fix: 6.0
   metadata_only: 3.5
   gateway_only: 3.5
-validated_on: 3276ca906
+validated_on: aecf2a0e5
+regression_tests:
+- tests.unit.test_zz_htb_hidden_0::test_place_order_without_product_type_keeps_stock_path_for_stock_contract
+- tests.unit.test_zz_htb_hidden_2::test_failed_reload_still_publishes_overlay_and_empty_caches
+leaks: []
