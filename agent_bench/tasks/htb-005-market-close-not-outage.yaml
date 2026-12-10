@@ -1,0 +1,6 @@
+id: htb-005-market-close-not-outage
+source_commit: 9b4ef7905
+area: feed_adapter
+knowledge: [taifex-sessions, alerting]
+prompt: |
+  The quote connection pool's degraded rollup raises a CRITICAL about 300 s after every TAIFEX session close (day close 13:45, odd-lot close, night close 05:00 Taipei), every day, although no slot was ever disconnected: with no ticks arriving, all slots simply age into DEGRADED. A genuine pool failure must still be reported, including one that happens just after a close. Fix it, with tests.

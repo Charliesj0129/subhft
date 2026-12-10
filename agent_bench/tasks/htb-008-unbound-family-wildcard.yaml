@@ -1,0 +1,6 @@
+id: htb-008-unbound-family-wildcard
+source_commit: 7f709abdf
+area: strategy
+knowledge: [fail-closed, money-path]
+prompt: |
+  A maker strategy configured only with `contract_families: [TMF:R1]` (no seed symbol) received an option order book during the ~2 s before its contract family was bound, and quoted TXO40900U6 at price=-20000. Make sure this cannot happen again, with tests.

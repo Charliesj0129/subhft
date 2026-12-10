@@ -1,0 +1,6 @@
+id: htb-001-tca-price-scale
+source_commit: ad756ff3d
+area: recorder
+knowledge: [price-scale]
+prompt: |
+  Execution-quality (TCA) reports look wrong: exec_cost_bps comes out near 9900 for every fill regardless of how well it executed, and delay_cost_bps looks about 100x too small. Those numbers are computed from columns of the rows the recorder writes to hft.fills. Find the cause and fix it, with a regression test.

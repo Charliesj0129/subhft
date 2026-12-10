@@ -1,0 +1,6 @@
+id: htb-007-unwind-over-cap
+source_commit: 882c35b8a
+area: risk
+knowledge: [money-path, fail-closed]
+prompt: |
+  TMFI6 reached -5 lots against max_position_lots=1 after several resting quotes filled together. For the next 59 minutes the risk engine rejected every covering BUY as "POSITION_LIMIT_EXCEEDED: abs(-4) > 1", so the strategy could never get back to flat. Orders that open or grow exposure beyond the cap must still be rejected. Fix it, with tests.

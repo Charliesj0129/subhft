@@ -1,0 +1,6 @@
+id: htb-003-weekly-futures-roots
+source_commit: 126390abb
+area: feed_adapter
+knowledge: [taifex-contracts]
+prompt: |
+  Bug report: after a weekly TAIFEX futures series was added to config/symbols.list (the line `MX1@front exchange=FUT tags=futures|weekly`), QuoteConnectionPool.roll_universe refuses every universe roll with a reason like "front month disagrees with the TAIFEX rule" for root MX1. A weekly series lists only one delivery date under its own root. Fix it so weekly roots no longer block the roll, while monthly roots are still checked against the TAIFEX rule. Add a regression test.

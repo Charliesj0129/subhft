@@ -1,0 +1,6 @@
+id: htb-010-position-store-locked-reads
+source_commit: 58059ec67
+area: execution
+knowledge: [threads]
+prompt: |
+  Under load, PositionStore.net_qty_for_symbol and PositionStore.mark_to_market occasionally raise "dictionary changed size during iteration", or return a total that mixes two states of the book, while on_fill_async is applying fills on a worker thread. Fix it, with tests.

@@ -1,0 +1,6 @@
+id: htb-002-night-session-tail
+source_commit: 6ccb84bc8
+area: services
+knowledge: [taifex-sessions]
+prompt: |
+  Every Friday night after midnight (Asia/Taipei), while the TAIFEX night session is still trading (it closes at 05:00 the next calendar day), the market-data watchdog will neither reconnect nor resubscribe a quote facade that died, so a dead feed stays dead until the next week. Production trading hours config: weekdays mon..fri, sessions 08:30-13:35 and 14:55-05:05, timezone Asia/Taipei. Fix it, with regression tests.
