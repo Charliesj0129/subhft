@@ -28,6 +28,7 @@ Exit codes:
 
 from __future__ import annotations
 
+import argparse
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -111,5 +112,7 @@ def main(coverage_path: Path) -> int:
 
 
 if __name__ == "__main__":
-    coverage_file = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("coverage.xml")
-    raise SystemExit(main(coverage_file))
+    _parser = argparse.ArgumentParser(description="Per-domain coverage floors. Exit 0 pass, 1 findings, 2 usage.")
+    _parser.add_argument("coverage_xml", nargs="?", type=Path, default=Path("coverage.xml"))
+    _args = _parser.parse_args()
+    sys.exit(main(_args.coverage_xml))

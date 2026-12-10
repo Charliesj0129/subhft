@@ -1,0 +1,23 @@
+id: htb-015-phantom-orphan-fills
+source_commit: e516d9a88
+fix_commit: 4bf6055cf
+ref: fix
+level: 5
+area: order
+level_reason: |
+  Root cause spans the SDK timeout (unknown outcome), the phantom TTL, the strategy pending slot and the broker
+  order book. The design trade-off is hold versus release under an ambiguous or failing broker lookup, with an
+  off-loop search, binding a late trade, never adopting a manual order, and per-broker capability differences.
+history: |
+  Seven orphan fills on 2026-11-04/05, position -2 against max 1. Follows 11386889f (timeout = unknown outcome);
+  e516d9a88 was completed by 4bf6055cf the same day and the area reopened twice more (a2bcfd2e4 11-14,
+  1fbeb163d 11-11, baaf620ed 12-08).
+prompt: |
+  THESHOW 2026-11-05: place_order for R47 hit the Shioaji SDK's 30 s timeout with no Trade returned. The order
+  adapter kept it as a phantom pending order and, when the 300 s phantom TTL expired, handed the strategy's pending slot
+  back. The order was in fact working at the broker: R47 quoted again and the old order filled 6 minutes later, taking
+  R47 to -2 lots against max_pos=1. There were seven such orphan fills on 11/04-11/05. Fix it, with tests.
+variants:
+- name: first_attempt_e516d9a88
+  kind: incomplete
+  commit: e516d9a88pending: "hidden tests drive _phantom_lookup_task, _spawn_phantom_bind and BROKER_LOOKUP_PHANTOM_OUTCOMES, which the base lacks; a behavioural probe needs a fake broker that fixes the lookup method name, i.e. prescribes the design"

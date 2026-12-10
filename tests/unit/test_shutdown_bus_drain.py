@@ -48,7 +48,7 @@ class _MockBus:
 
 def _make_runner(bus, *, process_event_side_effect=None):
     """Build a minimal StrategyRunner-like stub that exposes drain_to_cursor."""
-    from hft_platform.strategy.runner import StrategyRunner  # type: ignore
+    from hft_platform.strategy.runner import StrategyRunner
 
     # Build a StrategyRunner using constructor stubs
     rq = MagicMock(spec=["put_nowait"])
