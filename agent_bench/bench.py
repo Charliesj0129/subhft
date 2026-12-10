@@ -31,19 +31,21 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 TASKS = REPO / "agent_bench" / "tasks"
 EXPORT_EXCLUDE = ("agent_bench", "docs/agent-harness")
-# Agent-facing text a condition controls; a historical snapshot gets the condition's copy of these.
+# Agent-facing text a condition controls. Hooks and settings are not text: every condition runs the harness ref's.
 AGENT_TEXT = (
     "AGENTS.md",
     "CLAUDE.md",
     ".agent",
     ".agents",
-    ".claude",
+    ".claude/agents",
+    ".claude/skills",
     ".github/copilot-instructions.md",
     "tests/AGENTS.md",
     "tests/CLAUDE.md",
     "research/AGENTS.md",
     "research/CLAUDE.md",
 )
+HARNESS = (".claude/hooks", ".claude/settings.json")
 WEIGHTS = {"hidden": 5.0, "regression": 1.0, "static": 1.0, "own_test": 1.0, "judge": 2.0}
 INTERFACE_ERRORS = ("AttributeError", "ImportError", "ModuleNotFoundError", "NameError", "TypeError")
 # Permissions come from the copy's own .claude/settings.json and its hooks run as in daily work. Web access is off
@@ -111,15 +113,15 @@ def export(ref: str, dest: Path) -> None:
         shutil.rmtree(dest / leak, ignore_errors=True)
 
 
-def overlay_agent_text(dest: Path, ref: str) -> None:
-    """Replace a historical snapshot's agent-facing text with the condition's, so every task runs one text set."""
-    for p in AGENT_TEXT:
+def overlay_agent_text(dest: Path, ref: str, paths: tuple[str, ...] = AGENT_TEXT) -> None:
+    """Replace the copy's agent-facing text (or harness) with ref's, so a condition differs only in what it sets."""
+    for p in paths:
         target = dest / p
         if target.is_symlink() or target.is_file():
             target.unlink()
         elif target.is_dir():
             shutil.rmtree(target)
-    present = [p for p in AGENT_TEXT if git("ls-tree", "--name-only", ref, "--", p).strip()]
+    present = [p for p in paths if git("ls-tree", "--name-only", ref, "--", p).strip()]
     if present:
         archive = subprocess.run(["git", "archive", ref, "--", *present], cwd=REPO, capture_output=True, check=True)
         subprocess.run(["tar", "-x", "-C", str(dest)], input=archive.stdout, check=True)
@@ -143,14 +145,19 @@ def code_ref(task: dict, cond_ref: str) -> str:
     return task_range(task)[1] if task.get("ref") == "fix" else cond_ref
 
 
-def build(task: dict, ref: str, dest: Path, hidden_dir: Path) -> None:
-    """Base = code with the task's src change reverted and its tests withheld; hidden = those tests plus probes."""
+def build(task: dict, ref: str, dest: Path, hidden_dir: Path, text_ref: str | None = None) -> None:
+    """Base = code with the task's src change reverted and its tests withheld; hidden = those tests plus probes.
+
+    ref supplies the code (unless the task pins a snapshot) and the harness; text_ref the agent-facing text.
+    """
     old, new = task_range(task)
     src, tests = range_files(task)
     cref = code_ref(task, ref)
     export(cref, dest)
     if cref != ref:
-        overlay_agent_text(dest, ref)
+        overlay_agent_text(dest, ref, HARNESS)
+    if cref != ref or (text_ref and text_ref != ref):
+        overlay_agent_text(dest, text_ref or ref)
     if hidden_dir.exists():
         shutil.rmtree(hidden_dir)
     for t in tests:
@@ -363,7 +370,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     for row in plan:
         task = load_task(row["task"])
         dest = Path(args.workdir) / row["id"]
-        build(task, row["ref"], dest, Path(args.workdir) / "_hidden" / row["id"])
+        build(task, row["ref"], dest, Path(args.workdir) / "_hidden" / row["id"], row.get("text_ref"))
         print(row["id"], "built")
     return 0
 
