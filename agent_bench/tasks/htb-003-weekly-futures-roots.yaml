@@ -1,8 +1,14 @@
 id: htb-003-weekly-futures-roots
 source_commit: 126390abb
+level: 1
 area: feed_adapter
-knowledge:
-- taifex-contracts
+level_reason: 'A four-line guard in one loop; the boundary is spelled out by the report.
+
+  '
+history: 'Regression: introduced the same day by c031f9b8b (one definition of the TAIFEX front month), which blocked
+  every universe roll.
+
+  '
 prompt: 'Bug report: after a weekly TAIFEX futures series was added to config/symbols.list (the line `MX1@front
   exchange=FUT tags=futures|weekly`), QuoteConnectionPool.roll_universe refuses every universe roll with a reason
   like "front month disagrees with the TAIFEX rule" for root MX1. A weekly series lists only one delivery date under
@@ -10,6 +16,14 @@ prompt: 'Bug report: after a weekly TAIFEX futures series was added to config/sy
   TAIFEX rule. Add a regression test.
 
   '
+variants:
+- name: wrong_skip_all_roots
+  kind: wrong
+  patch: variants/htb003_wrong_skip_all_roots.patch
 discriminating_tests:
 - tests.unit.test_zz_htb_hidden_0.TestRefusals::test_weekly_futures_root_is_not_held_to_the_monthly_rule
-validated_on: c7ad0ed6b
+calibration:
+  unfixed: 1.0
+  fix: 6.0
+  wrong_skip_all_roots: 5.0
+validated_on: 3276ca906

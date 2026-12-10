@@ -1,13 +1,26 @@
 id: htb-001-tca-price-scale
 source_commit: ad756ff3d
+level: 1
 area: recorder
-knowledge:
-- price-scale
+level_reason: 'One mapper hunk; the work is spotting two scales in one row. No state, no concurrency.
+
+  '
+history: 'Wrong in production for months (TCA bps meaningless) until a DLQ payload showed the 100x gap.
+
+  '
 prompt: 'Execution-quality (TCA) reports look wrong: exec_cost_bps comes out near 9900 for every fill regardless
   of how well it executed, and delay_cost_bps looks about 100x too small. Those numbers are computed from columns
   of the rows the recorder writes to hft.fills. Find the cause and fix it, with a regression test.
 
   '
+variants:
+- name: incomplete_arrival_only
+  kind: incomplete
+  patch: variants/htb001_incomplete_arrival_only.patch
 discriminating_tests:
 - tests.unit.test_zz_htb_hidden_0::test_fill_tca_prices_share_the_scale_of_price_scaled
-validated_on: c7ad0ed6b
+calibration:
+  unfixed: 1.0
+  fix: 6.0
+  incomplete_arrival_only: 1.0
+validated_on: 3276ca906

@@ -1,0 +1,54 @@
+id: htb-004-delisted-stock-future-root
+source_commit: bc15f0feb
+level: 3
+area: config
+level_reason: 'The cache guard (config) must learn which roots are protected, and that list exists only at the
+
+  contract refresh (feed_adapter); the fix also has to keep refusing the two real partial downloads.
+
+  '
+history: 'Regression of 0157e84c9 (2026-11-03, boot from the last good universe): 44 refused rewrites froze the
+  contract
+
+  cache on 2026-11-05.
+
+  '
+prompt: 'The contract cache stopped updating on 2026-11-05. A stock-future root (QBF) left the broker''s listing
+  because
+
+  trading in its underlying was halted, and from then on every contract refresh was refused as a partial download
+  (44 in
+
+  a row), so no new option strikes or weekly series reached the cache. Real partial downloads, for example one missing
+
+  TXF/MXF or one with zero futures, must still be refused, and so must one that loses the root of a symbol we have
+
+  configured: contract_cache_regressions and write_contract_cache in hft_platform.config._symbols_contracts should
+  take
+
+  those symbol codes as a protected_codes argument, and the contract refresh should pass the configured symbols.
+  Fix it,
+
+  with tests.
+
+  '
+probes:
+- probes/test_htb004_delisted_root_public.py
+- probes/test_htb004_refresh_wiring_static.py
+variants:
+- name: guard_without_runtime_wiring
+  kind: incomplete
+  files:
+  - src/hft_platform/config/_symbols_contracts.py
+discriminating_tests:
+- tests.unit.test_zz_htb_hidden_1::test_a_configured_symbols_root_is_protected
+- tests.unit.test_zz_htb_hidden_1::test_many_stock_roots_missing_at_once_is_a_partial_download
+- tests.unit.test_zz_htb_hidden_1::test_one_stock_future_root_delisted_is_not_a_regression
+- tests.unit.test_zz_htb_hidden_1::test_write_accepts_a_delisting_and_logs_it
+- tests.unit.test_zz_htb_hidden_1::test_write_refuses_losing_a_configured_root
+- tests.unit.test_zz_htb_hidden_2::test_the_contract_refresh_passes_protected_codes_to_the_cache_writer
+calibration:
+  unfixed: 1.0
+  fix: 6.0
+  guard_without_runtime_wiring: 5.17
+validated_on: 3276ca906

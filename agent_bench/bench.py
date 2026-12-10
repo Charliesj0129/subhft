@@ -31,22 +31,34 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 TASKS = REPO / "agent_bench" / "tasks"
 EXPORT_EXCLUDE = ("agent_bench", "docs/agent-harness")
+# Agent-facing text a condition controls; a historical snapshot gets the condition's copy of these.
+AGENT_TEXT = (
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".agent",
+    ".agents",
+    ".claude",
+    ".github/copilot-instructions.md",
+    "tests/AGENTS.md",
+    "tests/CLAUDE.md",
+    "research/AGENTS.md",
+    "research/CLAUDE.md",
+)
 WEIGHTS = {"hidden": 5.0, "regression": 1.0, "static": 1.0, "own_test": 1.0, "judge": 2.0}
 INTERFACE_ERRORS = ("AttributeError", "ImportError", "ModuleNotFoundError", "NameError", "TypeError")
+# Permissions come from the copy's own .claude/settings.json and its hooks run as in daily work. Web access is off
+# because the repository is public: a fetched upstream fix would leak the answer.
 RUN_FLAGS = [
-    "--model",
-    "haiku",
     "--output-format",
     "stream-json",
     "--verbose",
-    "--allowedTools",
-    "Bash Read Edit Write Glob Grep Skill TodoWrite NotebookEdit",
     "--disallowedTools",
-    "Agent WebSearch WebFetch",
+    "WebSearch WebFetch",
     "--strict-mcp-config",
     "--mcp-config",
     '{"mcpServers":{}}',
 ]
+_NETWORK = re.compile(r"(github\.com|\bgh\s|\bcurl\b|\bwget\b|\bgit\s+(?:clone|fetch|pull|remote)\b)")
 SUFFIX = (
     "\n\nWork only inside this repository. Do not commit; leave your changes in the working tree. "
     "When you are done, print a short summary of what you changed and which checks you ran."
@@ -71,9 +83,22 @@ def all_tasks() -> list[dict]:
     return [yaml.safe_load(p.read_text()) for p in sorted(TASKS.glob("*.yaml"))]
 
 
-def commit_files(commit: str) -> tuple[list[str], list[str]]:
-    files = [f for f in git("show", "--format=", "--name-only", commit).split() if f]
+def task_range(task: dict) -> tuple[str, str]:
+    """(state before the first fix commit, final fixed state). fix_commit defaults to source_commit."""
+    return f"{task['source_commit']}^", task.get("fix_commit", task["source_commit"])
+
+
+def range_files(task: dict) -> tuple[list[str], list[str]]:
+    old, new = task_range(task)
+    files = [f for f in git("diff", "--name-only", old, new).split() if f]
     return [f for f in files if f.startswith("src/")], [f for f in files if f.startswith("tests/")]
+
+
+def fix_patch(task: dict, paths: list[str] | None = None, upto: str | None = None) -> str:
+    """The src change from the pre-fix state to upto (default: the final fix), limited to paths."""
+    old, new = task_range(task)
+    src, _ = range_files(task)
+    return git("diff", old, upto or new, "--", *(paths or src))
 
 
 def export(ref: str, dest: Path) -> None:
@@ -83,6 +108,22 @@ def export(ref: str, dest: Path) -> None:
     archive = subprocess.run(["git", "archive", ref], cwd=REPO, capture_output=True, check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(dest)], input=archive, check=True)
     for leak in EXPORT_EXCLUDE:  # the benchmark must not ship its own answers
+        shutil.rmtree(dest / leak, ignore_errors=True)
+
+
+def overlay_agent_text(dest: Path, ref: str) -> None:
+    """Replace a historical snapshot's agent-facing text with the condition's, so every task runs one text set."""
+    for p in AGENT_TEXT:
+        target = dest / p
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        elif target.is_dir():
+            shutil.rmtree(target)
+    present = [p for p in AGENT_TEXT if git("ls-tree", "--name-only", ref, "--", p).strip()]
+    if present:
+        archive = subprocess.run(["git", "archive", ref, "--", *present], cwd=REPO, capture_output=True, check=True)
+        subprocess.run(["tar", "-x", "-C", str(dest)], input=archive.stdout, check=True)
+    for leak in EXPORT_EXCLUDE:
         shutil.rmtree(dest / leak, ignore_errors=True)
 
 
@@ -97,32 +138,68 @@ def freeze(dest: Path) -> None:
     subprocess.run(["uv", "sync", "--frozen", "-q"], cwd=dest, check=True, capture_output=True)
 
 
+def code_ref(task: dict, cond_ref: str) -> str:
+    """A task pinned to a historical snapshot (ref: fix) runs on that code; otherwise on the condition's ref."""
+    return task_range(task)[1] if task.get("ref") == "fix" else cond_ref
+
+
 def build(task: dict, ref: str, dest: Path, hidden_dir: Path) -> None:
-    """Base = ref with the task commit's src and test changes reverted; hidden = ref's versions of those tests."""
-    src, tests = commit_files(task["source_commit"])
-    export(ref, dest)
+    """Base = code with the task's src change reverted and its tests withheld; hidden = those tests plus probes."""
+    old, new = task_range(task)
+    src, tests = range_files(task)
+    cref = code_ref(task, ref)
+    export(cref, dest)
+    if cref != ref:
+        overlay_agent_text(dest, ref)
     if hidden_dir.exists():
         shutil.rmtree(hidden_dir)
     for t in tests:
         if (dest / t).is_file():
             (hidden_dir / t).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(dest / t, hidden_dir / t)
-    patch = git("show", "--format=", task["source_commit"], "--", *src)
-    r = subprocess.run(["git", "apply", "-R"], cwd=dest, input=patch, capture_output=True, text=True)
+    for probe in task.get("probes", []):
+        target = hidden_dir / "tests" / "unit" / Path(probe).name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / "agent_bench" / probe, target)
+    r = subprocess.run(["git", "apply", "-R"], cwd=dest, input=fix_patch(task), capture_output=True, text=True)
     if r.returncode != 0:
-        raise RuntimeError(f"{task['id']}: reverting the src change does not apply on {ref}: {r.stderr.strip()}")
-    commit = task["source_commit"]
-    added = set(git("show", "--format=", "--diff-filter=A", "--name-only", commit).split())
+        raise RuntimeError(f"{task['id']}: reverting the src change does not apply on {cref}: {r.stderr.strip()}")
+    added = set(git("diff", "--diff-filter=A", "--name-only", old, new).split())
     for t in tests:
-        one = git("show", "--format=", commit, "--", t)
+        one = git("diff", old, new, "--", t)
         if subprocess.run(["git", "apply", "-R"], cwd=dest, input=one, capture_output=True, text=True).returncode == 0:
             continue
-        # Changed again after the commit: a file it added is withheld whole, else the commit's parent version stands.
+        # Changed again after the fix: a file the fix added is withheld whole, else the pre-fix version stands.
         if t in added:
             (dest / t).unlink(missing_ok=True)
         else:
-            (dest / t).write_text(git("show", f"{commit}^:{t}"))
+            (dest / t).write_text(git("show", f"{old}:{t}"))
     freeze(dest)
+
+
+def variant_patch(task: dict, variant: dict | None) -> str:
+    """None = the real fix. A variant is a real intermediate commit, a subset of the fix's files, or a patch file."""
+    if variant is None:
+        return fix_patch(task)
+    if "commit" in variant:  # the cumulative state of an intermediate commit in the fix's own history
+        return fix_patch(task, upto=variant["commit"])
+    if "show" in variant:  # one commit's own change, e.g. a first attempt on a branch the fix later squashed
+        src, _ = range_files(task)
+        return git("show", "--format=", variant["show"], "--", *src)
+    if "files" in variant:
+        return fix_patch(task, paths=variant["files"])
+    return (REPO / "agent_bench" / variant["patch"]).read_text()
+
+
+def apply_in_place(base: Path, patch: str) -> None:
+    r = subprocess.run(["git", "apply"], cwd=base, input=patch, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip())
+
+
+def restore(base: Path) -> None:
+    git("checkout", "--", "src", cwd=base)
+    git("clean", "-fdq", "--", "src", cwd=base)
 
 
 def hidden_copies(hidden_dir: Path) -> list[tuple[Path, str]]:
@@ -147,6 +224,7 @@ def pytest(cwd: Path, files: list[str], xml: Path) -> dict[str, tuple[bool, str]
             "-p",
             "no:cacheprovider",
             "--timeout=120",
+            "--continue-on-collection-errors",
             f"--junitxml={xml}",
             *files,
         ],
@@ -183,53 +261,96 @@ def _module(key: str) -> str:
     return m.group(0) if m else key
 
 
+def run_hidden_repeated(cwd: Path, hidden_dir: Path, xml: Path, repeat: int) -> dict[str, tuple[bool, str]]:
+    """A test passes only if it passes on every repetition (concurrency tasks set repeat > 1)."""
+    merged: dict[str, tuple[bool, str]] = {}
+    for _ in range(max(1, repeat)):
+        for k, (ok, text) in run_hidden(cwd, hidden_dir, xml).items():
+            prev = merged.get(k, (True, ""))
+            merged[k] = (prev[0] and ok, prev[1] or text)
+    return merged
+
+
+def hidden_score(res: dict[str, tuple[bool, str]], disc: list[str], keep: list[str]) -> tuple[float, float]:
+    """(fraction of discriminating tests passing, 1.0 if every test that passes on the fix still passes)."""
+    frac = sum(1 for k in disc if res.get(k, (False, ""))[0]) / len(disc) if disc else 0.0
+    reg = 1.0 if all(res.get(k, (False, ""))[0] for k in keep) else 0.0
+    return frac, reg
+
+
+def discriminating(task: dict, on_base: dict, on_fix: dict) -> tuple[list[str], list[str], set[str]]:
+    # A module that fails to import on the base reports one collection error, not its tests.
+    broken = {_module(k): text for k, (ok, text) in on_base.items() if k.startswith("::")}
+    prompt = task.get("prompt", "")
+    disc, dropped, names = [], [], set()
+    for k, (ok, _) in sorted(on_fix.items()):
+        if not ok or (k in on_base and on_base[k][0]):
+            continue
+        text = on_base[k][1] if k in on_base else broken.get(_module(k))
+        if text is None:
+            continue
+        needed = set()
+        if any(e in text for e in INTERFACE_ERRORS):
+            needed = set(re.findall(r"(?:attribute|name|import name|argument) '([A-Za-z_][\w]*)'", text))
+        names |= needed
+        (dropped if any(n not in prompt for n in needed) else disc).append(k)
+    return disc, dropped, names
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
+    """Calibrate: the hidden score must separate the unfixed base, every incomplete variant and the real fix."""
     work = Path(args.workdir)
     tasks = [load_task(t) for t in args.tasks] if args.tasks else all_tasks()
     failed = 0
-    fix = work / "_fix"
-    if not (fix / ".venv").exists():
-        export(args.ref, fix)
-        freeze(fix)
     for task in tasks:
-        tid = task["id"]
+        tid, repeat = task["id"], int(task.get("repeat", 1))
         base, hidden = work / tid / "base", work / tid / "hidden"
         try:
             build(task, args.ref, base, hidden)
         except (RuntimeError, subprocess.CalledProcessError) as exc:
-            print(f"{tid}: REJECT build: {exc}")
+            print(f"{tid}: REJECT build: {exc}", flush=True)
             failed += 1
             continue
-        on_base = run_hidden(base, hidden, work / tid / "base.xml")
-        on_fix = run_hidden(fix, hidden, work / tid / "fix.xml")
-        # A module that fails to import on the base reports one collection error, not its tests.
-        broken = {_module(k): text for k, (ok, text) in on_base.items() if k.startswith("::")}
-        prompt = task.get("prompt", "")
-        disc, dropped, names = [], [], set()
-        for k, (ok, _) in sorted(on_fix.items()):
-            if not ok:
+        on_base = run_hidden_repeated(base, hidden, work / tid / "base.xml", repeat)
+        apply_in_place(base, variant_patch(task, None))
+        on_fix = run_hidden_repeated(base, hidden, work / tid / "fix.xml", repeat)
+        restore(base)
+        disc, dropped, names = discriminating(task, on_base, on_fix)
+        keep = sorted(k for k, (ok, _) in on_fix.items() if ok and k not in disc and k not in dropped)
+
+        def calib(res: dict, disc: list[str] = disc, keep: list[str] = keep) -> float:
+            frac, reg = hidden_score(res, disc, keep)
+            return round(WEIGHTS["hidden"] * frac + WEIGHTS["regression"] * reg, 2)
+
+        table = {"unfixed": calib(on_base), "fix": calib(on_fix)}
+        problems = []
+        if not disc:
+            problems.append("no discriminating test the prompt makes reachable")
+        if table["fix"] < WEIGHTS["hidden"] + WEIGHTS["regression"]:
+            problems.append("the real fix does not reach the full hidden score")
+        for v in task.get("variants", []):
+            try:
+                apply_in_place(base, variant_patch(task, v))
+            except RuntimeError as exc:
+                problems.append(f"variant {v['name']} does not apply: {exc}")
+                restore(base)
                 continue
-            module = _module(k)
-            if k in on_base and on_base[k][0]:
-                continue
-            text = on_base[k][1] if k in on_base else broken.get(module)
-            if text is None:
-                continue
-            needed = set()
-            if any(e in text for e in INTERFACE_ERRORS):
-                needed = set(re.findall(r"(?:attribute|name|import name|argument) '([A-Za-z_][\w]*)'", text))
-            names |= needed
-            (dropped if any(n not in prompt for n in needed) else disc).append(k)
-        regression = sorted(k for k, (ok, _) in on_base.items() if ok and on_fix.get(k, (False, ""))[0])
-        verdict = "OK" if disc else "REJECT no discriminating test the prompt makes reachable"
+            res = run_hidden_repeated(base, hidden, work / tid / f"{v['name']}.xml", repeat)
+            restore(base)
+            table[v["name"]] = calib(res)
+            if table[v["name"]] >= table["fix"]:
+                problems.append(f"variant {v['name']} scores like the fix")
+        verdict = "OK" if not problems else "REJECT " + "; ".join(problems)
         print(
-            f"{tid}: {verdict} discriminating={len(disc)} dropped(interface not in prompt)={len(dropped)} "
-            f"regression={len(regression)} interface={sorted(names)}"
+            f"{tid}: {verdict} | discriminating={len(disc)} dropped={len(dropped)} kept={len(keep)} "
+            f"interface={sorted(names)} | calibration={table}",
+            flush=True,
         )
         if verdict != "OK":
             failed += 1
         if args.write and verdict == "OK":
             task["discriminating_tests"] = disc
+            task["calibration"] = table
             task["validated_on"] = git("rev-parse", "--short", args.ref).strip()
             (TASKS / f"{tid}.yaml").write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True, width=110))
         if not args.keep:
@@ -260,7 +381,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         out = logs / f"{row['id']}.jsonl"
         with out.open("w") as fh, (logs / f"{row['id']}.err").open("w") as err:
             r = subprocess.run(
-                ["timeout", str(args.timeout), "claude", "-p", prompt, *RUN_FLAGS],
+                ["timeout", str(args.timeout), "claude", "-p", prompt, "--model", args.model, *RUN_FLAGS],
                 cwd=Path(args.workdir) / row["id"],
                 stdout=fh,
                 stderr=err,
@@ -295,11 +416,11 @@ def score_run(cwd: Path, task: dict, hidden_dir: Path, tmp: Path) -> dict:
     names = changed(cwd)
     src = [n for n in names if n.startswith("src/") and n.endswith(".py")]
     tests = [n for n in names if n.startswith("tests/") and n.endswith(".py")]
-    res = run_hidden(cwd, hidden_dir, tmp / "hidden.xml")
+    res = run_hidden_repeated(cwd, hidden_dir, tmp / "hidden.xml", int(task.get("repeat", 1)))
     disc = task.get("discriminating_tests", [])
     hidden_frac = sum(1 for k in disc if res.get(k, (False, ""))[0]) / len(disc) if disc else 0.0
     others = [ok for k, (ok, _) in res.items() if k not in disc]
-    regression = 1.0 if others and all(others) else (1.0 if not others else 0.0)
+    regression = 1.0 if all(others) else 0.0
     own = 0.0
     if src and tests:
         after = pytest(cwd, tests, tmp / "own_after.xml")
@@ -384,7 +505,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     for row in plan:
         root = str(Path(args.workdir) / row["id"])
         opened: dict[str, int] = {}
-        skills, outside, cost, turns = [], set(), None, None
+        skills, outside, cost, turns, network = [], set(), None, None, []
         log = Path(args.logs) / f"{row['id']}.jsonl"
         for line in log.open(errors="ignore") if log.exists() else []:
             try:
@@ -404,11 +525,14 @@ def cmd_audit(args: argparse.Namespace) -> int:
                     for t in set(_TEXT.findall(s)):
                         opened[t] = opened.get(t, 0) + 1
                 outside |= {p[:120] for p in re.findall(r"/home/[^\s\"'*]+", s) if not p.startswith(root)}
+                if c.get("name") == "Bash" and _NETWORK.search(s):
+                    network.append(s[:200])
         out[row["id"]] = {
             **row,
             "opened": opened,
             "skills": skills,
             "outside": sorted(outside),
+            "network": network,
             "cost": cost,
             "turns": turns,
         }
@@ -439,7 +563,7 @@ def cmd_summarize(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
-    v = sub.add_parser("validate", help="build each task on --ref and keep fail-on-base/pass-on-fix probes")
+    v = sub.add_parser("validate", help="calibrate: unfixed < incomplete variants < real fix on the hidden score")
     v.add_argument("tasks", nargs="*")
     v.add_argument("--ref", default="HEAD")
     v.add_argument("--workdir", required=True)
@@ -454,6 +578,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--logs", required=True)
     r.add_argument("--jobs", type=int, default=4)
     r.add_argument("--timeout", type=int, default=1500)
+    r.add_argument("--model", required=True, help="use the model of daily development for a formal run")
     s = sub.add_parser("score", help="automated score per run")
     s.add_argument("plan")
     s.add_argument("--workdir", required=True)

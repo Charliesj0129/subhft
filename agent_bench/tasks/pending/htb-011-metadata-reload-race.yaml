@@ -1,7 +1,0 @@
-id: htb-011-metadata-reload-race
-source_commit: fb95ddc40
-area: feed_adapter
-knowledge: [threads, broker-sdk, money-path]
-prompt: |
-  Incident 2026-11-09: an in-session universe repair ran SymbolMetadata.apply_runtime_overlay on the roll worker thread. While that reload was in progress, a lookup on the event loop, product_type("TMFK6"), returned "" and that empty value was cached. Orders then reached the broker with product_type=None, the order gateway built a stock-priced order for a futures contract, and shioaji rejected every order with "FuturesPriceType must be FuturesPriceType enum or string" until the engine restarted. Make metadata reloads safe for concurrent readers without blocking the event loop, and make the order gateway never send a stock-priced order for a futures or options contract when the product type is missing. Add tests.
-pending: "hidden test module imports _contract_product_type at import time; needs an authored public-API probe"

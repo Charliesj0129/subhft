@@ -1,0 +1,11 @@
+--- a/src/hft_platform/risk/validators.py
++++ b/src/hft_platform/risk/validators.py
+@@ -355,6 +355,8 @@
+         signed_qty = int(intent.qty if intent.side == Side.BUY else -intent.qty)
+         resulting_qty = current_qty + signed_qty
+         if abs(resulting_qty) > max_lots:
++            if current_qty and (signed_qty > 0) != (current_qty > 0):
++                return True, "REDUCE_ONLY_BYPASS"
+             return False, f"POSITION_LIMIT_EXCEEDED: abs({resulting_qty}) > {max_lots}"
+ 
+         return True, "OK"

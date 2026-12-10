@@ -1,16 +1,33 @@
 id: htb-007-unwind-over-cap
 source_commit: 882c35b8a
+level: 2
 area: risk
-knowledge:
-- money-path
-- fail-closed
+level_reason: 'One validator, but the fix must allow exactly the orders monotone toward flat: an over-cover that
+  flips sign
+
+  and keeps or grows magnitude must still be refused. The boundary is the task.
+
+  '
+history: 'Live 2026-09-04: -5 lots against cap 1 for 59 min. The same defect came back on the Rust path (d6ac18a0f,
+
+  2026-10-23): a cap enforced on one of two exclusive paths.
+
+  '
 prompt: 'TMFI6 reached -5 lots against max_position_lots=1 after several resting quotes filled together. For the
   next 59 minutes the risk engine rejected every covering BUY as "POSITION_LIMIT_EXCEEDED: abs(-4) > 1", so the
   strategy could never get back to flat. Orders that open or grow exposure beyond the cap must still be rejected.
   Fix it, with tests.
 
   '
+variants:
+- name: wrong_any_opposite_side
+  kind: wrong
+  patch: variants/htb007_wrong_any_opposite_side.patch
 discriminating_tests:
 - tests.unit.test_zz_htb_hidden_0.TestPositionLimitCoverBypass::test_cover_is_allowed_while_long_position_is_over_the_cap
 - tests.unit.test_zz_htb_hidden_0.TestPositionLimitCoverBypass::test_cover_is_allowed_while_position_is_over_the_cap
-validated_on: c7ad0ed6b
+calibration:
+  unfixed: 1.0
+  fix: 6.0
+  wrong_any_opposite_side: 5.0
+validated_on: 3276ca906
