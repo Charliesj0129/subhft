@@ -1,0 +1,17 @@
+id: htb-012-batcher-monotonic-flush
+source_commit: b76465f6e
+area: recorder
+knowledge:
+- monotonic-time
+- durability
+prompt: 'Batcher.check_flush computes how long the buffer has waited from the wall clock. After a backward NTP step
+  the interval flush stops firing for as long as the step, so rows that are due sit in memory and a crash in that
+  window loses them. Fix it so the flush interval cannot be disturbed by wall-clock changes; keep the time of the
+  last flush in an attribute named last_flush_monotonic_ns. Add tests.
+
+  '
+discriminating_tests:
+- tests.unit.test_zz_htb_hidden_0::test_batcher_check_flush
+- tests.unit.test_zz_htb_hidden_1.TestBatcher::test_a_backward_wall_clock_step_does_not_stall_the_flush
+- tests.unit.test_zz_htb_hidden_2::test_batcher_flush_on_interval
+validated_on: c7ad0ed6b

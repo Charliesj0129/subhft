@@ -5,6 +5,7 @@ Exit 0 if no errors, exit 1 if errors found. Warnings don't cause failure.
 
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -90,4 +91,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description="Architecture conformance gate. Exit 0 pass, 1 findings, 2 usage.").parse_args()
     sys.exit(main())

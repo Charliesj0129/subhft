@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-from hook_common import read_event, warn
+from hook_common import event_cwd, project_root, read_event, warn
 
 
 def main() -> None:
@@ -15,14 +15,18 @@ def main() -> None:
     path = (e.get("tool_input") or {}).get("file_path") or ""
     if "src/hft_platform/" not in path or not path.endswith(".py"):
         sys.exit(0)
-    if not os.path.exists("scripts/check_discipline.py"):
-        sys.exit(0)  # fail-open outside the repo root
+    root = project_root(event_cwd(e))
+    checker = os.path.join(root, "scripts/check_discipline.py")
+    if not os.path.exists(checker):
+        sys.exit(0)  # fail-open outside the repo
+    target = path if os.path.isabs(path) else os.path.join(event_cwd(e), path)
     try:
         r = subprocess.run(
-            [sys.executable, "scripts/check_discipline.py", "--files", path],
+            [sys.executable, checker, "--files", os.path.relpath(target, root)],
             capture_output=True,
             text=True,
             timeout=20,
+            cwd=root,
         )
     except Exception:
         sys.exit(0)  # fail-open: advisory hook never blocks work

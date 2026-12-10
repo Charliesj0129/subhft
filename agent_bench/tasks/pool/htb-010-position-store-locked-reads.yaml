@@ -1,0 +1,17 @@
+id: htb-010-position-store-locked-reads
+source_commit: 58059ec67
+area: execution
+knowledge:
+- threads
+prompt: 'Under load, PositionStore.net_qty_for_symbol and PositionStore.mark_to_market occasionally raise "dictionary
+  changed size during iteration", or return a total that mixes two states of the book, while on_fill_async is applying
+  fills on a worker thread. Fix it, with tests.
+
+  '
+discriminating_tests:
+- tests.unit.test_zz_htb_hidden_0.TestReadersAreSerialisedAgainstFills::test_reader_does_not_raise_when_a_fill_lands_mid_iteration[_recovery_positions-mark_to_market]
+- tests.unit.test_zz_htb_hidden_0.TestReadersAreSerialisedAgainstFills::test_reader_does_not_raise_when_a_fill_lands_mid_iteration[_recovery_positions-net_qty_for_symbol]
+- tests.unit.test_zz_htb_hidden_0.TestReadersAreSerialisedAgainstFills::test_reader_does_not_raise_when_a_fill_lands_mid_iteration[positions-mark_to_market]
+- tests.unit.test_zz_htb_hidden_0.TestReadersAreSerialisedAgainstFills::test_reader_does_not_raise_when_a_fill_lands_mid_iteration[positions-net_qty_for_symbol]
+- tests.unit.test_zz_htb_hidden_0.TestReadersUnderSustainedFills::test_readers_do_not_raise_while_a_worker_grows_the_book
+validated_on: c7ad0ed6b

@@ -1,7 +1,7 @@
 # Modules Reference (Consolidated)
 
 > **For code-level gotchas and patterns**, see `.agent/memory/module_gotchas.md`.
-> **For canonical architecture**, see `docs/architecture/current-architecture.md`.
+> **For data flow**, see `docs/architecture/pipeline-chains.md`.
 > **Rust**: the project-owned Rust extension (`rust_core/`, PyO3) was removed on 2026-11-23. Every module below runs on Python only.
 
 This document is a compressed directory map of `src/hft_platform/` (35 top-level directories, 40 directories with Python code incl. nested, 403 Python files; the counting method is under Summary Statistics).

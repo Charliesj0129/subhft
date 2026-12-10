@@ -1,0 +1,104 @@
+id: htb-014-fill-dlq-silent-loss
+source_commit: de57bb956
+fix_commit: 94cadd988
+ref: fix
+level: 4
+area: execution
+level_reason: 'Durability under every failure order (serialise, write, fsync, rename), dedup of quarantined fills
+  under
+
+  CPython id() reuse, bounded memory, no raise into add(), and no fsync on the event loop: several invariants
+
+  that each earlier round broke one of.
+
+  '
+history: 'Seven review rounds on 2026-10-14 (de57bb956 -> ae2dac04c -> 55c2de9ee -> fb2352493 -> b118f6273 -> 46033550a
+  ->
+
+  94cadd988), squashed to main as a21fcf2f8 (#578) on 2026-11-17.
+
+  '
+prompt: 'Fills can be lost without a trace. OrphanedFillDLQ.persist() (src/hft_platform/execution/fill_dlq.py) skips
+  any
+
+  fill that does not serialise and then renames the new file over the previous one, so the fill vanishes while the
+  log
+
+  reports the snapshot size as if every fill had been written. ExecutionRouter._load_fill_dedup skips damaged lines
+  of
+
+  the dedup checkpoint with no count and no log. Make sure no fill can disappear silently on these paths, whatever
+  fails
+
+  (serialisation or the disk), without blocking the event loop. Add tests.
+
+  '
+variants:
+- name: first_attempt_de57bb956
+  kind: incomplete
+  commit: de57bb956
+- name: second_round_ae2dac04c
+  kind: incomplete
+  commit: ae2dac04c
+discriminating_tests:
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_a_failed_quarantine_write_is_retried_by_the_next_persist
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_a_failing_metric_does_not_stop_the_quarantine_write
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_a_new_failing_fill_is_quarantined_after_an_earlier_one_was_drained
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_load_counts_the_corrupt_lines_it_skips
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_overflow_eviction_of_an_unserializable_fill_is_quarantined
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_overflow_quarantine_on_the_event_loop_does_not_fsync
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_persist_counts_the_fills_it_could_not_write
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_persist_fsyncs_a_sidecar_the_event_loop_path_only_flushed
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_persist_keeps_the_old_main_file_when_a_fill_has_no_durable_copy
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_persist_of_a_clean_queue_leaves_no_quarantine_file
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_persist_quarantines_every_fill_when_the_disk_refuses_the_write
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_persist_reports_an_unserializable_fill_instead_of_dropping_it
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_persist_rewrites_the_sidecar_durably_when_its_fsync_failed
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_persisting_twice_does_not_quarantine_the_same_fill_twice
+calibration:
+  unfixed: 1.0
+  fix: 6.0
+  first_attempt_de57bb956: 2.86
+  second_round_ae2dac04c: 2.5
+validated_on: aecf2a0e5
+regression_tests:
+- tests.unit.test_zz_htb_hidden_0.TestAuditDropMetric::test_drop_on_full_increments_metric
+- tests.unit.test_zz_htb_hidden_0.TestDeferredTerminalOverflowMetric::test_overflow_increments_metric
+- tests.unit.test_zz_htb_hidden_0.TestFillDLQPersistence::test_overflow_increments_metric
+- tests.unit.test_zz_htb_hidden_0.TestFillDLQPersistence::test_persist_and_load_roundtrip
+- tests.unit.test_zz_htb_hidden_0.TestFillDLQPersistence::test_persist_empty_removes_file
+- tests.unit.test_zz_htb_hidden_0.TestFillDedupCheckpointDurability::test_a_checkpoint_snapshots_the_window_only_after_it_owns_the_write
+- tests.unit.test_zz_htb_hidden_0.TestFillDedupCheckpointDurability::test_a_fill_inside_the_throttle_window_still_reaches_disk
+- tests.unit.test_zz_htb_hidden_0.TestFillDedupCheckpointDurability::test_flush_fill_dedup_returns_when_nothing_is_pending
+- tests.unit.test_zz_htb_hidden_0.TestFillDedupCheckpointDurability::test_the_first_checkpoint_is_not_throttled_on_a_freshly_booted_host
+- tests.unit.test_zz_htb_hidden_0.TestFillDedupCheckpointDurability::test_the_throttle_is_keyed_on_a_monotonic_clock
+- tests.unit.test_zz_htb_hidden_0.TestFillDedupLoadReportsWhatItSkips::test_dedup_load_keeps_the_keys_read_before_an_io_error
+- tests.unit.test_zz_htb_hidden_0.TestFillDedupPersistence::test_load_enforces_max_size
+- tests.unit.test_zz_htb_hidden_0.TestFillDedupPersistence::test_load_missing_file_is_noop
+- tests.unit.test_zz_htb_hidden_0.TestFillDedupPersistence::test_load_restores_dedup_keys
+- tests.unit.test_zz_htb_hidden_0.TestFillDedupPersistence::test_new_fill_persists_dedup_window_without_graceful_shutdown
+- tests.unit.test_zz_htb_hidden_0.TestFillDedupPersistence::test_persist_writes_dedup_keys
+- tests.unit.test_zz_htb_hidden_0.TestFillDedupPersistence::test_roundtrip_persist_then_load
+- tests.unit.test_zz_htb_hidden_0.TestOrderIdMapPersistence::test_load_missing_file_is_noop
+- tests.unit.test_zz_htb_hidden_0.TestOrderIdMapPersistence::test_load_restores_mappings
+- tests.unit.test_zz_htb_hidden_0.TestOrderIdMapPersistence::test_persist_writes_mappings
+- tests.unit.test_zz_htb_hidden_0.TestOrderIdMapPersistence::test_register_broker_ids_persists_without_graceful_shutdown
+- tests.unit.test_zz_htb_hidden_0.TestOrderIdMapPersistence::test_roundtrip
+- tests.unit.test_zz_htb_hidden_0.TestRecorderDataLossEscalation::test_autonomy_monitor_halts_on_data_loss
+- tests.unit.test_zz_htb_hidden_0.TestRecorderDataLossEscalation::test_data_loss_emits_recorder_data_loss_reason
+- tests.unit.test_zz_htb_hidden_0.TestRecorderDataLossEscalation::test_degraded_still_emits_clickhouse_unhealthy
+- tests.unit.test_zz_htb_hidden_0.TestStartupRaceOverflowHalt::test_no_flag_when_buffer_has_space
+- tests.unit.test_zz_htb_hidden_0.TestStartupRaceOverflowHalt::test_overflow_sets_halt_flag
+- tests.unit.test_zz_htb_hidden_1.TestOrphanedFillDLQ::test_add_and_count
+- tests.unit.test_zz_htb_hidden_1.TestOrphanedFillDLQ::test_bounded_size
+- tests.unit.test_zz_htb_hidden_1.TestOrphanedFillDLQ::test_drain_empty_returns_empty_list
+- tests.unit.test_zz_htb_hidden_1.TestOrphanedFillDLQ::test_drain_returns_all_items
+- tests.unit.test_zz_htb_hidden_1.TestOrphanedFillDLQ::test_initial_count_is_zero
+- tests.unit.test_zz_htb_hidden_1.TestOrphanedFillDLQ::test_retry_all_resolved
+- tests.unit.test_zz_htb_hidden_1.TestOrphanedFillDLQ::test_retry_empty_dlq
+- tests.unit.test_zz_htb_hidden_1.TestOrphanedFillDLQ::test_retry_none_resolved
+- tests.unit.test_zz_htb_hidden_1.TestOrphanedFillDLQ::test_retry_resolves_matching_fills
+- tests.unit.test_zz_htb_hidden_1.TestOverflowEvictionPersistence::test_evicted_fills_survive_persist_load_cycle
+- tests.unit.test_zz_htb_hidden_1.TestOverflowEvictionPersistence::test_multiple_evictions_all_recovered
+- tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_a_failing_quarantine_does_not_lose_the_incoming_fill
+leaks: []

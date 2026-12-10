@@ -1,0 +1,60 @@
+id: htb-002-night-session-tail
+source_commit: 6ccb84bc8
+level: 2
+area: services
+level_reason: 'One module; the calendar edge cases (Friday tail, Sunday/Monday small hours, configured end, owning
+
+  day in reconnect_days, calendar outage failing open) are where the first attempt broke.
+
+  '
+history: 'Five dead-feed hours every Friday night. The first fix (f744e2a3d) bypassed reconnect_days and, with a
+  calendar
+
+  outage, opened Sunday 00:00-05:00; Codex review caught it (bd5bbf372). PR open 2026-09-21 -> merged 2026-11-17.
+
+  '
+prompt: 'Every Friday night after midnight (Asia/Taipei), while the TAIFEX night session is still trading (it closes
+  at 05:00
+
+  the next calendar day), the market-data watchdog will neither reconnect nor resubscribe a quote facade that died,
+  so a
+
+  dead feed stays dead until Monday morning. Production reconnect config: HFT_RECONNECT_DAYS=mon,tue,wed,thu,fri,
+
+  HFT_RECONNECT_HOURS=08:30-13:35, HFT_RECONNECT_HOURS_2=14:55-05:05, HFT_RECONNECT_TZ=Asia/Taipei. Fix it, with
+
+  regression tests.
+
+  '
+probes:
+- probes/test_htb002_night_tail_public.py
+variants:
+- name: first_attempt_f744e2a3d
+  kind: incomplete
+  show: f744e2a3d
+discriminating_tests:
+- tests.unit.test_zz_htb_hidden_0.TestTheFridayNightTail::test_the_saturday_small_hours_are_inside_the_window[0-0]
+- tests.unit.test_zz_htb_hidden_0.TestTheFridayNightTail::test_the_saturday_small_hours_are_inside_the_window[2-30]
+- tests.unit.test_zz_htb_hidden_0.TestTheFridayNightTail::test_the_saturday_small_hours_are_inside_the_window[4-59]
+- tests.unit.test_zz_htb_hidden_0.TestTheTailDoesNotOverrideEverything::test_the_tail_respects_the_configured_end
+- tests.unit.test_zz_htb_hidden_0.TestTheTailHonoursReconnectDays::test_a_tail_whose_owning_day_is_enabled_is_open
+- tests.unit.test_zz_htb_hidden_0.TestTheTailHonoursReconnectDays::test_the_saturday_tail_survives_a_calendar_outage
+calibration:
+  unfixed: 1.0
+  fix: 6.0
+  first_attempt_f744e2a3d: 5.0
+validated_on: aecf2a0e5
+regression_tests:
+- tests.unit.test_zz_htb_hidden_0.TestTheDaysThatMustStayClosed::test_a_midweek_tail_was_never_broken_and_still_works
+- tests.unit.test_zz_htb_hidden_0.TestTheDaysThatMustStayClosed::test_monday_daytime_is_open
+- tests.unit.test_zz_htb_hidden_0.TestTheDaysThatMustStayClosed::test_monday_small_hours_are_closed
+- tests.unit.test_zz_htb_hidden_0.TestTheDaysThatMustStayClosed::test_sunday_is_closed_all_day
+- tests.unit.test_zz_htb_hidden_0.TestTheFridayNightTail::test_saturday_daytime_is_still_closed
+- tests.unit.test_zz_htb_hidden_0.TestTheFridayNightTail::test_the_friday_evening_leg_still_works
+- tests.unit.test_zz_htb_hidden_0.TestTheFridayNightTail::test_the_tail_ends_when_the_session_does
+- tests.unit.test_zz_htb_hidden_0.TestTheTailDoesNotOverrideEverything::test_a_malformed_window_is_ignored_not_treated_as_a_tail
+- tests.unit.test_zz_htb_hidden_0.TestTheTailDoesNotOverrideEverything::test_a_window_set_with_no_cross_midnight_leg_has_no_tail
+- tests.unit.test_zz_htb_hidden_0.TestTheTailDoesNotOverrideEverything::test_an_unconfigured_service_still_allows_everything
+- tests.unit.test_zz_htb_hidden_0.TestTheTailHonoursReconnectDays::test_a_tail_whose_owning_day_is_disabled_is_closed
+- tests.unit.test_zz_htb_hidden_0.TestTheTailHonoursReconnectDays::test_sunday_small_hours_stay_closed_when_the_calendar_is_down
+leaks: []

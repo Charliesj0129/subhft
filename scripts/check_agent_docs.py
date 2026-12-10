@@ -185,7 +185,10 @@ def _lint_skill_dir(skill_dir: Path, report: Callable[[str, str], None], warning
 def check_skills(root: Path, drift: set[str], errors: list[str], warnings: list[str], seen: set[str]) -> None:
     skills = root / ".agent/skills"
     if not skills.is_dir():
-        errors.append("skills: .agent/skills is missing")
+        # No project skills is a valid state; a link left pointing at nothing is not.
+        for link in _SKILL_LINKS:
+            if (root / link).is_symlink():
+                errors.append(f"skills: `{link}` links to a missing .agent/skills")
         return
 
     def report(name: str, message: str) -> None:
@@ -210,7 +213,9 @@ def check_memory_table(root: Path, drift: set[str], errors: list[str], seen: set
     memory = root / ".agent/memory"
     readme = memory / "README.md"
     if not readme.is_file():
-        errors.append("memory-table: .agent/memory/README.md is missing")
+        # No memory notes at all is valid; notes without the routing table are not.
+        if any(memory.glob("*.md")):
+            errors.append("memory-table: .agent/memory/README.md is missing")
         return
     listed: set[str] = set()
     for line in readme.read_text(encoding="utf-8").splitlines():
@@ -230,6 +235,21 @@ def check_memory_table(root: Path, drift: set[str], errors: list[str], seen: set
             seen.add(key)
             continue
         errors.append(f"memory-table: README routing table lists `{name}` which does not exist")
+
+
+#: Context budget for always-loaded agent text (bytes). The 2026-12-09 ablation
+#: (docs/agent-harness/ablation-2026-12-09.md) found no measurable gain from
+#: 14.7 KB of root rules plus 30 skills over the minimal root file. Raising a
+#: budget or adding a skill needs a new ablation that clears the pre-registered
+#: rule, not a larger number here.
+TEXT_BUDGET = {"AGENTS.md": 2500, "CLAUDE.md": 300}
+
+
+def check_text_budget(root: Path, errors: list[str]) -> None:
+    for name, limit in TEXT_BUDGET.items():
+        path = root / name
+        if path.is_file() and path.stat().st_size > limit:
+            errors.append(f"budget: {name} is {path.stat().st_size} bytes (budget {limit}); see the ablation record")
 
 
 def load_known_drift(root: Path) -> set[str]:
@@ -262,6 +282,7 @@ def main(argv: list[str] | None = None) -> int:
     check_path_refs(root, drift, errors, seen)
     check_skills(root, drift, errors, warnings, seen)
     check_memory_table(root, drift, errors, seen)
+    check_text_budget(root, errors)
 
     for line in errors:
         print(f"ERROR {line}")

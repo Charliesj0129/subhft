@@ -123,7 +123,7 @@ format-check: ## Check code formatting without changes
 typecheck: ## Run mypy type checker
 	uv run mypy
 
-discipline: ## Run AST-based discipline enforcement (9 rules)
+discipline: ## Run AST-based discipline enforcement (HFT-* rules in scripts/check_discipline.py)
 	uv run python scripts/check_discipline.py --ci
 
 discipline-strict: ## Run discipline enforcement in strict mode (warnings block too)
@@ -148,11 +148,23 @@ git-session-check: ## Full git hygiene check (worktrees, branches, stash, confli
 agent-docs-check: ## Verify agent governing docs match the tree (paths, skill index, memory table)
 	$(PY) scripts/check_agent_docs.py
 
+suppressions-check: ## No new reasonless noqa/type-ignore in src (ratchet: scripts/suppression_baseline.json)
+	$(PY) scripts/check_suppressions.py
+
+commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
+	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
+
+harness-check: agent-docs-check suppressions-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
+	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py
+
+broad-except-audit: ## Report-only inventory of broad excepts on the hot path
+	$(PY) scripts/audit_broad_except.py
+
 git-bundle-backup: ## Verified git bundle backup to DEST (existing dir OUTSIDE the repo; required)
 	@test -n "$(DEST)" || { echo "DEST=<existing dir outside the repo> is required"; exit 2; }
 	$(PY) scripts/git_bundle_backup.py --dest "$(DEST)"
 
-check: lint typecheck discipline float-gate dependency-boundary test-hygiene-check agent-docs-check ## Run all code quality checks
+check: lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ## Run all code quality checks
 
 # ============================================================================
 # Benchmarks
@@ -240,7 +252,7 @@ clean-all: clean ## Clean everything
 # CI Simulation
 # ============================================================================
 
-ci: format-check lint typecheck dependency-boundary test-hygiene-check coverage ## Run full CI pipeline locally
+ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check coverage ## Run full CI pipeline locally
 
 .PHONY: test-unit-ci coverage-branch-gate coverage-domain coverage-markdown test-integration-ci test-clickhouse-writer-smoke
 .PHONY: perf-gate-default perf-gate-recorder-io perf-gate-risk-heavy

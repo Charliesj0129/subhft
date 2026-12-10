@@ -15,7 +15,7 @@ Fail-closed rules (refuse rather than guess):
 A bundle contains full repository history. Choose destinations accordingly:
 a disk Charlie controls, never a shared/synced/public location. The first
 real run requires Charlie's one-time destination approval — record each run
-(date + destination + bundle name) in `.agent/memory/current-risks.md`.
+(date + destination + bundle name) in the operations log.
 """
 
 from __future__ import annotations
@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(f"OK: created and verified {bundle} (all refs, covers HEAD)")
-    print("Record this run (date + destination + bundle name) in .agent/memory/current-risks.md")
+    print("Record this run (date + destination + bundle name) in the operations log.")
     return 0
 
 

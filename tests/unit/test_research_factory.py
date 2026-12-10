@@ -1809,7 +1809,7 @@ def test_paper_ref_audit_accepts_existing_local_artifact_aliases(monkeypatch, tm
         "Bias matrix references backtest_method_reliability.md.\n",
         encoding="utf-8",
     )
-    mm_skill_path = tmp_path / ".agent" / "skills" / "hft-mm-design" / "SKILL.md"
+    mm_skill_path = tmp_path / "docs" / "research" / "r47-structural-properties.md"
     mm_skill_path.parent.mkdir(parents=True)
     mm_skill_path.write_text("## Structural Properties\nR47 validated properties.\n", encoding="utf-8")
     economics_path = tmp_path / "outputs" / "team_artifacts" / "alpha-research" / "r47_tmfd6_economics.md"
@@ -1842,7 +1842,7 @@ def test_paper_ref_audit_accepts_existing_local_artifact_aliases(monkeypatch, tm
         "memory/backtest_method_reliability": "docs/runbooks/backtest-engine-selection.md",
         "r47_backtest_data_regression": "docs/incidents/2026-04-24-r47-backtest-credibility-audit.md",
         "r47_maker_strategy": "research/alphas/r47_maker_pivot/manifest.yaml",
-        "r47_structural_properties": ".agent/skills/hft-mm-design/SKILL.md",
+        "r47_structural_properties": "docs/research/r47-structural-properties.md",
         "r47_tmfd6_economics": "outputs/team_artifacts/alpha-research/r47_tmfd6_economics.md",
     }
     assert warnings == []

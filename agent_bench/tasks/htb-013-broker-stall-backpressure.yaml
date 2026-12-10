@@ -1,0 +1,161 @@
+id: htb-013-broker-stall-backpressure
+source_commit: f54e334c7
+fix_commit: f2be7b53e
+ref: fix
+level: 4
+area: order
+level_reason: 'Concurrent in-flight broker calls, a stall measured across calls queued behind a stuck one, an age
+  bound
+
+  that must hold without new sends, and a stateless gate that must coexist with the StormGuard state machine.
+
+  '
+history: 'R47 reduce-only for 19.6% of the 2026-11-02 session. The first fix (f54e334c7) missed a call queued behind
+  a stuck one
+
+  and an unbounded silence; hft-reviewer found both the same day (f2be7b53e).
+
+  '
+prompt: 'THESHOW 2026-11-02 day session: the order client''s broker answered some calls in 3-30 s (116 of 120 timed-out
+
+  orders had in fact been accepted and were answered late) and queued the rest behind them, while the quote feed
+  on the
+
+  same connection stayed at p99 ~160 ms. The order-RTT STORM rule (3 orders >= 2.5 s in 60 s, held 300 s) kept R47
+
+  reduce-only for 19.6% of the session. A replay of the logged spans shows that "hold new orders while a call to
+  the
+
+  broker is still waiting for its answer, release on the answer" would have held for 2.0%.
+
+
+  Replace the RTT-driven hold with broker back-pressure: while the broker has been silent for >= 1 s, refuse
+
+  non-reducing NEW/AMEND orders (cancels and reducing orders still pass); a silence of >= 10 s should still put
+
+  StormGuard into STORM. Add tests.
+
+  '
+variants:
+- name: first_attempt_f54e334c7
+  kind: incomplete
+  commit: f54e334c7
+discriminating_tests:
+- tests.unit.test_zz_htb_hidden_1::test_a_bad_risk_config_value_changes_no_threshold_and_keeps_env
+- tests.unit.test_zz_htb_hidden_1::test_a_call_overtaken_by_a_later_answer_is_not_silence
+- tests.unit.test_zz_htb_hidden_1::test_a_call_queued_behind_a_stuck_one_counts_once_that_one_is_answered
+- tests.unit.test_zz_htb_hidden_1::test_a_call_sent_after_the_last_answer_counts_even_with_an_older_one_lost
+- tests.unit.test_zz_htb_hidden_1::test_a_late_answer_for_an_evicted_call_still_moves_the_last_answer
+- tests.unit.test_zz_htb_hidden_1::test_a_long_silence_enters_storm_and_a_shorter_one_does_not
+- tests.unit.test_zz_htb_hidden_1::test_a_raising_call_stops_waiting
+- tests.unit.test_zz_htb_hidden_1::test_a_risk_config_without_stormguard_keys_changes_nothing
+- tests.unit.test_zz_htb_hidden_1::test_a_timed_out_call_keeps_counting_until_its_late_answer
+- tests.unit.test_zz_htb_hidden_1::test_an_sdk_exception_stops_the_wait_but_is_not_an_answer
+- tests.unit.test_zz_htb_hidden_1::test_an_untracked_call_is_not_counted
+- tests.unit.test_zz_htb_hidden_1::test_backpressure_does_not_affect_dispatch_tickets
+- tests.unit.test_zz_htb_hidden_1::test_backpressure_holds_new_risk_while_the_broker_is_silent[0]
+- tests.unit.test_zz_htb_hidden_1::test_backpressure_holds_new_risk_while_the_broker_is_silent[1]
+- tests.unit.test_zz_htb_hidden_1::test_backpressure_is_off_when_unwired_or_the_probe_fails
+- tests.unit.test_zz_htb_hidden_1::test_backpressure_lets_a_halt_exempt_strategy_through
+- tests.unit.test_zz_htb_hidden_1::test_backpressure_lets_a_position_reducing_order_through
+- tests.unit.test_zz_htb_hidden_1::test_backpressure_lets_a_short_wait_through
+- tests.unit.test_zz_htb_hidden_1::test_backpressure_never_holds_a_cancel_or_flatten[2]
+- tests.unit.test_zz_htb_hidden_1::test_backpressure_never_holds_a_cancel_or_flatten[3]
+- tests.unit.test_zz_htb_hidden_1::test_backpressure_releases_on_the_answer
+- tests.unit.test_zz_htb_hidden_1::test_backpressure_threshold_zero_disarms_it
+- tests.unit.test_zz_htb_hidden_1::test_call_api_does_not_track_other_broker_calls
+- tests.unit.test_zz_htb_hidden_1::test_call_api_tracks_order_calls_past_their_timeout[cancel_order]
+- tests.unit.test_zz_htb_hidden_1::test_call_api_tracks_order_calls_past_their_timeout[place_order]
+- tests.unit.test_zz_htb_hidden_1::test_call_api_tracks_order_calls_past_their_timeout[update_order]
+- tests.unit.test_zz_htb_hidden_1::test_calls_older_than_the_bound_are_dropped
+- tests.unit.test_zz_htb_hidden_1::test_calls_queued_behind_a_stuck_one_count_from_the_oldest
+- tests.unit.test_zz_htb_hidden_1::test_each_answer_reports_the_silence_it_ended
+- tests.unit.test_zz_htb_hidden_1::test_env_still_wins_over_the_risk_config_at_boot
+- tests.unit.test_zz_htb_hidden_1::test_reading_the_silence_writes_no_metric
+- tests.unit.test_zz_htb_hidden_1::test_risk_config_stormguard_keys_apply_at_boot
+- tests.unit.test_zz_htb_hidden_1::test_set_storm_guard_hands_over_the_silence_probe
+- tests.unit.test_zz_htb_hidden_1::test_silence_grows_while_a_call_waits_and_ends_on_its_answer
+- tests.unit.test_zz_htb_hidden_1::test_silence_is_zero_with_nothing_outstanding
+- tests.unit.test_zz_htb_hidden_1::test_the_age_bound_applies_without_a_new_send
+- tests.unit.test_zz_htb_hidden_1::test_the_defaults_are_one_second_and_ten_seconds
+- tests.unit.test_zz_htb_hidden_1::test_the_entry_count_is_bounded
+- tests.unit.test_zz_htb_hidden_1::test_the_host_can_set_both_thresholds
+- tests.unit.test_zz_htb_hidden_1::test_the_long_stall_storm_can_be_disarmed
+- tests.unit.test_zz_htb_hidden_1::test_the_silence_is_published_each_tick
+- tests.unit.test_zz_htb_hidden_1::test_the_worker_dispatches_a_new_once_the_broker_answered
+- tests.unit.test_zz_htb_hidden_1::test_the_worker_refuses_a_queued_new_while_the_broker_is_silent
+- tests.unit.test_zz_htb_hidden_1::test_the_worker_still_dispatches_a_cancel_while_the_broker_is_silent
+- tests.unit.test_zz_htb_hidden_3::test_timed_out_orders_do_not_enter_storm_by_default
+- tests.unit.test_zz_htb_hidden_4.TestEffectiveThresholdsAreLogged::test_the_report_carries_the_prod_limits_in_ntd
+- tests.unit.test_zz_htb_hidden_5::test_the_order_rtt_input_ships_armed_at_the_operator_set_thresholds
+calibration:
+  unfixed: 1.0
+  fix: 6.0
+  first_attempt_f54e334c7: 5.26
+validated_on: aecf2a0e5
+regression_tests:
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_callback_exception_isolation
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_concurrent_halt_propagation
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_concurrent_health_updates
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_concurrent_state_reads
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_deescalation_under_load
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_escalation_cascade
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_feed_gap_storm_trigger
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_halt_blocks_order_flow_under_load
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_halt_callback_called_per_transition
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_halt_normal_recovery_cycle
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_rapid_state_oscillation
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_recovery_under_concurrent_load
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_state_metric_consistency
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_storm_cooldown_timing
+- tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_threshold_update_during_active_checking
+- tests.unit.test_zz_htb_hidden_2.TestTheE2eMetricSaysWhatItMeasures::test_the_help_text_denies_being_a_broker_round_trip
+- tests.unit.test_zz_htb_hidden_2.TestTheE2eMetricSaysWhatItMeasures::test_the_help_text_names_the_metric_to_use_instead
+- tests.unit.test_zz_htb_hidden_2.TestThePipelineHistogramReachesPastTheStormThreshold::test_a_three_second_broker_call_is_not_pushed_into_the_infinity_bucket
+- tests.unit.test_zz_htb_hidden_2.TestThePipelineHistogramReachesPastTheStormThreshold::test_a_three_second_observation_is_counted_below_the_top_bucket
+- tests.unit.test_zz_htb_hidden_2.TestThePipelineHistogramReachesPastTheStormThreshold::test_the_buckets_stay_sorted_and_unique
+- tests.unit.test_zz_htb_hidden_2.TestThePipelineHistogramReachesPastTheStormThreshold::test_the_buckets_straddle_the_order_rtt_thresholds_they_must_describe
+- tests.unit.test_zz_htb_hidden_3::test_a_slow_order_during_the_dwell_restarts_it
+- tests.unit.test_zz_htb_hidden_3::test_an_invalid_count_keeps_the_default[-1]
+- tests.unit.test_zz_htb_hidden_3::test_an_invalid_count_keeps_the_default[0]
+- tests.unit.test_zz_htb_hidden_3::test_an_invalid_count_keeps_the_default[three]
+- tests.unit.test_zz_htb_hidden_3::test_one_timed_out_order_warns_and_does_not_stop_quoting
+- tests.unit.test_zz_htb_hidden_3::test_storm_holds_for_the_dwell_after_the_last_slow_order
+- tests.unit.test_zz_htb_hidden_3::test_the_defaults_are_three_in_sixty_seconds_held_three_hundred
+- tests.unit.test_zz_htb_hidden_3::test_the_host_can_set_count_window_and_dwell
+- tests.unit.test_zz_htb_hidden_3::test_three_slow_orders_spread_over_more_than_a_minute_stay_out_of_storm
+- tests.unit.test_zz_htb_hidden_3::test_three_slow_orders_within_a_minute_enter_storm
+- tests.unit.test_zz_htb_hidden_4.TestEffectiveThresholdsAreLogged::test_boot_logs_it_once
+- tests.unit.test_zz_htb_hidden_4.TestEngineStartIsAudited::test_boot_row_precedes_the_latch_restores_in_run
+- tests.unit.test_zz_htb_hidden_4.TestEngineStartIsAudited::test_boot_writes_one_guardrail_row
+- tests.unit.test_zz_htb_hidden_4.TestEveryOperatorLatchHasAnAlert::test_kill_switch_and_manual_latch_alerts_exist
+- tests.unit.test_zz_htb_hidden_4.TestHaltReasonLabel::test_detail_after_the_colon_is_not_a_label
+- tests.unit.test_zz_htb_hidden_4.TestHaltReasonLabel::test_label_cardinality_is_capped
+- tests.unit.test_zz_htb_hidden_4.TestLocalRejectsAreAudited::test_a_platform_reduce_only_refusal_reaches_audit_risk_log
+- tests.unit.test_zz_htb_hidden_4.TestNotionalCapIsNtd::test_a_txf_order_that_reduces_a_position_is_exempt
+- tests.unit.test_zz_htb_hidden_4.TestNotionalCapIsNtd::test_one_tmf_lot_passes_the_prod_cap
+- tests.unit.test_zz_htb_hidden_4.TestNotionalCapIsNtd::test_one_txf_lot_is_rejected_by_the_prod_cap
+- tests.unit.test_zz_htb_hidden_4.TestNotionalCapIsNtd::test_three_tmf_lots_cross_the_cap
+- tests.unit.test_zz_htb_hidden_4.TestNotionalCapIsNtd::test_without_metadata_the_point_value_is_one
+- tests.unit.test_zz_htb_hidden_4.TestProdLimitsHoldOnlyReadKeys::test_every_prod_strategy_limits_key_is_read
+- tests.unit.test_zz_htb_hidden_4.TestProdLimitsHoldOnlyReadKeys::test_no_unread_order_size_or_mirror_keys[config/base/strategy_limits.yaml]
+- tests.unit.test_zz_htb_hidden_4.TestProdLimitsHoldOnlyReadKeys::test_no_unread_order_size_or_mirror_keys[config/env/prod/strategy_limits.yaml]
+- tests.unit.test_zz_htb_hidden_5::test_a_loop_lag_threshold_above_the_stall_watchdog_is_flagged_as_dead
+- tests.unit.test_zz_htb_hidden_5::test_a_malformed_order_rtt_threshold_keeps_the_measured_default
+- tests.unit.test_zz_htb_hidden_5::test_a_reachable_loop_lag_threshold_is_not_flagged
+- tests.unit.test_zz_htb_hidden_5::test_a_slow_broker_does_not_trip_the_loop_lag_threshold
+- tests.unit.test_zz_htb_hidden_5::test_a_slow_tail_between_the_old_and_new_thresholds_no_longer_escalates
+- tests.unit.test_zz_htb_hidden_5::test_an_armed_order_rtt_input_reports_itself_armed
+- tests.unit.test_zz_htb_hidden_5::test_an_order_round_trip_can_escalate_on_its_own_threshold
+- tests.unit.test_zz_htb_hidden_5::test_an_order_round_trip_warns_below_the_storm_threshold
+- tests.unit.test_zz_htb_hidden_5::test_an_unarmed_input_never_escalates_however_large_the_value
+- tests.unit.test_zz_htb_hidden_5::test_arming_is_reported_so_unarmed_is_not_read_as_quiet
+- tests.unit.test_zz_htb_hidden_5::test_each_input_publishes_the_largest_value_it_has_seen
+- tests.unit.test_zz_htb_hidden_5::test_loop_lag_keeps_its_own_threshold_untouched
+- tests.unit.test_zz_htb_hidden_5::test_order_rtt_thresholds_are_settable_from_the_environment
+- tests.unit.test_zz_htb_hidden_5::test_the_existing_call_signature_still_works
+- tests.unit.test_zz_htb_hidden_5::test_the_measured_healthy_distribution_sits_below_the_warm_threshold
+- tests.unit.test_zz_htb_hidden_5::test_the_observed_maximum_does_not_fall_back_down
+- tests.unit.test_zz_htb_hidden_5::test_the_reason_names_which_input_escalated
+- tests.unit.test_zz_htb_hidden_5::test_two_and_a_half_seconds_at_the_broker_stops_new_quotes_once_armed
+leaks: []

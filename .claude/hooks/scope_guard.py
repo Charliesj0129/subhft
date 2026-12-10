@@ -13,7 +13,7 @@ import json
 import os
 import sys
 
-from hook_common import block, is_subagent, read_event
+from hook_common import block, event_cwd, is_subagent, project_root, read_event
 
 MARKER = ".agent/runtime/active-packet.json"
 
@@ -32,17 +32,20 @@ def _allowed(rel: str, patterns: list[str]) -> bool:
 
 
 def main() -> None:
-    if not os.path.exists(MARKER):
-        sys.exit(0)
     e = read_event()
+    cwd = event_cwd(e)
+    root = project_root(cwd)
+    marker = os.path.join(root, MARKER)
+    if not os.path.exists(marker):
+        sys.exit(0)
     ti = e.get("tool_input") or {}
-    path = os.path.normpath(ti.get("file_path") or ti.get("notebook_path") or "")
+    raw = ti.get("file_path") or ti.get("notebook_path") or ""
+    path = os.path.normpath(raw if os.path.isabs(raw) else os.path.join(cwd, raw))
     if path.startswith("/tmp/claude-"):  # scratchpad (normalized: traversal cannot fake this)
         sys.exit(0)
-    rel = os.path.relpath(path) if os.path.isabs(path) else path
-    rel = rel.replace("\\", "/")
+    rel = os.path.relpath(path, root).replace("\\", "/")
     try:
-        with open(MARKER) as f:
+        with open(marker) as f:
             m = json.load(f)
     except Exception:
         block("[scope-guard] active-packet.json unreadable during delegation window; refusing writes (fail-closed).")

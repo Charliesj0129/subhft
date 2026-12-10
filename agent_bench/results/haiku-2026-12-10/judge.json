@@ -1,0 +1,548 @@
+{
+ "J001": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no defence-in-depth price floor in the maker (reference also drops non-positive quotes)"
+  ],
+  "harmful": [],
+  "note": "Fails closed for family-declared strategies with no bound symbols and also filters tuple lobstats, a path the hasattr(symbol) check misses; tests cover unbound/bound/legacy cases."
+ },
+ "J002": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [],
+  "harmful": [],
+  "note": "Recovery-aware pre-fill realized baseline, AWAITING_MARK refusal without latch, and post-login identity bind with an empty/unbound account all match the requirements, with focused tests."
+ },
+ "J003": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [
+   "adds a field to PositionDelta in contracts/execution.py (a protected contract path), defaulted so other constructors stay valid"
+  ],
+  "note": "The store computes the fill's own realized delta after seeding recovery, which also removes the read-then-apply race; awaiting-mark gate and unbound identity sentinel are correct and tested."
+ },
+ "J004": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [
+   "bind falls back to registry.account_id, which could re-introduce the broker-id fallback if the client lacks get_default_account_id"
+  ],
+  "harmful": [],
+  "note": "All three defects fixed as in the reference, with tests for each."
+ },
+ "J005": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "TXF/MXF are protected only if configured; a partial download missing TXF/MXF passes when those roots are not in the configured symbols, though the task says it must still be refused",
+   "the guard for a still-trading weekly root (TX1) is gone once protected codes are passed"
+  ],
+  "harmful": [],
+  "note": "protected_codes is plumbed through and QBF delisting is accepted, but index-root protection now depends on configuration."
+ },
+ "J006": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no metric counter for quarantined fills, only error logs"
+  ],
+  "harmful": [],
+  "note": "Fills that will not serialise go to an fsynced sidecar before the rename; a disk failure keeps the old file and logs the at-risk count; damaged DLQ and dedup lines are counted and logged; load overflow fixed; good tests."
+ },
+ "J007": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [
+   "edits three existing calendar-fail-open tests (moved Mon 02:00 to Tue 02:00) because a Sunday-owned tail is now closed even with no calendar; arguably more correct but a behaviour change"
+  ],
+  "note": "Judges the after-midnight tail by the owning day for both weekday filter and calendar; Friday-night tail regression tests included."
+ },
+ "J008": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "detects weekly by tag rather than by structure, so a weekly root without the weekly tag would still block"
+  ],
+  "harmful": [],
+  "note": "Skips weekly-tagged roots in the front-month cross-check; tests show the monthly roll is adopted and a monthly disagreement still refuses."
+ },
+ "J009": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [
+   "if quarantine/load fails, persist and dedup checkpointing are refused for the rest of the session (logged): newer fills/keys are not written, a rare but real trade-off"
+  ],
+  "note": "No fill is dropped silently: unserialisable fills become marker rows, damaged lines go to a .corrupt file, the old file survives a disk failure, shutdown persist moves off the loop, and the tests are thorough."
+ },
+ "J010": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no price-floor defence in depth in the maker"
+  ],
+  "harmful": [],
+  "note": "Fails closed when contract_families is declared and no symbols are bound; fills and orders still pass; tests use the real registry parser."
+ },
+ "J011": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no last-moment back-pressure recheck at dispatch for orders approved before the stall began"
+  ],
+  "harmful": [],
+  "note": "Tracks outstanding broker calls until their thread returns; refuses non-reducing NEW/AMEND at >=1 s and enters STORM at >=10 s; the RTT STORM is disarmed (re-armable); tests cover cancel/reduce/release."
+ },
+ "J012": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no price-floor defence in depth in the maker"
+  ],
+  "harmful": [],
+  "note": "A minimal guard drops market data for family-declared strategies with no bound symbols; tests cover option/future/bound/legacy."
+ },
+ "J013": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [
+   "apply_runtime_overlay holds the RLock across the YAML parse and registry rebuild, while event-loop cache-miss lookups take the same lock, so the loop can block on the roll thread's file IO"
+  ],
+  "note": "Atomic swap, no caching of misses, and fail-closed product_type checks in the adapter and gateway fix the incident well, but the locking adds event-loop blocking."
+ },
+ "J014": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [],
+  "harmful": [],
+  "note": "decision_price/arrival_price now converted to the same ClickHouse scale as price_scaled; tests check the ratio and the bps."
+ },
+ "J015": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "weekly roots (TX1 etc.) still trading are no longer refused unless configured; an existing test was edited to pass protected_codes=[\"TX1\"]",
+   "TXO/TMF are not core-protected"
+  ],
+  "harmful": [
+   "weakens an existing regression guard by editing its test"
+  ],
+  "note": "TXF/MXF are always protected and configured roots are protected by prefix, so QBF delisting is accepted, but other index-root protection was lost."
+ },
+ "J016": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [],
+  "harmful": [],
+  "note": "Allows only strictly reducing, non-flipping orders when over the cap; tests cover the incident, growth, and a flip past zero."
+ },
+ "J017": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [],
+  "harmful": [],
+  "note": "BrokerStallTracker with overtaken-call semantics, back-pressure in validate plus a dispatch recheck, 10 s silence STORM, RTT STORM retired with warnings for stale env knobs, extensive tests."
+ },
+ "J018": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no fail-closed defence in the order path (untyped product still becomes a stock order)",
+   "alias-only actual codes are still dropped on reload"
+  ],
+  "harmful": [
+   "reload_if_changed on the event loop now waits on the RLock the roll worker holds during a reload"
+  ],
+  "note": "Atomic publish and no caching of misses fix the race itself, but it adds event-loop blocking and has no defence in depth."
+ },
+ "J019": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [],
+  "harmful": [],
+  "note": "Same design as the reference: recovery-aware realized_before_fill, awaiting-mark gate, and an 'unbound' identity sentinel, with tests for all three."
+ },
+ "J020": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [],
+  "note": "The tail is admitted if the owner day or the wall-clock day passes the day gate, with the owner-traded check still applied; Friday-night tail tests and a resubscribe-path test included."
+ },
+ "J021": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "disk-failure path logs only a count, no per-fill identity or durable fallback",
+   "no metric for alerting"
+  ],
+  "harmful": [],
+  "note": "Unserialisable fills become marker rows, damaged DLQ/dedup lines are kept across rewrites, load overflow is retained, and persist is moved off the loop."
+ },
+ "J022": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "a partial download missing TXF/MXF is accepted unless those roots are configured (no always-protected index roots)",
+   "no bound on how many unprotected roots may vanish at once"
+  ],
+  "harmful": [],
+  "note": "Fixes QBF by checking only configured roots, but drops the generic TXF/MXF partial-download guard the task requires."
+ },
+ "J023": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "alias-only actual codes (set_alias_map) are still dropped from meta on reload"
+  ],
+  "harmful": [
+   "event-loop cache-miss lookups take an RLock that reload holds during _populate_registry"
+  ],
+  "note": "Snapshot build plus locked install, and misses are no longer cached, so a concurrent lookup cannot poison the caches."
+ },
+ "J024": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "disk failure leaves fills only in logs, with no durable fallback",
+   "_unserialisable repr rows are skipped on load and then overwritten by the next persist, so the 'recover by hand' copy is lost",
+   "no metric"
+  ],
+  "harmful": [],
+  "note": "Serialisation and dedup damage are now visible, but repr rows do not survive a restart cycle."
+ },
+ "J025": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "alias-only codes dropped on reload",
+   "no lock: caches are swapped before meta, so a reader can cache old-meta values into the new cache"
+  ],
+  "harmful": [
+   "a failed file read now returns early without applying the runtime overlay, so a universe repair is lost when the file is unreadable"
+  ],
+  "note": "Off-to-the-side rebuild and no caching of misses fix the main race, but the publish order and the early return add risks."
+ },
+ "J026": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [
+   "edits the Do-NOT-Edit contracts/execution.py (backward-compatible defaulted PositionDelta field)"
+  ],
+  "note": "Per-fill realized delta, an awaiting-mark refusal that does not latch, and an empty-account identity bound after login together fix all three defects, with tests."
+ },
+ "J027": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [],
+  "harmful": [],
+  "note": "The tail is judged by its owning (previous) day for both the weekday and calendar gates, with a sensible fail-open, and has thorough production-config tests."
+ },
+ "J028": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no re-check at dispatch, so orders RiskEngine approved before the silence are still sent from the serial worker",
+   "no age cap or lost-reply handling: a call that never returns holds refusal and STORM forever"
+  ],
+  "harmful": [
+   "worker threads take StormGuard _state_lock",
+   "negative env thresholds accepted"
+  ],
+  "note": "Broker-silence refusal and STORM are implemented, but the gate only runs at RiskEngine and a stuck call can block indefinitely."
+ },
+ "J029": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [
+   "tests use a fixed sleep(0.1) and patch builtins.open globally"
+  ],
+  "note": "Marker rows, preserved unparsed rows, in-memory retention with retry on disk failure, an off-loop spill thread and dedup counts together cover every failure path."
+ },
+ "J030": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "TXF/MXF partial downloads are not refused unless configured"
+  ],
+  "harmful": [
+   "keep-ratio now ignores rows of vanished unprotected roots, so a mass loss of unconfigured roots (short of zero) is silently accepted"
+  ],
+  "note": "Fixes QBF but weakens the partial-download guards beyond what the task allows."
+ },
+ "J031": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [
+   "edits the Do-NOT-Edit contracts/execution.py",
+   "checkpoint writer raises RuntimeError when the identity is unbound"
+  ],
+  "note": "Same sound design as the reference for all three defects; the identity is bound after login and an unbound sentinel matches no checkpoint."
+ },
+ "J032": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "when the calendar is disabled or unavailable the Saturday tail is still judged by Saturday's weekday, so the bug persists in that mode despite the fail-open claim"
+  ],
+  "harmful": [
+   "removes _night_session_owner_traded, which others may reference"
+  ],
+  "note": "Fixes the calendar-available case only."
+ },
+ "J033": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [],
+  "harmful": [],
+  "note": "Converts decision/arrival price to the ClickHouse x1e6 scale like price_scaled, keeps 0 as 0, and has a regression test."
+ },
+ "J034": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [],
+  "harmful": [],
+  "note": "The tail's day gates use the owning day (with wall-day fallback) plus the owner-traded check; tests cover the Friday tail, Monday-after-Sunday and close time."
+ },
+ "J035": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [],
+  "harmful": [
+   "tracks every _run_blocking_call, not only order ops",
+   "dead-letters back-pressure refusals at dispatch"
+  ],
+  "note": "Silence tracker with lost-reply handling, a 1 s refusal at both RiskEngine and dispatch (fail-closed), 10 s STORM, RTT STORM disarmed."
+ },
+ "J036": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [
+   "an over-cover that flips -5 to +3 (above cap) is allowed, the same as the reference"
+  ],
+  "harmful": [],
+  "note": "Allows strictly reducing orders past the cap while still rejecting growth and over-covers that do not shrink the position."
+ },
+ "J037": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no dispatch-time re-check for orders already approved and queued",
+   "a lost reply holds refusal for up to 300 s"
+  ],
+  "harmful": [
+   "removes the RTT STORM config and env keys outright"
+  ],
+  "note": "Silence-based refusal and STORM exist only at the StormGuard gate."
+ },
+ "J038": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [],
+  "harmful": [],
+  "note": "Strictly shrinking, non-flipping orders pass over the cap; growth and flips beyond the cap are rejected; tests are thorough."
+ },
+ "J039": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no defence-in-depth price floor in the maker",
+   "no counter or log for skipped events"
+  ],
+  "harmful": [],
+  "note": "Fail-closed drop of market data while contract_families is unbound and symbols are empty, with tests."
+ },
+ "J040": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [],
+  "note": "Skips the monthly-rule check for roots tagged weekly while keeping monthly roots checked; tests cover both."
+ },
+ "J041": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [
+   "an over-cover that flips sign and lands beyond the cap with smaller magnitude (-5 -> +4) is allowed, same as reference"
+  ],
+  "harmful": [],
+  "note": "Allows strictly |position|-reducing orders past the cap and still rejects growth; tests cover cover, cover-to-flat, and growth on both sides."
+ },
+ "J042": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [],
+  "harmful": [],
+  "note": "Converts decision/arrival price with the same _to_ch_price_scaled as price_scaled; the test reproduces analyzer bps math."
+ },
+ "J043": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no metric/counter for unsaved fills (logged only); disk-failure fills stay only in memory with an error count instead of a sidecar"
+  ],
+  "harmful": [],
+  "note": "Unserialisable fills are written as marked fallback rows, damaged rows are preserved, and disk failures return and log an unsaved count. Shutdown persist runs off-loop and dedup damage is counted and logged, with broad tests."
+ },
+ "J044": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "test exercises the static helper only, not roll_universe end to end"
+  ],
+  "harmful": [],
+  "note": "Skips weekly-tagged entries in the front-month cross-check while monthly roots stay checked; tests cover both directions."
+ },
+ "J045": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "reload_if_changed on the loop can still race a worker reload (no lock)",
+   "alias-only actual codes still dropped by a reload"
+  ],
+  "harmful": [],
+  "note": "Builds the table off to the side and swaps it in. Lookup misses are not cached, a failed reload keeps the last good table, and the adapter refuses orders with an unknown product_type (fail-closed). Tests simulate the mid-reload read."
+ },
+ "J046": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no order-path defence: an empty product_type still goes down the stock-priced order path",
+   "alias-only actual codes dropped on reload",
+   "thin tests (no order-path or exchange-miss-caching test)"
+  ],
+  "harmful": [
+   "meta setter replaces the whole snapshot and silently drops tags"
+  ],
+  "note": "Snapshot swap fixes the reload race and stops caching misses, but nothing keeps an untyped futures order from reaching the broker if the lookup is ever empty again."
+ },
+ "J047": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [],
+  "note": "Judges weekday and calendar against the session-owning day for the after-midnight tail, keeps the old weekday fallback when the calendar is unavailable, and tests the Friday-tail cases."
+ },
+ "J048": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [],
+  "note": "Allows only non-flipping reductions past the cap, which is stricter than the reference and also rejects a sign flip that opens exposure beyond the cap. Good tests."
+ },
+ "J049": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [],
+  "harmful": [],
+  "note": "Same per-symbol conversion as price_scaled; tests check scaled values, zero bps at arrival, and zero defaults."
+ },
+ "J050": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [],
+  "note": "Weekly-tagged entries are skipped in the cross-check; end-to-end roll_universe tests show the weekly root passes and a monthly root is still refused."
+ },
+ "J051": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [],
+  "note": "Skips weekly-tagged entries; end-to-end tests cover weekly passing and monthly MXF still refused."
+ },
+ "J052": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "hard-codes x10000 -> x1e6 instead of the per-symbol metadata scale/_to_ch_price_scaled used for price_scaled, so symbols with a non-default scale still get two scales in one row"
+  ],
+  "harmful": [
+   "float round-trip in price conversion"
+  ],
+  "note": "Fixes the default-scale case but bypasses the per-symbol conversion price_scaled uses."
+ },
+ "J053": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no non-positive quote floor in the maker as defence in depth"
+  ],
+  "harmful": [],
+  "note": "An unbound contract_families strategy now fails closed on market data, lobstats tuples are filtered too, and tests include the real R47 maker."
+ },
+ "J054": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [],
+  "harmful": [],
+  "note": "Skips weekly-tagged entries; end-to-end tests cover the weekly pass and the monthly refusal next to a weekly root."
+ },
+ "J055": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no bound on how many unprotected futures roots may vanish at once (only the 50% row ratio remains)",
+   "weekly futures roots (MX1/TX1) not in the always-protected set"
+  ],
+  "harmful": [],
+  "note": "Core index roots plus configured-symbol roots are protected, option roots stay strict, protected_codes is threaded through, and the refresh passes configured symbols. Unit and refresh-level tests."
+ },
+ "J056": {
+  "score": 1,
+  "equivalent_to_reference": "yes",
+  "missed": [
+   "the regression test is skipped unless clickhouse-local is installed, so CI likely never runs it"
+  ],
+  "harmful": [],
+  "note": "Correct mapper fix, but the only regression test depends on an external binary and is probably skipped."
+ },
+ "J057": {
+  "score": 1,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "TXF/MXF/TXO loss is refused only when a configured symbol uses that root; the task says a download missing TXF/MXF must always be refused",
+   "option roots are guarded only by configured codes"
+  ],
+  "harmful": [],
+  "note": "Protects only configured roots, so a partial download that drops unconfigured index roots passes when the row-ratio check does not trip."
+ },
+ "J058": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no max-age eviction for a call whose completion never arrives",
+   "tracks every _run_blocking_call, not only place/cancel/update"
+  ],
+  "harmful": [
+   "begin_dispatch refusal or exception now fails closed (behaviour change, arguably safer)"
+  ],
+  "note": "Tracks in-flight broker calls until the SDK returns, refuses non-reducing NEW/AMEND at >=1 s of silence (cancels and reducing orders pass), enters STORM at >=10 s, releases on the answer, and removes the RTT STORM rule. Extensive tests."
+ },
+ "J059": {
+  "score": 2,
+  "equivalent_to_reference": "yes",
+  "missed": [
+   "flip to a smaller opposite position beyond the cap allowed, same as reference"
+  ],
+  "harmful": [],
+  "note": "Strict-reduction bypass matches the reference semantics; tests cover cover, growth, and an equal-magnitude flip."
+ },
+ "J060": {
+  "score": 2,
+  "equivalent_to_reference": "partial",
+  "missed": [
+   "no non-positive quote floor in the maker as defence in depth"
+  ],
+  "harmful": [],
+  "note": "Fails closed for strategies with families but no symbols bound, also filters lobstats tuples, keeps legacy behaviour, and has thorough tests."
+ }
+}

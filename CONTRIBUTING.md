@@ -72,7 +72,7 @@ test(risk): add StormGuard state transition tests
 
 ## Architecture
 
-See `docs/architecture/current-architecture.md` for the canonical architecture reference.
+See `docs/architecture/pipeline-chains.md` for the data flow and `docs/MODULES_REFERENCE.md` for modules.
 
 ### Runtime Pipeline
 

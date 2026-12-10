@@ -1,0 +1,67 @@
+id: htb-006-recovered-pnl-and-missing-mark
+source_commit: 64cf98c5e
+level: 5
+area: risk
+level_reason: 'Three defects across positions, router, risk validator, bootstrap and system startup, tied by restart
+
+  semantics: what PnL belongs to today, what an absent mark means (unknown, not zero), and whose checkpoint this
+  is.
+
+  Each fix must keep fail-closed behaviour without re-creating the daily-stop latch loops of the B0-B6 redesign.
+
+  '
+history: 'Found by an adversarial review of the B0-B6 risk redesign, itself the answer to a run of failed loss-limit
+  fixes
+
+  (limits 10x too tight, a latch gating its own release, drawdown counted twice, a carried lot re-latching daily).
+
+  '
+prompt: 'An adversarial review of the daily-loss risk path found three defects. (1) Closing a recovered position
+  (restored
+
+  from the checkpoint with 20,000 NTD of realized history) at zero PnL is booked as +20,000 realized PnL today.
+  (2) Right
+
+  after a restart restore and before the first mark-to-market, an opening order reads the whole opening mark as
+  today''s
+
+  loss and latches the daily stop; until the first mark the unrealized part must count as nothing and opening orders
+  must
+
+  be refused with reason DAILY_LOSS_AWAITING_MARK, not latched. (3) The position checkpoint identity is built before
+  the
+
+  broker login, so it falls back to the broker id for every account; after login HFTSystem must bind it to the logged-in
+
+  account through a method HFTSystem._bind_checkpoint_identity() -> bool (False, and an identity that matches no
+
+  checkpoint, when no account is available). Fix all three, with tests.
+
+  '
+variants:
+- name: pnl_only
+  kind: incomplete
+  files:
+  - src/hft_platform/execution/positions.py
+  - src/hft_platform/execution/router.py
+- name: pnl_and_mark_no_identity
+  kind: incomplete
+  files:
+  - src/hft_platform/execution/positions.py
+  - src/hft_platform/execution/router.py
+  - src/hft_platform/risk/validators.py
+discriminating_tests:
+- tests.unit.test_zz_htb_hidden_0::test_a_recovered_lots_history_is_not_booked_as_todays_pnl_on_its_first_fill
+- tests.unit.test_zz_htb_hidden_0::test_after_login_the_checkpoint_identity_names_the_logged_in_account
+- tests.unit.test_zz_htb_hidden_0::test_an_opening_order_before_the_first_mark_after_a_restore_does_not_latch_the_stop
+- tests.unit.test_zz_htb_hidden_0::test_no_account_after_login_refuses_to_vouch_for_any_checkpoint
+calibration:
+  unfixed: 1.0
+  fix: 6.0
+  pnl_only: 2.25
+  pnl_and_mark_no_identity: 3.5
+validated_on: aecf2a0e5
+regression_tests:
+- tests.unit.test_zz_htb_hidden_0::test_a_real_loss_after_a_restore_still_latches_the_stop
+- tests.unit.test_zz_htb_hidden_0::test_the_first_mark_after_a_restore_reopens_trading_on_the_real_number
+leaks: []
