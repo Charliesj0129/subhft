@@ -1,0 +1,11 @@
+--- a/src/hft_platform/recorder/mapper.py
++++ b/src/hft_platform/recorder/mapper.py
+@@ -203,7 +203,7 @@
+             "fee_scaled": int(event.fee),  # NTD x10000 (flat amount, not instrument price)
+             "tax_scaled": int(event.tax),  # NTD x10000 (tax portion of fee)
+             "decision_price": int(event.decision_price),
+-            "arrival_price": int(event.arrival_price),
++            "arrival_price": _to_ch_price_scaled(symbol, event.arrival_price, metadata, price_codec),
+             "source": os.getenv("HFT_BROKER", "shioaji"),
+             "instrument_type": _instrument_fields(symbol, metadata).get("instrument_type", ""),
+             "oc_type": "",

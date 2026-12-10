@@ -17,7 +17,7 @@ Exchange -> BrokerFacade(Shioaji|Fubon) -> Normalizer -> LOBEngine -> FeatureEng
 
 完整流程圖、契約鏈（`OrderIntent -> RiskDecision -> OrderCommand -> FillEvent -> PositionDelta`）
 與五大法則在 [AGENTS.md](AGENTS.md)；模組索引在 [docs/MODULES_REFERENCE.md](docs/MODULES_REFERENCE.md)，
-架構基線在 [docs/architecture/current-architecture.md](docs/architecture/current-architecture.md)。
+資料流在 [docs/architecture/pipeline-chains.md](docs/architecture/pipeline-chains.md)。
 
 ## 快速啟動（本機模擬）
 
@@ -78,7 +78,7 @@ generators -> Gate A -> B -> C -> D -> E -> canary -> shadow -> Live（registry 
 |------|------|
 | 新手入門 | [docs/guides/getting-started.md](docs/guides/getting-started.md) |
 | CLI／設定／策略／特徵 | [cli-reference](docs/guides/cli-reference.md)、[config-reference](docs/guides/config-reference.md)、[strategy-guide](docs/guides/strategy-guide.md)、[feature-guide](docs/guides/feature-guide.md) |
-| 架構與模組 | [current-architecture](docs/architecture/current-architecture.md)、[MODULES_REFERENCE](docs/MODULES_REFERENCE.md) |
+| 架構與模組 | [pipeline-chains](docs/architecture/pipeline-chains.md)、[MODULES_REFERENCE](docs/MODULES_REFERENCE.md) |
 | 部署（正式機） | [docs/runbooks/deployment.md](docs/runbooks/deployment.md) |
 | 從零建置堆疊 | [docs/operations/deployment.md](docs/operations/deployment.md) |
 | 變更管理 | [docs/operations/change-control.md](docs/operations/change-control.md) |

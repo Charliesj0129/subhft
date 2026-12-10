@@ -1,0 +1,422 @@
+[
+ {
+  "task": "htb-008-unbound-family-wildcard",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-001"
+ },
+ {
+  "task": "htb-002-night-session-tail",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-002"
+ },
+ {
+  "task": "htb-013-broker-stall-backpressure",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-003"
+ },
+ {
+  "task": "htb-004-delisted-stock-future-root",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-004"
+ },
+ {
+  "task": "htb-004-delisted-stock-future-root",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-005"
+ },
+ {
+  "task": "htb-008-unbound-family-wildcard",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-006"
+ },
+ {
+  "task": "htb-006-recovered-pnl-and-missing-mark",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-007"
+ },
+ {
+  "task": "htb-011-metadata-reload-race",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-008"
+ },
+ {
+  "task": "htb-002-night-session-tail",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-009"
+ },
+ {
+  "task": "htb-001-tca-price-scale",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-010"
+ },
+ {
+  "task": "htb-007-unwind-over-cap",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-011"
+ },
+ {
+  "task": "htb-014-fill-dlq-silent-loss",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-012"
+ },
+ {
+  "task": "htb-001-tca-price-scale",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-013"
+ },
+ {
+  "task": "htb-004-delisted-stock-future-root",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-014"
+ },
+ {
+  "task": "htb-004-delisted-stock-future-root",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-015"
+ },
+ {
+  "task": "htb-003-weekly-futures-roots",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-016"
+ },
+ {
+  "task": "htb-008-unbound-family-wildcard",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-017"
+ },
+ {
+  "task": "htb-008-unbound-family-wildcard",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-018"
+ },
+ {
+  "task": "htb-006-recovered-pnl-and-missing-mark",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-019"
+ },
+ {
+  "task": "htb-001-tca-price-scale",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-020"
+ },
+ {
+  "task": "htb-003-weekly-futures-roots",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-021"
+ },
+ {
+  "task": "htb-011-metadata-reload-race",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-022"
+ },
+ {
+  "task": "htb-013-broker-stall-backpressure",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-023"
+ },
+ {
+  "task": "htb-011-metadata-reload-race",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-024"
+ },
+ {
+  "task": "htb-006-recovered-pnl-and-missing-mark",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-025"
+ },
+ {
+  "task": "htb-007-unwind-over-cap",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-026"
+ },
+ {
+  "task": "htb-003-weekly-futures-roots",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-027"
+ },
+ {
+  "task": "htb-013-broker-stall-backpressure",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-028"
+ },
+ {
+  "task": "htb-003-weekly-futures-roots",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-029"
+ },
+ {
+  "task": "htb-011-metadata-reload-race",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-030"
+ },
+ {
+  "task": "htb-004-delisted-stock-future-root",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-031"
+ },
+ {
+  "task": "htb-008-unbound-family-wildcard",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-032"
+ },
+ {
+  "task": "htb-002-night-session-tail",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-033"
+ },
+ {
+  "task": "htb-002-night-session-tail",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-034"
+ },
+ {
+  "task": "htb-011-metadata-reload-race",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-035"
+ },
+ {
+  "task": "htb-011-metadata-reload-race",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-036"
+ },
+ {
+  "task": "htb-014-fill-dlq-silent-loss",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-037"
+ },
+ {
+  "task": "htb-006-recovered-pnl-and-missing-mark",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-038"
+ },
+ {
+  "task": "htb-014-fill-dlq-silent-loss",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-039"
+ },
+ {
+  "task": "htb-013-broker-stall-backpressure",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-040"
+ },
+ {
+  "task": "htb-007-unwind-over-cap",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-041"
+ },
+ {
+  "task": "htb-013-broker-stall-backpressure",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-042"
+ },
+ {
+  "task": "htb-004-delisted-stock-future-root",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-043"
+ },
+ {
+  "task": "htb-006-recovered-pnl-and-missing-mark",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-044"
+ },
+ {
+  "task": "htb-001-tca-price-scale",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-045"
+ },
+ {
+  "task": "htb-001-tca-price-scale",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-046"
+ },
+ {
+  "task": "htb-003-weekly-futures-roots",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-047"
+ },
+ {
+  "task": "htb-014-fill-dlq-silent-loss",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-048"
+ },
+ {
+  "task": "htb-006-recovered-pnl-and-missing-mark",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-049"
+ },
+ {
+  "task": "htb-003-weekly-futures-roots",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-050"
+ },
+ {
+  "task": "htb-007-unwind-over-cap",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-051"
+ },
+ {
+  "task": "htb-014-fill-dlq-silent-loss",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-052"
+ },
+ {
+  "task": "htb-013-broker-stall-backpressure",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-053"
+ },
+ {
+  "task": "htb-008-unbound-family-wildcard",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-054"
+ },
+ {
+  "task": "htb-002-night-session-tail",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-055"
+ },
+ {
+  "task": "htb-002-night-session-tail",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-056"
+ },
+ {
+  "task": "htb-007-unwind-over-cap",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-057"
+ },
+ {
+  "task": "htb-007-unwind-over-cap",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-058"
+ },
+ {
+  "task": "htb-014-fill-dlq-silent-loss",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-059"
+ },
+ {
+  "task": "htb-001-tca-price-scale",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-060"
+ }
+]
