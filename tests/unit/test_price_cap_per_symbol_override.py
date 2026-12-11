@@ -72,6 +72,7 @@ def _provider_with_broken_metadata() -> SymbolMetadataPriceScaleProvider:
     metadata = MagicMock()
     metadata.price_scale.return_value = 10000
     metadata.product_type.return_value = ""  # broken: no metadata
+    metadata.contract_multiplier.return_value = 10
     return SymbolMetadataPriceScaleProvider(metadata=metadata)
 
 
@@ -196,6 +197,7 @@ def test_r47_tmfe6_price_passes_risk_cap(tmp_path: Path) -> None:
         intent_q,
         order_q,
         price_scale_provider=_provider_with_broken_metadata(),
+        position_provider=lambda *_: 0,
     )
 
     # Two probe prices both above the broken 50M fallback cap.

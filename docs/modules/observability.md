@@ -80,3 +80,7 @@ Valid stages: `normalize`, `lob`, `feature`, `strategy`, `risk`, `order`, `execu
 | `HFT_LATENCY_TRACE` | `0` | Enable latency span tracing |
 | `HFT_LATENCY_METRICS` | `1` | Enable latency metric recording |
 | `HFT_OBS_POLICY` | — | `minimal`, `balanced`, or `debug` |
+
+## Integration safety rationale
+
+A partial scrape reports collector failures outside the ordinary registry, since the failing collector may own the regular metric itself. The registry lock protects discovery of dynamically described collectors, but is not held during collector execution.

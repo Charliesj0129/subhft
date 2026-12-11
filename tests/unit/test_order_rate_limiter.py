@@ -12,6 +12,7 @@ Covers RateLimiter and PerSymbolRateLimiter including:
 
 import os
 from collections import deque
+from contextlib import ExitStack, contextmanager
 from unittest.mock import patch
 
 from hft_platform.core.rate_limiter import (
@@ -28,9 +29,15 @@ from hft_platform.core.rate_limiter import (
 _TIMEBASE_NOW_S = "hft_platform.core.rate_limiter.timebase.now_s"
 
 
+@contextmanager
 def _mock_now(value: float):
-    """Return a context-manager that patches timebase.now_s to a constant."""
-    return patch(_TIMEBASE_NOW_S, return_value=value)
+    """Patch both wall and monotonic clocks for their respective limiters."""
+    with ExitStack() as stack:
+        stack.enter_context(patch(_TIMEBASE_NOW_S, return_value=value))
+        stack.enter_context(
+            patch("hft_platform.core.rate_limiter.timebase.monotonic_ns", return_value=int(value * 1_000_000_000))
+        )
+        yield
 
 
 # ─────────────────────────────────────────────────────────────────────────────

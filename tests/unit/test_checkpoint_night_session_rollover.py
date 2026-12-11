@@ -37,7 +37,13 @@ _TZ_TPE = ZoneInfo("Asia/Taipei")
 
 def _mk_store():
     store = MagicMock()
+    store.snapshot_checkpoint_state.side_effect = lambda: (
+        *store.snapshot_positions_with_recovery(),
+        store._peak_equity_scaled,
+        store._total_realized_pnl_scaled,
+    )
     store.positions = {}
+    store.fill_generation = 0
     store.snapshot_positions.return_value = {}
     store.snapshot_positions_with_recovery.return_value = ({}, {})
     store._peak_equity_scaled = 0
@@ -52,6 +58,11 @@ def _write_checkpoint(path: str, trading_date: str) -> None:
     from types import SimpleNamespace
 
     store = MagicMock()
+    store.snapshot_checkpoint_state.side_effect = lambda: (
+        *store.snapshot_positions_with_recovery(),
+        store._peak_equity_scaled,
+        store._total_realized_pnl_scaled,
+    )
     pos = SimpleNamespace(
         symbol="TMFD6",
         net_qty=-1,

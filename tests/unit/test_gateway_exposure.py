@@ -532,8 +532,8 @@ def test_release_by_order_unknown_key_returns_zero():
     assert store.release_by_order("nonexistent") == 0
 
 
-def test_expire_stale_orders_clears_old_reservations():
-    """expire_stale_orders releases orders older than TTL."""
+def test_expire_stale_orders_releases_old_reservations():
+    """Age-based release does not prove that an order is closed."""
     store = ExposureStore(global_max_notional=0)
     key = _key()
     intent = _make_intent_with_key(price=1_000_000, qty=1, idempotency_key="old-ord")
@@ -547,6 +547,24 @@ def test_expire_stale_orders_clears_old_reservations():
     expired = store.expire_stale_orders(max_age_s=30)
     assert expired == 1
     assert store.get_global_notional() == 0
+
+
+def test_expire_stale_orders_clears_old_order_tracking():
+    """An aged reservation is removed from both exposure and tracking."""
+    store = ExposureStore(global_max_notional=0)
+    key = _key()
+    intent = _make_intent_with_key(price=1_000_000, qty=1, idempotency_key="old-ord")
+    store.check_and_update(key, intent, order_key="old-ord")
+
+    import time
+
+    store._order_ts["old-ord"] = time.monotonic() - 100
+
+    expired = store.expire_stale_orders(max_age_s=30)
+    assert expired == 1
+    assert store.get_global_notional() == 0
+    assert not store.has_order("old-ord")
+    assert store.expire_stale_orders(max_age_s=30) == 0
 
 
 def test_expire_stale_orders_keeps_fresh():
@@ -616,7 +634,6 @@ def test_amend_decrease_always_allowed():
     intent_new = _make_intent_with_key(price=1_000_000, qty=1, idempotency_key="ord-1")
     store.check_and_update(key, intent_new, order_key="ord-1")
 
-    # AMEND to 500K — delta is -500K, always allowed
     intent_amend = _make_intent_with_key(
         price=500_000,
         qty=1,
@@ -626,7 +643,7 @@ def test_amend_decrease_always_allowed():
     )
     ok, _ = store.check_and_update(key, intent_amend, order_key="amend-1")
     assert ok is True
-    assert store.get_global_notional() == 500_000
+    assert store.get_global_notional() == 1_000_000
 
 
 def test_amend_within_limit_approved_and_updates_tracking():
@@ -675,9 +692,9 @@ def test_amend_rejection_rollback():
     assert store._order_notionals["ord-1"] == 1_000_000
 
 
-def test_amend_unknown_target_treats_full_notional_as_delta():
-    """AMEND with unknown target_order_id conservatively treats full notional as delta."""
-    store = ExposureStore(global_max_notional=1_000_000)
+def test_amend_unknown_target_reserves_full_new_notional():
+    """An untracked original reserves its full amended notional."""
+    store = ExposureStore(global_max_notional=2_000_000)
     key = _key()
     intent_amend = _make_intent_with_key(
         price=2_000_000,
@@ -687,8 +704,23 @@ def test_amend_unknown_target_treats_full_notional_as_delta():
         target_order_id="unknown-ord",
     )
     ok, reason = store.check_and_update(key, intent_amend, order_key="amend-1")
-    assert ok is False
-    assert reason == "GLOBAL_EXPOSURE_LIMIT"
+    assert ok is True
+    assert reason == "OK"
+    assert store.get_global_notional() == 2_000_000
+
+
+def test_amend_unknown_target_rejects_when_full_notional_exceeds_limit():
+    """The full amended amount is checked against the exposure limit."""
+    store = ExposureStore(global_max_notional=1_000_000)
+    intent = _make_intent_with_key(
+        price=2_000_000,
+        qty=1,
+        intent_type=IntentType.AMEND,
+        idempotency_key="amend-1",
+        target_order_id="unknown-ord",
+    )
+    assert store.check_and_update(_key(), intent, order_key="amend-1") == (False, "GLOBAL_EXPOSURE_LIMIT")
+    assert store.get_global_notional() == 0
 
 
 def test_amend_typed_path_checks_delta():
@@ -770,11 +802,11 @@ def test_configured_strategy_limit_is_shared_across_symbols_and_amends():
 
 
 def test_amend_rollback_preserves_exposure_at_symbol_capacity():
-    store = ExposureStore(global_max_notional=100, max_symbols=1)
+    store = ExposureStore(global_max_notional=200, max_symbols=1)
     first = ExposureKey("acct", "strategy", "A")
     second = ExposureKey("acct", "strategy", "B")
     assert store.check_and_update_typed(first, intent_type=IntentType.NEW, price=100, qty=1, order_key="first")[0]
-    amend = dict(intent_type=IntentType.AMEND, price=0, qty=1, target_order_key="first")
+    amend = dict(intent_type=IntentType.AMEND, price=1, qty=1, target_order_key="first")
     assert store.check_and_update_typed(first, **amend)[0]
     with pytest.raises(ExposureLimitError):
         store.check_and_update_typed(second, intent_type=IntentType.NEW, price=100, qty=1, order_key="second")

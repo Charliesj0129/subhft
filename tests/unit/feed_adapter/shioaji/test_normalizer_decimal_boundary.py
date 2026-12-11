@@ -206,8 +206,7 @@ def test_bidask_empty_book_does_not_raise(normalizer):
 
 
 def test_bidask_ragged_book_scales_paired_levels(normalizer):
-    """A ragged book (more prices than volumes) scales only the paired levels —
-    ``zip`` truncation must not raise or fabricate a level."""
+    """A malformed book must not silently discard unmatched price levels."""
     event = normalizer.normalize_bidask(
         _bidask_dict(
             "2330",
@@ -217,9 +216,7 @@ def test_bidask_ragged_book_scales_paired_levels(normalizer):
             [4],
         )
     )
-    assert isinstance(event, BidAskEvent)
-    assert _levels(event, "bid") == [[5800000, 1], [5795000, 2]]
-    assert _levels(event, "ask") == [[5805000, 4]]
+    assert event is None
 
 
 def test_no_float_leaks_into_scaled_prices(normalizer):

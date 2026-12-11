@@ -8,6 +8,7 @@ import threading
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import MagicMock
 
 from hft_platform.recorder.loader import WALLoaderService
 
@@ -46,8 +47,10 @@ def test_two_loaders_no_duplicate_inserts_with_shard_claim(tmp_path):
     l1._manifest_enabled = False
     l2._manifest_enabled = False
     # process_files() now defers until client is ready (startup race guard).
-    l1.ch_client = object()
-    l2.ch_client = object()
+    l1.ch_client = MagicMock()
+    l1.ch_client.command.return_value = 0
+    l2.ch_client = MagicMock()
+    l2.ch_client.command.return_value = 0
 
     inserted_seq: list[int] = []
     ins_lock = threading.Lock()

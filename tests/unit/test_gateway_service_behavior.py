@@ -347,8 +347,8 @@ async def test_run_lease_cleanup_on_exit():
 
 
 @pytest.mark.asyncio
-async def test_process_envelope_empty_key():
-    """Intent with empty idempotency_key skips dedup check."""
+async def test_process_envelope_empty_key_dispatches_new():
+    """An unkeyed NEW reaches the adapter without a dedup record."""
     ch = LocalIntentChannel(maxsize=8, ttl_ms=0)
     svc, api_q = _build_service(channel=ch, approve=True)
 
@@ -357,6 +357,8 @@ async def test_process_envelope_empty_key():
 
     await _run_svc_one_tick(svc, timeout=0.1)
     assert svc._dispatched == 1
+    assert svc._rejected == 0
+    assert api_q.qsize() == 1
 
 
 @pytest.mark.asyncio
@@ -750,8 +752,8 @@ def test_get_health_returns_expected_keys():
 
 
 @pytest.mark.asyncio
-async def test_dedup_hit_increments_counter():
-    """Sending same idempotency_key twice results in dedup_hits=1."""
+async def test_duplicate_reserved_order_is_rejected_before_dedup():
+    """A reserved identity is refused without another dispatch or release."""
     ch = LocalIntentChannel(maxsize=64, ttl_ms=0)
     svc, api_q = _build_service(channel=ch, approve=True)
 
@@ -759,5 +761,7 @@ async def test_dedup_hit_increments_counter():
         ch.submit_nowait(_make_intent(1, "dedup-hit-key"))
 
     await _run_svc_one_tick(svc, timeout=0.15)
-    assert svc._dedup_hits == 1
+    assert svc._dedup_hits == 0
+    assert svc._rejected == 1
+    assert svc._exposure.global_notional == 1_000_000
     assert api_q.qsize() == 1

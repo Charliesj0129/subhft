@@ -14,6 +14,7 @@ from hft_platform.feed_adapter.shioaji.quote_runtime import (
     QuoteRuntime,
     QuoteRuntimeSnapshot,
 )
+from tests.unit.time_stub import sleepless_time
 
 
 class TestQuotePendingState:
@@ -417,7 +418,7 @@ def test_quote_watchdog_survives_facade_logout():
     client = _watchdog_client(logged_in=False, iterations=3)
     watch = _capture_watchdog(client)
 
-    with patch("hft_platform.feed_adapter.shioaji.quote_runtime.time.sleep", client._fake_sleep):
+    with patch("hft_platform.feed_adapter.shioaji.quote_runtime.time", sleepless_time(side_effect=client._fake_sleep)):
         watch()
 
     # It kept looping while logged out instead of exiting on the first check.
@@ -431,7 +432,7 @@ def test_quote_watchdog_skips_stall_checks_while_logged_out():
     client._last_quote_data_ts = 1.0
     watch = _capture_watchdog(client)
 
-    with patch("hft_platform.feed_adapter.shioaji.quote_runtime.time.sleep", client._fake_sleep):
+    with patch("hft_platform.feed_adapter.shioaji.quote_runtime.time", sleepless_time(side_effect=client._fake_sleep)):
         watch()
 
     client._allow_quote_recovery.assert_not_called()
@@ -451,7 +452,7 @@ def test_quote_watchdog_does_not_report_the_logged_out_gap_as_a_stall():
             client.logged_in = True
 
     with (
-        patch("hft_platform.feed_adapter.shioaji.quote_runtime.time.sleep", _sleep),
+        patch("hft_platform.feed_adapter.shioaji.quote_runtime.time", sleepless_time(side_effect=_sleep)),
         patch("hft_platform.feed_adapter.shioaji.quote_runtime.timebase.now_s", return_value=9999.0),
     ):
         watch()
@@ -465,7 +466,7 @@ def test_quote_watchdog_stops_on_the_running_flag():
     client = _watchdog_client(logged_in=True, iterations=1)
     watch = _capture_watchdog(client)
 
-    with patch("hft_platform.feed_adapter.shioaji.quote_runtime.time.sleep", client._fake_sleep):
+    with patch("hft_platform.feed_adapter.shioaji.quote_runtime.time", sleepless_time(side_effect=client._fake_sleep)):
         watch()
 
     assert client._quote_watchdog_running is False

@@ -29,6 +29,7 @@ _DEFAULT_CONFIG = {
 def _make_provider() -> MagicMock:
     provider = MagicMock()
     provider.price_scale.return_value = 10000
+    provider.metadata.contract_multiplier.return_value = 1
     return provider
 
 

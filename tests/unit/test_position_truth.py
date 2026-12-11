@@ -93,12 +93,14 @@ def test_recovery_merge_leaves_another_strategys_lot_in_place():
     assert store.net_qty_for_symbol("TMFK6") == 2
 
 
-def test_recovery_merge_still_matches_the_same_strategy_across_account_domains():
+def test_recovery_merge_keeps_same_strategy_in_unverified_account_domain():
     store = PositionStore()
     store.load_recovery("shioaji", "TMFK6", 2, PX, strategy_id="R47")
 
     store.on_fill(_fill(strategy_id="R47", side=Side.SELL))
 
+    assert store.positions["F1:R47:TMFK6"].net_qty == -1
+    assert store._recovery_positions["shioaji:R47:TMFK6"]["net_qty"] == 2
     assert store.net_qty_for_symbol("TMFK6", "R47") == 1
 
 

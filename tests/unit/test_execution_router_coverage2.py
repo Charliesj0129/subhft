@@ -15,7 +15,7 @@ Covers:
 - stop() drain: recorder queue full WAL fallback (line 562-563)
 - _retry_orphaned_fills: full DLQ retry with TCA, PnL, recorder (lines 692-770)
 - _wal_fallback_write: WAL callback logs failure (lines 794, 799)
-- recover_fill_gaps: checkpoint-based recovery (various)
+- recover_fill_gaps: resolved and unresolved recovery cases
 """
 
 from __future__ import annotations
@@ -762,7 +762,7 @@ def test_fill_dedup_key_generates_deterministic_key():
     key1 = fill_dedup_key(fill)
     key2 = fill_dedup_key(fill)
     assert key1 == key2
-    assert key1.startswith("v2|")
+    assert key1.startswith("v4|")
     assert fill.symbol in key1
     assert fill.order_id in key1
     assert fill.fill_id in key1
@@ -832,8 +832,8 @@ async def test_recover_fill_gaps_empty_dlq():
 
 
 @pytest.mark.asyncio
-async def test_recover_fill_gaps_resolves_with_checkpoint():
-    """recover_fill_gaps uses checkpoint fallback to resolve orphaned fills."""
+async def test_recover_fill_gaps_applies_resolved_fill():
+    """recover_fill_gaps applies a fill returned by the resolver."""
     metrics = _stub_metrics()
     router = _make_router(metrics)
 
@@ -920,7 +920,6 @@ async def test_retry_orphaned_fills_invokes_resolve_chain():
     mock_dlq = MagicMock()
     mock_dlq.count = 1
 
-    # The retry() method should invoke the _resolve function which calls
     # normalizer._resolve_strategy_id
     def mock_retry(resolve_fn):
         # Call the resolve function to exercise the inner _resolve code
@@ -930,11 +929,13 @@ async def test_retry_orphaned_fills_invokes_resolve_chain():
 
     mock_dlq.retry = mock_retry
 
-    with patch("hft_platform.execution.fill_dlq.get_orphaned_fill_dlq", return_value=mock_dlq):
+    with (
+        patch("hft_platform.execution.fill_dlq.get_orphaned_fill_dlq", return_value=mock_dlq),
+        patch.object(router.normalizer, "_resolve_strategy_id", return_value="UNKNOWN") as resolve,
+    ):
         await router._retry_orphaned_fills()
 
-    # The resolve function was called (exercising lines 692-700)
-    assert True
+    resolve.assert_called_once()
 
 
 # ── _wal_fallback_write: WAL writer success path ────────────────────────

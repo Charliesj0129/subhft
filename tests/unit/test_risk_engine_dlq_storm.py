@@ -29,7 +29,7 @@ def engine(tmp_path):
     """)
     q_in = asyncio.Queue()
     q_out = asyncio.Queue(maxsize=4096)
-    eng = RiskEngine(str(cfg), q_in, q_out)
+    eng = RiskEngine(str(cfg), q_in, q_out, position_provider=lambda *_: 0)
     eng._dlq_drain_interval = 1
     return eng
 

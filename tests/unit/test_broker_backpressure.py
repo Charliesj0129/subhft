@@ -403,11 +403,12 @@ def test_a_bad_risk_config_value_changes_no_threshold_and_keeps_env(tmp_path, mo
     guard = StormGuard()
     before = guard.thresholds.latency_storm_us
 
-    _risk_engine(
-        tmp_path,
-        "global_defaults:\n  latency_storm_us: 999\n  order_rtt_storm_us: '2.5s'\n",
-        guard,
-    )
+    with pytest.raises(ValueError):
+        _risk_engine(
+            tmp_path,
+            "global_defaults:\n  latency_storm_us: 999\n  order_rtt_storm_us: '2.5s'\n",
+            guard,
+        )
 
     assert before == 123_456
     assert guard.thresholds.latency_storm_us == 123_456

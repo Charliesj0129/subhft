@@ -173,8 +173,8 @@ def is_duplicate(svc: Any, table: str, content_hash: str) -> bool:
                 parameters={"table_name": table, "hash": content_hash},
             )
         return int(result) > 0
-    except Exception as _exc:  # noqa: BLE001
-        return False
+    except Exception as exc:
+        raise ConnectionError("WAL dedup lookup failed; replay deferred") from exc
 
 
 def record_dedup(svc: Any, table: str, content_hash: str, row_count: int) -> None:

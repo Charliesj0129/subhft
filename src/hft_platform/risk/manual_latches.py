@@ -1,7 +1,6 @@
 """Durable latches: stops that survive a restart and end on evidence, not on a boot.
 
-Policy (2026-10-24, replacing the four operator-only stops of 10-23): the
-operator kill (``risk/kill_switch.py``) is the one stop only a person ends.
+The operator kill (``risk/kill_switch.py``) requires an operator to release it.
 The two latches here end on a condition the engine checks itself:
 
 ``daily_loss``
@@ -28,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,7 @@ from typing import Any
 from hft_platform.core import timebase
 from hft_platform.ops import release_audit
 from hft_platform.ops.runtime_state_store import atomic_write_json, exclusive_lock
+from hft_platform.risk.latch_presence import latch_present
 
 DEFAULT_DIR = ".state/manual_latches"
 DIR_ENV = "HFT_MANUAL_LATCH_DIR"
@@ -59,21 +60,20 @@ def _latch_path(name: str, directory: Path | None) -> Path:
 
 
 def activate(name: str, reason: str, *, actor: str, directory: Path | None = None) -> bool:
-    """Write the latch durably. Returns False when it was already present.
+    """Write the latch durably; return False when it already exists.
 
-    An existing latch is kept, not overwritten: it records the first time the
-    condition fired, which is what the operator has to investigate. Blocking IO
-    (two fsyncs); callers on the event loop run it in a thread.
+    Blocking IO; callers on the event loop run it in a thread.
     """
     target = _latch_path(name, directory)
     with exclusive_lock(target):
-        if target.exists():
+        if latch_present(target):
             return False
         payload: dict[str, Any] = {
             "latch": name,
             "reason": reason,
             "actor": actor,
             "timestamp_ns": timebase.now_ns(),
+            "generation": uuid.uuid4().hex,
         }
         atomic_write_json(target, payload)
         return True
@@ -89,7 +89,7 @@ def active(directory: Path | None = None) -> dict[str, str]:
     found: dict[str, str] = {}
     for name in sorted(LATCH_NAMES):
         path = base / f"{name}{_SUFFIX}"
-        if not path.exists():
+        if not latch_present(path):
             continue
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -112,8 +112,18 @@ def tokens(directory: Path | None = None) -> dict[str, str]:
     return {
         name: release_audit.token_for(_record(base / f"{name}{_SUFFIX}"))
         for name in sorted(LATCH_NAMES)
-        if (base / f"{name}{_SUFFIX}").exists()
+        if latch_present(base / f"{name}{_SUFFIX}")
     }
+
+
+def _valid_record(record: Any, name: str) -> bool:
+    return (
+        isinstance(record, dict)
+        and record.get("latch") == name
+        and isinstance(record.get("reason"), str)
+        and isinstance(record.get("actor"), str)
+        and type(record.get("timestamp_ns")) is int
+    )
 
 
 def release(name: str, *, token: str, reason: str, actor: str, directory: Path | None = None) -> bool:
@@ -131,15 +141,25 @@ def release(name: str, *, token: str, reason: str, actor: str, directory: Path |
         raise ValueError("a release needs a reason")
     target = _latch_path(name, directory)
     with exclusive_lock(target):
-        if not target.exists():
+        if not latch_present(target):
             return False
         removed = _record(target)
+
+        if release_audit.token_for(removed) == release_audit.UNREADABLE_TOKEN:
+            raise ValueError("cannot release an unreadable manual latch record")
+        if not _valid_record(removed, name):
+            raise ValueError("cannot release a damaged manual latch record")
         release_audit.check_release(current_token=release_audit.token_for(removed), given_token=token, reason=reason)
-        release_audit.append(
-            target.parent / AUDIT_FILE, event="release", actor=actor, reason=reason, removed=removed, latch=name
-        )
-        target.unlink()
+        _release_locked(target, name, removed, reason=reason, actor=actor)
         return True
+
+
+def _release_locked(target: Path, name: str, removed: Any, *, reason: str, actor: str) -> None:
+    """Audit and remove a latch while holding its exclusive lock."""
+    release_audit.append(
+        target.parent / AUDIT_FILE, event="release", actor=actor, reason=reason, removed=removed, latch=name
+    )
+    target.unlink()
 
 
 def release_when(
@@ -154,14 +174,21 @@ def release_when(
 
     For the engine's own releases, whose authority is a condition it can check
     (the trading day rolled, the books agree again) rather than a token an
-    operator read. ``record`` is the latch's JSON, or ``UNREADABLE_TOKEN`` when
-    the file cannot be parsed. Same audit line as an operator release. Blocking
-    IO; callers on the event loop run it in a thread.
+    operator read. A damaged record cannot be auto-released.
+    Same audit line as an operator release. Blocking
+    IO; callers on the event loop run it in a thread. The condition runs under
+    the latch lock and must be quick and must not access the same latch.
     """
     target = _latch_path(name, directory)
-    if not target.exists():
-        return False
-    record = _record(target)
-    if not condition(record):
-        return False
-    return release(name, token=release_audit.token_for(record), reason=reason, actor=actor, directory=directory)
+    with exclusive_lock(target):
+        if not latch_present(target):
+            return False
+        record = _record(target)
+        if not _valid_record(record, name):
+            return False
+        if not condition(record):
+            return False
+        if not reason.strip():
+            raise ValueError("a release needs a reason")
+        _release_locked(target, name, record, reason=reason, actor=actor)
+        return True

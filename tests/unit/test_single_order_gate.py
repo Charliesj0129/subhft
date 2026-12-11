@@ -31,7 +31,7 @@ from hft_platform.core import timebase
 from hft_platform.core.rate_limiter import PerSymbolRateResult
 from hft_platform.gateway.channel import IntentEnvelope, LocalIntentChannel
 from hft_platform.gateway.dedup import IdempotencyStore
-from hft_platform.gateway.exposure import ExposureStore
+from hft_platform.gateway.exposure import ExposureKey, ExposureStore
 from hft_platform.gateway.policy import GatewayPolicy
 from hft_platform.gateway.service import GatewayService
 from hft_platform.order.deadletter import RejectionReason
@@ -189,10 +189,11 @@ async def test_order_gate_passes_an_unguarded_order_on_both_paths(tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_gateway_refusal_releases_exposure_and_commits_dedup(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("guard", "reason"), _GUARDS, ids=[g for g, _ in _GUARDS])
+async def test_gateway_refusal_releases_exposure_and_commits_dedup(tmp_path, monkeypatch, guard, reason):
     monkeypatch.setenv("HFT_GATEWAY_STARTUP_HOLDOFF_S", "0")
     oa = _adapter(tmp_path, monkeypatch, gateway_on=True)
-    _arm(oa, "circuit_breaker")
+    _arm(oa, guard)
     svc = _gateway(oa)
 
     await svc._process_envelope(IntentEnvelope(intent=_intent(key="kx"), enqueued_ns=0, ack_token="t"))
@@ -202,6 +203,59 @@ async def test_gateway_refusal_releases_exposure_and_commits_dedup(tmp_path, mon
     assert svc._exposure.get_exposure("default", "s1", "TMFK6") == 0
     assert svc._exposure.get_global_notional() == 0
     assert svc._dispatched == 0 and svc._rejected == 1
+    assert oa._api_queue.empty()
+    assert oa._record_local_reject.call_args.args[1] == reason
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raises", [False, True])
+async def test_gateway_uncertain_adapter_dispatch_retains_exposure(tmp_path, monkeypatch, raises):
+    monkeypatch.setenv("HFT_GATEWAY_STARTUP_HOLDOFF_S", "0")
+    oa = _adapter(tmp_path, monkeypatch, gateway_on=True)
+    oa.running = False
+    oa._dispatch_to_api = AsyncMock(side_effect=RuntimeError("unknown") if raises else None, return_value=False)
+    svc = _gateway(oa)
+
+    await svc._process_envelope(IntentEnvelope(intent=_intent(key="kx"), enqueued_ns=0, ack_token="t"))
+
+    assert svc._exposure.get_exposure("default", "s1", "TMFK6") == 466_000_000
+    assert svc._exposure.get_global_notional() == 466_000_000
+    assert svc._dedup.check_or_reserve("kx") is not None
+    oa._dispatch_to_api.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_gateway_respects_adapter_execute_override_and_retains_unknown_exposure(tmp_path, monkeypatch):
+    monkeypatch.setenv("HFT_GATEWAY_STARTUP_HOLDOFF_S", "0")
+    oa = _adapter(tmp_path, monkeypatch, gateway_on=True)
+    oa.execute = AsyncMock(return_value=False)
+    svc = _gateway(oa)
+
+    await svc._process_envelope(IntentEnvelope(intent=_intent(key="kx"), enqueued_ns=0, ack_token="t"))
+
+    oa.execute.assert_awaited_once()
+    assert svc._exposure.get_global_notional() == 466_000_000
+
+
+@pytest.mark.asyncio
+async def test_gateway_local_amend_refusal_preserves_original_exposure(tmp_path, monkeypatch):
+    monkeypatch.setenv("HFT_GATEWAY_STARTUP_HOLDOFF_S", "0")
+    oa = _adapter(tmp_path, monkeypatch, gateway_on=True)
+    _arm(oa, "circuit_breaker")
+    svc = _gateway(oa)
+    exp_key = ExposureKey("default", "s1", "TMFK6")
+    assert svc._exposure.check_and_update_typed(
+        exp_key, intent_type=IntentType.NEW, price=400_000_000, qty=1, order_key="original"
+    ) == (True, "OK")
+    intent = _intent(IntentType.AMEND, key="amend")
+    intent.target_order_id = "original"
+    svc._risk_engine.evaluate.return_value = RiskDecision(approved=True, intent=intent)
+
+    await svc._process_envelope(IntentEnvelope(intent=intent, enqueued_ns=0, ack_token="t"))
+
+    assert svc._exposure.get_global_notional() == 400_000_000
+    assert svc._exposure.has_order("original")
+    assert svc._dedup.check_or_reserve("amend").reason_code == "ORDER_GATE_REJECT"
 
 
 # ── HFT_ORDER_MODE at dispatch ────────────────────────────────────────────
@@ -330,3 +384,151 @@ def test_per_root_price_cap_rejects_the_order():
 
     assert not decision.approved
     assert "CAP" in str(decision.reason_code).upper()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", ["queue_full", "shadow"])
+async def test_gateway_local_refusal_commits_and_releases_once(tmp_path, monkeypatch, refusal):
+    monkeypatch.setenv("HFT_GATEWAY_STARTUP_HOLDOFF_S", "0")
+    oa = _adapter(tmp_path, monkeypatch, gateway_on=True)
+    if refusal == "queue_full":
+        oa._api_queue = asyncio.Queue(maxsize=1)
+        oa._api_queue.put_nowait(_cmd(_intent(key="occupied")))
+    else:
+        oa.shadow_sink.enabled = True
+    feedback = asyncio.Queue()
+    oa.set_rejection_sink(feedback)
+    svc = _gateway(oa)
+    intent = _intent(key="refused")
+    svc._risk_engine.evaluate.return_value = RiskDecision(approved=True, intent=intent)
+    envelope = IntentEnvelope(intent=intent, enqueued_ns=0, ack_token="t")
+
+    await svc._process_envelope(envelope)
+    await svc._process_envelope(envelope)
+
+    record = svc._dedup.check_or_reserve_protected("refused")
+    assert record.approved is False
+    assert svc._exposure.global_notional == 0
+    assert feedback.qsize() == 1
+    oa.client.place_order.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", ["amend", "cancel", "amend_after_cancel"])
+async def test_gateway_coalesced_amend_resolves_dedup_and_exposure(tmp_path, monkeypatch, replacement):
+    monkeypatch.setenv("HFT_GATEWAY_STARTUP_HOLDOFF_S", "0")
+    oa = _adapter(tmp_path, monkeypatch, gateway_on=True)
+    svc = _gateway(oa)
+    base = ExposureKey("default", "s1", "TMFK6")
+    assert svc._exposure.check_and_update_typed(
+        base, intent_type=IntentType.NEW, price=100, qty=1, order_key="original"
+    ) == (True, "OK")
+
+    async def submit(kind, key, price):
+        intent = _intent(kind, key=key)
+        intent.target_order_id = "original"
+        intent.price = price
+        svc._risk_engine.evaluate.return_value = RiskDecision(approved=True, intent=intent)
+        await svc._process_envelope(IntentEnvelope(intent=intent, enqueued_ns=0, ack_token=key))
+        cmd = oa._api_queue.get_nowait()
+        oa._api_queue.task_done()
+        oa._store_pending(cmd)
+
+    if replacement == "amend_after_cancel":
+        await submit(IntentType.CANCEL, "cancel", 0)
+        await submit(IntentType.AMEND, "amend1", 200)
+        dropped = "amend1"
+        expected = 100
+    else:
+        await submit(IntentType.AMEND, "amend1", 200)
+        await submit(IntentType.AMEND if replacement == "amend" else IntentType.CANCEL, "next", 300)
+        dropped = "amend1"
+        expected = 300 if replacement == "amend" else 100
+    record = svc._dedup.check_or_reserve_protected(dropped)
+    assert record is not None and record.approved is False
+    assert svc._exposure.global_notional == expected
+
+
+@pytest.mark.asyncio
+async def test_gateway_priority_preemption_resolves_refused_new(tmp_path, monkeypatch):
+    monkeypatch.setenv("HFT_GATEWAY_STARTUP_HOLDOFF_S", "0")
+    oa = _adapter(tmp_path, monkeypatch, gateway_on=True)
+    oa._api_queue = asyncio.Queue(maxsize=1)
+    feedback = asyncio.Queue()
+    oa.set_rejection_sink(feedback)
+    svc = _gateway(oa)
+    first = _intent(key="new")
+    svc._risk_engine.evaluate.return_value = RiskDecision(approved=True, intent=first)
+    await svc._process_envelope(IntentEnvelope(intent=first, enqueued_ns=0, ack_token="new"))
+    cancel = _intent(IntentType.CANCEL, key="cancel")
+    cancel.target_order_id = "another"
+    svc._risk_engine.evaluate.return_value = RiskDecision(approved=True, intent=cancel)
+    await svc._process_envelope(IntentEnvelope(intent=cancel, enqueued_ns=0, ack_token="cancel"))
+    assert svc._dedup.check_or_reserve_protected("new").approved is False
+    assert svc._exposure.global_notional == 0
+    assert feedback.qsize() == 1
+    assert oa._api_queue.get_nowait().intent is cancel
+
+
+@pytest.mark.asyncio
+async def test_gateway_shadow_amend_does_not_release_new_pending_slot(tmp_path, monkeypatch):
+    monkeypatch.setenv("HFT_GATEWAY_STARTUP_HOLDOFF_S", "0")
+    oa = _adapter(tmp_path, monkeypatch, gateway_on=True)
+    oa.shadow_sink.enabled = True
+    feedback = asyncio.Queue()
+    oa.set_rejection_sink(feedback)
+    svc = _gateway(oa)
+    key = ExposureKey("default", "s1", "TMFK6")
+    assert svc._exposure.check_and_update_typed(
+        key, intent_type=IntentType.NEW, price=100, qty=1, order_key="original"
+    ) == (True, "OK")
+    intent = _intent(IntentType.AMEND, key="amend")
+    intent.target_order_id = "original"
+    intent.price = 200
+    svc._risk_engine.evaluate.return_value = RiskDecision(approved=True, intent=intent)
+    await svc._process_envelope(IntentEnvelope(intent=intent, enqueued_ns=0, ack_token="amend"))
+    assert feedback.empty()
+    assert svc._exposure.global_notional == 100
+    assert svc._dedup.check_or_reserve_protected("amend").approved is False
+
+
+@pytest.mark.asyncio
+async def test_gateway_untracked_amend_reserves_full_notional_and_queues(tmp_path, monkeypatch):
+    monkeypatch.setenv("HFT_GATEWAY_STARTUP_HOLDOFF_S", "0")
+    oa = _adapter(tmp_path, monkeypatch, gateway_on=True)
+    svc = _gateway(oa)
+    key = ExposureKey("default", "s1", "TMFK6")
+    assert svc._exposure.check_and_update_typed(
+        key, intent_type=IntentType.NEW, price=100, qty=1, order_key="new-dedup-key"
+    ) == (True, "OK")
+    intent = _intent(IntentType.AMEND, key="amend-dedup-key")
+    intent.target_order_id = "broker-order-id"
+    intent.price = 200
+    svc._risk_engine.evaluate.return_value = RiskDecision(approved=True, intent=intent)
+    await svc._process_envelope(IntentEnvelope(intent=intent, enqueued_ns=0, ack_token="amend"))
+    assert oa._api_queue.get_nowait().intent is intent
+    assert svc._exposure.global_notional == 300
+    assert svc._exposure.has_order("new-dedup-key")
+    assert svc._exposure.has_order("broker-order-id")
+
+
+@pytest.mark.asyncio
+async def test_untracked_amend_local_refusal_reclaims_reservation_slot(tmp_path, monkeypatch):
+    monkeypatch.setenv("HFT_GATEWAY_STARTUP_HOLDOFF_S", "0")
+    oa = _adapter(tmp_path, monkeypatch, gateway_on=True)
+    oa._api_queue = asyncio.Queue(maxsize=1)
+    oa._api_queue.put_nowait(_cmd(_intent(IntentType.CANCEL, key="occupied")))
+    svc = _gateway(oa)
+    svc._exposure._max_orders = 1
+    intent = _intent(IntentType.AMEND, key="amend")
+    intent.target_order_id = "unknown-original"
+    intent.price = 200
+    svc._risk_engine.evaluate.return_value = RiskDecision(approved=True, intent=intent)
+    await svc._process_envelope(IntentEnvelope(intent=intent, enqueued_ns=0, ack_token="amend"))
+    assert svc._dedup.check_or_reserve_protected("amend").approved is False
+    assert svc._exposure.global_notional == 0
+    assert not svc._exposure.has_order("unknown-original")
+    key = ExposureKey("default", "s1", "TMFK6")
+    assert svc._exposure.check_and_update_typed(
+        key, intent_type=IntentType.NEW, price=100, qty=1, order_key="next"
+    ) == (True, "OK")

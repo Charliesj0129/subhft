@@ -79,6 +79,10 @@ exemptions:
     kind: not-money
     reason: "reconciliation poll interval, backoff or jitter in seconds"
   - file: src/hft_platform/execution/router.py
+    code: "old_ts = int(float(old_ts))"
+    kind: not-money
+    reason: "reproduce binary64 timestamp rounding in legacy fill deduplication checkpoints; not a price or accounting value"
+  - file: src/hft_platform/execution/router.py
     code: "self._fill_dedup_persist_interval_s: float = float(os.environ.get(\"HFT_FILL_DEDUP_PERSIST_INTERVAL_S\", \"1.0\"))"
     kind: not-money
     reason: "interval or timeout in seconds"

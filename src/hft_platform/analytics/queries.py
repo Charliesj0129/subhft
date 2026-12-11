@@ -13,7 +13,7 @@ def query_daily_pnl(ch_client: Any, date_str: str) -> list[dict[str, Any]]:
             symbol,
             count(*) AS fill_count,
             sum(qty) AS total_qty,
-            sum(fee_scaled + tax_scaled) / 10000 AS total_cost_ntd
+            sum(fee_scaled) / 10000 AS total_cost_ntd
         FROM hft.fills
         WHERE toDate(ts_exchange / 1000000000) = %(date)s
         GROUP BY strategy_id, symbol

@@ -54,8 +54,8 @@ def service(guard):
 
 
 @pytest.mark.asyncio
-async def test_auto_correct_adopts_broker_position(service, guard):
-    """After sufficient drift observations, auto-correct adopts broker state."""
+async def test_unproven_broker_position_keeps_hold(service, guard):
+    """Repeated snapshots cannot prove which side is correct."""
     # Observation 1: triggers HALT + reconciliation hold
     await service.sync_portfolio()
     assert guard.state == StormGuardState.HALT
@@ -66,25 +66,11 @@ async def test_auto_correct_adopts_broker_position(service, guard):
     await service.sync_portfolio()
     assert service._critical_drift_streak == 2
 
-    # Observation 3 (streak=3 >= auto_correct_after=3): auto-correct fires
     await service.sync_portfolio()
-
-    # After auto-correct: drift state is reset, hold is released
-    assert service._halt_triggered is False
-    assert service._critical_drift_streak == 0
-    assert guard.reconciliation_hold is False
-
-    # The position should now be loaded into the store
-    recovery = getattr(service.store, "_recovery_positions", {})
-    tmfd6_entry = None
-    for key, data in recovery.items():
-        sym = data.get("symbol") if isinstance(data, dict) else getattr(data, "symbol", "")
-        if sym == "TMFD6":
-            tmfd6_entry = data
-            break
-    assert tmfd6_entry is not None
-    qty = tmfd6_entry.get("net_qty") if isinstance(tmfd6_entry, dict) else tmfd6_entry.net_qty
-    assert qty == 1  # adopted from broker
+    assert service._halt_triggered is True
+    assert service._critical_drift_streak == 3
+    assert guard.reconciliation_hold is True
+    assert service.store.net_qty_for_symbol("TMFD6") == 0
 
 
 @pytest.mark.asyncio
@@ -225,8 +211,8 @@ def test_filter_auto_correctable_both_nonzero_rejected():
 
 
 @pytest.mark.asyncio
-async def test_auto_correct_clears_phantom_local_position(guard):
-    """Auto-correct clears phantom local position when broker reports 0."""
+async def test_unproven_broker_zero_preserves_local_position(guard):
+    """Broker zero alone does not prove a local position can be cleared."""
     client = MagicMock()
     # Broker reports NO positions (option expired)
     client.get_positions.return_value = []
@@ -251,22 +237,19 @@ async def test_auto_correct_clears_phantom_local_position(guard):
     assert guard.state == StormGuardState.HALT
     assert svc._halt_triggered is True
 
-    # Observation 2 (streak=2 >= auto_correct_after=2): auto-correct fires
     await svc.sync_portfolio()
 
-    # After auto-correct: phantom cleared, HALT resolved
-    assert svc._halt_triggered is False
-    assert guard.reconciliation_hold is False
-
-    # Verify position was cleared from store
-    snapshot = store.snapshot_positions()
-    for _k, pos in snapshot.items():
-        assert pos.symbol != "TX438500D6", "Phantom position should be cleared"
+    assert svc._halt_triggered is True
+    assert guard.reconciliation_hold is True
+    await svc.sync_portfolio()
+    assert svc._halt_triggered is True
+    assert guard.reconciliation_hold is True
+    assert store.net_qty_for_symbol("TX438500D6") == 1
 
 
 @pytest.mark.asyncio
-async def test_non_platform_symbol_auto_resolved(guard):
-    """Non-platform symbols with broker=0 are resolved immediately without HALT."""
+async def test_non_platform_symbol_is_not_auto_resolved(guard):
+    """Non-platform symbols remain visible until their drift is proven."""
     client = MagicMock()
     # Broker reports NO positions (option expired)
     client.get_positions.return_value = []
@@ -298,10 +281,8 @@ async def test_non_platform_symbol_auto_resolved(guard):
     assert guard.state != StormGuardState.HALT, "Non-platform phantom should not trigger HALT"
     assert svc._halt_triggered is False
 
-    # Verify phantom was cleared
-    snapshot = store.snapshot_positions()
-    for _k, pos in snapshot.items():
-        assert pos.symbol != "TX438500D6"
+    assert store.net_qty_for_symbol("TX438500D6") == 1
+    assert svc._last_discrepancies
 
 
 class TestClearSymbolPositions:

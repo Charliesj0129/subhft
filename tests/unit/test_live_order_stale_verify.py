@@ -28,6 +28,7 @@ from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, Order
 from hft_platform.core import timebase
 from hft_platform.order import adapter as adapter_module
 from hft_platform.order.adapter import OrderAdapter
+from hft_platform.order.dispatch_outcome import DispatchOutcome
 from hft_platform.risk.storm_guard import StormGuardState
 
 _STRATEGY = "R47_MAKER_TMF"
@@ -444,7 +445,7 @@ async def test_lookup_from_another_trigger_does_not_spend_a_fresh_ttls_recancel(
 
 
 @pytest.mark.asyncio
-async def test_overflow_eviction_of_a_held_key_counts_evicted(tmp_config, clock):
+async def test_overflow_over_the_cap_keeps_every_held_key_and_refuses_a_new_order(tmp_config, clock):
     adapter = _adapter(tmp_config, TimeoutError("down"), _trade())
     for i, ordno in enumerate(("0B0001", "0B0002")):
         adapter.client.place_order = MagicMock(return_value=_trade(ordno=ordno, seqno=f"S{i}", oid=f"id{i}"))
@@ -452,12 +453,19 @@ async def test_overflow_eviction_of_a_held_key_counts_evicted(tmp_config, clock)
         clock.now += 1.0
     adapter._live_orders_max_size = 1
 
-    await _sweep_at(adapter, clock, 400.0)
+    evicted = await _sweep_at(adapter, clock, 400.0)
 
     outcomes = _verify_outcomes(adapter)
-    assert outcomes.count("evicted") == 1
+    assert evicted == 0
+    assert "evicted" not in outcomes
     assert "terminal_during_verify" not in outcomes
-    assert len(adapter._stale_verify) == 1
+    assert len(adapter._stale_verify) == 2
+    assert len(adapter.live_orders) == 2
+    assert _feedback(adapter) == []
+
+    assert await adapter.execute_with_outcome(_cmd(_intent(36200))) is DispatchOutcome.NOT_SENT
+    assert [(f.intent_id, f.reason_code) for f in _feedback(adapter)] == [(36200, "live_order_capacity")]
+    assert len(adapter.live_orders) == 2
 
 
 @pytest.mark.asyncio

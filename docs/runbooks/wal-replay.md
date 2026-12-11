@@ -62,6 +62,12 @@ docker exec clickhouse clickhouse-client \
 ### Standard WAL replay (via wal-loader service)
 
 The `wal-loader` service is the primary replay mechanism. It polls `.wal/` for `.jsonl` files and inserts into ClickHouse with retry and dedup support.
+When an insert fails, the loader retains the original WAL file for retry; it
+does not create an additional DLQ copy of that failed batch.
+If an archive file already has the same name, the loader leaves the pending
+WAL or DLQ file in place and logs an error before inserting. Reconcile both files
+and the database before choosing a recovery action. An archive fsync failure
+can likewise leave both copies and requires reconciliation.
 
 ```bash
 # Start wal-loader if not running
@@ -85,6 +91,12 @@ HFT_WAL_POLL_INTERVAL_S=0.5 docker compose up -d wal-loader
 ```
 
 ### DLQ replay (previously failed inserts)
+
+Older loader versions could leave both a pending WAL file and a replayable DLQ
+copy of the same rows. The WAL may also have subsequently been inserted. DLQ
+replay bypasses the WAL dedup check, so reconcile each legacy DLQ file against
+pending and archived WAL and ClickHouse before replay; a dry run alone does
+not establish that replay is safe.
 
 ```bash
 # Dry run first — see what would be replayed

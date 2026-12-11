@@ -20,6 +20,11 @@ from hft_platform.execution.checkpoint import (
 
 def _make_store(positions=None, recovery=None):
     store = MagicMock()
+    store.snapshot_checkpoint_state.side_effect = lambda: (
+        *store.snapshot_positions_with_recovery(),
+        store._peak_equity_scaled,
+        store._total_realized_pnl_scaled,
+    )
     store._peak_equity_scaled = 1000
     store._total_realized_pnl_scaled = 500
 
@@ -211,12 +216,12 @@ class TestRecoveryPositionSymbolFallback:
             },
         )
         writer = PositionCheckpointWriter(store, path=ckpt_path, interval_s=60)
-        writer.write_checkpoint()
-
-        with open(ckpt_path, "rb") as f:
-            data = json.loads(f.read())
-        # Live position should take precedence
-        assert data["positions"]["acc:strat:SYM"]["net_qty"] == 5
+        with open(ckpt_path, "w") as f:
+            f.write("previous checkpoint")
+        with pytest.raises(ValueError, match="recovery.*collision"):
+            writer.write_checkpoint()
+        with open(ckpt_path) as f:
+            assert f.read() == "previous checkpoint"
 
 
 # ---------------------------------------------------------------------------

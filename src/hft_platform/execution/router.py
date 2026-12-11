@@ -1,6 +1,7 @@
 import asyncio
 import collections
 import dataclasses
+import hashlib
 import inspect
 import os
 import tempfile
@@ -11,7 +12,6 @@ from typing import Any, Callable, Dict, Optional, Union
 
 from structlog import get_logger
 
-from hft_platform.contracts.constants import MANUAL_STRATEGY_ID
 from hft_platform.contracts.execution import OrderStatus
 from hft_platform.core import timebase
 from hft_platform.core.pricing import PriceCodec
@@ -41,9 +41,9 @@ def _net_pnl_delta(gross_realized_delta: int, fill: Any) -> int:
     return gross_realized_delta - (fee if isinstance(fee, int) else 0)
 
 
-# Prefix of every fill-dedup key this build writes. A persisted entry without it
-# was written by a build that keyed on the bare broker ``seqno``.
-_FILL_DEDUP_KEY_PREFIX = "v2|"
+_FILL_DEDUP_KEY_PREFIX = "v4|"
+_PREVIOUS_FILL_DEDUP_KEY_PREFIX = "v3|"
+_ACCOUNTLESS_FILL_DEDUP_KEY_PREFIX = "v2|"
 
 
 def fill_dedup_key(fill: Any) -> str:
@@ -58,14 +58,20 @@ def fill_dedup_key(fill: Any) -> str:
     key and is skipped -- while a reissued seqno on another order or at another
     ``match_ts_ns`` is a different key.
 
-    ``side`` is formatted as ``fill.side`` always was. The ``v2|`` prefix keeps
-    these keys from ever colliding with a legacy bare-seqno entry.
+    The account is length-prefixed to avoid ambiguous delimiters. Previously
+    v3 keys may contain float-rounded nanosecond timestamps, and v2 keys also
+    lack account identity; both remain conservative replay guards until evicted.
     """
     # Known limit: no exchange_seq on FillEvent; same-price, same-ts partials of a multi-lot order collide (R47: 1 lot).
     return (
-        f"{_FILL_DEDUP_KEY_PREFIX}{fill.symbol}|{fill.order_id}|{fill.side}|{fill.price}|{fill.qty}"
+        f"{_FILL_DEDUP_KEY_PREFIX}{len(fill.account_id)}:{fill.account_id}|{fill.symbol}|{fill.order_id}|{fill.side}|{fill.price}|{fill.qty}"
         f"|{fill.match_ts_ns}|{fill.fill_id}"
     )
+
+
+def _fill_log_digest(fill: Any) -> str:
+    fields = (fill.symbol, fill.order_id, fill.side, fill.price, fill.qty, fill.match_ts_ns, fill.fill_id)
+    return hashlib.sha256(repr(fields).encode()).hexdigest()
 
 
 def _create_task_with_error_handling(coro: Coroutine[Any, Any, Any], name: Optional[str] = None) -> asyncio.Task[Any]:
@@ -153,6 +159,7 @@ class ExecutionRouter:
         # Fill deduplication: prevent double-counting on broker reconnect (bounded FIFO dict)
         self._fill_dedup_max_size: int = int(os.environ.get("HFT_FILL_DEDUP_MAX_SIZE", "10000"))
         self._seen_fill_ids: collections.OrderedDict[str, None] = collections.OrderedDict()
+        self._loaded_versioned_legacy = False
         # Window entries written before the dedup key became ``fill_dedup_key``:
         # bare broker seqnos (or ``synth_...`` ids). They cannot be matched
         # against a v2 key, so for a bounded time after load a fill whose
@@ -200,12 +207,14 @@ class ExecutionRouter:
         self._fill_dedup_trailing_handle: asyncio.TimerHandle | None = None
         self._load_fill_dedup()
         self._events_since_dlq_retry = 0
+        self._dlq_retry_tick_pending = False
         self._recorder_queue: Optional[asyncio.Queue] = recorder_queue
         self._symbol_metadata = symbol_metadata
         self._price_codec: Optional[PriceCodec] = (
             PriceCodec(price_scale_provider) if price_scale_provider is not None else None
         )
         self._wal_writer: Optional[WALWriter] = wal_writer
+        self._wal_fallback_tasks: set[asyncio.Future[Any]] = set()
         # Phantom order resolver: injected from OrderAdapter post-init.
         # Returns strategy_id for fills matching phantom order candidates.
         self._phantom_resolver: Optional[Callable[[Any], Optional[str]]] = None
@@ -318,8 +327,16 @@ class ExecutionRouter:
                         except jsonfast.DecodeError:
                             key = None
                         if isinstance(key, str) and key:
-                            if key.startswith(_FILL_DEDUP_KEY_PREFIX):
+                            if key.startswith(
+                                (
+                                    _FILL_DEDUP_KEY_PREFIX,
+                                    _PREVIOUS_FILL_DEDUP_KEY_PREFIX,
+                                    _ACCOUNTLESS_FILL_DEDUP_KEY_PREFIX,
+                                )
+                            ):
                                 self._seen_fill_ids[key] = None
+                                if not key.startswith(_FILL_DEDUP_KEY_PREFIX):
+                                    self._loaded_versioned_legacy = True
                             else:
                                 self._legacy_fill_ids.add(key)
                                 legacy += 1
@@ -354,15 +371,41 @@ class ExecutionRouter:
             logger.warning("fill_dedup_load_failed", error=str(exc), path=path)
 
     def _is_legacy_fill_duplicate(self, fill: Any) -> bool:
-        """True when ``fill`` matches a pre-v2 window entry that is still live.
+        """Treat legacy identity matches conservatively as duplicates."""
+        if not self._loaded_versioned_legacy and not self._legacy_fill_ids:
+            return False
 
-        Called only after the v2 key was found unseen. Past the deadline the
-        legacy set is cleared on the next check and the expiry is logged once;
-        from then on the empty-set test below makes this a no-op. A match also
-        needs ``0 < match_ts_ns < _legacy_fill_boundary_ns``: a deal stamped at
-        or after the restart cannot be a replay of a fill the old build applied,
-        and an unstamped one (0) proves nothing, so neither is ever matched.
-        """
+        old_ts = fill.match_ts_ns
+        if 100_000_000_000_000_000 < old_ts <= 9_223_372_036_854_775_807:
+            old_ts = int(float(old_ts))
+        old_id = fill.fill_id
+        if old_ts != fill.match_ts_ns and old_id.startswith("synth_"):
+            synth_prefix = f"synth_{fill.symbol}|{fill.order_id}|{fill.side.name}|{fill.price}|{fill.qty}|"
+            if old_id == f"{synth_prefix}{fill.match_ts_ns}":
+                old_id = f"{synth_prefix}{old_ts}"
+
+        suffix = f"{fill.symbol}|{fill.order_id}|{fill.side}|{fill.price}|{fill.qty}|{fill.match_ts_ns}|{fill.fill_id}"
+        previous_key = f"{_PREVIOUS_FILL_DEDUP_KEY_PREFIX}{len(fill.account_id)}:{fill.account_id}|{suffix}"
+        accountless_key = f"{_ACCOUNTLESS_FILL_DEDUP_KEY_PREFIX}{suffix}"
+        if previous_key in self._seen_fill_ids:
+            self.metrics.duplicate_fill_total.inc()
+            return True
+        v2_exact = accountless_key in self._seen_fill_ids
+        v3_rounded = v2_rounded = False
+        if old_ts != fill.match_ts_ns:
+            suffix = f"{fill.symbol}|{fill.order_id}|{fill.side}|{fill.price}|{fill.qty}|{old_ts}|{old_id}"
+            previous_key = f"{_PREVIOUS_FILL_DEDUP_KEY_PREFIX}{len(fill.account_id)}:{fill.account_id}|{suffix}"
+            accountless_key = f"{_ACCOUNTLESS_FILL_DEDUP_KEY_PREFIX}{suffix}"
+            v3_rounded = previous_key in self._seen_fill_ids
+            v2_rounded = accountless_key in self._seen_fill_ids
+        broker_id = bool(fill.fill_id) and not fill.fill_id.startswith("synth_")
+        if v3_rounded and broker_id:
+            self.metrics.duplicate_fill_total.inc()
+            return True
+        if v2_exact or v2_rounded or v3_rounded:
+            self.metrics.duplicate_fill_total.inc()
+            logger.warning("fill_dedup_legacy_identity_ambiguous")
+            return True
         legacy = self._legacy_fill_ids
         if not legacy:
             return False
@@ -374,7 +417,7 @@ class ExecutionRouter:
             )
             return False
         fill_id = fill.fill_id
-        if not fill_id or fill_id not in legacy:
+        if not fill_id or (fill_id not in legacy and old_id not in legacy):
             return False
         if not 0 < fill.match_ts_ns < self._legacy_fill_boundary_ns:
             return False
@@ -519,7 +562,7 @@ class ExecutionRouter:
             self._seen_fill_ids.popitem(last=False)  # evict oldest
         self._maybe_persist_fill_dedup()
 
-    def _backfill_order_id_map(self, raw: RawExecEvent) -> None:
+    def _backfill_order_id_map(self, raw: RawExecEvent) -> bool:
         """Extract broker IDs from order callback and backfill order_id_map.
 
         Shioaji's place_order() returns a Trade object with empty ordno/seqno.
@@ -532,7 +575,7 @@ class ExecutionRouter:
         if isinstance(d, dict) and "payload" in d:
             d = d.get("payload", d)
         if not isinstance(d, dict):
-            return
+            return False
         order_section = d.get("order", {}) if isinstance(d.get("order"), dict) else {}
         status_section = d.get("status", {}) if isinstance(d.get("status"), dict) else {}
         # Gather every candidate broker ID from the payload. ``ordno`` never repeats;
@@ -547,7 +590,7 @@ class ExecutionRouter:
                 if val and str(val) not in strong_ids and str(val) not in weak_ids:
                     (strong_ids if key in strong_names else weak_ids).append(str(val))
         if not strong_ids and not weak_ids:
-            return
+            return False
         # Find order_key from any already-registered ID. Before 2026-10-06 any id
         # counted: an ack whose recycled seqno matched an order that had ended 11 h
         # earlier was bound to THAT order (``R47_MAKER_TMF:6145``, 09:35), R47 then
@@ -563,7 +606,7 @@ class ExecutionRouter:
                     order_key = resolved
                     break
         if not order_key:
-            return
+            return False
         # Register all extracted IDs under the same order_key. A recycled id still
         # bound to an order that has ended is repointed; one bound to a live order
         # is left alone.
@@ -606,6 +649,7 @@ class ExecutionRouter:
                 order_key=order_key,
                 new_ids=newly_mapped,
             )
+        return changed
 
     def _resolve_order_key_for_fill(self, fill: Any) -> str | None:
         client_order_id = str(getattr(fill, "client_order_id", "") or "")
@@ -618,6 +662,40 @@ class ExecutionRouter:
 
     async def run(self) -> None:
         self.running = True
+        ticker = asyncio.create_task(self._periodic_dlq_retry_ticks(), name="execution_dlq_retry_ticker")
+        try:
+            await self._run_router_loop()
+        finally:
+            ticker.cancel()
+            try:
+                await ticker
+            except asyncio.CancelledError:
+                pass
+
+    async def _periodic_dlq_retry_ticks(self) -> None:
+        """Enqueue at most one retry tick to serialize retries with fills."""
+        while self.running:
+            await asyncio.sleep(1)
+            if not self.running:
+                break
+            try:
+                from hft_platform.execution.fill_dlq import _dlq
+
+                if _dlq is None or not _dlq.count or self._dlq_retry_tick_pending:
+                    continue
+                tick = RawExecEvent(topic="_dlq_retry_tick", data={}, ingest_ts_ns=timebase.now_ns())
+                try:
+                    self.raw_queue.put_nowait(tick)
+                except asyncio.QueueFull:
+                    logger.warning("fill_dlq_retry_tick_queue_full")
+                else:
+                    self._dlq_retry_tick_pending = True
+            except Exception as exc:
+                self.metrics.execution_router_errors_total.inc()
+                logger.error("fill_dlq_retry_ticker_failed", error=str(exc))
+
+    async def _run_router_loop(self) -> None:
+        self.running = True
         logger.info("ExecutionRouter started")
         self.metrics.execution_router_alive.set(1)
         self.metrics.execution_router_heartbeat_ts.set(timebase.now_s())
@@ -626,19 +704,22 @@ class ExecutionRouter:
                 raw: RawExecEvent = await self.raw_queue.get()
                 # D1: Drain overflow buffer back into main queue when space is available
                 if self._overflow_buf:
-                    while self._overflow_buf:
-                        try:
-                            self.raw_queue.put_nowait(self._overflow_buf.popleft())
-                            self.metrics.exec_overflow_drained_total.inc()
-                        except asyncio.QueueFull:
-                            break  # Queue still full, leave remaining for next iteration
+                    while self._overflow_buf and not self.raw_queue.full():
+                        self.raw_queue.put_nowait(self._overflow_buf.popleft())
+                        self.metrics.exec_overflow_drained_total.inc()
                 now_ns = timebase.now_ns()
                 if raw.ingest_ts_ns:
                     self.metrics.execution_router_lag_ns.observe(now_ns - raw.ingest_ts_ns)
                 self.metrics.execution_router_heartbeat_ts.set(timebase.now_s())
 
+                order_ids_changed = False
+                if raw.topic == "_dlq_retry_tick":
+                    self._dlq_retry_tick_pending = False
+                    self._events_since_dlq_retry = 0
+                    await self._retry_orphaned_fills()
+                    continue
                 if raw.topic == "order":
-                    self._backfill_order_id_map(raw)
+                    order_ids_changed = self._backfill_order_id_map(raw)
                     order_event = self.normalizer.normalize_order(raw)
                     if order_event:
                         self._apply_fill_ledger(order_event)
@@ -697,9 +778,7 @@ class ExecutionRouter:
                             self.metrics.duplicate_fill_total.inc()
                             logger.warning(
                                 "duplicate_fill_skipped",
-                                fill_id=fill_event.fill_id,
-                                dedup_key=_dedup_key,
-                                symbol=fill_event.symbol,
+                                fill_digest=_fill_log_digest(fill_event),
                             )
                             continue
                         if self._is_legacy_fill_duplicate(fill_event):
@@ -848,6 +927,12 @@ class ExecutionRouter:
 
                 # Periodically retry orphaned fills from DLQ
                 self._events_since_dlq_retry += 1
+                if order_ids_changed:
+                    from hft_platform.execution.fill_dlq import _dlq
+
+                    if _dlq is not None and _dlq.count:
+                        self._events_since_dlq_retry = 0
+                        await self._retry_orphaned_fills()
                 if self._events_since_dlq_retry >= self._dlq_retry_interval:
                     self._events_since_dlq_retry = 0
                     await self._retry_orphaned_fills()
@@ -873,14 +958,26 @@ class ExecutionRouter:
         drained = 0
         import asyncio as _asyncio
 
-        deadline = timebase.now_ns() + int(drain_timeout_s * 1_000_000_000)
-        while timebase.now_ns() < deadline:
+        deadline = time.monotonic_ns() + int(drain_timeout_s * 1_000_000_000)
+        shutdown_wal_tasks: list[asyncio.Future[Any]] = []
+
+        def _shutdown_wal(topic: str, payload: Any) -> None:
+            task = self._wal_fallback_write(topic, payload)
+            if isinstance(task, asyncio.Future):
+                shutdown_wal_tasks.append(task)
+
+        while time.monotonic_ns() < deadline:
+            if self._overflow_buf and not self.raw_queue.full():
+                self.raw_queue.put_nowait(self._overflow_buf.popleft())
+                self.metrics.exec_overflow_drained_total.inc()
             try:
                 raw = self.raw_queue.get_nowait()
             except _asyncio.QueueEmpty:
                 break
             try:
-                if raw.topic == "order":
+                if raw.topic == "_dlq_retry_tick":
+                    self._dlq_retry_tick_pending = False
+                elif raw.topic == "order":
                     self._backfill_order_id_map(raw)
                     order_event = self.normalizer.normalize_order(raw)
                     if order_event:
@@ -904,7 +1001,16 @@ class ExecutionRouter:
                         )
                 elif raw.topic == "deal":
                     fill_event = self.normalizer.normalize_fill(raw)
+                    if fill_event is None:
+                        self.metrics.fill_normalization_failed_total.inc()
+                        _shutdown_wal("deal_normalization_failed", raw.data)
+                        continue
                     if fill_event:
+                        _dedup_key = fill_dedup_key(fill_event)
+                        if _dedup_key in self._seen_fill_ids:
+                            continue
+                        if self._is_legacy_fill_duplicate(fill_event):
+                            continue
                         # Same UNKNOWN check as main loop — route to DLQ instead of
                         # creating ghost positions with strategy_id="UNKNOWN".
                         if fill_event.strategy_id == "UNKNOWN":
@@ -953,10 +1059,9 @@ class ExecutionRouter:
                                         try:
                                             self._recorder_queue.put_nowait({"topic": _sd_topic, "data": _sd_payload})
                                         except asyncio.QueueFull:
-                                            self._wal_fallback_write(_sd_topic, _sd_payload)
+                                            _shutdown_wal(_sd_topic, _sd_payload)
                                 continue
-                        _dedup_key = fill_dedup_key(fill_event)
-                        if _dedup_key not in self._seen_fill_ids and not self._is_legacy_fill_duplicate(fill_event):
+                        if _dedup_key not in self._seen_fill_ids:
                             # TCA enrichment for shutdown drain fills
                             _drain_order_key = self._order_id_map.get(fill_event.order_id)
                             if _drain_order_key is not None:
@@ -985,11 +1090,11 @@ class ExecutionRouter:
                                         try:
                                             self._recorder_queue.put_nowait({"topic": _topic, "data": _payload})
                                         except asyncio.QueueFull:
-                                            self._wal_fallback_write(_topic, _payload)
+                                            _shutdown_wal(_topic, _payload)
                                     else:
                                         logger.warning("shutdown_drain_fill_unmappable", fill_id=fill_event.fill_id)
                                 else:
-                                    self._wal_fallback_write("fills", fill_event)
+                                    _shutdown_wal("fills", fill_event)
                                 # Notify risk engine of PnL delta using PositionDelta
                                 if self._risk_engine is not None:
                                     pnl_delta_sd = _net_pnl_delta(delta.realized_pnl - _pre_realized_sd, fill_event)
@@ -1003,7 +1108,7 @@ class ExecutionRouter:
                                 else:
                                     self._publish_nowait(delta)
                                     self._publish_nowait(fill_event)
-                                logger.info("shutdown_drain_fill", fill_id=fill_event.fill_id, dedup_key=_dedup_key)
+                                logger.info("shutdown_drain_fill", fill_digest=_fill_log_digest(fill_event))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("shutdown_drain_error", error=str(exc))
             finally:
@@ -1011,6 +1116,16 @@ class ExecutionRouter:
                     self.raw_queue.task_done()
                 except ValueError:
                     pass
+        queued = self.raw_queue.qsize()
+        overflow = len(self._overflow_buf) if self._overflow_buf is not None else 0
+        if queued or overflow:
+            logger.critical("shutdown_drain_incomplete", queued=queued, overflow=overflow)
+        pending_wal_tasks = self._wal_fallback_tasks.union(shutdown_wal_tasks)
+        if pending_wal_tasks:
+            remaining = max(0.0, (deadline - time.monotonic_ns()) / 1_000_000_000)
+            _, pending = await asyncio.wait(pending_wal_tasks, timeout=remaining)
+            if pending:
+                logger.critical("shutdown_drain_wal_unconfirmed", count=len(pending))
         if drained > 0:
             logger.info("shutdown_drain_complete", drained=drained)
         return drained
@@ -1021,13 +1136,19 @@ class ExecutionRouter:
     ) -> dict[str, int]:
         """Cold-path fill gap recovery at startup.
 
-        Loads persisted DLQ and retries orphaned fills using an enhanced
-        resolver that falls back to checkpoint symbol→strategy mapping when
-        order_id_map is empty (typical after crash).
+        Retry fills only where the order resolver identifies the strategy.
+        A position checkpoint does not establish ownership of individual fills.
+        A failed on_fill may have mutated positions: the fill gets no dedup key and
+        is never replayed automatically. It is held in the DLQ pending
+        reconciliation (persisted, loaded back held after a restart, counted as
+        unresolved) so it is neither lost nor applied twice. On interruption (for
+        example cancellation) the fill whose on_fill was running is held the same way
+        before the interruption propagates, and unattempted fills return to the DLQ;
+        ordinary apply failures allow the rest of the batch to proceed.
 
         Returns ``{resolved, unresolved, skipped_dedup}`` counts.
         """
-        from hft_platform.execution.checkpoint import PositionCheckpointWriter  # noqa: PLC0415
+        del checkpoint_path
         from hft_platform.execution.fill_dlq import get_orphaned_fill_dlq  # noqa: PLC0415
 
         dlq = get_orphaned_fill_dlq()
@@ -1035,23 +1156,7 @@ class ExecutionRouter:
             logger.info("recover_fill_gaps: DLQ empty, nothing to recover")
             return {"resolved": 0, "unresolved": 0, "skipped_dedup": 0}
 
-        # Build checkpoint-based symbol→strategy fallback map
-        ckpt_symbol_strategy: dict[str, str] = {}
-        ckpt_data = PositionCheckpointWriter.load_checkpoint(checkpoint_path)
-        if ckpt_data is not None:
-            for key, pos_data in ckpt_data.get("positions", {}).items():
-                parts = key.split(":")
-                if len(parts) >= 3:
-                    strategy_id = parts[1]
-                    symbol = pos_data.get("symbol", parts[-1])
-                    if strategy_id and strategy_id != MANUAL_STRATEGY_ID:
-                        ckpt_symbol_strategy[symbol] = strategy_id
-
-        logger.info(
-            "recover_fill_gaps: starting",
-            dlq_count=dlq.count,
-            checkpoint_strategies=len(ckpt_symbol_strategy),
-        )
+        logger.info("recover_fill_gaps: starting", dlq_count=dlq.count)
 
         def _enhanced_resolve(fill: Any) -> str:
             # Primary: use normalizer resolver chain (order_id_map + custom_field)
@@ -1065,37 +1170,61 @@ class ExecutionRouter:
             resolved_id = self.normalizer._resolve_strategy_id(raw)
             if resolved_id and resolved_id != "UNKNOWN":
                 return resolved_id
-            # Fallback: checkpoint symbol→strategy mapping
-            ckpt_strat = ckpt_symbol_strategy.get(fill.symbol)
-            if ckpt_strat:
-                logger.info(
-                    "recover_fill_gaps: checkpoint fallback",
-                    symbol=fill.symbol,
-                    strategy_id=ckpt_strat,
-                    fill_id=fill.fill_id,
-                )
-                return ckpt_strat
             return "UNKNOWN"
 
         resolved, still_orphaned = dlq.retry(_enhanced_resolve)
 
         skipped_dedup = 0
         applied = 0
-        for fill in resolved:
-            _dedup_key = fill_dedup_key(fill)
-            if _dedup_key in self._seen_fill_ids or self._is_legacy_fill_duplicate(fill):
-                skipped_dedup += 1
-                continue
-            if hasattr(self.position_store, "on_fill"):
-                self.position_store.on_fill(fill)
-            self._register_fill_dedup_key(_dedup_key)
-            applied += 1
+        failed = 0
+        next_unattempted = 0
+        in_flight: Any = None
+        try:
+            for index, fill in enumerate(resolved):
+                _dedup_key = fill_dedup_key(fill)
+                if _dedup_key in self._seen_fill_ids or self._is_legacy_fill_duplicate(fill):
+                    next_unattempted = index + 1
+                    skipped_dedup += 1
+                    continue
+                on_fill = getattr(self.position_store, "on_fill", None)
+                if not callable(on_fill):
+                    dlq.add(fill)
+                    next_unattempted = index + 1
+                    still_orphaned.append(fill)
+                    continue
+                next_unattempted = index + 1
+                in_flight = fill
+                try:
+                    on_fill(fill)
+                except Exception as exc:
+                    dlq.hold_for_reconciliation(fill)
+                    in_flight = None
+                    still_orphaned.append(fill)
+                    failed += 1
+                    self.metrics.execution_router_errors_total.inc()
+                    logger.error(
+                        "recover_fill_gaps_on_fill_failed",
+                        error=str(exc),
+                        fill_digest=_fill_log_digest(fill),
+                    )
+                    continue
+                in_flight = None
+                self._register_fill_dedup_key(_dedup_key)
+                applied += 1
+        finally:
+            try:
+                if in_flight is not None:
+                    dlq.hold_for_reconciliation(in_flight)
+            finally:
+                for unapplied in resolved[next_unattempted:]:
+                    dlq.add(unapplied)
 
         logger.info(
             "recover_fill_gaps: complete",
             resolved=len(resolved),
             applied=applied,
             skipped_dedup=skipped_dedup,
+            failed=failed,
             unresolved=len(still_orphaned),
         )
         return {
@@ -1131,72 +1260,92 @@ class ExecutionRouter:
                 count=len(resolved),
                 remaining=len(still_orphaned),
             )
-            for fill in resolved:
-                # Fill deduplication: skip fills already applied via the main path
-                _dedup_key = fill_dedup_key(fill)
-                if _dedup_key in self._seen_fill_ids:
-                    self.metrics.duplicate_fill_total.inc()
-                    logger.warning(
-                        "duplicate_fill_skipped_dlq",
-                        fill_id=fill.fill_id,
-                        dedup_key=_dedup_key,
-                        symbol=fill.symbol,
-                    )
-                    continue
-                if self._is_legacy_fill_duplicate(fill):
-                    continue
-                # TCA enrichment for DLQ-resolved fills (M4)
-                _order_key = self._resolve_order_key_for_fill(fill)
-                if _order_key is not None:
-                    fill.client_order_id = _order_key
-                    _tca = self._cmd_tca_map.get(_order_key)
-                    if _tca is not None:
-                        fill.decision_price = _tca[0]
-                        fill.arrival_price = _tca[1]
-                    # L8: enrich trace_id on DLQ-resolved fills too
-                    _dlq_trace = self._cmd_trace_id_map.get(_order_key, "")
-                    if _dlq_trace:
-                        fill.trace_id = _dlq_trace
+            next_unattempted = 0
+            in_flight: Any = None
+            try:
+                for index, fill in enumerate(resolved):
+                    next_unattempted = index
+                    # Fill deduplication: skip fills already applied via the main path
+                    _dedup_key = fill_dedup_key(fill)
+                    if _dedup_key in self._seen_fill_ids:
+                        next_unattempted = index + 1
+                        self.metrics.duplicate_fill_total.inc()
+                        logger.warning(
+                            "duplicate_fill_skipped_dlq",
+                            fill_digest=_fill_log_digest(fill),
+                        )
+                        continue
+                    if self._is_legacy_fill_duplicate(fill):
+                        next_unattempted = index + 1
+                        continue
+                    # TCA enrichment for DLQ-resolved fills (M4)
+                    _order_key = self._resolve_order_key_for_fill(fill)
+                    if _order_key is not None:
+                        fill.client_order_id = _order_key
+                        _tca = self._cmd_tca_map.get(_order_key)
+                        if _tca is not None:
+                            fill.decision_price = _tca[0]
+                            fill.arrival_price = _tca[1]
+                        # L8: enrich trace_id on DLQ-resolved fills too
+                        _dlq_trace = self._cmd_trace_id_map.get(_order_key, "")
+                        if _dlq_trace:
+                            fill.trace_id = _dlq_trace
 
-                # Capture pre-fill realized PnL for incremental delta
-                _pre_realized_dlq = self._realized_before(fill) if self._risk_engine is not None else 0
+                    # Capture pre-fill realized PnL for incremental delta
+                    _pre_realized_dlq = self._realized_before(fill) if self._risk_engine is not None else 0
 
-                if hasattr(self.position_store, "on_fill_async"):
-                    delta = await self.position_store.on_fill_async(fill)
-                elif hasattr(self.position_store, "on_fill"):
-                    delta = self.position_store.on_fill(fill)
-                else:
-                    continue
-                self._register_fill_dedup_key(_dedup_key)
-                if self._risk_engine is not None and delta is not None:
-                    pnl_delta_dlq = _net_pnl_delta(delta.realized_pnl - _pre_realized_dlq, fill)
-                    if pnl_delta_dlq != 0:
-                        notify = getattr(self._risk_engine, "notify_fill_pnl", None)
-                        if callable(notify):
-                            notify(fill.strategy_id, pnl_delta_dlq)
-                publish_many_nowait = getattr(self.bus, "publish_many_nowait", None)
-                if publish_many_nowait:
-                    publish_many_nowait([delta, fill])
-                else:
-                    self._publish_nowait(delta)
-                    self._publish_nowait(fill)
-                if self._recorder_queue is not None and self._symbol_metadata is not None:
-                    from hft_platform.recorder.mapper import map_event_to_record  # noqa: PLC0415
+                    next_unattempted = index + 1
+                    in_flight = fill
+                    if hasattr(self.position_store, "on_fill_async"):
+                        delta = await self.position_store.on_fill_async(fill)
+                    elif hasattr(self.position_store, "on_fill"):
+                        delta = self.position_store.on_fill(fill)
+                    else:
+                        dlq.hold_for_reconciliation(fill)
+                        in_flight = None
+                        logger.error(
+                            "retry_orphaned_fill_store_cannot_apply",
+                            fill_digest=_fill_log_digest(fill),
+                        )
+                        continue
+                    in_flight = None
+                    self._register_fill_dedup_key(_dedup_key)
+                    if self._risk_engine is not None and delta is not None:
+                        pnl_delta_dlq = _net_pnl_delta(delta.realized_pnl - _pre_realized_dlq, fill)
+                        if pnl_delta_dlq != 0:
+                            notify = getattr(self._risk_engine, "notify_fill_pnl", None)
+                            if callable(notify):
+                                notify(fill.strategy_id, pnl_delta_dlq)
+                    publish_many_nowait = getattr(self.bus, "publish_many_nowait", None)
+                    if publish_many_nowait:
+                        publish_many_nowait([delta, fill])
+                    else:
+                        self._publish_nowait(delta)
+                        self._publish_nowait(fill)
+                    if self._recorder_queue is not None and self._symbol_metadata is not None:
+                        from hft_platform.recorder.mapper import map_event_to_record  # noqa: PLC0415
 
-                    _mapped = map_event_to_record(fill, self._symbol_metadata, self._price_codec)
-                    if _mapped:
-                        _topic, _payload = _mapped
-                        try:
-                            self._recorder_queue.put_nowait({"topic": _topic, "data": _payload})
-                        except asyncio.QueueFull:
-                            self.metrics.recorder_exec_drops_total.labels(topic="fills").inc()
-                            logger.warning("recorder_queue_full", topic="fills", event_type="fill_dlq_retry")
-                            self._wal_fallback_write(_topic, _payload)
+                        _mapped = map_event_to_record(fill, self._symbol_metadata, self._price_codec)
+                        if _mapped:
+                            _topic, _payload = _mapped
+                            try:
+                                self._recorder_queue.put_nowait({"topic": _topic, "data": _payload})
+                            except asyncio.QueueFull:
+                                self.metrics.recorder_exec_drops_total.labels(topic="fills").inc()
+                                logger.warning("recorder_queue_full", topic="fills", event_type="fill_dlq_retry")
+                                self._wal_fallback_write(_topic, _payload)
+            finally:
+                try:
+                    if in_flight is not None:
+                        dlq.hold_for_reconciliation(in_flight)
+                finally:
+                    for unapplied in resolved[next_unattempted:]:
+                        dlq.add(unapplied)
             _dlq_metric = getattr(self.metrics, "dlq_retry_resolved_total", None)
             if _dlq_metric is not None:
                 _dlq_metric.inc(len(resolved))
 
-    def _wal_fallback_write(self, topic: str, payload: Any) -> None:
+    def _wal_fallback_write(self, topic: str, payload: Any) -> asyncio.Future[Any] | None:
         """WAL write when recorder queue is full. Logs failures via done_callback."""
         if self._wal_writer is None:
             _symbol = getattr(payload, "symbol", None) if payload is not None else None
@@ -1209,15 +1358,21 @@ class ExecutionRouter:
             _loss = getattr(self.metrics, "exec_fill_data_loss_total", None)
             if _loss is not None:
                 _loss.inc()
-            return
+            return None
         try:
             _wal_fallback = getattr(self.metrics, "recorder_exec_wal_fallback_total", None)
             if _wal_fallback is not None:
                 _wal_fallback.labels(topic=topic).inc()
             task = asyncio.ensure_future(self._wal_writer.write(topic, [payload]))
+            self._wal_fallback_tasks.add(task)
+            task.add_done_callback(self._wal_fallback_tasks.discard)
 
             def _on_wal_done(fut: asyncio.Future[Any]) -> None:
                 if fut.cancelled():
+                    logger.error("wal_fallback_async_cancelled", topic=topic)
+                    _fail = getattr(self.metrics, "recorder_exec_wal_fallback_failure_total", None)
+                    if _fail is not None:
+                        _fail.labels(topic=topic).inc()
                     return
                 exc = fut.exception()
                 if exc is not None:
@@ -1225,10 +1380,20 @@ class ExecutionRouter:
                     _fail = getattr(self.metrics, "recorder_exec_wal_fallback_failure_total", None)
                     if _fail is not None:
                         _fail.labels(topic=topic).inc()
+                elif fut.result() is False:
+                    logger.error("wal_fallback_async_rejected", topic=topic)
+                    _fail = getattr(self.metrics, "recorder_exec_wal_fallback_failure_total", None)
+                    if _fail is not None:
+                        _fail.labels(topic=topic).inc()
 
             task.add_done_callback(_on_wal_done)
+            return task
         except Exception as wal_exc:  # noqa: BLE001
             logger.error("wal_fallback_failed", error=str(wal_exc), topic=topic)
+            _fail = getattr(self.metrics, "recorder_exec_wal_fallback_failure_total", None)
+            if _fail is not None:
+                _fail.labels(topic=topic).inc()
+        return None
 
     def _publish_nowait(self, event: Any) -> None:
         publish_nowait = getattr(self.bus, "publish_nowait", None)
