@@ -692,6 +692,15 @@ class HotpathAssembly:
                 decisions.append((r47.IBK_NEW, side, price, qty))
         return decisions, cancel_targets
 
+    def _release_untapped_news(self, symbol: str, intents: Any, before: Any) -> None:
+        """Release R47 pending for each NEW on a quote the kernel never saw; no kernel outcome will."""
+        from hft_platform.hotpath import r47
+
+        decisions, _targets = self._intent_decisions(intents, before)
+        for kind, side, _price, _qty in decisions:
+            if kind == r47.IBK_NEW:
+                self._apply_kernel_release(symbol, side, False)
+
     def after_strategy(self, strategy: Any, event: Any, intents: Any, before: Any) -> bool:
         from hft_platform.events import LOBStatsEvent
         from hft_platform.hotpath import r47
@@ -706,10 +715,7 @@ class HotpathAssembly:
                 if seq_key is None:
                     self.lockstep_untapped += 1
                     if self.mode == MODE_ENFORCE:
-                        untapped, _targets = self._intent_decisions(intents, before)
-                        for kind, side, _price, _qty in untapped:
-                            if kind == r47.IBK_NEW:
-                                self._apply_kernel_release(event.symbol, side, False)
+                        self._release_untapped_news(event.symbol, intents, before)
                     return self.mode == MODE_ENFORCE
                 decisions, cancel_targets = self._intent_decisions(intents, before)
                 if self.mode == MODE_ENFORCE and not self._seeding:
