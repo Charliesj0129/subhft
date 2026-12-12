@@ -206,6 +206,10 @@ def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
         strategies=(lambda: list(getattr(runner, "strategies", None) or [])),
         on_armed=lambda: _on_auto_recovery_armed(system),
     )
+    hotpath = getattr(system, "hotpath_assembly", None)
+    if hotpath is not None:
+        system.auto_recovery._hotpath = hotpath
+        hotpath.bind_recovery(system.auto_recovery)
     system.auto_recovery.engage()
     binder = getattr(getattr(system, "order_adapter", None), "set_restart_recovery", None)
     if callable(binder):

@@ -198,7 +198,9 @@ def test_roll_rejects_callback_holding_obsolete_stack(tmp_path):
     thread.join(5)
     assert not thread.is_alive() and results == [False] and old.events.head() == 0
     assembly.stack = None
-    assembly._teardown_parts(SimpleNamespace(engine=old, consumer=calls.consumers[0]))
+    assembly._teardown_parts(
+        SimpleNamespace(engine=old, consumer=calls.consumers[0], ingress=None, publisher=None, comparator=None)
+    )
     assembly.stop()
 
 

@@ -5,3 +5,4 @@ kernel_cpu: null
 consumer_cpu: null
 journal_ring_dir: /dev/shm/hft_hotpath
 journal_segment_dir: .state/hotpath_journal
+lockstep_rearm_n: 100

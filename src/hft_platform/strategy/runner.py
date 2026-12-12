@@ -562,6 +562,9 @@ class StrategyRunner:
                     for idx in indices:
                         executor = self._strat_executors[idx]
                         executor[0].on_risk_feedback(feedback)
+                    hotpath = getattr(self, "hotpath_assembly", None)
+                    if hotpath is not None:
+                        hotpath.on_risk_feedback(feedback)
                 else:
                     logger.warning("rejection_feedback_unknown_strategy", strategy_id=feedback.strategy_id)
             except Exception:
@@ -1049,7 +1052,10 @@ class StrategyRunner:
     def invalidate_positions(self):
         self._positions_dirty = True
 
+    hotpath_assembly: Any = None
+
     async def process_event(self, event: Any):
+        hotpath = getattr(self, "hotpath_assembly", None)
         # Dispatch by exact type (avoid isinstance MRO walk on hot path).
         et = type(event)
         # Defensive guard: skip unexpected tuple events (allow known typed ring tags)
@@ -1090,6 +1096,17 @@ class StrategyRunner:
             self._positions_views = {sid: MappingProxyType(inner) for sid, inner in self._positions_cache.items()}
             self._positions_dirty = False
 
+        hotpath_before = None
+        if hotpath is not None:
+            hotpath_strategy = hotpath.strategy
+            hotpath_eligible = bool(hotpath_strategy.enabled) and not self._timeout_broken.get(
+                hotpath_strategy.strategy_id, False
+            )
+            if self.strategy_governor is not None:
+                hotpath_eligible = hotpath_eligible and not self.strategy_governor.is_quarantined(
+                    hotpath_strategy.strategy_id
+                )
+            hotpath_before = hotpath.before_event(event, hotpath_eligible, self.track_gate)
         target_strat_id = getattr(event, "strategy_id", None)
         event_symbol = getattr(event, "symbol", "")
 
@@ -1107,6 +1124,12 @@ class StrategyRunner:
         # Use cached executors
         _event_had_drops = False
         for strategy, ctx, lat_m, int_m, alpha_intent_m, alpha_flat_m, alpha_last_ts_g in executors_iter:
+            if hotpath is not None and (
+                not strategy.enabled
+                or (self.strategy_governor is not None and self.strategy_governor.is_quarantined(strategy.strategy_id))
+                or self._timeout_broken.get(strategy.strategy_id, False)
+            ):
+                hotpath.on_strategy_skipped(strategy)
             if not strategy.enabled:
                 # S4: Check if halted strategy is eligible for cooldown recovery
                 sid = strategy.strategy_id
@@ -1275,6 +1298,8 @@ class StrategyRunner:
                             pass
 
             # TrackGate per-intent filtering (session phase enforcement)
+            if hotpath is not None:
+                hotpath_intents: Any = intents
             if getattr(self, "track_gate", None) is not None and intents:
                 pre_filter_intents = list(intents)
                 intents = StrategyRunner.filter_intents_by_phase(
@@ -1334,6 +1359,12 @@ class StrategyRunner:
                                 intent_id=iid,
                             )
 
+            if hotpath is not None:
+                if len(hotpath_intents or ()) != len(intents or ()):
+                    hotpath.policy_blocked(strategy)
+                if hotpath.after_strategy(strategy, event, hotpath_intents, hotpath_before):
+                    intents = []
+
             duration = time.perf_counter_ns() - start
 
             # Timeout circuit breaker: check wall-clock duration
@@ -1356,6 +1387,8 @@ class StrategyRunner:
                     consecutive=consec,
                 )
                 if consec >= self._timeout_strikes_limit:
+                    if hotpath is not None:
+                        hotpath.on_strategy_skipped(strategy)
                     self._timeout_broken[_timeout_sid] = True
                     self._timeout_broken_at_ns[_timeout_sid] = time.monotonic_ns()
                     if self.metrics:
@@ -1607,6 +1640,8 @@ class StrategyRunner:
                     self._storm_guard.trigger_storm("risk_queue_full")
         else:
             self._queue_full_consecutive = 0
+        if hotpath is not None:
+            hotpath.after_event(event)
 
     async def dispatch_session_end_force_flat(self, track_name: str) -> int:
         """Slice B Task 13 — consumer-side hook for SessionPhase.FORCE_FLAT.

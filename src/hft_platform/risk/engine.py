@@ -144,6 +144,7 @@ class RiskEngine:
         "_config_state_lock",
         "_config_generation",
         "_config_state_sink",
+        "_config_state_subscribers",
         "_rejection_sink",
         "_greeks_validator",
         "_greeks_provider",
@@ -190,6 +191,7 @@ class RiskEngine:
         self._config_state_lock = threading.Lock()
         self._config_generation = 0
         self._config_state_sink: Callable[[bool], None] | None = None
+        self._config_state_subscribers: tuple[Callable[[bool], None], ...] = ()
 
         # Validators — Bug 21: share position_provider so each validator can bypass
         # its gate when the order strictly reduces |net_position| (cover / exit).
@@ -479,6 +481,17 @@ class RiskEngine:
         if has_thresholds(self.config):
             reload_thresholds(self.config)
 
+    def add_config_state_sink(self, sink: Callable[[bool], None]) -> Callable[[], None]:
+        with self._config_state_lock:
+            self._config_state_subscribers += (sink,)
+            sink(self._config_reload_failed)
+
+        def remove() -> None:
+            with self._config_state_lock:
+                self._config_state_subscribers = tuple(s for s in self._config_state_subscribers if s is not sink)
+
+        return remove
+
     def set_config_state_sink(self, sink: Callable[[bool], None] | None) -> None:
         """Mirror the config-reload state into an external control word, synchronously.
 
@@ -494,6 +507,11 @@ class RiskEngine:
             self._notify_config_state(self._config_reload_failed)
 
     def _notify_config_state(self, inconsistent: bool) -> None:
+        for subscriber in self._config_state_subscribers:
+            try:
+                subscriber(inconsistent)
+            except Exception:
+                logger.exception("risk_config_state_subscriber_failed")
         sink = self._config_state_sink
         if sink is None:
             return

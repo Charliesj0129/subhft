@@ -457,8 +457,9 @@ class Rig:
         )
 
     def reset_python_state(self, case: Case) -> None:
-        """Put every Python-side input of the decision into the state the case describes."""
+        """Start an independent armed risk case, including the HALT-disarmed kernel latch."""
         c, d = case, case.dl
+        self.hp.ctl[hr.K_TRADING_ENABLED] = 1
         eval_wall = c.wall
         self.clock.wall, self.clock.mono = eval_wall, MONO_BASE + c.delta
         self.sg.state = StormGuardState(c.sg_state)

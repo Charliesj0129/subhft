@@ -1322,6 +1322,11 @@ class SystemBootstrapper:
             order_adapter.set_contract_resolver(family_resolver)
         self.hotpath_assembly = self._wire_hotpath(strategy_runner, family_resolver, price_scale_provider, order_client)
         self._wire_hotpath_ingress(md_client, md_service, broker_id)
+        if self.hotpath_assembly is not None:
+            md_service.publish_full_events = True
+            self.hotpath_assembly.bind_runtime(risk_engine, position_store, order_adapter)
+            strategy_runner.hotpath_assembly = self.hotpath_assembly
+            exec_service.hotpath_assembly = self.hotpath_assembly
 
         # After broker login+subscription, re-resolve strategy/governor symbols with alias map
         md_service._post_connect_hooks.append(strategy_runner.resolve_symbol_aliases)
