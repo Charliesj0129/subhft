@@ -246,3 +246,20 @@ def test_real_comparator_flags_a_wrong_tap_sequence_as_a_missing_decision(tmp_pa
             store[key] = (payload, stamp - aged)
     comparator.consume([])
     assert mismatches == ["missing_decision"]
+
+
+def test_enforce_untapped_new_intent_releases_the_strategy_pending(tmp_path) -> None:
+    """An untapped quote never reached the kernel, so a NEW the strategy asked for must be released, not held."""
+    from hft_platform.contracts.strategy import IntentType, OrderIntent, Side
+    from hft_platform.hotpath.assembly import MODE_ENFORCE
+
+    spy = _Spy()
+    assembly, _, _ = _inline(tmp_path)
+    assembly.stack.comparator = spy
+    assembly.mode = MODE_ENFORCE
+    released: list[tuple] = []
+    assembly._apply_kernel_release = lambda symbol, side, already: released.append((symbol, side, already))
+    intent = OrderIntent(1, assembly.strategy_id, SYMBOL, IntentType.NEW, Side.BUY, 1_001_500, 1)
+    assert assembly.after_strategy(assembly.strategy, _lob(tap_seq=0), (intent,), ()) is True
+    assert spy.expected_calls == []
+    assert released == [(SYMBOL, int(Side.BUY), False)]

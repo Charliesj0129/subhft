@@ -705,6 +705,11 @@ class HotpathAssembly:
                 seq_key = self._lockstep_key(stack, event)
                 if seq_key is None:
                     self.lockstep_untapped += 1
+                    if self.mode == MODE_ENFORCE:
+                        untapped, _targets = self._intent_decisions(intents, before)
+                        for kind, side, _price, _qty in untapped:
+                            if kind == r47.IBK_NEW:
+                                self._apply_kernel_release(event.symbol, side, False)
                     return self.mode == MODE_ENFORCE
                 decisions, cancel_targets = self._intent_decisions(intents, before)
                 if self.mode == MODE_ENFORCE and not self._seeding:
