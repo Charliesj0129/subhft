@@ -631,3 +631,32 @@ def test_unknown_stormguard_state_rejects_new_while_cancels_pass(pipeline, state
     assert consumer.step() == 0
     assert consumer.other == 1
     assert consumer.dispatched == 0
+
+
+def test_packer_stack_routes_market_through_ingress_without_engine_publish(pipeline, monkeypatch):
+    """With a QuotePacker present the assembly keeps the ingress book update but never publishes a market row."""
+    import asyncio
+
+    from tests.unit.hotpath._r47_lockstep import make_bidask
+
+    rig = pipeline
+    assembly = rig.assembly
+    stack = assembly.stack
+    event = rig.norm.normalize_bidask(make_bidask(rig.clock.wall, [(20000, 4)], [(20010, 6)]))
+    market = Mock(wraps=stack.ingress.market)
+    monkeypatch.setattr(stack.ingress, "market", market)
+
+    def dispatch():
+        async def call():
+            return assembly.before_event(event)
+
+        return asyncio.run(call())
+
+    stack.packer = object()
+    dispatch()
+    assert market.call_args.kwargs == {"publish": False}
+    assert rig.eng.events.depth() == 0
+    stack.packer = None
+    dispatch()
+    assert market.call_args.kwargs == {"publish": True}
+    assert rig.eng.events.depth() == 1
