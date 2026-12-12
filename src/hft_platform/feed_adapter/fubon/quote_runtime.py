@@ -91,6 +91,7 @@ from typing import Any, Callable
 import msgspec
 from structlog import get_logger
 
+from hft_platform.feed_adapter.normalizer import clear_pending_tap_seq, set_pending_tap_seq
 from hft_platform.observability.metrics import MetricsRegistry
 
 logger = get_logger("feed_adapter.fubon.quote_runtime")
@@ -294,13 +295,18 @@ class FubonQuoteRuntime:
 
     def _publish_quote(self, callback: Any, payload: dict[str, Any], cb_tsc: int) -> None:
         ingress = self._hotpath_ingress
+        tap_seq = 0
         if ingress is not None:
             try:
-                ingress((payload,), {}, cb_tsc)
+                tap_seq = int(ingress((payload,), {}, cb_tsc) or 0)
             except Exception:
                 self._fail_hotpath()
         if callback is not None:
-            callback(payload)
+            set_pending_tap_seq(tap_seq)
+            try:
+                callback(payload)
+            finally:
+                clear_pending_tap_seq()
 
     def register_quote_callbacks(
         self,
