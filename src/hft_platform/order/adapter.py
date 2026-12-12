@@ -224,12 +224,12 @@ def _release_unsent_on_refusal(gate: Callable[..., Any]) -> Callable[..., Any]:
     """
 
     @wraps(gate)
-    async def execute_with_outcome(self: Any, cmd: OrderCommand) -> Any:
+    async def execute_with_outcome(self: Any, cmd: OrderCommand, **kwargs: Any) -> Any:
         admission = getattr(self, "_admission", None)
         if admission is None:
-            return await gate(self, cmd)
+            return await gate(self, cmd, **kwargs)
         try:
-            outcome = await gate(self, cmd)
+            outcome = await gate(self, cmd, **kwargs)
         except Exception:
             admission.release(cmd)
             raise
@@ -4484,7 +4484,7 @@ class OrderAdapter:
         return (await self.execute_with_outcome(cmd)) is True
 
     @_release_unsent_on_refusal
-    async def execute_with_outcome(self, cmd: OrderCommand) -> bool | DispatchOutcome:
+    async def execute_with_outcome(self, cmd: OrderCommand, *, prepare_only: bool = False) -> bool | DispatchOutcome:
         """The single pre-dispatch gate every order path goes through.
 
         ``RiskEngine`` (via ``run``), ``GatewayService`` and the HALT drain all
@@ -4512,6 +4512,13 @@ class OrderAdapter:
             return DispatchOutcome.NOT_SENT
 
         # StormGuard HALT check — both stamped and live state (closes TOCTOU gap)
+        if intent.intent_type not in (IntentType.CANCEL, IntentType.FORCE_FLAT):
+            live_state = getattr(self._storm_guard, "state", StormGuardState.NORMAL)
+            if cmd.storm_guard_state not in (0, 1, 2, 3) or live_state not in (0, 1, 2, 3):
+                await self._reject_before_dispatch(
+                    intent, RejectionReason.STORMGUARD_HALT, "Unknown StormGuard state", "dispatch_unknown_guard"
+                )
+                return DispatchOutcome.NOT_SENT
         _is_halt = cmd.storm_guard_state == StormGuardState.HALT
         if not _is_halt and self._storm_guard is not None:
             _is_halt = getattr(self._storm_guard, "state", None) == StormGuardState.HALT
@@ -4658,6 +4665,9 @@ class OrderAdapter:
                 )
                 return DispatchOutcome.NOT_SENT
 
+            if prepare_only:
+                return True
+
             if not self.running:
                 if cmd.created_ns:
                     self._record_queue_latency(cmd)
@@ -4675,6 +4685,231 @@ class OrderAdapter:
             if _dedup_key:
                 self._dedup_commit(_dedup_key, False, "internal_error", 0)
             raise
+
+    async def prepare_kernel_send(self, cmd: OrderCommand, epoch: int) -> Any:
+        """Loop-only preflight, sharing every execute gate; never calls the broker.
+
+        Rate credits are consumed before handing off a finite single-use ticket.
+        Production assembly requires kernel admission before enabling this seam.
+        """
+        from hft_platform.order.kernel_dispatch import PreparedKernelSend
+
+        intent = cmd.intent
+        if intent.intent_type not in (IntentType.NEW, IntentType.CANCEL) or epoch <= 0:
+            return None
+        accepted = await self.execute_with_outcome(cmd, prepare_only=True)
+        if accepted is not True:
+            return None
+        key = f"{intent.strategy_id}:{intent.intent_id}"
+        if intent.intent_type == IntentType.CANCEL:
+            target_key = self.order_id_resolver.resolve_order_key(
+                intent.strategy_id, intent.target_order_id, self.live_orders
+            )
+            target = self.live_orders.get(target_key)
+            if (
+                target is None
+                or target is _PENDING_SENTINEL
+                or target is _TERMINAL_BEFORE_REGISTERED
+                or self._is_cancel_inflight(target_key)
+            ):
+                return None
+            ticket = PreparedKernelSend(cmd, {}, epoch)
+            ticket.target = target
+            ticket.target_key = target_key
+            return ticket
+        try:
+            if len(self._cmd_created_ns_map) >= self._cmd_map_max_size:
+                self.reject_kernel_unsent(cmd)
+                return None
+            if self._backpressure_blocks(intent):
+                self.reject_kernel_unsent(cmd)
+                return None
+            if cmd.deadline_ns and time.monotonic_ns() > cmd.deadline_ns:
+                self.reject_kernel_unsent(cmd)
+                return None
+            codec = self._broker_codec
+            if codec is None:
+                self.reject_kernel_unsent(cmd)
+                return None
+            if getattr(self.client, "activate_ca", False) and not getattr(self.client, "ca_active", False):
+                self.reject_kernel_unsent(cmd)
+                return None
+            token = self._next_custom_field_token()
+            if token is None:
+                self.reject_kernel_unsent(cmd)
+                return None
+            meta = self.metadata
+            params = dict(meta.order_params(intent.symbol) or {}) if hasattr(meta, "order_params") else {}
+            raw_price_type = str(params.pop("price_type", "LMT")).strip().upper()
+            if raw_price_type != "LMT" or getattr(intent, "price_type", "LMT") != "LMT":
+                self.reject_kernel_unsent(cmd)
+                return None
+            exchange = meta.exchange(intent.symbol) if hasattr(meta, "exchange") else ""
+            exchange = exchange or self.client.get_exchange(intent.symbol)
+            if not exchange:
+                self.reject_kernel_unsent(cmd)
+                return None
+            kwargs = dict(
+                contract_code=self._resolve_broker_contract_code(intent),
+                exchange=exchange,
+                action=codec.encode_side(intent.side),
+                price=self.price_codec.descale(intent.symbol, intent.price),
+                qty=intent.qty,
+                order_type=codec.encode_tif(intent.tif),
+                tif=codec.encode_tif(intent.tif),
+                custom_field=token,
+                product_type=meta.product_type(intent.symbol) if hasattr(meta, "product_type") else None,
+                price_type=codec.encode_price_type(raw_price_type),
+                **params,
+            )
+            async with self._live_orders_lock:
+                if key in self.live_orders:
+                    self._admission_release(cmd)
+                    return None
+                self.live_orders[key] = _PENDING_SENTINEL
+                self._pending_order_keys.add(key)
+                self._live_orders_inserted_at[key] = time.monotonic()
+                self._track_live_order_intent(key, intent, intent.side)
+            await self._register_pending_fill(key, intent.symbol, intent.side, token, defer_log=True)
+            self._cmd_created_ns_map[key] = cmd.created_ns
+            if intent.trace_id:
+                self._cmd_trace_id_map[key] = intent.trace_id
+            self._cmd_tca_map[key] = (int(cmd.decision_price), int(cmd.arrival_price or cmd.decision_price))
+            self.rate_limiter.record()
+            self.per_symbol_rate_limiter.record(intent.symbol)
+            return PreparedKernelSend(cmd, kwargs, epoch)
+        except Exception:
+            self.reject_kernel_unsent(cmd)
+            raise
+
+    def reject_kernel_unsent(self, cmd: OrderCommand, ticket: Any = None) -> None:
+        """Loop-only cleanup after a ticket provably did not enter the SDK."""
+        key = f"{cmd.intent.strategy_id}:{cmd.intent.intent_id}"
+        if cmd.intent.intent_type == IntentType.CANCEL:
+            target_key = self.order_id_resolver.resolve_order_key(
+                cmd.intent.strategy_id, cmd.intent.target_order_id, self.live_orders
+            )
+            if (
+                ticket is not None
+                and ticket.cancel_marker is not None
+                and self._cancel_inflight_targets.get(target_key) is ticket.cancel_marker
+            ):
+                self._clear_cancel_inflight(target_key)
+            return
+        if self.live_orders.get(key) is _PENDING_SENTINEL:
+            self.live_orders.pop(key, None)
+            self._pending_order_keys.discard(key)
+            self._live_orders_inserted_at.pop(key, None)
+            self._untrack_live_order_intent(key)
+            self._remove_pending_fill(key)
+        self._dedup_release(cmd.intent.idempotency_key)
+        self._admission_release(cmd)
+
+    def register_kernel_send(self, ticket: Any) -> bool:
+        self._assert_engine_thread()
+        cmd = ticket.cmd
+        intent = cmd.intent
+        if self._order_mode_refusal(intent):
+            return False
+        if cmd.deadline_ns and time.monotonic_ns() > cmd.deadline_ns and intent.intent_type == IntentType.NEW:
+            return False
+        if intent.intent_type == IntentType.CANCEL:
+            if self.live_orders.get(ticket.target_key) is not ticket.target or self._is_cancel_inflight(
+                ticket.target_key
+            ):
+                return False
+            self._mark_cancel_inflight(ticket.target_key)
+            ticket.cancel_marker = self._cancel_inflight_targets[ticket.target_key]
+            return True
+        key = f"{intent.strategy_id}:{intent.intent_id}"
+        return (
+            self.live_orders.get(key) is _PENDING_SENTINEL
+            and key in self._pending_order_keys
+            and self.order_id_map.get(ticket.kwargs.get("custom_field")) == key
+            and key in self._pending_fill_registered_at
+            and not self.order_finished(key)
+            and not self._is_recently_terminal(key)
+        )
+
+    def complete_kernel_send(self, cmd: OrderCommand, trade: Any) -> None:
+        """Loop callback after SDK entry; failures retain the uncertain reservation."""
+        task = asyncio.create_task(self._register_kernel_send(cmd, trade))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._kernel_registration_done)
+
+    def _kernel_registration_done(self, task: asyncio.Task[Any]) -> None:
+        self._background_tasks.discard(task)
+        if task.cancelled():
+            self._order_mode = "disabled"
+            logger.critical("kernel_send_registration_cancelled")
+            return
+        error = task.exception()
+        if error is not None:
+            self._order_mode = "disabled"
+            self.circuit_breaker.record_failure()
+            self._update_cb_metric()
+            logger.critical("kernel_send_registration_failed", error=repr(error))
+            task.get_loop().call_exception_handler(
+                {"message": "kernel send registration failed; orders disabled", "exception": error, "task": task}
+            )
+
+    async def _register_kernel_send(self, cmd: OrderCommand, trade: Any) -> None:
+        if cmd.intent.intent_type == IntentType.CANCEL:
+            target_key = self.order_id_resolver.resolve_order_key(
+                cmd.intent.strategy_id, cmd.intent.target_order_id, self.live_orders
+            )
+            if target_key in self.live_orders:
+                self._watch_cancel(target_key, cmd.intent, int(cmd.cmd_id))
+            if trade is not None:
+                self.metrics.order_actions_total.labels(type="cancel").inc()
+                self.rate_limiter.record()
+                self.per_symbol_rate_limiter.record(cmd.intent.symbol)
+            return
+        key = f"{cmd.intent.strategy_id}:{cmd.intent.intent_id}"
+        if trade is None:
+            if not self.order_finished(key) and not self._is_recently_terminal(key):
+                await self._handle_dispatch_exception(intent=cmd.intent, cmd_id=cmd.cmd_id)
+            return
+        has_ids = await self._register_broker_ids(key, trade)
+        if has_ids:
+            self._remove_pending_fill(key)
+        async with self._live_orders_lock:
+            if self.order_finished(key) or self._is_recently_terminal(key):
+                self.live_orders.pop(key, None)
+                self._untrack_live_order_intent(key)
+            else:
+                self.live_orders[key] = trade
+            self._pending_order_keys.discard(key)
+        await self._drain_deferred_terminals(key, trade)
+        self._dedup_commit(cmd.intent.idempotency_key, True, "OK", cmd.cmd_id)
+        self.circuit_breaker.record_success()
+        self.strategy_cb_mgr.record_success(cmd.intent.strategy_id)
+        self._update_cb_metric()
+        self.metrics.order_actions_total.labels(type="new").inc()
+
+    def cancel_kernel_side(self, strategy_id: str, symbol: str, side: int) -> None:
+        """Expand the loop-owned live NEW intents and use normal cancel gates."""
+        from hft_platform.hotpath.layout import SIDE_BUY
+
+        if side not in (0, 1):
+            raise ValueError("unknown kernel cancel side")
+        wanted = Side.BUY if side == SIDE_BUY else Side.SELL
+        for key, (original, placed_side) in tuple(self._live_order_intents.items()):
+            if original.strategy_id != strategy_id or original.symbol != symbol or placed_side != wanted:
+                continue
+            if key not in self.live_orders:
+                continue
+            intent = dataclasses.replace(original, intent_type=IntentType.CANCEL, target_order_id=key)
+            cmd = OrderCommand(
+                cmd_id=original.intent_id,
+                intent=intent,
+                deadline_ns=0,
+                storm_guard_state=StormGuardState.NORMAL,
+                created_ns=timebase.now_ns(),
+            )
+            task = asyncio.create_task(self.execute_with_outcome(cmd))
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
 
     def _idempotency_key_is_live(self, intent: OrderIntent) -> bool:
         """True when ``intent`` repeats an order this adapter still has in flight.

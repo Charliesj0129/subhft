@@ -261,15 +261,24 @@ class CountingSink:
 
 
 class ShadowDispatcher:
-    """Shadow: counts and drops every command. It holds no client, so it cannot reach the broker."""
+    """Lazy broker-free shadow stamp dispatcher; off mode imports no compiled code."""
 
-    __slots__ = ("dropped",)
+    __slots__ = ("_delegate",)
 
     def __init__(self) -> None:
-        self.dropped = 0
+        from hft_platform.order.kernel_dispatch import ShadowStampDispatcher
 
-    def __call__(self, _cmd: Any) -> None:
-        self.dropped += 1
+        self._delegate = ShadowStampDispatcher()
+
+    @property
+    def commands(self) -> int:
+        return self._delegate.commands
+
+    def dispatch_row(self, cmd: Any, row: Any) -> None:
+        self._delegate.dispatch_row(cmd, row)
+
+    def __call__(self, cmd: Any) -> None:
+        self._delegate(cmd)
 
 
 class RefusingDispatcher:
@@ -930,7 +939,9 @@ class HotpathAssembly:
             raise UnsupportedConfigError(f"kernel prices are x{KERNEL_PRICE_SCALE}; symbol scales differ: {bad}")
         return scales
 
-    def _consumer_kwargs(self, symbols: Sequence[str]) -> tuple[dict[str, Any], Any, CountingSink, CountingSink]:
+    def _consumer_kwargs(
+        self, symbols: Sequence[str], engine: Any = None
+    ) -> tuple[dict[str, Any], Any, CountingSink, CountingSink]:
         aborts = CountingSink()
         others = CountingSink()
         dispatcher: Any
@@ -974,6 +985,10 @@ class HotpathAssembly:
 
             kwargs["on_abort"] = on_abort
             kwargs["on_other"] = on_other
+        if self.mode == MODE_SHADOW:
+            from hft_platform.hotpath.window_recorder import WindowRecorder
+
+            kwargs["recorder"] = WindowRecorder(ns_per_tick=float(getattr(engine, "ns_per_tick", 0.0)))
         return kwargs, dispatcher, aborts, others
 
     def _dispatch(self, command: Any) -> None:
@@ -1151,7 +1166,7 @@ class HotpathAssembly:
                 publisher.publish()
                 ingress = OrderedIngress(engine)
                 comparator = LockstepComparator(self._mismatch, self.config.lockstep_rearm_n)
-            kwargs, dispatcher, aborts, others = self._consumer_kwargs(symbols)
+            kwargs, dispatcher, aborts, others = self._consumer_kwargs(symbols, engine)
             consumer = self._consumer_factory(engine, **kwargs)
             self._ensure_journal()
             if self.config.drive == "thread":

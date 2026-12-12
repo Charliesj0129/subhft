@@ -19,8 +19,10 @@ Tests: `tests/unit/hotpath/test_hotpath_assembly.py`.
   raises `HotpathConfigError` at boot.
 - `off` builds nothing: `SystemBootstrapper._wire_hotpath` returns `None` before importing the compiled
   modules, adds no resolver hook and starts no thread.
-- `shadow` builds the stack described below. Its consumer's dispatcher (`ShadowDispatcher`) counts and
-  drops every command and holds no broker object. An R47 configuration the kernel does not implement
+- `shadow` builds the stack described below. Its consumer's dispatcher (`ShadowDispatcher`, delegating to
+  `ShadowStampDispatcher`) stamps the would-send boundary and immediately raises
+  `DispatchNotSent`. It holds no broker object. The consumer records the row in a
+  `WindowRecorder` and sends rejection feedback, releasing R47 pending counts. An R47 configuration the kernel does not implement
   (`UnsupportedConfigError` from `engine.r47_config`) falls back to `off`: logged as
   `hotpath_shadow_fallback_off` and counted on `startup_warnings_total{component="hotpath"}`.
 - `enforce` refuses boot (`HotpathBootRefused`) unless `HFT_PENDING_LEDGER=enforce`,
@@ -186,3 +188,98 @@ blocked here. Full-suite and release verification remain separate from this focu
   the kernel risk check rejects every NEW.
 - Journal recovery of an earlier epoch's ring (validated older engine-owned rings are cleaned), the lockstep comparison with `strategies/r47_maker.py`,
   and SDK dispatch from the consumer thread.
+
+## P6 dispatch seam: partial, enforce remains refused
+
+`order/kernel_dispatch.py` adds a finite `PreparedKernelSend` and a
+`DirectDispatcher` for mock-only integration checks. No production assembly uses
+this dispatcher. `RefusingDispatcher` remains the enforce dispatcher and no code
+here arms the kernel.
+
+```text
+loop: prepare_kernel_send -> execute_with_outcome(prepare_only=True)
+      -> NEW: rate credits + token + early fill/ack sentinel -> ticket
+      -> CANCEL: resolve live target -> ticket
+consumer: take_checked -> mirrored gates + epoch/expiry -> DirectDispatcher
+          -> loop register_kernel_send (synchronously confirmed)
+          -> mirror + owner recheck -> NEW mark_sent -> final gate check
+          -> client.place_order / client.cancel_order on consumer thread
+loop: complete_kernel_send -> broker IDs / cancel watch -> terminals
+```
+
+Preparation shares the existing adapter gate implementation: mode/session,
+HALT, dedup, capacity, per-symbol rate, strategy/global circuit breakers,
+global rate, platform degradation, shadow interception and client validation.
+It also checks broker pressure, deadline, codec, CA, token availability and
+limit order type before pre-registering fill correlation. Tokens and tickets
+are single use; rate credits are spent before handoff. A prepared ticket alone
+is insufficient authority to send. `DirectDispatcher` requires an explicit
+fresh authoritative gate callback, a valid seqlocked epoch/expiry permit and a
+synchronous ledger `mark_sent` confirmation; a missing callback refuses.
+`hotpath/dispatch_control.py::DISPATCH_GATE_WORDS` declares one int64 word per
+mode/session, HALT, dedup, capacity, symbol/global rate, strategy/global CB,
+degradation, shadow/client, backpressure/deadline, codec/CA/token/price type,
+exchange/tracking/correlation, API/broker lane capacity and admission/journal
+readiness. The `target` word applies to cancellation. Exactly 1 means ready;
+zero and unknown values refuse. `DG_NEW` and `DG_CANCEL` are the only accepted
+masks. CANCEL bypasses mode/session, HALT, rate/CB, exposure/degradation and CA
+checks as the normal adapter does; client/shadow, target/correlation and API
+capacity still apply. Client/facade readiness covers any client-owned session
+quarantine; this packet invents no separate adapter quarantine flag.
+
+A control permit and all gate words default to denied. The future owner must
+scope each epoch to its admitted command and publish/invalidate every affected
+word. No live gate publisher is implemented here. `take_checked` optionally
+checks the NEW mask and epoch nogil before building a Python object. Legacy consumers without this optional
+control retain their existing HALT/deadline checks.
+
+`CMD_SDK_TSC` is written inside the stamped dispatcher immediately before the
+would-send/send boundary, after ticket validation and mark confirmation.
+`DispatchNotSent` means SDK entry was provably not reached. Exceptions raised
+by `place_order` retain the prepared tracking and are posted back as unknown
+for phantom reconciliation. `register_kernel_send` confirms NEW early ack/fill identity or marks the CANCEL
+target inflight on the loop before the SDK can run. The consumer waits at most
+one second for that confirmation and refuses a timeout; this handoff is outside
+any no-allocation or latency guarantee. `complete_kernel_send` returns broker
+ID/terminal handling and cancel watches to the loop and never revives terminal
+orders. Unknown CANCEL outcomes retain the target and inflight/watch state.
+`LoopCancelSide` expands only matching live strategy/symbol/side orders on the
+loop, then uses normal adapter cancellation. The optional consumer `busy` idle
+policy requires a pinned CPU; shadow keeps the default sleeping policy.
+
+### Missing prerequisites and limits
+
+The current `HotPathEngine` never constructs or reserves the standalone
+`hotpath/ledger.py` ledger. `kernel.apply_feedback` has no ledger owner or
+`FBK_MARK_SENT` consumer. The journal is not an admission bridge. Adding a
+feedback constant without a reservation and confirmed application would give a
+false send-safety guarantee. Therefore P6 cannot safely wire enforce dispatch
+on this baseline. It also lacks a runtime owner that invalidates consumer
+permits atomically with every gate mutation. Expiry alone does not close that
+race; the direct seam requires authoritative validation and is not enabled by
+assembly.
+
+Per-order ticket/kwargs construction currently happens during loop preparation,
+not inside the measured consumer window. There is no reusable broker-native
+contract/order template implementation here. Mock boundary measurements exclude
+that work, GIL reacquisition, real SDK/network time, and the missing owner
+handoff. They cannot establish the requested end-to-end P50 <= 2 us target.
+P4 must supply the actual `ratelimit -> ledger_admit -> journal ADMIT` owner,
+the kernel-ledger bridge, confirmed mark-sent feedback and live mirror
+publication/invalidation. P6 does not implement those P4 jobs. Template
+construction and admission/dispatch atomicity also need validation before
+changing `RefusingDispatcher` or claiming complete P6 delivery. Local ledger
+and journal arrays alone are insufficient admission authority.
+
+Focused regressions: `tests/unit/order/test_kernel_dispatch.py` covers shadow
+release/stamping, refusal parity of shared preflight gates, epoch freshness,
+pre-entry versus unknown ledger exposure, early fill identity, terminal races,
+consumer-thread NEW/CANCEL SDK calls, side cancellation and busy idle behavior.
+Table tests compare actual adapter gate outcomes against mirrored-word verdicts;
+a conservative AST inventory makes changed preflight conditions require review.
+This validates the mirror schema and mock seam, while live publication and
+atomic mutation ownership remain unimplemented.
+
+Measurement evidence is pending the final orchestrator run of
+`scripts/roadmap/p6_dispatch_latency.py`. Its shadow output includes verdict-to-SDK
+P50 and P99, and keeps the production target marked `NOT VERIFIED`.

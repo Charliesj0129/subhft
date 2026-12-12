@@ -558,9 +558,10 @@ def test_shadow_consumer_never_calls_broker_client(tmp_path: Any, real_env: None
         assert isinstance(stack.dispatcher, ShadowDispatcher)
         _publish_new(stack.engine, 11)
         _publish_new(stack.engine, 12)
-        assert _wait_for(lambda: stack.dispatcher.dropped == 2)
-        assert stack.consumer.stats()["dispatched"] == 2
-        assert stack.aborts.count == 0
+        assert _wait_for(lambda: stack.consumer.stats()["aborted_not_sent"] == 2)
+        assert stack.consumer.stats()["dispatched"] == 0
+        assert stack.consumer.stats()["aborted_not_sent"] == 2
+        assert stack.aborts.count == 2
     finally:
         assembly.stop()
     assert client.mock_calls == []

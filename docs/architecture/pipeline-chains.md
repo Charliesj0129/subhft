@@ -796,3 +796,26 @@ publish risk state or enable SDK order dispatch.
 
 Detailed lifecycle, engine-owned journal cleanup and local latency evidence:
 `docs/roadmap/p0/hotpath-wiring.md`.
+
+## P6 compiled command dispatch seam (not enabled for enforce)
+
+The shadow assembly uses `order/kernel_dispatch.py::ShadowStampDispatcher`
+through its lazy `ShadowDispatcher` wrapper. It stamps `CMD_SDK_TSC`, raises
+`DispatchNotSent`, and `CommandConsumer` records the row and emits
+`FBK_RISK_FEEDBACK`, releasing R47 pending without a broker reference.
+
+The optional prepared-send seam enters after `take_checked`. Loop-owned
+`OrderAdapter.prepare_kernel_send` shares the normal gate implementation and
+pre-registers early fill correlation. `DirectDispatcher` requires an explicit
+fresh gate owner, the explicit seqlocked gate-word mirror and confirmed pending
+mark before direct `place_order` or `cancel_order` on the consumer thread.
+`register_kernel_send` confirms early ack/fill or cancel-inflight correlation on
+the loop before SDK entry; `complete_kernel_send` posts result and terminal
+bookkeeping back to the loop. Mirror and owner checks repeat after registration;
+NEW also rechecks after mark-sent. All gate words default to refusal.
+`LoopCancelSide` expands live IDs on that loop. Production enforce remains
+`RefusingDispatcher`: the runtime does not yet own a compiled admission ledger
+or confirmed mark-sent feedback. P4 must own
+`ratelimit -> ledger_admit -> journal ADMIT`, the kernel-ledger bridge and live
+gate publication/invalidation before enforce can send. See `docs/roadmap/p0/hotpath-wiring.md` for the
+precise missing prerequisites and measurement exclusions.
