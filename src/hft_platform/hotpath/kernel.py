@@ -135,6 +135,7 @@ from hft_platform.hotpath.risk import (
     K_CLOCK_MODE,
     K_CMD_ID_BASE,
     K_FAULT_ACK,
+    K_INGRESS_FAULT,
     K_INTENT_ID_BASE,
     K_JOURNAL_FULL,
     K_MONO0,
@@ -382,7 +383,7 @@ def raise_fault(g):
 @njit(cache=True, nogil=True, inline="always")
 def is_faulted(g, ctl):
     """True while a fault the control plane has not acknowledged (K_FAULT_ACK) is latched."""
-    return g[G_FAULT] != load_acquire(ctl, K_FAULT_ACK)
+    return load_acquire(ctl, K_INGRESS_FAULT) != 0 or g[G_FAULT] != load_acquire(ctl, K_FAULT_ACK)
 
 
 @njit(cache=True, nogil=True)
@@ -499,7 +500,9 @@ def emit_intents_traced(
             g[G_CMD_ID] += 1
             cmd_id = ctl[K_CMD_ID_BASE] + g[G_CMD_ID]
             sg = ctl[K_SG_STATE]
-            if sg == SG_HALT and not p5_post_approve_safety(ctl, rk, s, side, qty, 0, 0):
+            if is_faulted(g, ctl):
+                code = R_FAULTED
+            elif sg == SG_HALT and not p5_post_approve_safety(ctl, rk, s, side, qty, 0, 0):
                 code = R_HALT_POST_APPROVE
             else:
                 deadline = now_mono + cf[CF_TTL_NS]
@@ -780,6 +783,7 @@ def drain(
     cmd_mask,
     clk,
     max_events,
+    max_feedback=1 << 30,
 ):
     return drain_timed(
         ring,
@@ -811,6 +815,7 @@ def drain(
         ib,
         -1,
         0,
+        max_feedback,
     )
 
 
@@ -845,18 +850,23 @@ def drain_timed(
     svc,
     lat_mask,
     seq0,
+    max_feedback=1 << 30,
 ):
     done = 0
+    feedback_done = 0
     tail = ring_cur[TAIL]
     head = load_acquire(ring_cur, HEAD)
     while done < max_events and tail < head:
         ftail = fb_cur[TAIL]
         fhead = load_acquire(fb_cur, HEAD)
         if ftail < fhead:
-            while ftail < fhead:
+            while ftail < fhead and feedback_done < max_feedback:
                 apply_feedback(fbr[ftail & fb_mask], st, fl, g, pe_q, pe_dq, pe_cnt, rk)
                 ftail += 1
+                feedback_done += 1
             store_release(fb_cur, TAIL, ftail)
+            if ftail < fhead:
+                return done
         ev = ring[tail & ring_mask]
         t0 = rdtsc()
         now_wall, now_mono = clock_now(ctl, clk)
@@ -893,9 +903,10 @@ def drain_timed(
     ftail = fb_cur[TAIL]
     fhead = load_acquire(fb_cur, HEAD)
     if ftail < fhead:
-        while ftail < fhead:
+        while ftail < fhead and feedback_done < max_feedback:
             apply_feedback(fbr[ftail & fb_mask], st, fl, g, pe_q, pe_dq, pe_cnt, rk)
             ftail += 1
+            feedback_done += 1
         store_release(fb_cur, TAIL, ftail)
     return done
 

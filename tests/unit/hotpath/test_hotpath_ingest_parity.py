@@ -11,6 +11,7 @@ from __future__ import annotations
 import collections
 import datetime as dt
 import functools
+import math
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -41,6 +42,81 @@ HOUR = 3600 * SECOND
 MAX_LAG_NS = 5 * SECOND
 MAX_FUTURE_NS = 5 * SECOND
 COVERAGE: collections.Counter[str] = collections.Counter()
+
+
+def _old_scale_side(prices: Any, volumes: Any, scale: int) -> tuple[int, tuple, tuple] | None:
+    px: list[int] = []
+    qty: list[int] = []
+    for raw_price, volume in zip(prices, volumes, strict=True):
+        price = float(raw_price)
+        if not math.isfinite(price):
+            raise ValueError("non-finite book price")
+        if price > 0:
+            scaled_price = int(round(price * scale))
+            if scaled_price <= 0 or scaled_price > ingest_mod._MAX_EVENT_INT:
+                raise ValueError("book price outside int64 range")
+            px.append(scaled_price)
+            qty.append(normalizer_mod._nonnegative_quantity(volume))
+    n = len(px)
+    if n > L.MAX_LEVELS:
+        return None
+    pad = L.MAX_LEVELS - n
+    return n, tuple(px) + (0,) * pad, tuple(qty) + (0,) * pad
+
+
+@pytest.mark.parametrize(
+    ("prices", "volumes"),
+    [
+        ([], []),
+        ([Decimal("100.15")], [2]),
+        ([Decimal("100.12345"), "100.00005", 0.1, 99, 98], [0, "2", 3.0, 4, 5]),
+        ([0, -1, 100, 0, 99, 98, 97, 96, 0], [None, -1, 2, 1.5, 3, 4, 5, 6, None]),
+        ([100] * 6, [1] * 6),
+        ([100, 0, 99, 0, 98, 97, 96, 0], [1] * 8),
+        ([100], []),
+        ([], [1]),
+        ([float("nan")], [1]),
+        ([float("inf")], [1]),
+        (["invalid"], [1]),
+        ([None], [1]),
+        ([1e-100], [1]),
+        ([1e30], [1]),
+        ([100], [-1]),
+        ([100], [1.5]),
+        ([100], [None]),
+        ([100], [ingest_mod._MAX_EVENT_INT + 1]),
+        ([100] * 6 + ["invalid"], [1] * 7),
+        ([100] * 6, [1] * 5 + [-1]),
+        ([100] * 6, [1] * 7),
+    ],
+)
+def test_scale_side_matches_old_logic_valid_and_malformed_books(prices: Any, volumes: Any) -> None:
+    packer = QuotePacker(SpscRing(2, L.EVENT_WIDTH), {"TMFL6": 0}, [PRICE_SCALE])
+    try:
+        expected = _old_scale_side(prices, volumes, PRICE_SCALE)
+    except (TypeError, ValueError, OverflowError) as error:
+        with pytest.raises(type(error)) as failure:
+            packer._scale_side(prices, volumes, PRICE_SCALE)
+        assert str(failure.value) == str(error)
+    else:
+        actual = packer._scale_side(prices, volumes, PRICE_SCALE)
+        if expected is None:
+            assert actual is None
+        else:
+            assert actual is not None
+            assert (actual[0], tuple(actual[1]), tuple(actual[2])) == expected
+            assert all(isinstance(value, int) for side in actual[1:] for value in side)
+
+
+def test_scale_side_preserves_previous_book_on_next_call() -> None:
+    packer = QuotePacker(SpscRing(2, L.EVENT_WIDTH), {"TMFL6": 0}, [PRICE_SCALE])
+    first = packer._scale_side([100.15], [2], PRICE_SCALE)
+    second = packer._scale_side([200], [3], PRICE_SCALE)
+    assert first is not None and second is not None
+    assert tuple(first[1]) == (1001500, 0, 0, 0, 0)
+    assert tuple(first[2]) == (2, 0, 0, 0, 0)
+    assert tuple(second[1]) == (2000000, 0, 0, 0, 0)
+    assert tuple(second[2]) == (3, 0, 0, 0, 0)
 
 
 @functools.lru_cache(maxsize=1)

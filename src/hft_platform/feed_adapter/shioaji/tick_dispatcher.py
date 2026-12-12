@@ -76,6 +76,10 @@ class TickDispatcher:
         "_processed",
         "_use_deque",
         "_on_drop_callback",
+        "_hotpath_ingress",
+        "_hotpath_fault",
+        "_hotpath_read_tsc",
+        "hotpath_errors",
     )
 
     def __init__(
@@ -110,6 +114,19 @@ class TickDispatcher:
         # (e.g., FeatureEngine.mark_gap_all). Invoked on broker callback
         # thread, so callback MUST be cheap and non-blocking.
         self._on_drop_callback: Callable[[], None] | None = None
+        self._hotpath_ingress: Any = None
+        self._hotpath_fault: Any = None
+        self._hotpath_read_tsc: Any = None
+        self.hotpath_errors = 0
+
+    def set_hotpath_ingress(self, ingress: Any) -> None:
+        if ingress is not None:
+            from hft_platform.hotpath._intrinsics import read_tsc
+
+            read_tsc()
+            self._hotpath_read_tsc = read_tsc
+        self._hotpath_fault = getattr(getattr(ingress, "__self__", None), "_latch_current_ingress_fault", None)
+        self._hotpath_ingress = ingress
 
     # ------------------------------------------------------------------
     # Public read-only counters (for diagnostics / backward compat)
@@ -137,6 +154,19 @@ class TickDispatcher:
 
     def enqueue_tick(self, *args: Any, **kwargs: Any) -> None:
         """Non-blocking callback ingress: broker thread enqueues, worker executes."""
+        ingress = self._hotpath_ingress
+        if ingress is not None:
+            try:
+                cb_tsc = self._hotpath_read_tsc()
+                ingress(args, kwargs, cb_tsc)
+            except Exception:
+                if self._hotpath_fault is not None:
+                    try:
+                        self._hotpath_fault()
+                    except Exception:
+                        logger.exception("hotpath_quote_fault_latch_failed")
+                self.hotpath_errors += 1
+                logger.exception("hotpath_quote_ingress_failed", errors=self.hotpath_errors)
         metrics = self._metrics
         start_ns = time.perf_counter_ns() if metrics else 0
         try:

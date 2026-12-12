@@ -711,3 +711,45 @@ CLOSED:     all intents blocked
 6. **Fill recording uses direct queue** (not Bus) — prevents tick flood from overwriting fills
 
 <!-- AUTO-GENERATED from source code trace 2026-04-06 -->
+
+
+## Compiled shadow quote ingress (P2)
+
+The `hotpath.mode` / `hotpath.drive` switch is owned by
+`src/hft_platform/hotpath/assembly.py` and configured in `config/live/hotpath.yaml`.
+
+```
+Shioaji SDK thread -> TickDispatcher.enqueue_tick -> T_CB = read_tsc()
+  -> HotpathAssembly.ingest_callback -> QuotePacker -> event ring COMMIT
+  -> inline: HotPathEngine.drain(256, 256), nogil
+  -> legacy queue -> worker -> MarketDataService._on_shioaji_event
+Fubon SDK thread -> _on_ws_message: T_CB -> parse -> canonical quote
+  -> same ingress (one event per fill/book) -> legacy service callback
+hotpath-assembly: wait(1 ms) -> try ingress lock -> drain(256, 256)
+```
+
+Bootstrap installs one tap before subscription: Shioaji dispatcher clients keep
+it through `QuoteConnectionPool` facade recreation, direct clients use the service
+callback before `call_soon_threadsafe`, and Fubon delegates to its quote runtime.
+Fubon stamps before JSON parsing; every fill in a sweep shares that frame's stamp.
+The off path installs no tap and loads no compiled module or TSC clock; cached
+`None` checks remain. It calls no Fubon stamp/packing helper.
+
+Inline drive starts no kernel thread. The SDK callback drives the compiled kernel;
+the existing sleeping assembly thread provides a bounded idle fallback, including
+when the final quote waits behind feedback. Each drain applies at most 256 quotes
+and 256 feedback records; quotes wait until earlier feedback has been applied.
+The consumer polls without spinning. Thread drive keeps the pinned kernel thread.
+Producer, idle drain, reanchor and stack detach share `_ingress_lock`; a captured
+retired stack cannot accept a quote. Reanchor stays on a 10 ms cadence. No kernel
+compute is scheduled on the event loop.
+
+Overflow, malformed known quotes and stamp/ingress exceptions latch producer-owned
+`K_INGRESS_FAULT`. It rejects subsequent NEW even after fault acknowledgement;
+cancels retain their route. Fubon enforce refuses before SDK construction and at
+the direct assembly builder because compiled order dispatch is not ported. Shadow
+receives Fubon ticks and variable-depth books. This packet does not arm trading,
+publish risk state or enable SDK order dispatch.
+
+Detailed lifecycle, engine-owned journal cleanup and local latency evidence:
+`docs/roadmap/p0/hotpath-wiring.md`.

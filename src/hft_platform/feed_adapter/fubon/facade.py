@@ -249,6 +249,10 @@ class FubonClientFacade:
         symbols_path: str | None = None,
         broker_config: dict[str, Any] | None = None,
     ) -> None:
+        from hft_platform.hotpath.assembly import HotpathBootRefused, load_hotpath_config
+
+        if load_hotpath_config().mode == "enforce":
+            raise HotpathBootRefused("hotpath.mode=enforce refuses Fubon: compiled order dispatch is not ported")
         self._symbols_path = symbols_path
         self._broker_config = broker_config or {}
         self.log = logger
@@ -349,6 +353,9 @@ class FubonClientFacade:
     # ------------------------------------------------------------------ #
     # Market data
     # ------------------------------------------------------------------ #
+
+    def set_hotpath_ingress(self, ingress: Any) -> None:
+        self._quote_runtime.set_hotpath_ingress(ingress)
 
     def subscribe_basket(self, cb: Callable[..., Any]) -> None:
         codes = _configured_subscription_codes()

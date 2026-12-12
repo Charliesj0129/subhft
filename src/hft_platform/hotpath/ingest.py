@@ -4,8 +4,8 @@ This runs on the broker callback thread, before the measured boundary. It
 reproduces the scaling and timestamp rules of MarketDataNormalizer exactly
 (int(round(float(price) * scale)), non-positive levels dropped, future
 timestamps clamped) so the kernel sees the same integers the Python path
-does. One struct pack plus one compiled commit per event; no allocation
-beyond the argument tuple.
+does. One struct pack plus one compiled commit per event; book scaling uses
+bounded callback-local lists without sharing mutable buffers across producers.
 
 The ring is single-producer and SDK callbacks arrive on several threads, so
 every commit holds the ring's producer lock, which is shared by every
@@ -19,6 +19,8 @@ import struct
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
+from numba import njit
+
 from hft_platform.core import timebase
 from hft_platform.feed_adapter.normalizer import (
     _MAX_EVENT_INT,
@@ -27,12 +29,46 @@ from hft_platform.feed_adapter.normalizer import (
     _extract_ts_ns,
     _nonnegative_quantity,
 )
+from hft_platform.hotpath._intrinsics import store_release
 from hft_platform.hotpath.layout import EV_CB_TSC, EV_LOCAL_TS, EVENT_WIDTH, KIND_BIDASK, KIND_TICK, MAX_LEVELS
 from hft_platform.hotpath.ring import SpscRing, ring_claim, ring_commit
+from hft_platform.hotpath.risk import K_INGRESS_FAULT
 
 _ROW = struct.Struct(f"<{EVENT_WIDTH}q")
 _ZERO_LEVELS = (0,) * MAX_LEVELS
 _TRAILING_ZEROS = (0,) * (EVENT_WIDTH - EV_CB_TSC - 1)
+
+
+@njit(cache=True, nogil=True)
+def latch_ingress_fault(control):
+    store_release(control, K_INGRESS_FAULT, 1)
+
+
+def quote_symbol(payload: Any) -> str | None:
+    if isinstance(payload, dict):
+        return payload.get("code") or payload.get("Code")
+    return getattr(payload, "code", None) or getattr(payload, "Code", None)
+
+
+def extract_quote_payload(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    if len(args) == 2 and not kwargs and not isinstance(args[1], dict) and quote_symbol(args[1]):
+        return args[1]
+    if len(args) == 1 and not kwargs and not isinstance(args[0], dict) and quote_symbol(args[0]):
+        return args[0]
+    for key in ("quote", "tick", "bidask", "data", "msg"):
+        payload = kwargs.get(key)
+        if quote_symbol(payload):
+            return payload
+    for payload in reversed(args):
+        if isinstance(payload, dict):
+            for key in ("tick", "bidask", "data", "quote"):
+                nested = payload.get(key)
+                if quote_symbol(nested):
+                    return nested
+        if quote_symbol(payload):
+            return payload
+    return None
+
 
 if EV_CB_TSC != EV_LOCAL_TS + 1:
     raise ImportError("QuotePacker packs EV_CB_TSC right after EV_LOCAL_TS")
@@ -54,6 +90,7 @@ class QuotePacker:
     symbol_ids: dict[str, int]
     scales: Sequence[int]
     counters: IngestCounters = field(default_factory=IngestCounters)
+    control: Any = None
     _view: memoryview = field(init=False)
 
     def __post_init__(self) -> None:
@@ -61,9 +98,14 @@ class QuotePacker:
             raise ValueError(f"event ring width must be {EVENT_WIDTH}, got {self.ring.width}")
         self._view = memoryview(self.ring.slots).cast("B")
 
-    def _scale_side(self, prices: Any, volumes: Any, scale: int) -> tuple[int, tuple, tuple] | None:
-        px: list[int] = []
-        qty: list[int] = []
+    def _fault(self) -> None:
+        if self.control is not None:
+            latch_ingress_fault(self.control)
+
+    def _scale_side(self, prices: Any, volumes: Any, scale: int) -> tuple[int, list[int], list[int]] | None:
+        px = [0] * MAX_LEVELS
+        qty = [0] * MAX_LEVELS
+        n = 0
         for raw_price, volume in zip(prices, volumes, strict=True):
             price = float(raw_price)
             if not math.isfinite(price):
@@ -72,13 +114,14 @@ class QuotePacker:
                 scaled_price = int(round(price * scale))
                 if scaled_price <= 0 or scaled_price > _MAX_EVENT_INT:
                     raise ValueError("book price outside int64 range")
-                px.append(scaled_price)
-                qty.append(_nonnegative_quantity(volume))
-        n = len(px)
+                quantity = _nonnegative_quantity(volume)
+                if n < MAX_LEVELS:
+                    px[n] = scaled_price
+                    qty[n] = quantity
+                n += 1
         if n > MAX_LEVELS:
             return None
-        pad = MAX_LEVELS - n
-        return n, tuple(px) + _ZERO_LEVELS[:pad], tuple(qty) + _ZERO_LEVELS[:pad]
+        return n, px, qty
 
     def _sync_ts(self, ts_val: Any, symbol: str, topic: str) -> tuple[int, int]:
         exch_ts = _extract_ts_ns(ts_val)
@@ -97,6 +140,8 @@ class QuotePacker:
             head = ring_claim(ring.cursors, ring.mask)
             if head < 0:
                 self.counters.ring_full += 1
+                if self.control is not None:
+                    latch_ingress_fault(self.control)
                 return False
             _ROW.pack_into(self._view, (head & ring.mask) * _ROW.size, *values)
             ring_commit(ring.slots, ring.cursors, ring.mask, head)
@@ -124,14 +169,17 @@ class QuotePacker:
             asks = self._scale_side(ask_px or (), ask_qty or (), scale)
         except (TypeError, ValueError, OverflowError):
             self.counters.invalid_input += 1
+            self._fault()
             return False
         if bids is None or asks is None:
             self.counters.too_many_levels += 1
+            self._fault()
             return False
         try:
             exch_ts, local_ts = self._sync_ts(ts_val, symbol, "bidask")
         except ValueError:
             self.counters.invalid_input += 1
+            self._fault()
             return False
         values = (
             0,
@@ -166,14 +214,17 @@ class QuotePacker:
                 raise ValueError("tick price outside int64 range")
         except (TypeError, ValueError, OverflowError):
             self.counters.invalid_input += 1
+            self._fault()
             return False
         if price <= 0:
             self.counters.bad_price += 1
+            self._fault()
             return False
         try:
             exch_ts, local_ts = self._sync_ts(ts_val, symbol, "tick")
         except ValueError:
             self.counters.invalid_input += 1
+            self._fault()
             return False
         values = (
             0,
@@ -197,6 +248,21 @@ class QuotePacker:
 
     def push_payload(self, payload: Any, cb_tsc: int = 0) -> bool:
         """Pack an SDK quote object; cb_tsc is the broker callback's raw TSC stamp, 0 = unstamped."""
+        if isinstance(payload, dict):
+            symbol = payload.get("code") or payload.get("Code")
+            ts = payload.get("ts")
+            ts_val = ts if ts is not None else payload.get("datetime")
+            if "bid_price" in payload or "ask_price" in payload:
+                return self.push_bidask(
+                    symbol,
+                    ts_val,
+                    payload.get("bid_price"),
+                    payload.get("bid_volume"),
+                    payload.get("ask_price"),
+                    payload.get("ask_volume"),
+                    cb_tsc,
+                )
+            return self.push_tick(symbol, ts_val, payload.get("close"), payload.get("volume"), cb_tsc)
         symbol = getattr(payload, "code", None) or getattr(payload, "Code", None)
         if not symbol:
             self.counters.unknown_symbol += 1
