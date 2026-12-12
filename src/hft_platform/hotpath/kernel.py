@@ -56,7 +56,9 @@ from hft_platform.hotpath.layout import (
     EV_LOCAL_TS,
     EV_N_ASK,
     EV_N_BID,
+    EV_SOURCE_SEQ,
     EV_SYM,
+    FB_AFTER_EVENT,
     FB_FLAGS,
     FB_KIND,
     FB_QTY,
@@ -117,6 +119,13 @@ from hft_platform.hotpath.r47 import (
     ST_FE_L1B,
     ST_FE_PPM,
     ST_FE_QNEXT,
+    ST_LAST_ASK,
+    ST_LAST_BID,
+    ST_LAST_Q_NS,
+    ST_PEND_B,
+    ST_PEND_S,
+    ST_POS,
+    ST_POS_SET,
     ST_TRK_B,
     ST_TRK_S,
     py_round_half_even,
@@ -143,6 +152,7 @@ from hft_platform.hotpath.risk import (
     K_NOW_WALL,
     K_SG_STATE,
     K_STOP,
+    K_TRADING_ENABLED,
     K_TSC0,
     K_WALL0,
     R_CMD_RING_FULL,
@@ -401,7 +411,25 @@ def acknowledge_fault(ctl, g):
 
 @njit(cache=True, nogil=True, inline="always")
 def emit_intents_traced(
-    n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, now_wall, now_mono, tsc_in, cb, r47_t0, r47_t1
+    n,
+    ib,
+    books,
+    st,
+    g,
+    cf,
+    ctl,
+    rk,
+    cmds,
+    cmd_cur,
+    cmd_mask,
+    s,
+    now_wall,
+    now_mono,
+    tsc_in,
+    cb,
+    r47_t0,
+    r47_t1,
+    capture=False,
 ):
     """Risk-check and publish the n intent rows of one R47 decision.
 
@@ -454,7 +482,7 @@ def emit_intents_traced(
             ):
                 raise_fault(g)
             continue
-        if kind != IBK_NEW:
+        if kind != IBK_NEW or (capture and load_acquire(ctl, K_TRADING_ENABLED) == 0):
             continue
         price = ib[k, IB_PRICE]
         qty = ib[k, IB_QTY]
@@ -584,7 +612,9 @@ def is_stale(cf, now_wall, local_ts):
 @njit(cache=True, nogil=True, inline="always")
 def process_tick(ev, books, imb, st, fl, g, cf, cff, s, now_wall):
     direction = 0
-    if cf[CF_CLS_ENABLED] != 0:
+    if ev[EV_N_ASK] == 1:
+        direction = ev[EV_N_BID]
+    elif cf[CF_CLS_ENABLED] != 0:
         direction = classify(st, s, ev[EV_LAST_PX])
     lob_apply(books, imb, ev)
     if st[s, ST_ENABLED] != 0:
@@ -592,6 +622,24 @@ def process_tick(ev, books, imb, st, fl, g, cf, cff, s, now_wall):
             g[G_STALE_SKIP] += 1
         else:
             r47_on_tick(st, fl, cff, s, direction, ev[EV_LAST_QTY])
+
+
+@njit(cache=True, nogil=True, inline="always")
+def capture_decisions(ev, s, n, ib, decisions, decision_cur, decision_mask, g, ctl):
+    dh = decision_cur[HEAD]
+    if dh - load_acquire(decision_cur, TAIL) + n + 1 > decision_mask + 1:
+        raise_fault(g)
+        store_release(ctl, K_TRADING_ENABLED, 0)
+    else:
+        for j in range(n + 1):
+            row = decisions[(dh + j) & decision_mask]
+            row[0] = ev[EV_SOURCE_SEQ]
+            row[1] = s
+            row[2] = ib[j, IB_KIND] if j < n else 0
+            row[3] = ib[j, IB_SIDE] if j < n else 0
+            row[4] = ib[j, IB_PRICE] if j < n else 0
+            row[5] = ib[j, IB_QTY] if j < n else 0
+        store_release(decision_cur, HEAD, dh + n + 1)
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -616,6 +664,9 @@ def process_event(
     cmd_mask,
     now_wall,
     now_mono,
+    decisions=None,
+    decision_cur=None,
+    decision_mask=-1,
 ):
     s = ev[EV_SYM]
     kind = ev[EV_KIND]
@@ -643,6 +694,8 @@ def process_event(
         r47_t0 = rdtsc()
         n = r47_on_stats(st, fl, g, cf, cff, s, mid_x2, books[s, BOOK_SPREAD], imb[s], now_wall, ib)
         r47_t1 = rdtsc()
+        if decisions is not None:
+            capture_decisions(ev, s, n, ib, decisions, decision_cur, decision_mask, g, ctl)
         if n > 0:
             emit_intents_traced(
                 n,
@@ -663,6 +716,7 @@ def process_event(
                 ev[EV_CB_TSC],
                 r47_t0,
                 r47_t1,
+                decisions is not None,
             )
     if mid_x2 == 0:
         if st[s, ST_FE_HAS_PREV] == 0:
@@ -722,6 +776,25 @@ def apply_feedback(fb, st, fl, g, pe_q, pe_dq, pe_cnt, rk):
                 st[k, ST_FE_QNEXT] |= fb[FB_V0]
                 if fb[FB_V0] & QUALITY_STATE_RESET:
                     st[k, ST_FE_HAS_PREV] = 0
+    else:
+        apply_reseed_feedback(fb, st)
+
+
+@njit(cache=True, nogil=True, inline="always")
+def apply_reseed_feedback(fb, st):
+    s = fb[FB_SYM]
+    kind = fb[FB_KIND]
+    if kind == 10:
+        st[s, ST_POS] = fb[FB_V0]
+        st[s, ST_POS_SET] = 1
+    elif kind == 11:
+        st[s, ST_PEND_B] = fb[FB_V0]
+        st[s, ST_PEND_S] = fb[FB_V1]
+    elif kind == 12:
+        st[s, ST_LAST_BID] = fb[FB_V0]
+        st[s, ST_LAST_ASK] = fb[FB_V1]
+    elif kind == 13:
+        st[s, ST_LAST_Q_NS] = fb[FB_V0]
 
 
 @njit(cache=True, nogil=True, inline="always")
@@ -784,6 +857,9 @@ def drain(
     clk,
     max_events,
     max_feedback=1 << 30,
+    decisions=None,
+    decision_cur=None,
+    decision_mask=-1,
 ):
     return drain_timed(
         ring,
@@ -816,10 +892,13 @@ def drain(
         -1,
         0,
         max_feedback,
+        decisions,
+        decision_cur,
+        decision_mask,
     )
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=True, nogil=True)
 def drain_timed(
     ring,
     ring_cur,
@@ -851,6 +930,9 @@ def drain_timed(
     lat_mask,
     seq0,
     max_feedback=1 << 30,
+    decisions=None,
+    decision_cur=None,
+    decision_mask=-1,
 ):
     done = 0
     feedback_done = 0
@@ -861,11 +943,13 @@ def drain_timed(
         fhead = load_acquire(fb_cur, HEAD)
         if ftail < fhead:
             while ftail < fhead and feedback_done < max_feedback:
+                if fbr[ftail & fb_mask, FB_AFTER_EVENT] > tail:
+                    break
                 apply_feedback(fbr[ftail & fb_mask], st, fl, g, pe_q, pe_dq, pe_cnt, rk)
                 ftail += 1
                 feedback_done += 1
             store_release(fb_cur, TAIL, ftail)
-            if ftail < fhead:
+            if ftail < fhead and feedback_done >= max_feedback:
                 return done
         ev = ring[tail & ring_mask]
         t0 = rdtsc()
@@ -891,6 +975,9 @@ def drain_timed(
             cmd_mask,
             now_wall,
             now_mono,
+            decisions,
+            decision_cur,
+            decision_mask,
         )
         if lat_mask >= 0:
             t1 = rdtsc()
@@ -904,6 +991,8 @@ def drain_timed(
     fhead = load_acquire(fb_cur, HEAD)
     if ftail < fhead:
         while ftail < fhead and feedback_done < max_feedback:
+            if fbr[ftail & fb_mask, FB_AFTER_EVENT] > tail:
+                break
             apply_feedback(fbr[ftail & fb_mask], st, fl, g, pe_q, pe_dq, pe_cnt, rk)
             ftail += 1
             feedback_done += 1
@@ -940,6 +1029,9 @@ def hot_loop(
     lat,
     svc,
     lat_mask,
+    decisions=None,
+    decision_cur=None,
+    decision_mask=-1,
 ):
     total = 0
     batch = ctl[K_BATCH] if ctl[K_BATCH] > 0 else 256
@@ -978,6 +1070,10 @@ def hot_loop(
                     svc,
                     lat_mask,
                     total,
+                    1 << 30,
+                    decisions,
+                    decision_cur,
+                    decision_mask,
                 )
             cpu_relax()
             continue
@@ -1011,5 +1107,9 @@ def hot_loop(
             svc,
             lat_mask,
             total,
+            1 << 30,
+            decisions,
+            decision_cur,
+            decision_mask,
         )
     return total

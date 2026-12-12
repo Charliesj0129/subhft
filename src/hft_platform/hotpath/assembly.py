@@ -17,9 +17,11 @@ shadow
 enforce
     Refuses to boot unless HFT_PENDING_LEDGER=enforce, HFT_ORDER_MODE=live and the live registry is
     exactly loop r47_tmf_v1 running the single strategy R47_MAKER_TMF; an unsupported R47 configuration
-    also refuses boot. The stack is the shadow one except that the dispatcher refuses every NEW with
-    DispatchNotSent, so the consumer aborts it as never sent. Broker dispatch, RiskPublisher and
-    arm_trading belong to later packets; nothing here arms the kernel.
+    also refuses boot. Kernel decisions replace the Python R47 intents. The event-loop dispatcher
+    checks the arm generation, reserves SharedAdmission exposure and calls OrderAdapter. Python R47
+    remains the per-event comparison reference. A mismatch disarms synchronously and escalates through
+    AutoRecoveryCoordinator; cancellation and reconciliation precede a complete stopped-kernel reseed,
+    fresh control publication and the configured number of agreeing decisions before rearming.
 
 Lifecycle. The R47 strategy binds its month contract only after broker login (family resolution,
 TMFR1 -> month code), so the engine is built lazily. A resolver hook records the R47 symbol set and wakes
@@ -41,10 +43,13 @@ only in stop() the journal closed. kernel_cpu and consumer_cpu are applied insid
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
 import struct
 import threading
+import time
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -75,7 +80,16 @@ INLINE_BATCH = 256
 STOP_TIMEOUT_S = 5.0
 THREAD_NAME = "hotpath-assembly"
 _CONFIG_KEYS = frozenset(
-    {"mode", "drive", "kernel_cpu", "consumer_cpu", "journal_ring_dir", "journal_segment_dir", "engine_name"}
+    {
+        "mode",
+        "drive",
+        "kernel_cpu",
+        "consumer_cpu",
+        "journal_ring_dir",
+        "journal_segment_dir",
+        "engine_name",
+        "lockstep_rearm_n",
+    }
 )
 
 
@@ -100,6 +114,7 @@ class HotpathConfig:
     consumer_cpu: int | None = None
     journal_ring_dir: str = DEFAULT_RING_DIR
     journal_segment_dir: str = DEFAULT_SEGMENT_DIR
+    lockstep_rearm_n: int = 100
 
     def __post_init__(self) -> None:
         _engine_name(self.engine_name)
@@ -169,6 +184,9 @@ def load_hotpath_config(
     drive = data.get("drive", "inline")
     if drive not in ("inline", "thread"):
         raise HotpathConfigError(f"hotpath drive must be inline or thread, got {drive!r}")
+    rearm_n = data.get("lockstep_rearm_n", 100)
+    if type(rearm_n) is not int or rearm_n < 1:
+        raise HotpathConfigError("lockstep_rearm_n must be a positive int")
     return HotpathConfig(
         mode=mode,
         drive=drive,
@@ -177,6 +195,7 @@ def load_hotpath_config(
         consumer_cpu=_cpu(data.get("consumer_cpu"), "consumer_cpu"),
         journal_ring_dir=_path(data.get("journal_ring_dir"), "journal_ring_dir", DEFAULT_RING_DIR),
         journal_segment_dir=_path(data.get("journal_segment_dir"), "journal_segment_dir", DEFAULT_SEGMENT_DIR),
+        lockstep_rearm_n=rearm_n,
     )
 
 
@@ -280,6 +299,9 @@ class HotpathStack:
     dispatcher: Any
     aborts: CountingSink
     others: CountingSink
+    publisher: Any = None
+    ingress: Any = None
+    comparator: Any = None
     packer: Any = None
 
 
@@ -350,6 +372,15 @@ def _default_engine(symbols: Sequence[str], scales: Sequence[int], params: Mappi
 def _default_consumer(engine: Any, **kwargs: Any) -> Any:
     from hft_platform.order.command_consumer import CommandConsumer
 
+    if getattr(engine, "decisions", None) is not None:
+        return CommandConsumer(
+            engine.cmds,
+            engine.ctl,
+            engine.clk,
+            push_feedback=None,
+            tsc_hz=int(1_000_000_000 / engine.ns_per_tick) if engine.ns_per_tick > 0 else None,
+            **kwargs,
+        )
     return CommandConsumer.from_engine(engine, **kwargs)
 
 
@@ -368,8 +399,7 @@ def _disarm(engine: Any) -> None:
 class HotpathAssembly:
     """Owns the hot-path stack of one process: lazy build on symbol binding, rebuild on rebind, ordered stop.
 
-    order_client is held for the broker dispatcher of a later packet. No dispatcher built here receives it:
-    in shadow and in enforce the consumer's dispatcher has no reference to any broker object.
+    Runtime bindings give enforce its adapter and shared admission. Shadow always uses a dropping dispatcher.
     """
 
     def __init__(
@@ -421,6 +451,318 @@ class HotpathAssembly:
         self.teardowns = 0
         self.build_failures = 0
         self.reanchor_errors = 0
+        self.risk_engine: Any = None
+        self.position_store: Any = None
+        self.order_adapter: Any = None
+        self._control_lock = threading.RLock()
+        self._seeding = False
+        self._seeded_generation = -1
+        self._dispatch_tasks: set[Any] = set()
+        self._dispatch_slots = threading.BoundedSemaphore(10_000)
+        self._cancel_targets: dict[tuple[str, int], Any] = {}
+        self.recovery: Any = None
+        self._loop: Any = None
+        self._mismatch_pending = False
+        self.arming_lock = threading.RLock()
+        self.arm_generation = 0
+        self._reseed_scheduled = False
+        self._terminal_seen: dict[str, None] = {}
+        self._fills_applied: dict[str, int] = {}
+        self._terminals_pending: dict[str, tuple[Any, int]] = {}
+
+    def bind_runtime(self, risk_engine: Any, position_store: Any, order_adapter: Any = None) -> None:
+        self.risk_engine = risk_engine
+        self.position_store = position_store
+        self.order_adapter = order_adapter
+
+    def bind_recovery(self, recovery: Any) -> None:
+        self.recovery = recovery
+
+    def policy_blocked(self, strategy: Any) -> None:
+        if self.mode == MODE_ENFORCE and strategy is self.strategy:
+            self._mismatch("python_strategy_policy_blocked")
+
+    def disarm(self) -> None:
+        with self.arming_lock:
+            self.arm_generation += 1
+            stack = self.stack
+            if stack is not None:
+                _disarm(stack.engine)
+
+    def arm_state(self) -> tuple[Any, bool, bool, int] | None:
+        stack = self.stack
+        if stack is None or stack.publisher is None:
+            return None
+        from hft_platform.hotpath.risk import K_PUBLISH_MAX_AGE, K_PUBLISH_MONO
+
+        fresh = (
+            0 <= time.monotonic_ns() - int(stack.engine.ctl[K_PUBLISH_MONO]) <= int(stack.engine.ctl[K_PUBLISH_MAX_AGE])
+        )
+        drained = stack.engine.events.depth() == 0 and stack.engine.feedback.depth() == 0
+        return (
+            stack.engine.ctl,
+            fresh,
+            stack.comparator.ready and not self._mismatch_pending and drained,
+            self.arm_generation,
+        )
+
+    def _mismatch(self, reason: str) -> None:
+        with self.arming_lock:
+            self.disarm()
+            self.arm_generation += 1
+            already_pending = self._mismatch_pending
+            self._mismatch_pending = True
+        loop = self._loop
+        if loop is not None and not already_pending:
+            loop.call_soon_threadsafe(self._recover_mismatch, reason)
+
+    def _recover_mismatch(self, reason: str) -> None:
+        self._reseed_scheduled = False
+        if self._stop.is_set():
+            return
+        if self.recovery is not None:
+            self.recovery.escalate("hotpath_lockstep:" + reason)
+
+    async def prepare_recovery(self) -> bool:
+        stack = self.stack
+        if stack is None or stack.ingress is None or self.position_store is None:
+            return False
+        if self._seeded_generation == self.arm_generation and not self._mismatch_pending:
+            return True
+        self._seeding = True
+        try:
+            await asyncio.to_thread(stack.engine.stop)
+            if stack.consumer is not None:
+                await asyncio.to_thread(stack.consumer.stop, abort_pending=False)
+                stack.consumer.abort_remaining()
+            await asyncio.sleep(0)
+            if self._dispatch_tasks:
+                await asyncio.gather(*tuple(self._dispatch_tasks), return_exceptions=True)
+            if self._stop.is_set() or stack is not self.stack:
+                return False
+            from hft_platform.hotpath.control import reset_fault
+            from hft_platform.hotpath.ring import HEAD, TAIL
+            from hft_platform.hotpath.snapshot import seed_strategy
+
+            with self._ingress_lock, self._control_lock:
+                for ring in (stack.engine.events, stack.engine.feedback, stack.engine.decisions):
+                    if ring is not None:
+                        ring.cursors[TAIL] = ring.cursors[HEAD]
+                stack.comparator.reset()
+                seed_strategy(stack.engine, self.strategy, self.position_store, stack.ingress)
+                reset_fault(stack.engine.ctl, stack.engine.state["g"])
+                stack.publisher.publish()
+                if self.config.drive == "thread":
+                    stack.engine.start(cpu=self.config.kernel_cpu)
+                if stack.consumer is not None:
+                    stack.consumer.start()
+                self._seeded_generation = self.arm_generation
+                self._mismatch_pending = False
+            return True
+        finally:
+            self._seeding = False
+
+    def _feedback(self, kind: int, symbol: str, **values: int) -> bool:
+        stack = self.stack
+        if self._seeding:
+            return True
+        if stack is None or stack.ingress is None:
+            return False
+        if symbol not in stack.engine.symbol_ids:
+            return False
+        if not stack.ingress.feedback(kind, symbol, **values):
+            self._mismatch("feedback_ring_full")
+            return False
+        return True
+
+    def reseed(self) -> bool:
+        from hft_platform.hotpath import layout as L
+
+        stack = self.stack
+        if stack is None:
+            return False
+        if stack.ingress is None or self.position_store is None:
+            return False
+        ring = stack.engine.feedback
+        if ring.capacity - ring.depth() < len(stack.symbols) * 7:
+            return False
+        st = self.strategy
+        for symbol in stack.symbols:
+            net = int(self.position_store.net_qty_for_symbol(symbol, self.strategy_id))
+            self._feedback(L.FBK_CTX_POS, symbol, v0=net)
+            self._feedback(L.FBK_NET_POS, symbol, v0=net)
+            self._feedback(L.FBK_R47_POSITION, symbol, v0=int(st._local_pos.get(symbol, net)))
+            self._feedback(
+                L.FBK_R47_PENDING,
+                symbol,
+                v0=int(st._pending_buy.get(symbol, 0)),
+                v1=int(st._pending_sell.get(symbol, 0)),
+            )
+            self._feedback(
+                L.FBK_R47_QUOTES,
+                symbol,
+                v0=int(st._last_bid.get(symbol, 0) or 0),
+                v1=int(st._last_ask.get(symbol, 0) or 0),
+            )
+            self._feedback(L.FBK_R47_CLOCK, symbol, v0=int(st._last_quote_ns.get(symbol, 0)))
+            self._tracked(symbol)
+        return True
+
+    def _tracked(self, symbol: str) -> None:
+        from hft_platform.hotpath.layout import FBK_TRACKED
+
+        st = self.strategy
+        buy = bool(st._inflight_buy_oids.get(symbol)) or bool(st._active_buy_oid.get(symbol))
+        sell = bool(st._inflight_sell_oids.get(symbol)) or bool(st._active_sell_oid.get(symbol))
+        self._feedback(FBK_TRACKED, symbol, v0=int(buy), v1=int(sell))
+
+    def before_event(self, event: Any, eligible: bool = True, track_gate: Any = None) -> Any:
+        from hft_platform.events import BidAskEvent, LOBStatsEvent, TickEvent
+
+        self._loop = asyncio.get_running_loop()
+        if self._mismatch_pending and not self._seeding:
+            self._recover_mismatch("pending_reseed")
+        stack = self.stack
+        if stack is None or stack.ingress is None:
+            return None
+        if self.mode == MODE_ENFORCE and not eligible:
+            self.policy_blocked(self.strategy)
+            return None
+        if isinstance(event, (BidAskEvent, TickEvent)) and event.symbol in stack.engine.symbol_ids:
+            if self.mode == MODE_ENFORCE and track_gate is not None:
+                phase = track_gate.get_phase(event.symbol)
+                if getattr(phase, "name", "") != "OPEN":
+                    self.policy_blocked(self.strategy)
+            if not stack.ingress.market(event, publish=stack.packer is None and not self._seeding):
+                self._mismatch("event_ring_full_or_invalid")
+        if isinstance(event, LOBStatsEvent):
+            symbol = event.symbol
+            sells = set(self.strategy._inflight_sell_oids.get(symbol, ()))
+            oid = self.strategy._active_sell_oid.get(symbol)
+            if oid:
+                sells.add(oid)
+            return sells
+        return None
+
+    def on_strategy_skipped(self, strategy: Any) -> None:
+        self.policy_blocked(strategy)
+
+    def after_strategy(self, strategy: Any, event: Any, intents: Any, before: Any) -> bool:
+        from hft_platform.contracts.strategy import IntentType
+        from hft_platform.events import LOBStatsEvent
+        from hft_platform.hotpath import r47
+
+        if strategy is not self.strategy:
+            return False
+        stack = self.stack
+        if stack is not None and stack.comparator is not None and isinstance(event, LOBStatsEvent):
+            s = stack.engine.symbol_ids.get(event.symbol)
+            if s is not None:
+                decisions = []
+                cancel_targets: dict[int, list[str]] = {}
+                for intent in intents or ():
+                    typed = isinstance(intent, tuple)
+                    kind = int(intent[4] if typed else intent.intent_type)
+                    side = int(intent[5] if typed else intent.side)
+                    price = int(intent[6] if typed else intent.price)
+                    qty = int(intent[7] if typed else intent.qty)
+                    if kind == int(IntentType.CANCEL):
+                        target = intent[9] if typed else intent.target_order_id
+                        side = int(target in (before or ()))
+                        decisions.append((r47.IBK_CANCEL, side, 0, 0))
+                        cancel_targets.setdefault(side, []).append(target)
+                    elif kind == int(IntentType.NEW):
+                        decisions.append((r47.IBK_NEW, side, price, qty))
+                if self.mode == MODE_ENFORCE and not self._seeding:
+                    for side, targets in cancel_targets.items():
+                        queue = self._cancel_targets.setdefault((event.symbol, side), deque())
+                        if len(queue) >= 10_000:
+                            self._mismatch("cancel_tracking_capacity")
+                        else:
+                            queue.append(tuple(targets))
+                if not self._seeding:
+                    stack.comparator.expected(event.normalizer_seq, s, tuple(decisions))
+                if self.mode == MODE_ENFORCE:
+                    from hft_platform.hotpath.risk import K_TRADING_ENABLED
+
+                    if self._seeding or int(stack.engine.ctl[K_TRADING_ENABLED]) == 0:
+                        for kind, side, _price, _qty in decisions:
+                            if kind == r47.IBK_NEW:
+                                self._apply_kernel_release(event.symbol, side, False)
+        return self.mode == MODE_ENFORCE
+
+    def on_risk_feedback(self, feedback: Any) -> None:
+        from hft_platform.hotpath import layout as L
+
+        if feedback.strategy_id != self.strategy_id:
+            return
+        flags = (L.FBF_WAS_APPROVED if feedback.was_approved else 0) | (L.FBF_SIDE_NONE if feedback.side is None else 0)
+        self._feedback(L.FBK_RISK_FEEDBACK, feedback.symbol, side=int(feedback.side or 0), flags=flags)
+
+    def after_event(self, event: Any) -> None:
+        from hft_platform.contracts.execution import FillEvent, OrderEvent
+        from hft_platform.events import GapEvent
+        from hft_platform.hotpath.layout import FBK_GAP
+
+        if isinstance(event, GapEvent):
+            stack = self.stack
+            if stack is not None:
+                self._feedback(FBK_GAP, stack.symbols[0])
+        elif isinstance(event, (FillEvent, OrderEvent)) and event.strategy_id == self.strategy_id:
+            self._tracked(event.symbol)
+
+    def on_fill_applied(self, fill: Any) -> None:
+        from hft_platform.hotpath import layout as L
+
+        if fill.strategy_id != self.strategy_id:
+            return
+        key = str(fill.order_id)
+        if key not in self._fills_applied and len(self._fills_applied) >= 10_000:
+            completed = next((k for k in self._terminal_seen if k in self._fills_applied), None)
+            if completed is None:
+                self._mismatch("fill_tracking_capacity")
+                return
+            self._fills_applied.pop(completed)
+        self._fills_applied[key] = self._fills_applied.get(key, 0) + int(fill.qty)
+        self._feedback(L.FBK_FILL, fill.symbol, side=int(fill.side), qty=int(fill.qty))
+        net = int(self.position_store.net_qty_for_symbol(fill.symbol, self.strategy_id))
+        self._feedback(L.FBK_NET_POS, fill.symbol, v0=net)
+        pending = self._terminals_pending.get(key)
+        if pending is not None and self._fills_applied[key] >= pending[1]:
+            self._terminals_pending.pop(key)
+            self.on_order_terminal(pending[0], pending[1])
+
+    def on_order_terminal(self, event: Any, target: int) -> None:
+        from hft_platform.hotpath import layout as L
+
+        if event.strategy_id != self.strategy_id or int(event.status) < 3:
+            return
+        key = str(event.order_id)
+        if key in self._terminal_seen:
+            return
+        prior = self._terminals_pending.get(key)
+        if prior is not None:
+            target = max(target, prior[1])
+        if key not in self._terminals_pending and len(self._terminals_pending) >= 10_000:
+            self._mismatch("terminal_tracking_capacity")
+            return
+        if self._fills_applied.get(key, 0) < target:
+            self._terminals_pending[key] = (event, target)
+            return
+        if len(self._terminal_seen) >= 10_000:
+            oldest = next(iter(self._terminal_seen))
+            self._terminal_seen.pop(oldest)
+            self._fills_applied.pop(oldest, None)
+        self._terminal_seen[key] = None
+        coid = str(getattr(event, "client_order_id", "") or "")
+        skip = coid in self.strategy._ttl_released_keys
+        self._feedback(
+            L.FBK_TERMINAL,
+            event.symbol,
+            side=int(event.side),
+            remaining=max(0, int(event.remaining_qty)),
+            flags=L.FBF_SKIP_DECREMENT if skip else 0,
+        )
 
     def _families(self) -> tuple[Any, ...]:
         return tuple(getattr(self.strategy, "contract_families", None) or ())
@@ -536,14 +878,23 @@ class HotpathAssembly:
             if now < reanchor_at:
                 continue
             reanchor_at = now + int(REANCHOR_PERIOD_S * 1_000_000_000)
-            with self._ingress_lock:
-                stack = self.stack
-                if stack is not None:
-                    try:
+            stack = self.stack
+            if stack is not None:
+                try:
+                    with self._ingress_lock, self._control_lock:
+                        if self._seeding:
+                            continue
                         stack.engine.reanchor_clock()
-                    except Exception:
-                        self.reanchor_errors += 1
-                        logger.exception("hotpath_reanchor_failed", errors=self.reanchor_errors)
+                        if stack.publisher is not None:
+                            stack.publisher.publish()
+                            stack.comparator.consume(stack.engine.take_decisions())
+                    if self._mismatch_pending and self._loop is not None and not self._reseed_scheduled:
+                        self._reseed_scheduled = True
+                        self._loop.call_soon_threadsafe(self._recover_mismatch, "pending_reseed")
+                except Exception:
+                    self.reanchor_errors += 1
+                    self.disarm()
+                    logger.exception("hotpath_reanchor_failed", errors=self.reanchor_errors)
 
     def reconcile(self) -> bool:
         """Bring the stack in line with the latest symbol request; True when it was torn down or built."""
@@ -589,7 +940,7 @@ class HotpathAssembly:
         else:
             from hft_platform.order.command_consumer import AdapterOrderBuilder
 
-            dispatcher = RefusingDispatcher()
+            dispatcher = self._dispatch if self.order_adapter is not None else RefusingDispatcher()
             builder = AdapterOrderBuilder(self.strategy_id, symbols)
         kwargs = {
             "builder": builder,
@@ -600,7 +951,147 @@ class HotpathAssembly:
         }
         if self.config.drive == "inline":
             kwargs.update(spin_ns=0, idle_sleep_ns=1_000_000)
+        if self.risk_engine is not None and self.mode == MODE_ENFORCE:
+
+            def on_abort(record: Any) -> None:
+                aborts(record)
+                self._kernel_release(symbols[record.sym], int(record.side), False)
+
+            def on_other(fields: Any) -> None:
+                from hft_platform.hotpath import layout as L
+
+                others(fields)
+                if fields[L.CMD_KIND] == L.OP_REJECT:
+                    self._kernel_release(symbols[fields[L.CMD_SYM]], int(fields[L.CMD_SIDE]), True)
+                elif fields[L.CMD_KIND] in (L.OP_CANCEL_SIDE, L.OP_CANCEL_SIDE_STALE):
+                    loop = self._loop
+                    if loop is not None:
+                        loop.call_soon_threadsafe(
+                            self._cancel_side, symbols[fields[L.CMD_SYM]], int(fields[L.CMD_SIDE])
+                        )
+                elif fields[L.CMD_KIND] == L.OP_SLOW_INTENT:
+                    self._mismatch("kernel_slow_intent_unsupported")
+
+            kwargs["on_abort"] = on_abort
+            kwargs["on_other"] = on_other
         return kwargs, dispatcher, aborts, others
+
+    def _dispatch(self, command: Any) -> None:
+        from hft_platform.order.command_consumer import DispatchNotSent
+
+        loop = self._loop
+        if loop is None or loop.is_closed() or self._stop.is_set():
+            raise DispatchNotSent("hotpath loop unavailable")
+        if not self._dispatch_slots.acquire(blocking=False):
+            self._mismatch("dispatch_capacity")
+            raise DispatchNotSent("hotpath dispatch capacity")
+        generation = self.arm_generation
+        try:
+            loop.call_soon_threadsafe(self._schedule_dispatch, command, generation)
+        except RuntimeError as exc:
+            self._dispatch_slots.release()
+            raise DispatchNotSent("hotpath loop closed") from exc
+
+    def _schedule_dispatch(self, command: Any, generation: int) -> None:
+        if self._stop.is_set():
+            self._dispatch_slots.release()
+            self._apply_kernel_release(command.intent.symbol, int(command.intent.side), False)
+            return
+        task = asyncio.create_task(self._dispatch_on_loop(command, generation))
+        self._dispatch_tasks.add(task)
+        task.add_done_callback(self._dispatch_done)
+
+    def _dispatch_done(self, task: Any) -> None:
+        self._dispatch_tasks.discard(task)
+        self._dispatch_slots.release()
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("hotpath_dispatch_failed", error=repr(task.exception()))
+            self._mismatch("dispatch_error")
+
+    async def _dispatch_on_loop(self, command: Any, generation: int) -> None:
+        from hft_platform.hotpath.risk import K_SG_STATE, K_TRADING_ENABLED
+
+        stack = self.stack
+        if (
+            self._stop.is_set()
+            or self._mismatch_pending
+            or stack is None
+            or generation != self.arm_generation
+            or int(stack.engine.ctl[K_TRADING_ENABLED]) != 1
+            or not 0 <= int(stack.engine.ctl[K_SG_STATE]) < 3
+        ):
+            self._apply_kernel_release(command.intent.symbol, int(command.intent.side), False)
+            return
+        admission = getattr(self.risk_engine, "admission", None)
+        if admission is None:
+            self._apply_kernel_release(command.intent.symbol, int(command.intent.side), False)
+            self._mismatch("admission_missing")
+            return
+        approved, _reason = admission.admit(command)
+        if not approved:
+            self._apply_kernel_release(command.intent.symbol, int(command.intent.side), False)
+            return
+        await self.order_adapter.execute_with_outcome(command)
+
+    def _cancel_side(self, symbol: str, side: int) -> None:
+        if self._stop.is_set() or self.order_adapter is None:
+            return
+        from hft_platform.contracts.strategy import IntentType, OrderCommand, OrderIntent, Side, StormGuardState
+
+        queue = self._cancel_targets.get((symbol, side))
+        if not queue:
+            self._mismatch("cancel_targets_missing")
+            return
+        orders = queue.popleft()
+        for oid in orders:
+            if not self._dispatch_slots.acquire(blocking=False):
+                self._mismatch("dispatch_capacity")
+                return
+            now = timebase.now_ns()
+            intent = OrderIntent(
+                intent_id=now,
+                strategy_id=self.strategy_id,
+                symbol=symbol,
+                intent_type=IntentType.CANCEL,
+                side=Side(side),
+                price=0,
+                qty=0,
+                target_order_id=oid,
+                timestamp_ns=now,
+            )
+            command = OrderCommand(
+                cmd_id=now,
+                intent=intent,
+                deadline_ns=0,
+                storm_guard_state=StormGuardState.HALT,
+                created_ns=now,
+            )
+            task = asyncio.create_task(self.order_adapter.execute_with_outcome(command))
+            self._dispatch_tasks.add(task)
+            task.add_done_callback(self._dispatch_done)
+
+    def _kernel_release(self, symbol: str, side: int, already_released: bool) -> None:
+        loop = self._loop
+        if loop is None:
+            self._mismatch("kernel_outcome_without_loop")
+            return
+        loop.call_soon_threadsafe(self._apply_kernel_release, symbol, side, already_released)
+
+    def _apply_kernel_release(self, symbol: str, side: int, already_released: bool) -> None:
+        from hft_platform.contracts.strategy import RiskFeedback, Side
+        from hft_platform.hotpath.layout import FBK_RISK_FEEDBACK
+
+        feedback = RiskFeedback(
+            intent_id=0,
+            strategy_id=self.strategy_id,
+            symbol=symbol,
+            side=Side(side),
+            reason_code="HOTPATH_NOT_SENT",
+            timestamp_ns=timebase.now_ns(),
+        )
+        self.strategy.on_risk_feedback(feedback)
+        if not already_released:
+            self._feedback(FBK_RISK_FEEDBACK, symbol, side=side)
 
     def _ensure_journal(self) -> None:
         if self.journal is not None:
@@ -627,6 +1118,7 @@ class HotpathAssembly:
     def _build_stack(self, symbols: tuple[str, ...]) -> None:
         engine: Any = None
         consumer: Any = None
+        publisher: Any = None
         try:
             scales = self._scales(symbols)
             engine = self._engine_factory(symbols, scales, self.r47_params)
@@ -640,6 +1132,25 @@ class HotpathAssembly:
             scratch = SpscRing(1, EVENT_WIDTH)
             head = ring_claim(scratch.cursors, scratch.mask)
             ring_commit(scratch.slots, scratch.cursors, scratch.mask, head)
+            publisher = None
+            ingress = None
+            comparator = None
+            if self.risk_engine is not None:
+                from hft_platform.hotpath.control import RiskPublisher
+                from hft_platform.hotpath.feedback import OrderedIngress
+                from hft_platform.hotpath.lockstep import LockstepComparator
+
+                engine.enable_decisions()
+                publisher = RiskPublisher(
+                    engine,
+                    self.risk_engine,
+                    self.strategy_id,
+                    positions_from_fills=True,
+                    shadow=self.mode == MODE_SHADOW,
+                )
+                publisher.publish()
+                ingress = OrderedIngress(engine)
+                comparator = LockstepComparator(self._mismatch, self.config.lockstep_rearm_n)
             kwargs, dispatcher, aborts, others = self._consumer_kwargs(symbols)
             consumer = self._consumer_factory(engine, **kwargs)
             self._ensure_journal()
@@ -657,13 +1168,23 @@ class HotpathAssembly:
                 consequence="no hot-path stack; nothing is sent from the compiled path",
             )
             if engine is not None:
-                partial = HotpathStack(symbols, engine, consumer, None, CountingSink(), CountingSink())
+                partial = HotpathStack(symbols, engine, consumer, None, CountingSink(), CountingSink(), publisher)
                 for error in self._teardown_parts(partial):
                     logger.critical("hotpath_partial_teardown_failed", error=error)
             return
         with self._ingress_lock:
-            self.stack = HotpathStack(symbols, engine, consumer, dispatcher, aborts, others, packer)
+            self.stack = HotpathStack(
+                symbols, engine, consumer, dispatcher, aborts, others, publisher, ingress, comparator, packer
+            )
+        if ingress is not None:
+            from hft_platform.hotpath.layout import FBK_SYMBOL_ENABLE
+
+            for symbol in symbols:
+                self._feedback(FBK_SYMBOL_ENABLE, symbol, v0=1)
+            self.reseed()
         self.builds += 1
+        if self.recovery is not None and self.recovery.armed and self._loop is not None:
+            self._loop.call_soon_threadsafe(self.recovery.escalate, "hotpath_stack_rebuilt")
         logger.info("hotpath_stack_built", mode=self.mode, symbols=list(symbols), builds=self.builds)
 
     def _teardown_parts(self, stack: HotpathStack) -> list[str]:
@@ -672,10 +1193,18 @@ class HotpathAssembly:
             _disarm(stack.engine)
         except Exception as exc:
             errors.append(f"disarm: {exc!r}")
+        if stack.ingress is not None:
+            stack.ingress.close()
+        if stack.publisher is not None:
+            try:
+                stack.publisher.stop()
+            except Exception as exc:
+                errors.append(f"publisher: {exc!r}")
         consumer_stopped = stack.consumer is None
         if stack.consumer is not None:
             try:
-                stack.consumer.stop()
+                stop_consumer = getattr(stack.consumer, "stop_producing", stack.consumer.stop)
+                stop_consumer()
                 consumer_stopped = True
             except Exception as exc:
                 errors.append(f"consumer: {exc!r}")
@@ -703,6 +1232,7 @@ class HotpathAssembly:
 
     def stop(self, timeout_s: float = STOP_TIMEOUT_S) -> None:
         """Stop order: assembly thread, consumer, kernel, journal close. Raises HotpathShutdownError on a leak."""
+        self.disarm()
         self._stop.set()
         self._wake.set()
         errors: list[str] = []

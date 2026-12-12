@@ -108,6 +108,7 @@ def _create_task_with_error_handling(coro: Coroutine[Any, Any, Any], name: Optio
 
 
 class ExecutionRouter:
+    hotpath_assembly: Any = None
     """
     Handles inbound execution reports (fills/order updates).
     Updates PositionStore and publishes to Bus.
@@ -242,6 +243,9 @@ class ExecutionRouter:
 
     def _admission_fill_applied(self, fill: Any, order_key: Optional[str]) -> None:
         """Settle the fill against the admission reservation; call only after PositionStore applied it."""
+        hotpath = getattr(self, "hotpath_assembly", None)
+        if hotpath is not None:
+            hotpath.on_fill_applied(fill)
         admission = self._admission
         if admission is None:
             return
@@ -275,6 +279,14 @@ class ExecutionRouter:
         """
         admission = self._admission
         status = int(order_event.status)
+        hotpath = getattr(self, "hotpath_assembly", None)
+        if hotpath is not None and status >= _FIRST_TERMINAL_STATUS:
+            reported = self._broker_terminal_fill(raw, int(order_event.submitted_qty))
+            if status != _CANCELLED_STATUS or reported is not None:
+                target = max(int(order_event.filled_qty), int(reported or 0))
+                if status == _FIRST_TERMINAL_STATUS:
+                    target = max(target, int(order_event.submitted_qty))
+                hotpath.on_order_terminal(order_event, target)
         if admission is None or status < _FIRST_TERMINAL_STATUS:
             return
         key = str(getattr(order_event, "client_order_id", "") or "")

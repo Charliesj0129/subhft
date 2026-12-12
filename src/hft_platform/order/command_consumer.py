@@ -391,6 +391,9 @@ class CommandConsumer:
         if abort_pending:
             self.abort_remaining()
 
+    def stop_producing(self) -> None:
+        self.stop(abort_pending=False)
+
     def abort_remaining(self) -> int:
         """Take every published row without the checks: NEW is aborted as never sent, other kinds go to on_other."""
         count = 0

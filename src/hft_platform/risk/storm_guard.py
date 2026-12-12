@@ -184,6 +184,8 @@ class StormGuard:
     __slots__ = (
         "state",
         "_state_sink",
+        "_state_subscribers",
+        "_exempt_subscribers",
         "thresholds",
         "metrics",
         "last_state_change",
@@ -296,6 +298,8 @@ class StormGuard:
     ):
         self.state = StormGuardState.NORMAL
         self._state_sink: Callable[[int], None] | None = None
+        self._state_subscribers: tuple[Callable[[int], None], ...] = ()
+        self._exempt_subscribers: tuple[tuple[Any, Any], ...] = ()
         self.thresholds = thresholds or RiskThresholds()
         # Before _apply_env_overrides: it publishes the latency inputs' armed
         # state, which needs the registry, and resizes the slow-order window.
@@ -1139,6 +1143,11 @@ class StormGuard:
         old_state_int = int(old_state) if isinstance(old_state, StormGuardState) else -1
         self.state = new_state
         self.last_state_change = time.monotonic()
+        for subscriber in self._state_subscribers:
+            try:
+                subscriber(int(new_state))
+            except Exception:
+                logger.exception("stormguard_state_subscriber_failed")
         sink = self._state_sink
         if sink is not None:
             sink(int(new_state))
@@ -1162,6 +1171,17 @@ class StormGuard:
             and self._on_halt_callback is not None
         )
         return old_state, should_fire
+
+    def add_state_sink(self, sink: Callable[[int], None]) -> Callable[[], None]:
+        with self._state_lock:
+            self._state_subscribers += (sink,)
+            sink(int(self.state))
+
+        def remove() -> None:
+            with self._state_lock:
+                self._state_subscribers = tuple(s for s in self._state_subscribers if s is not sink)
+
+        return remove
 
     def set_state_sink(self, sink: Callable[[int], None] | None) -> None:
         """Mirror every state transition into an external control word, synchronously.
@@ -1714,6 +1734,16 @@ class StormGuard:
             self._halt_exempt_failure_sink = on_failure
 
     def _notify_halt_exempt_revoked(self, strategy_id: str) -> None:
+        for subscriber, failure_sink in self._exempt_subscribers:
+            try:
+                subscriber(strategy_id)
+            except Exception:
+                logger.exception("halt_exempt_subscriber_failed")
+                if failure_sink is not None:
+                    try:
+                        failure_sink(strategy_id)
+                    except Exception:
+                        logger.exception("halt_exempt_subscriber_failure_sink_failed")
         sink = self._halt_exempt_sink
         if sink is None:
             return
@@ -1728,6 +1758,17 @@ class StormGuard:
                 failure(strategy_id)
             except Exception as failure_exc:
                 logger.error("halt_exempt_failure_sink_failed", strategy_id=strategy_id, error=repr(failure_exc))
+
+    def add_halt_exempt_sink(self, sink: Any, on_failure: Any = None) -> Callable[[], None]:
+        entry = (sink, on_failure)
+        with self._state_lock:
+            self._exempt_subscribers += (entry,)
+
+        def remove() -> None:
+            with self._state_lock:
+                self._exempt_subscribers = tuple(s for s in self._exempt_subscribers if s is not entry)
+
+        return remove
 
     def revoke_halt_exemption(self, strategy_id: str) -> bool:
         """Runtime kill switch: revoke halt-exempt status for a strategy.

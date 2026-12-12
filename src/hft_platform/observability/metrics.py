@@ -1240,6 +1240,9 @@ class MetricsRegistry:
             "Duration of one supervisor tick body, excluding the 1 Hz sleep (ms)",
             buckets=[0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0],
         )
+        self.hotpath_lockstep_mismatches_total = Counter(
+            _pn("hotpath_lockstep_mismatches_total"), "Python and kernel R47 decision mismatches"
+        )
         self.startup_warnings_total = Counter(
             _pn("startup_warnings_total"),
             "Startup warnings by component",

@@ -290,6 +290,7 @@ class AutoRecoveryCoordinator:
         self._exec_backlog = exec_backlog
         self._strategies = strategies
         self._on_armed = on_armed
+        self._hotpath: Any = None
         self._sleep = sleep
         self._clock_ns = clock_ns
         self._run_blocking = run_blocking
@@ -308,6 +309,8 @@ class AutoRecoveryCoordinator:
 
     def engage(self, reason: str = BOOT_HALT_REASON) -> None:
         """Boot into HALT under the boot-recovery hold, before any order service starts."""
+        if self._hotpath is not None:
+            self._hotpath.disarm()
         self._guard.engage_boot_recovery_halt(reason)
         self.metrics.boot_hold.set(1)
         self.metrics.state.set(STATE_RECOVERING)
@@ -319,6 +322,8 @@ class AutoRecoveryCoordinator:
 
     def stop(self) -> None:
         """Ask ``run`` to stop retrying and cancel an escalation task still running; the hold is left as it is."""
+        if self._hotpath is not None:
+            self._hotpath.disarm()
         self._stopped = True
         task = self._escalation_task
         if task is not None and not task.done():
@@ -423,6 +428,9 @@ class AutoRecoveryCoordinator:
             self.seed_strategies(confirm)
         except Exception as exc:
             return self._fail(RESULT_STRATEGY_SEED_FAILED, repr(exc), cancels, corrections)
+
+        if self._hotpath is not None and not await self._hotpath.prepare_recovery():
+            return self._fail(RESULT_INTERNAL_ERROR, "hotpath_reseed_failed", cancels, corrections)
 
         return self._arm(cancels, corrections, confirm)
 
@@ -612,6 +620,19 @@ class AutoRecoveryCoordinator:
         )
 
     def _arm(self, cancels: int, corrections: list[dict[str, Any]], snapshot: BrokerSnapshot) -> AttemptResult:
+        if self._hotpath is not None:
+            from hft_platform.hotpath.control import arm_trading
+
+            state = self._hotpath.arm_state()
+            if state is None or not state[1] or not state[2]:
+                return self._fail(RESULT_INTERNAL_ERROR, "hotpath_waiting_for_lockstep_and_publish", cancels)
+            with self._hotpath.arming_lock:
+                if self._hotpath.arm_generation != state[3] or self._hotpath._mismatch_pending:
+                    return self._fail(RESULT_INTERNAL_ERROR, "hotpath_arm_superseded", cancels)
+                if self._hotpath.mode == "enforce" and not arm_trading(
+                    state[0], reconciled=True, ledger_enforce=True, fresh_publish=state[1]
+                ):
+                    return self._fail(RESULT_INTERNAL_ERROR, "hotpath_arm_refused", cancels)
         self._guard.release_boot_recovery_hold()
         self.armed = True
         self.consecutive_failures = 0

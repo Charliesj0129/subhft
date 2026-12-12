@@ -6,14 +6,57 @@
 
 This document traces each runtime pipeline chain end-to-end, identifying exact function call sites, data type transformations, queue boundaries, thread crossings, and backpressure behavior.
 
-The independent `risk/pending_exposure.py` core is not wired into these chains.
-Its proposed ownership boundary, journal/recovery obligations, safety tests and
-performance limits are described in
-[Pending exposure ledger core](../modules/pending-exposure-ledger.md). Checkpoint
-handoff is `PendingExposureLedger.snapshot()` on the owner loop -> immutable
-`LedgerCapture.packets()` -> `LedgerCapture.from_packets()` / `serialize()`
-on a caller-owned worker process -> persistence and a small receipt; it adds no
-live stage.
+`risk/admission.py` owns the shared pending-exposure admission used by the risk,
+gateway and order/execution paths when `HFT_PENDING_LEDGER=enforce`. Its Python
+backend is `risk/pending_exposure.py`; `hotpath/ledger.py` remains a standalone
+compiled port, without a runtime arena attached to `HotPathEngine`.
+
+## Optional compiled R47 control path
+
+`config/live/hotpath.yaml` defaults to `mode: off`. `HotpathAssembly` lazily
+builds the kernel after family resolution. With runtime bindings, `RiskPublisher`
+mirrors risk configuration and StormGuard into control words. Shadow publication
+never adopts kernel daily-loss requests or calls the engine's daily-loss halt
+check; enforce adopts those transitions.
+
+```text
+StrategyRunner.process_event -> OrderedIngress -> SpscRing -> HotPathEngine
+           |                                             |
+           v                                             v
+unchanged Python R47 ----------------------> LockstepComparator
+                                                         |
+                                         mismatch -> disarm()
+                                                         |
+                                  AutoRecoveryCoordinator.escalate
+                                                         |
+                                  await cancel-all / reconcile
+                                                         |
+                         prepare_recovery: stop producers + kernel
+                                                         |
+                         seed_strategy: full R47 / consumed book state
+                                                         |
+                       fresh publish + N agreeing events -> arm_trading
+```
+
+In enforce mode, kernel NEW commands reach the loop dispatcher, which checks the
+current arm generation and `SharedAdmission` before `OrderAdapter`. Kernel cancel
+commands use the Python reference's captured target order IDs, including IDs its
+cancel hook has already cleared. HALT still allows cancels; unknown StormGuard
+states reject NEW. Shadow keeps Python order routing and never dispatches kernel
+orders.
+
+`ExecutionRouter` publishes fill feedback only after the position store applies
+a deduplicated fill; the same router path settles shared admission. Terminal
+feedback waits for the broker-reported fills, and submitted order events update
+tracked sides through `StrategyRunner`. `OrderedIngress` tags feedback with the
+market-ring head so the kernel applies it after earlier market events. During a
+reseed, Python continues consuming events while kernel feedback is suppressed;
+the complete loop-owned snapshot includes those changes exactly once. Warm PE
+queues/counts, MFG state, quote state and global QI counters survive recovery.
+The consumed normalized tick direction is preserved at ingress.
+
+Teardown closes ingress and publisher subscriptions, stops the command consumer
+and kernel, aborts remaining commands, then closes the journal.
 
 ## Overview
 

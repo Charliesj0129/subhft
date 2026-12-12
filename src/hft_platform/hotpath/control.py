@@ -241,6 +241,7 @@ class RiskPublisher:
         broker_silence_ns: Callable[[], int] | None = None,
         max_age_ns: int = 50_000_000,
         positions_from_fills: bool = False,
+        shadow: bool = False,
     ) -> None:
         self.hp = hp
         self.risk = risk_engine
@@ -253,6 +254,7 @@ class RiskPublisher:
         self.broker_silence_ns = broker_silence_ns
         self.max_age_ns = max_age_ns
         self.positions_from_fills = positions_from_fills
+        self.shadow = shadow
         set_state_sink = getattr(risk_engine.storm_guard, "set_state_sink", None)
         if set_state_sink is None:
             raise UnsupportedRiskConfigError("StormGuard has no state sink: HALT would reach the kernel a cycle late")
@@ -271,12 +273,18 @@ class RiskPublisher:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        ctl = hp.ctl
-        set_state_sink(lambda state: store_sg_state(ctl, int(state)))
-        set_exempt_sink(self._on_exempt_revoked, self._on_exempt_sink_failed)
-        set_config_sink(self._on_config_state)
+        self._unsubscribe = (
+            risk_engine.storm_guard.add_state_sink(self._on_state),
+            risk_engine.storm_guard.add_halt_exempt_sink(self._on_exempt_revoked, self._on_exempt_sink_failed),
+            risk_engine.add_config_state_sink(self._on_config_state),
+        )
         self._p5_applied = 0
         self._p5_seen = {K_P5_STALE_REJECTS: 0, K_P5_EXEMPT_BYPASS: 0}
+
+    def _on_state(self, state: int) -> None:
+        store_sg_state(self.hp.ctl, int(state))
+        if int(state) == SG_HALT:
+            disarm_trading(self.hp.ctl)
 
     def _on_exempt_revoked(self, strategy_id: str) -> None:
         if strategy_id == self.strategy_id:
@@ -322,11 +330,14 @@ class RiskPublisher:
         for sym, s in self.hp.symbol_ids.items():
             cap = pb._max_price_scaled_cache.get(sym)
             if cap is None:
-                cap = int(pb._resolve_cap_raw(sym) * pb._scale_factor(sym))
+                cap = int(pb._resolve_cap_raw(sym) * (int(pb.price_codec.scale_factor(sym)) or 1))
             mx = mn._max_notional_scaled_cache.get((sid, sym))
             if mx is None:
                 strat_cfg = mn.strat_configs.get(sid, {})
-                mx = int(strat_cfg.get("max_notional", mn._default_max_notional_raw) * mn._scale_factor(sym))
+                mx = int(
+                    strat_cfg.get("max_notional", mn._default_max_notional_raw)
+                    * (int(mn.price_codec.scale_factor(sym)) or 1)
+                )
             px = ps._per_symbol_notional_cache.get((sid, sym))
             if px is None:
                 strat_cfg = ps.strat_configs.get(sid, {})
@@ -335,7 +346,7 @@ class RiskPublisher:
                     .get(sym, {})
                     .get("max_notional", ps._default_per_symbol_max_notional_raw)
                 )
-                px = int(int(raw) * ps._scale_factor(sym))
+                px = int(int(raw) * (int(ps.price_codec.scale_factor(sym)) or 1))
             window = ex._window_ns_cache.get(sym)
             if window is None:
                 window = expiry_window_ns(sym, now_ns, ex.cutoff_minute)
@@ -410,23 +421,17 @@ class RiskPublisher:
                 self._net_sent[s] = net
 
     def publish_slowcode_state(self, now_ns: int) -> None:
-        """P5: apply the kernel's daily-loss requests, publish the daily-loss block, export kernel counters."""
-        self.apply_kernel_requests()
+        """Read production state; kernel requests never change Python validator state."""
+        if not self.shadow:
+            self.apply_kernel_requests()
         self.publish_daily_loss_block(now_ns)
-        self.export_kernel_counters()
+        if not self.shadow:
+            self.export_kernel_counters()
 
     def apply_kernel_requests(self) -> bool:
-        """Adopt the daily-loss state the kernel decided from; True when a request was applied.
-
-        Mirrors what DailyLossLimitValidator.check does on the intent: the
-        calendar roll first, then the hard latch (sticky; a latch older than
-        the current boundary survives the roll as a pending release, as the
-        roll itself would leave it) and the soft-limit state, which a roll
-        clears, so a soft request made in an earlier trading day (its
-        boundary, K_P5_KS_DAY, is older than the validator's) is dropped.
-        A latched stop is escalated to StormGuard exactly as
-        RiskEngine.evaluate does after its validator loop.
-        """
+        """Enforce adopts the ported validator transition; shadow observes only."""
+        if self.shadow:
+            return False
         ok, seq, flags, until, day = p5_read_request(self.hp.ctl)
         if not ok or int(seq) == self._p5_applied:
             return False
@@ -547,3 +552,6 @@ class RiskPublisher:
         if self._thread is not None:
             self._thread.join(2.0)
             self._thread = None
+        for unsubscribe in self._unsubscribe:
+            unsubscribe()
+        self._unsubscribe = ()
