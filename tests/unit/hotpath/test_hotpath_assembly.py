@@ -86,7 +86,10 @@ def _registry_file(tmp_path: Any, params: dict[str, Any]) -> str:
 
 def _config(tmp_path: Any, mode: str = MODE_SHADOW) -> HotpathConfig:
     return HotpathConfig(
-        mode=mode, journal_ring_dir=str(tmp_path / "ring"), journal_segment_dir=str(tmp_path / "segments")
+        mode=mode,
+        drive="thread",
+        journal_ring_dir=str(tmp_path / "ring"),
+        journal_segment_dir=str(tmp_path / "segments"),
     )
 
 
@@ -119,6 +122,10 @@ class FakeEngine:
         self.symbols = symbols
         self.scales = scales
         self.params = params
+        from hft_platform.hotpath.ring import SpscRing
+
+        self.events = SpscRing(16, L.EVENT_WIDTH)
+        self.symbol_ids = {symbol: index for index, symbol in enumerate(symbols)}
         self.ctl = np.zeros(64, dtype=np.int64)
         self.cpu: int | None = None
         self.running = False

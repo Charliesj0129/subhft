@@ -180,6 +180,10 @@ class FubonQuoteRuntime:
         "_sdk",
         "_on_tick",
         "_on_bidask",
+        "_hotpath_ingress",
+        "_hotpath_fault",
+        "_hotpath_read_tsc",
+        "hotpath_errors",
         "_watchdog_thread",
         "_subscribed",
         "_running",
@@ -201,7 +205,15 @@ class FubonQuoteRuntime:
     # ------------------------------------------------------------------ #
 
     def __init__(self, sdk: Any) -> None:
+        from hft_platform.hotpath.assembly import HotpathBootRefused, load_hotpath_config
+
+        if load_hotpath_config().mode == "enforce":
+            raise HotpathBootRefused("hotpath.mode=enforce refuses Fubon: compiled order dispatch is not ported")
         self._sdk = sdk
+        self._hotpath_ingress: Any = None
+        self._hotpath_fault: Any = None
+        self._hotpath_read_tsc: Any = None
+        self.hotpath_errors = 0
         self._on_tick: Callable[..., Any] | None = None
         self._on_bidask: Callable[..., Any] | None = None
         self._watchdog_thread: threading.Thread | None = None
@@ -252,6 +264,43 @@ class FubonQuoteRuntime:
     # ------------------------------------------------------------------ #
     # Callback registration
     # ------------------------------------------------------------------ #
+
+    def set_hotpath_ingress(self, ingress: Any) -> None:
+        if ingress is not None:
+            from hft_platform.hotpath._intrinsics import read_tsc
+
+            read_tsc()
+            self._hotpath_read_tsc = read_tsc
+        self._hotpath_fault = getattr(getattr(ingress, "__self__", None), "_latch_current_ingress_fault", None)
+        self._hotpath_ingress = ingress
+
+    def _stamp_callback(self) -> int:
+        if self._hotpath_ingress is None:
+            return 0
+        try:
+            return int(self._hotpath_read_tsc())
+        except Exception:
+            self._fail_hotpath()
+            return 0
+
+    def _fail_hotpath(self) -> None:
+        self.hotpath_errors += 1
+        if self._hotpath_fault is not None:
+            try:
+                self._hotpath_fault()
+            except Exception:
+                self.log.exception("hotpath_fubon_fault_latch_failed")
+        self.log.exception("hotpath_fubon_ingress_failed", errors=self.hotpath_errors)
+
+    def _publish_quote(self, callback: Any, payload: dict[str, Any], cb_tsc: int) -> None:
+        ingress = self._hotpath_ingress
+        if ingress is not None:
+            try:
+                ingress((payload,), {}, cb_tsc)
+            except Exception:
+                self._fail_hotpath()
+        if callback is not None:
+            callback(payload)
 
     def register_quote_callbacks(
         self,
@@ -408,6 +457,7 @@ class FubonQuoteRuntime:
 
     def _on_ws_message(self, raw: Any) -> None:
         """Parse one raw WebSocket message and act on its ``event``."""
+        cb_tsc = self._stamp_callback() if self._hotpath_ingress is not None else 0
         if self._stopped:
             return
         try:
@@ -417,7 +467,7 @@ class FubonQuoteRuntime:
                 return
             event = msg.get("event")
             if event == _EVENT_DATA:
-                self._route_data(msg)
+                self._route_data(msg, cb_tsc)
             elif event == _EVENT_SUBSCRIBED:
                 self._track_subscribed(msg.get("data"))
             elif event == _EVENT_UNSUBSCRIBED:
@@ -433,7 +483,7 @@ class FubonQuoteRuntime:
         """Log a transport-level error raised by the SDK's WebSocket client."""
         self.log.error("Fubon websocket transport error", error=str(error))
 
-    def _route_data(self, msg: dict[str, Any]) -> None:
+    def _route_data(self, msg: dict[str, Any], cb_tsc: int | None = None) -> None:
         """Send a ``data`` event to the trades or books handler.
 
         The channel comes from the envelope, else from the subscription id the
@@ -453,12 +503,12 @@ class FubonQuoteRuntime:
             if _is_trial(msg):
                 self._drop_trial(_CHANNEL_TRADES)
             else:
-                self._on_fubon_trade(payload)
+                self._on_fubon_trade(payload, cb_tsc)
         elif channel == _CHANNEL_BOOKS:
             if _is_trial(msg):
                 self._drop_trial(_CHANNEL_BOOKS)
             else:
-                self._on_fubon_book(payload)
+                self._on_fubon_book(payload, cb_tsc)
         else:
             self._note_unhandled("data_channel_unknown")
 
@@ -517,7 +567,7 @@ class FubonQuoteRuntime:
     # Internal callbacks — translate Fubon → canonical
     # ------------------------------------------------------------------ #
 
-    def _on_fubon_trade(self, data: Any) -> None:
+    def _on_fubon_trade(self, data: Any, cb_tsc: int | None = None) -> None:
         """Translate a documented futopt ``trades`` payload to canonical tick dicts and forward them.
 
         *data* is the ``data`` object of a ``trades`` event: ``symbol``, ``trades`` (one
@@ -528,8 +578,10 @@ class FubonQuoteRuntime:
         """
         # P1 (2026-04-24): the SDK keeps a bound reference to this method
         # after stop(); late deliveries must not leak into the pipeline.
+        if cb_tsc is None:
+            cb_tsc = self._stamp_callback() if self._hotpath_ingress is not None else 0
         on_tick = self._on_tick
-        if self._stopped or on_tick is None:
+        if self._stopped or (on_tick is None and self._hotpath_ingress is None):
             return
         try:
             if not isinstance(data, dict):
@@ -543,6 +595,8 @@ class FubonQuoteRuntime:
 
             fields = _parse_trade(data)
             if isinstance(fields, str):
+                if self._hotpath_fault is not None:
+                    self._hotpath_fault()
                 self._note_unhandled(fields)
                 return
             symbol, fills, total_volume, ts_ns = fields
@@ -562,19 +616,21 @@ class FubonQuoteRuntime:
                 # independent object.  The workspace buf may be overwritten by the
                 # next callback (or the next fill of this frame) before the event
                 # loop dequeues this message.
-                on_tick(
-                    {
-                        "code": buf["code"],
-                        "close": buf["close"],
-                        "volume": buf["volume"],
-                        "total_volume": buf["total_volume"],
-                        "ts": buf["ts"],
-                    }
-                )
+                payload = {
+                    "code": buf["code"],
+                    "close": buf["close"],
+                    "volume": buf["volume"],
+                    "total_volume": buf["total_volume"],
+                    "ts": buf["ts"],
+                }
+                if self._hotpath_ingress is not None:
+                    self._publish_quote(on_tick, payload, cb_tsc)
+                elif on_tick is not None:
+                    on_tick(payload)
         except Exception as exc:
             self.log.error("Fubon trade callback error", error=str(exc))
 
-    def _on_fubon_book(self, data: Any) -> None:
+    def _on_fubon_book(self, data: Any, cb_tsc: int | None = None) -> None:
         """Translate a documented futopt ``books`` payload to a canonical bidask dict and forward.
 
         *data* is the ``data`` object of a ``books`` event: ``symbol``, ``bids`` / ``asks``
@@ -584,7 +640,9 @@ class FubonQuoteRuntime:
         """
         # P1 (2026-04-24): the SDK keeps a bound reference to this method
         # after stop(); late deliveries must not leak into the pipeline.
-        if self._stopped or self._on_bidask is None:
+        if cb_tsc is None:
+            cb_tsc = self._stamp_callback() if self._hotpath_ingress is not None else 0
+        if self._stopped or (self._on_bidask is None and self._hotpath_ingress is None):
             return
         try:
             if not isinstance(data, dict):
@@ -599,6 +657,8 @@ class FubonQuoteRuntime:
 
             fields = _parse_book(data)
             if isinstance(fields, str):
+                if self._hotpath_fault is not None:
+                    self._hotpath_fault()
                 self._note_unhandled(fields)
                 return
             symbol, (bid_prices, bid_sizes), (ask_prices, ask_sizes), ts_ns = fields
@@ -606,16 +666,18 @@ class FubonQuoteRuntime:
             self._last_data_ts = time.monotonic()
             # The lists are built per frame because the depth varies (0 to 5 levels),
             # so the consumer owns them outright and no later frame can overwrite them.
-            self._on_bidask(
-                {
-                    "code": symbol,
-                    "bid_price": bid_prices,
-                    "bid_volume": bid_sizes,
-                    "ask_price": ask_prices,
-                    "ask_volume": ask_sizes,
-                    "ts": ts_ns,
-                }
-            )
+            payload = {
+                "code": symbol,
+                "bid_price": bid_prices,
+                "bid_volume": bid_sizes,
+                "ask_price": ask_prices,
+                "ask_volume": ask_sizes,
+                "ts": ts_ns,
+            }
+            if self._hotpath_ingress is not None:
+                self._publish_quote(self._on_bidask, payload, cb_tsc)
+            elif self._on_bidask is not None:
+                self._on_bidask(payload)
         except Exception as exc:
             self.log.error("Fubon book callback error", error=str(exc))
 

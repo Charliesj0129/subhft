@@ -479,6 +479,10 @@ class SystemBootstrapper:
         config = load_hotpath_config()
         if config.mode == HOTPATH_OFF:
             return None
+        if self._resolve_broker_id() == "fubon" and config.mode == "enforce":
+            from hft_platform.hotpath.assembly import HotpathBootRefused
+
+            raise HotpathBootRefused("hotpath.mode=enforce refuses Fubon: compiled order dispatch is not ported")
         from hft_platform.hotpath.assembly import build_hotpath_assembly
 
         return build_hotpath_assembly(
@@ -489,6 +493,20 @@ class SystemBootstrapper:
             order_client=order_client,
             config=config,
         )
+
+    def _wire_hotpath_ingress(self, md_client: Any, md_service: Any, broker_id: str) -> None:
+        if self.hotpath_assembly is not None:
+            ingress = self.hotpath_assembly.ingest_callback
+            setter = getattr(md_client, "set_hotpath_ingress", None)
+            if setter is not None:
+                setter(ingress)
+            else:
+                from hft_platform.hotpath._intrinsics import read_tsc
+
+                read_tsc()
+                md_service._hotpath_fault = self.hotpath_assembly._latch_current_ingress_fault
+                md_service._hotpath_read_tsc = read_tsc
+                md_service._hotpath_ingress = ingress
 
     def _check_session_ownership(self, role: str) -> bool:
         """Non-blocking preflight: warn if another runtime already holds the feed session.
@@ -1303,6 +1321,7 @@ class SystemBootstrapper:
         if hasattr(order_adapter, "set_contract_resolver"):
             order_adapter.set_contract_resolver(family_resolver)
         self.hotpath_assembly = self._wire_hotpath(strategy_runner, family_resolver, price_scale_provider, order_client)
+        self._wire_hotpath_ingress(md_client, md_service, broker_id)
 
         # After broker login+subscription, re-resolve strategy/governor symbols with alias map
         md_service._post_connect_hooks.append(strategy_runner.resolve_symbol_aliases)

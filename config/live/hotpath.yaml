@@ -1,4 +1,6 @@
 mode: "off"
+drive: inline
+engine_name: r47_tmf_v1
 kernel_cpu: null
 consumer_cpu: null
 journal_ring_dir: /dev/shm/hft_hotpath

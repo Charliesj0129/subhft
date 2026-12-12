@@ -61,6 +61,7 @@ def interpreted(compiled_kernels):
 
 @pytest.fixture(scope="module")
 def prepared(interpreted):
+    """Warm the omitted-default Numba drain specialization outside the test timeout."""
     engine = HotPathEngine(
         ["TMFL6"],
         [10_000],
@@ -77,6 +78,7 @@ def prepared(interpreted):
         command_capacity=16,
         feedback_capacity=16,
     )
+    kernel.drain(*engine._args(), 0)
     open_risk(engine)
     engine.set_clock(1_800_000_000_000_000_000, 1_000_000_000_000)
     books, imb = lob.new_books(1)

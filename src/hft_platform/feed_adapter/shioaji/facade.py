@@ -110,6 +110,9 @@ class ShioajiClientFacade:
     def subscribe_basket(self, cb) -> None:
         self.subscription_manager.subscribe_basket(cb)
 
+    def set_hotpath_ingress(self, ingress: Any) -> None:
+        self._client._tick_dispatcher.set_hotpath_ingress(ingress)
+
     def fetch_snapshots(self) -> list[Any]:
         return self._client.fetch_snapshots()
 

@@ -29,7 +29,12 @@ callback thread. The thread also re-anchors the kernel clock every REANCHOR_PERI
 R47 parameters come from the live registry entry R47_MAKER_TMF and are validated by engine.r47_config;
 price scales come from the platform's price scale provider and must equal the kernel's x10000 scale.
 
-Start order: journal (once per process) -> kernel -> consumer. Stop order: kernel disarmed, consumer
+The default inline drive drains at most 256 quote events and feedback records on the SDK thread and while idle
+every millisecond on the sleeping assembly thread. It starts no kernel thread; its consumer polls
+without a spin window. The thread drive retains the pinned kernel thread. Both serialize callbacks
+with roll and stop.
+
+Start order: journal (once per process) -> optional kernel thread -> consumer. Stop order: kernel disarmed, consumer
 stopped (published NEWs aborted as never sent), kernel stopped, rows published in between aborted, and
 only in stop() the journal closed. kernel_cpu and consumer_cpu are applied inside their own threads.
 """
@@ -37,6 +42,8 @@ only in stop() the journal closed. kernel_cpu and consumer_cpu are applied insid
 from __future__ import annotations
 
 import os
+import stat
+import struct
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -63,9 +70,13 @@ R47_STRATEGY_ID = "R47_MAKER_TMF"
 KERNEL_PRICE_SCALE = 10_000
 METRIC_COMPONENT = "hotpath"
 REANCHOR_PERIOD_S = 0.01
+FEEDBACK_PERIOD_S = 0.001
+INLINE_BATCH = 256
 STOP_TIMEOUT_S = 5.0
 THREAD_NAME = "hotpath-assembly"
-_CONFIG_KEYS = frozenset({"mode", "kernel_cpu", "consumer_cpu", "journal_ring_dir", "journal_segment_dir"})
+_CONFIG_KEYS = frozenset(
+    {"mode", "drive", "kernel_cpu", "consumer_cpu", "journal_ring_dir", "journal_segment_dir", "engine_name"}
+)
 
 
 class HotpathConfigError(ValueError):
@@ -83,10 +94,32 @@ class HotpathShutdownError(RuntimeError):
 @dataclass(frozen=True, slots=True)
 class HotpathConfig:
     mode: str = MODE_OFF
+    drive: str = "inline"
+    engine_name: str = LIVE_LOOP_ID
     kernel_cpu: int | None = None
     consumer_cpu: int | None = None
     journal_ring_dir: str = DEFAULT_RING_DIR
     journal_segment_dir: str = DEFAULT_SEGMENT_DIR
+
+    def __post_init__(self) -> None:
+        _engine_name(self.engine_name)
+        if self.drive not in ("inline", "thread"):
+            raise HotpathConfigError(f"hotpath drive must be inline or thread, got {self.drive!r}")
+
+
+def _engine_name(raw: Any) -> str:
+    if (
+        not isinstance(raw, str)
+        or not raw
+        or len(raw) > 64
+        or not raw.isascii()
+        or not raw[0].isalnum()
+        or any(not (char.isalnum() or char in "_-") for char in raw)
+    ):
+        raise HotpathConfigError(
+            "engine_name must be 1-64 ASCII letters, digits, underscores or hyphens, starting alphanumeric"
+        )
+    return raw
 
 
 def parse_mode(raw: Any) -> str:
@@ -133,8 +166,13 @@ def load_hotpath_config(
     override = env.get(ENV_MODE)
     if override is not None and override.strip():
         mode = parse_mode(override)
+    drive = data.get("drive", "inline")
+    if drive not in ("inline", "thread"):
+        raise HotpathConfigError(f"hotpath drive must be inline or thread, got {drive!r}")
     return HotpathConfig(
         mode=mode,
+        drive=drive,
+        engine_name=_engine_name(data.get("engine_name", LIVE_LOOP_ID)),
         kernel_cpu=_cpu(data.get("kernel_cpu"), "kernel_cpu"),
         consumer_cpu=_cpu(data.get("consumer_cpu"), "consumer_cpu"),
         journal_ring_dir=_path(data.get("journal_ring_dir"), "journal_ring_dir", DEFAULT_RING_DIR),
@@ -242,6 +280,65 @@ class HotpathStack:
     dispatcher: Any
     aborts: CountingSink
     others: CountingSink
+    packer: Any = None
+
+
+def cleanup_stale_journal_rings(directory: str, name: str, epoch: int) -> int:
+    """Remove owned, validated older journal rings of this engine; never follow symlinks."""
+    from hft_platform.hotpath.journal import HEADER_WORDS, REC_BYTES, RING_MAGIC, VERSION
+
+    _engine_name(name)
+    if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 1:
+        raise HotpathConfigError("journal epoch must be a positive integer")
+    removed = 0
+    prefix = f"hft-hotpath-journal-{name}-e"
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        with os.scandir(directory_fd) as entries:
+            for entry in entries:
+                filename = entry.name
+                if not filename.startswith(prefix) or not filename.endswith(".ring"):
+                    continue
+                digits = filename[len(prefix) : -5]
+                if not digits or not digits.isascii() or not digits.isdecimal():
+                    continue
+                old_epoch = int(digits)
+                if old_epoch < 1 or digits != f"{old_epoch:06d}" or old_epoch >= epoch:
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                    continue
+                try:
+                    fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory_fd)
+                except OSError as exc:
+                    logger.warning("hotpath_journal_cleanup_open_refused", name=filename, error=repr(exc))
+                    continue
+                try:
+                    opened = os.fstat(fd)
+                    header = os.read(fd, 32)
+                    if len(header) != 32:
+                        continue
+                    magic, version, capacity, stored_epoch = struct.unpack("<4q", header)
+                    if (
+                        magic != RING_MAGIC
+                        or version != VERSION
+                        or stored_epoch != old_epoch
+                        or capacity <= 0
+                        or capacity & (capacity - 1)
+                        or opened.st_size != HEADER_WORDS * 8 + capacity * REC_BYTES
+                        or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)
+                    ):
+                        continue
+                    current = os.stat(filename, dir_fd=directory_fd, follow_symlinks=False)
+                    if (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
+                        continue
+                    os.unlink(filename, dir_fd=directory_fd)
+                    removed += 1
+                finally:
+                    os.close(fd)
+    finally:
+        os.close(directory_fd)
+    return removed
 
 
 def _default_engine(symbols: Sequence[str], scales: Sequence[int], params: Mapping[str, Any]) -> Any:
@@ -305,6 +402,12 @@ class HotpathAssembly:
         self._epoch_source = epoch_source or timebase.now_ns
         self._lock = threading.Lock()
         self._reconcile_lock = threading.Lock()
+        self._ingress_lock = threading.Lock()
+        self.ingress_errors = 0
+        from hft_platform.hotpath.ingest import extract_quote_payload, quote_symbol
+
+        self._extract_payload = extract_quote_payload
+        self._quote_symbol = quote_symbol
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -313,6 +416,7 @@ class HotpathAssembly:
         self._applied = 0
         self.stack: HotpathStack | None = None
         self.journal: Any = None
+        self._journal_epoch: int | None = None
         self.builds = 0
         self.teardowns = 0
         self.build_failures = 0
@@ -364,9 +468,60 @@ class HotpathAssembly:
         self._thread.start()
         logger.info("hotpath_assembly_started", mode=self.mode)
 
+    def ingest_callback(self, args: tuple[Any, ...], kwargs: dict[str, Any], cb_tsc: int) -> bool:
+        try:
+            payload = self._extract_payload(args, kwargs)
+            if payload is None:
+                return False
+            symbol = self._quote_symbol(payload)
+            stack = self.stack
+            if stack is None or symbol not in stack.packer.symbol_ids:
+                return False
+            with self._ingress_lock:
+                if self._stop.is_set() or self.stack is not stack:
+                    return False
+                pushed = stack.packer.push_payload(payload, cb_tsc=cb_tsc)
+                if pushed and self.config.drive == "inline":
+                    stack.engine.drain(INLINE_BATCH, INLINE_BATCH)
+                return bool(pushed)
+        except Exception:
+            self._latch_current_ingress_fault()
+            self.ingress_errors += 1
+            logger.exception("hotpath_ingest_failed", errors=self.ingress_errors)
+            return False
+
+    def _latch_current_ingress_fault(self) -> None:
+        from hft_platform.hotpath.ingest import latch_ingress_fault
+
+        with self._ingress_lock:
+            stack = self.stack
+            if stack is not None:
+                latch_ingress_fault(stack.engine.ctl)
+
+    def _drain_idle(self) -> None:
+        if self._stop.is_set():
+            return
+        if self._ingress_lock.acquire(blocking=False):
+            try:
+                stack = self.stack
+                if stack is not None and not self._stop.is_set():
+                    stack.engine.drain(INLINE_BATCH, INLINE_BATCH)
+            except Exception:
+                from hft_platform.hotpath.ingest import latch_ingress_fault
+
+                if stack is not None:
+                    latch_ingress_fault(stack.engine.ctl)
+                self.ingress_errors += 1
+                logger.exception("hotpath_feedback_drain_failed", errors=self.ingress_errors)
+            finally:
+                self._ingress_lock.release()
+
     def _run(self) -> None:
+        inline = self.config.drive == "inline"
+        wait_s = FEEDBACK_PERIOD_S if inline else REANCHOR_PERIOD_S
+        reanchor_at = 0
         while not self._stop.is_set():
-            woken = self._wake.wait(REANCHOR_PERIOD_S)
+            woken = self._wake.wait(wait_s)
             if self._stop.is_set():
                 return
             if woken:
@@ -375,13 +530,20 @@ class HotpathAssembly:
                     self.reconcile()
                 except Exception:
                     logger.exception("hotpath_reconcile_failed", mode=self.mode)
-            stack = self.stack
-            if stack is not None:
-                try:
-                    stack.engine.reanchor_clock()
-                except Exception:
-                    self.reanchor_errors += 1
-                    logger.exception("hotpath_reanchor_failed", errors=self.reanchor_errors)
+            if inline:
+                self._drain_idle()
+            now = timebase.monotonic_ns()
+            if now < reanchor_at:
+                continue
+            reanchor_at = now + int(REANCHOR_PERIOD_S * 1_000_000_000)
+            with self._ingress_lock:
+                stack = self.stack
+                if stack is not None:
+                    try:
+                        stack.engine.reanchor_clock()
+                    except Exception:
+                        self.reanchor_errors += 1
+                        logger.exception("hotpath_reanchor_failed", errors=self.reanchor_errors)
 
     def reconcile(self) -> bool:
         """Bring the stack in line with the latest symbol request; True when it was torn down or built."""
@@ -436,21 +598,31 @@ class HotpathAssembly:
             "on_other": others,
             "cpu": self.config.consumer_cpu,
         }
+        if self.config.drive == "inline":
+            kwargs.update(spin_ns=0, idle_sleep_ns=1_000_000)
         return kwargs, dispatcher, aborts, others
 
     def _ensure_journal(self) -> None:
         if self.journal is not None:
             return
-        epoch = int(self._epoch_source())
+        epoch = self._epoch_source()
+        if isinstance(epoch, bool) or not isinstance(epoch, int) or not 0 < epoch < 1 << 63:
+            raise HotpathConfigError("journal epoch must be a positive int64")
         os.makedirs(self.config.journal_ring_dir, exist_ok=True)
-        ring_path = os.path.join(self.config.journal_ring_dir, f"ring-{epoch}.jnl")
-        journal = self._journal_factory(ring_path, self.config.journal_segment_dir, epoch)
+        cleanup_stale_journal_rings(self.config.journal_ring_dir, self.config.engine_name, epoch)
+        ring_path = os.path.join(
+            self.config.journal_ring_dir, f"hft-hotpath-journal-{self.config.engine_name}-e{epoch:06d}.ring"
+        )
+        journal = self._journal_factory(
+            ring_path, os.path.join(self.config.journal_segment_dir, self.config.engine_name), epoch
+        )
         try:
             journal.start()
         except BaseException:
             journal.close(drain=False)
             raise
         self.journal = journal
+        self._journal_epoch = epoch
 
     def _build_stack(self, symbols: tuple[str, ...]) -> None:
         engine: Any = None
@@ -458,10 +630,21 @@ class HotpathAssembly:
         try:
             scales = self._scales(symbols)
             engine = self._engine_factory(symbols, scales, self.r47_params)
+            from hft_platform.hotpath.ingest import QuotePacker, latch_ingress_fault
+
+            packer = QuotePacker(engine.events, engine.symbol_ids, scales, control=engine.ctl)
+            latch_ingress_fault(engine.ctl.copy())
+            from hft_platform.hotpath.layout import EVENT_WIDTH
+            from hft_platform.hotpath.ring import SpscRing, ring_claim, ring_commit
+
+            scratch = SpscRing(1, EVENT_WIDTH)
+            head = ring_claim(scratch.cursors, scratch.mask)
+            ring_commit(scratch.slots, scratch.cursors, scratch.mask, head)
             kwargs, dispatcher, aborts, others = self._consumer_kwargs(symbols)
             consumer = self._consumer_factory(engine, **kwargs)
             self._ensure_journal()
-            engine.start(cpu=self.config.kernel_cpu)
+            if self.config.drive == "thread":
+                engine.start(cpu=self.config.kernel_cpu)
             consumer.start()
         except Exception as exc:
             self.build_failures += 1
@@ -478,7 +661,8 @@ class HotpathAssembly:
                 for error in self._teardown_parts(partial):
                     logger.critical("hotpath_partial_teardown_failed", error=error)
             return
-        self.stack = HotpathStack(symbols, engine, consumer, dispatcher, aborts, others)
+        with self._ingress_lock:
+            self.stack = HotpathStack(symbols, engine, consumer, dispatcher, aborts, others, packer)
         self.builds += 1
         logger.info("hotpath_stack_built", mode=self.mode, symbols=list(symbols), builds=self.builds)
 
@@ -507,10 +691,11 @@ class HotpathAssembly:
         return errors
 
     def _teardown_stack(self) -> list[str]:
-        stack = self.stack
-        if stack is None:
-            return []
-        self.stack = None
+        with self._ingress_lock:
+            stack = self.stack
+            if stack is None:
+                return []
+            self.stack = None
         errors = self._teardown_parts(stack)
         self.teardowns += 1
         logger.info("hotpath_stack_torn_down", symbols=list(stack.symbols), errors=errors)
@@ -539,6 +724,11 @@ class HotpathAssembly:
                         self.journal = None
                 except Exception as exc:
                     errors.append(f"journal: {exc!r}")
+        if self._journal_epoch is not None and self.journal is None:
+            try:
+                cleanup_stale_journal_rings(self.config.journal_ring_dir, self.config.engine_name, self._journal_epoch)
+            except OSError as exc:
+                errors.append(f"journal cleanup: {exc!r}")
         if errors:
             logger.critical("hotpath_stop_incomplete", errors=errors)
             raise HotpathShutdownError("; ".join(errors))
@@ -574,6 +764,11 @@ def build_hotpath_assembly(
         return None
     ids = [str(getattr(s, "strategy_id", "")) for s in strategies]
     if cfg.mode == MODE_ENFORCE:
+        broker = (os.environ if env is None else env).get("HFT_BROKER") or (settings or {}).get("broker", "shioaji")
+        if not isinstance(broker, str) or broker.strip().lower() not in ("shioaji", "fubon"):
+            raise HotpathBootRefused("hotpath.mode=enforce requires a recognized broker")
+        if broker.strip().lower() == "fubon":
+            raise HotpathBootRefused("hotpath.mode=enforce refuses Fubon: compiled order dispatch is not ported")
         check_enforce_guards(settings, ids, env)
     from hft_platform.hotpath.engine import UnsupportedConfigError, r47_config
 

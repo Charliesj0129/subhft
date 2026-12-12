@@ -281,6 +281,9 @@ class MarketDataService(MarketDataObservabilityMixin, MarketDataReconnectMixin, 
         storm_guard: Any | None = None,
         wal_writer: Any | None = None,
     ):
+        self._hotpath_ingress: Any = None
+        self._hotpath_fault: Any = None
+        self._hotpath_read_tsc: Any = None
         self.bus = bus
         # Cache bus method refs to avoid per-tick getattr (DEC-10)
         self._bus_publish_nowait = getattr(bus, "publish_nowait", None)
@@ -1386,6 +1389,18 @@ class MarketDataService(MarketDataObservabilityMixin, MarketDataReconnectMixin, 
 
     def _on_shioaji_event(self, *args: Any, **kwargs: Any) -> None:
         """Unified callback for Shioaji events."""
+        ingress = getattr(self, "_hotpath_ingress", None)
+        if ingress is not None:
+            try:
+                cb_tsc = self._hotpath_read_tsc()
+                ingress(args, kwargs, cb_tsc)
+            except Exception:
+                if self._hotpath_fault is not None:
+                    try:
+                        self._hotpath_fault()
+                    except Exception:
+                        logger.exception("hotpath_direct_fault_latch_failed")
+                logger.exception("hotpath_direct_ingress_failed")
         try:
             if not self._raw_first_seen:
                 self._raw_first_seen = True

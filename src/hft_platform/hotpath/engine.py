@@ -350,8 +350,8 @@ class HotPathEngine:
             self.clk,
         )
 
-    def drain(self, max_events: int = 1 << 30) -> int:
-        n = int(_k.drain(*self._args(), max_events))
+    def drain(self, max_events: int = 1 << 30, max_feedback: int = 1 << 30) -> int:
+        n = int(_k.drain(*self._args(), max_events, max_feedback))
         self.total_events += n
         return n
 
