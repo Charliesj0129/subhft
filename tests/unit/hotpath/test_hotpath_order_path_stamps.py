@@ -392,7 +392,8 @@ def test_quote_packer_writes_the_callback_stamp_into_the_event_row_and_zero_when
     rows = ring.slots[:4]
     assert [int(v) for v in rows[:, L.EV_CB_TSC]] == [cb, cb + 1, 0, 0]
     assert all(0 < int(r[L.EV_CB_TSC]) <= int(r[L.EV_INGEST_TSC]) for r in rows[:2])
-    assert not rows[:, L.EV_CB_TSC + 1 :].any()
+    assert not rows[:, L.EV_CB_TSC + 1 : L.EV_SOURCE_SEQ].any()
+    assert [int(v) for v in rows[:, L.EV_SOURCE_SEQ]] == [1, 2, 3, 4]
 
 
 def test_kernel_commands_carry_r47_stamps_and_a_zero_callback_stamp_when_the_event_was_unstamped(

@@ -242,12 +242,12 @@ def test_bidask_with_more_than_five_positive_levels_is_refused_and_counted_by_bo
     six = [(Decimal(23000 - k), 1) for k in range(6)]
     ok = [(Decimal(23010 + k), 1) for k in range(2)]
     payload = ns_payload("TMFL6", clock.wall, **bidask_fields(six, ok))
-    assert world.packer.push_payload(payload) is False
+    assert world.packer.push_payload(payload) == 0
     assert world.packer.counters.too_many_levels == 1
     assert world.packer.counters.pushed == 0 and world.pushed == 0, "a refused book must not touch the ring"
     event = world.norm.normalize_bidask(payload)
     assert event is None
-    assert world.packer.push_payload(ns_payload("TMFL6", clock.wall, **bidask_fields(ok, six))) is False
+    assert world.packer.push_payload(ns_payload("TMFL6", clock.wall, **bidask_fields(ok, six))) == 0
     assert world.packer.counters.too_many_levels == 2
     assert world.pushed == 0
 
@@ -285,7 +285,7 @@ def test_tick_with_missing_or_nonpositive_price_is_refused_and_counted_like_the_
     world = World()
     payload = ns_payload("TMFL6", clock.wall, close=close, volume=1)
     assert world.norm.normalize_tick(payload) is None
-    assert world.packer.push_payload(payload) is False
+    assert world.packer.push_payload(payload) == 0
     assert world.packer.counters.bad_price == 1
     assert world.pushed == 0
 
@@ -294,7 +294,7 @@ def test_tick_with_missing_or_nonpositive_price_is_refused_and_counted_like_the_
 def test_unknown_or_missing_symbol_is_refused_and_counted(clock: ManualClock, code: Any) -> None:
     world = World()
     payload = ns_payload(code, clock.wall, **bidask_fields([(Decimal(23000), 1)], [(Decimal(23001), 1)]))
-    assert world.packer.push_payload(payload) is False
+    assert world.packer.push_payload(payload) == 0
     assert world.packer.counters.unknown_symbol == 1
     assert world.pushed == 0
 
@@ -306,7 +306,7 @@ def test_full_ring_refuses_the_event_counts_it_and_keeps_the_oldest_slot(clock: 
         assert world.packer.push_payload(payload), i
     oldest = world.row(0)
     overflow = ns_payload("TMFL6", clock.wall, **bidask_fields([(Decimal(29999), 9)], [(Decimal(30000), 9)]))
-    assert world.packer.push_payload(overflow) is False
+    assert world.packer.push_payload(overflow) == 0
     assert world.packer.counters.ring_full == 1
     assert world.packer.counters.pushed == 4
     assert world.row(0) == oldest
@@ -420,7 +420,7 @@ def _bidask_property(bids: list, asks: list, offset: int, code: str) -> None:
     positive = (sum(1 for p, _ in bids if p > 0), sum(1 for p, _ in asks if p > 0))
     pushed = world.packer.push_payload(payload)
     if max(positive) > L.MAX_LEVELS:
-        assert pushed is False and world.packer.counters.too_many_levels == 1 and world.pushed == 0
+        assert pushed == 0 and world.packer.counters.too_many_levels == 1 and world.pushed == 0
         COVERAGE["too_many"] += 1
         return
     assert pushed and event is not None

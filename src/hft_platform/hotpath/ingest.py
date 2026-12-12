@@ -30,11 +30,20 @@ from hft_platform.feed_adapter.normalizer import (
     _nonnegative_quantity,
 )
 from hft_platform.hotpath._intrinsics import store_release
-from hft_platform.hotpath.layout import EV_CB_TSC, EV_LOCAL_TS, EVENT_WIDTH, KIND_BIDASK, KIND_TICK, MAX_LEVELS
+from hft_platform.hotpath.layout import (
+    EV_CB_TSC,
+    EV_LOCAL_TS,
+    EV_SOURCE_SEQ,
+    EVENT_WIDTH,
+    KIND_BIDASK,
+    KIND_TICK,
+    MAX_LEVELS,
+)
 from hft_platform.hotpath.ring import SpscRing, ring_claim, ring_commit
 from hft_platform.hotpath.risk import K_INGRESS_FAULT
 
 _ROW = struct.Struct(f"<{EVENT_WIDTH}q")
+_SOURCE_SEQ = struct.Struct("<q")
 _ZERO_LEVELS = (0,) * MAX_LEVELS
 _TRAILING_ZEROS = (0,) * (EVENT_WIDTH - EV_CB_TSC - 1)
 
@@ -92,6 +101,7 @@ class QuotePacker:
     counters: IngestCounters = field(default_factory=IngestCounters)
     control: Any = None
     _view: memoryview = field(init=False)
+    _tap_seq: int = field(default=0, init=False)
 
     def __post_init__(self) -> None:
         if self.ring.width != EVENT_WIDTH:
@@ -134,7 +144,12 @@ class QuotePacker:
                 local_ts = exch_ts + _TS_MAX_LAG_NS
         return exch_ts, local_ts
 
-    def _commit(self, values: tuple) -> bool:
+    def _commit(self, values: tuple) -> int:
+        """Publish one packed row and return its tap sequence, or 0 when the ring refused it.
+
+        The sequence is written into the row's EV_SOURCE_SEQ column before the commit makes the row
+        visible to the kernel. It advances only for a committed row, so a refused push consumes no number.
+        """
         ring = self.ring
         with ring.producer_lock:
             head = ring_claim(ring.cursors, ring.mask)
@@ -142,11 +157,15 @@ class QuotePacker:
                 self.counters.ring_full += 1
                 if self.control is not None:
                     latch_ingress_fault(self.control)
-                return False
-            _ROW.pack_into(self._view, (head & ring.mask) * _ROW.size, *values)
+                return 0
+            base = (head & ring.mask) * _ROW.size
+            _ROW.pack_into(self._view, base, *values)
+            seq = self._tap_seq + 1
+            _SOURCE_SEQ.pack_into(self._view, base + EV_SOURCE_SEQ * _SOURCE_SEQ.size, seq)
             ring_commit(ring.slots, ring.cursors, ring.mask, head)
+            self._tap_seq = seq
             self.counters.pushed += 1
-        return True
+        return seq
 
     def push_bidask(
         self,
@@ -157,12 +176,15 @@ class QuotePacker:
         ask_px: Any,
         ask_qty: Any,
         cb_tsc: int = 0,
-    ) -> bool:
-        """Pack one BidAsk; cb_tsc is the broker callback's raw TSC stamp (EV_CB_TSC), 0 = unstamped."""
+    ) -> int:
+        """Pack one BidAsk; cb_tsc is the broker callback's raw TSC stamp (EV_CB_TSC), 0 = unstamped.
+
+        Returns the row's tap sequence (positive), or 0 when the quote was refused.
+        """
         sym = self.symbol_ids.get(symbol)
         if sym is None:
             self.counters.unknown_symbol += 1
-            return False
+            return 0
         scale = self.scales[sym]
         try:
             bids = self._scale_side(bid_px or (), bid_qty or (), scale)
@@ -170,17 +192,17 @@ class QuotePacker:
         except (TypeError, ValueError, OverflowError):
             self.counters.invalid_input += 1
             self._fault()
-            return False
+            return 0
         if bids is None or asks is None:
             self.counters.too_many_levels += 1
             self._fault()
-            return False
+            return 0
         try:
             exch_ts, local_ts = self._sync_ts(ts_val, symbol, "bidask")
         except ValueError:
             self.counters.invalid_input += 1
             self._fault()
-            return False
+            return 0
         values = (
             0,
             KIND_BIDASK,
@@ -201,12 +223,15 @@ class QuotePacker:
         )
         return self._commit(values)
 
-    def push_tick(self, symbol: str, ts_val: Any, close: Any, volume: Any, cb_tsc: int = 0) -> bool:
-        """Pack one Tick; cb_tsc is the broker callback's raw TSC stamp (EV_CB_TSC), 0 = unstamped."""
+    def push_tick(self, symbol: str, ts_val: Any, close: Any, volume: Any, cb_tsc: int = 0) -> int:
+        """Pack one Tick; cb_tsc is the broker callback's raw TSC stamp (EV_CB_TSC), 0 = unstamped.
+
+        Returns the row's tap sequence (positive), or 0 when the quote was refused.
+        """
         sym = self.symbol_ids.get(symbol)
         if sym is None:
             self.counters.unknown_symbol += 1
-            return False
+            return 0
         try:
             price = int(round(float(close) * self.scales[sym])) if close is not None else 0
             vol = _nonnegative_quantity(volume) if volume is not None else 0
@@ -215,17 +240,17 @@ class QuotePacker:
         except (TypeError, ValueError, OverflowError):
             self.counters.invalid_input += 1
             self._fault()
-            return False
+            return 0
         if price <= 0:
             self.counters.bad_price += 1
             self._fault()
-            return False
+            return 0
         try:
             exch_ts, local_ts = self._sync_ts(ts_val, symbol, "tick")
         except ValueError:
             self.counters.invalid_input += 1
             self._fault()
-            return False
+            return 0
         values = (
             0,
             KIND_TICK,
@@ -246,8 +271,11 @@ class QuotePacker:
         )
         return self._commit(values)
 
-    def push_payload(self, payload: Any, cb_tsc: int = 0) -> bool:
-        """Pack an SDK quote object; cb_tsc is the broker callback's raw TSC stamp, 0 = unstamped."""
+    def push_payload(self, payload: Any, cb_tsc: int = 0) -> int:
+        """Pack an SDK quote object; cb_tsc is the broker callback's raw TSC stamp, 0 = unstamped.
+
+        Returns the row's tap sequence (positive), or 0 when the quote was refused.
+        """
         if isinstance(payload, dict):
             symbol = payload.get("code") or payload.get("Code")
             ts = payload.get("ts")
@@ -266,7 +294,7 @@ class QuotePacker:
         symbol = getattr(payload, "code", None) or getattr(payload, "Code", None)
         if not symbol:
             self.counters.unknown_symbol += 1
-            return False
+            return 0
         ts = getattr(payload, "ts", None)
         ts_val = ts if ts is not None else getattr(payload, "datetime", None)
         bid_px = getattr(payload, "bid_price", None)

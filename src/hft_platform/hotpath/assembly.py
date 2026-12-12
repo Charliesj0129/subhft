@@ -443,6 +443,7 @@ class HotpathAssembly:
         self._reconcile_lock = threading.Lock()
         self._ingress_lock = threading.Lock()
         self.ingress_errors = 0
+        self.lockstep_untapped = 0
         from hft_platform.hotpath.ingest import extract_quote_payload, quote_symbol
 
         self._extract_payload = extract_quote_payload
@@ -656,8 +657,42 @@ class HotpathAssembly:
     def on_strategy_skipped(self, strategy: Any) -> None:
         self.policy_blocked(strategy)
 
-    def after_strategy(self, strategy: Any, event: Any, intents: Any, before: Any) -> bool:
+    def _lockstep_key(self, stack: Any, event: Any) -> int | None:
+        """Return the sequence the kernel keys this event's R47 decision by, None when the kernel never saw it.
+
+        With a packer the kernel keys by the tap sequence, and 0 means the tap refused the quote. Without a
+        packer, the ordered ingress writes the normalizer sequence into the row.
+        """
+        if stack.packer is None:
+            return int(event.normalizer_seq)
+        tap_seq = int(event.tap_seq)
+        return tap_seq if tap_seq > 0 else None
+
+    def _intent_decisions(
+        self, intents: Any, before: Any
+    ) -> tuple[list[tuple[int, int, int, int]], dict[int, list[str]]]:
+        """Map one strategy's intents to R47 decision tuples and the cancel targets per side."""
         from hft_platform.contracts.strategy import IntentType
+        from hft_platform.hotpath import r47
+
+        decisions: list[tuple[int, int, int, int]] = []
+        cancel_targets: dict[int, list[str]] = {}
+        for intent in intents or ():
+            typed = isinstance(intent, tuple)
+            kind = int(intent[4] if typed else intent.intent_type)
+            side = int(intent[5] if typed else intent.side)
+            price = int(intent[6] if typed else intent.price)
+            qty = int(intent[7] if typed else intent.qty)
+            if kind == int(IntentType.CANCEL):
+                target = intent[9] if typed else intent.target_order_id
+                side = int(target in (before or ()))
+                decisions.append((r47.IBK_CANCEL, side, 0, 0))
+                cancel_targets.setdefault(side, []).append(target)
+            elif kind == int(IntentType.NEW):
+                decisions.append((r47.IBK_NEW, side, price, qty))
+        return decisions, cancel_targets
+
+    def after_strategy(self, strategy: Any, event: Any, intents: Any, before: Any) -> bool:
         from hft_platform.events import LOBStatsEvent
         from hft_platform.hotpath import r47
 
@@ -667,21 +702,11 @@ class HotpathAssembly:
         if stack is not None and stack.comparator is not None and isinstance(event, LOBStatsEvent):
             s = stack.engine.symbol_ids.get(event.symbol)
             if s is not None:
-                decisions = []
-                cancel_targets: dict[int, list[str]] = {}
-                for intent in intents or ():
-                    typed = isinstance(intent, tuple)
-                    kind = int(intent[4] if typed else intent.intent_type)
-                    side = int(intent[5] if typed else intent.side)
-                    price = int(intent[6] if typed else intent.price)
-                    qty = int(intent[7] if typed else intent.qty)
-                    if kind == int(IntentType.CANCEL):
-                        target = intent[9] if typed else intent.target_order_id
-                        side = int(target in (before or ()))
-                        decisions.append((r47.IBK_CANCEL, side, 0, 0))
-                        cancel_targets.setdefault(side, []).append(target)
-                    elif kind == int(IntentType.NEW):
-                        decisions.append((r47.IBK_NEW, side, price, qty))
+                seq_key = self._lockstep_key(stack, event)
+                if seq_key is None:
+                    self.lockstep_untapped += 1
+                    return self.mode == MODE_ENFORCE
+                decisions, cancel_targets = self._intent_decisions(intents, before)
                 if self.mode == MODE_ENFORCE and not self._seeding:
                     for side, targets in cancel_targets.items():
                         queue = self._cancel_targets.setdefault((event.symbol, side), deque())
@@ -690,7 +715,7 @@ class HotpathAssembly:
                         else:
                             queue.append(tuple(targets))
                 if not self._seeding:
-                    stack.comparator.expected(event.normalizer_seq, s, tuple(decisions))
+                    stack.comparator.expected(seq_key, s, tuple(decisions))
                 if self.mode == MODE_ENFORCE:
                     from hft_platform.hotpath.risk import K_TRADING_ENABLED
 
@@ -819,27 +844,32 @@ class HotpathAssembly:
         self._thread.start()
         logger.info("hotpath_assembly_started", mode=self.mode)
 
-    def ingest_callback(self, args: tuple[Any, ...], kwargs: dict[str, Any], cb_tsc: int) -> bool:
+    def ingest_callback(self, args: tuple[Any, ...], kwargs: dict[str, Any], cb_tsc: int) -> int:
+        """Tap one broker quote into the kernel ring; return its tap sequence, 0 when refused.
+
+        The tap sequence (EV_SOURCE_SEQ of the packed row) is what the broker thread hands to the
+        legacy path for the same callback, so the R47 lockstep can pair the kernel decision with it.
+        """
         try:
             payload = self._extract_payload(args, kwargs)
             if payload is None:
-                return False
+                return 0
             symbol = self._quote_symbol(payload)
             stack = self.stack
             if stack is None or symbol not in stack.packer.symbol_ids:
-                return False
+                return 0
             with self._ingress_lock:
                 if self._stop.is_set() or self.stack is not stack:
-                    return False
-                pushed = stack.packer.push_payload(payload, cb_tsc=cb_tsc)
-                if pushed and self.config.drive == "inline":
+                    return 0
+                tap_seq = stack.packer.push_payload(payload, cb_tsc=cb_tsc)
+                if tap_seq and self.config.drive == "inline":
                     stack.engine.drain(INLINE_BATCH, INLINE_BATCH)
-                return bool(pushed)
+                return int(tap_seq)
         except Exception:
             self._latch_current_ingress_fault()
             self.ingress_errors += 1
             logger.exception("hotpath_ingest_failed", errors=self.ingress_errors)
-            return False
+            return 0
 
     def _latch_current_ingress_fault(self) -> None:
         from hft_platform.hotpath.ingest import latch_ingress_fault

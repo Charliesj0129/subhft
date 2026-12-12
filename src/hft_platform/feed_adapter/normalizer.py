@@ -663,6 +663,28 @@ def _clamp_future_ts(exch_ts: int, now_ns: int, topic: str, symbol: str) -> int:
     return exch_ts
 
 
+_TAP_STATE = threading.local()
+
+
+def set_pending_tap_seq(seq: int) -> None:
+    """Make `seq` the tap sequence stamped on events normalized on this thread until cleared.
+
+    The hot-path tap returns the sequence of the packed row for a broker callback. The code that
+    hands the same callback to the normalizer sets it here first, so MetaData.tap_seq carries it.
+    """
+    _TAP_STATE.seq = int(seq)
+
+
+def clear_pending_tap_seq() -> None:
+    """Forget the pending tap sequence on this thread (0 means no tap ran)."""
+    _TAP_STATE.seq = 0
+
+
+def pending_tap_seq() -> int:
+    """Return the pending tap sequence of this thread, 0 when none is set."""
+    return int(getattr(_TAP_STATE, "seq", 0))
+
+
 class MarketDataNormalizer:
     __slots__ = (
         "_seq_gen",
@@ -946,7 +968,13 @@ class MarketDataNormalizer:
             local_ts = timebase.now_ns()
             exch_ts, local_ts = self._validate_and_sync_timestamp(exch_ts, local_ts, "tick", symbol)
             self._record_latency_metrics(exch_ts, local_ts, "_last_local_ts_tick")
-            meta = MetaData(seq=self._next_seq(), topic="tick", source_ts=exch_ts, local_ts=local_ts)
+            meta = MetaData(
+                seq=self._next_seq(),
+                topic="tick",
+                source_ts=exch_ts,
+                local_ts=local_ts,
+                tap_seq=pending_tap_seq(),
+            )
 
             _td, _tc = self._trade_classifier.classify(symbol, price)
             return TickEvent(
@@ -1010,7 +1038,13 @@ class MarketDataNormalizer:
             local_ts = timebase.now_ns()
             exch_ts, local_ts = self._validate_and_sync_timestamp(exch_ts, local_ts, "bidask", symbol)
             self._record_latency_metrics(exch_ts, local_ts, "_last_local_ts_bidask")
-            meta = MetaData(seq=self._next_seq(), topic="bidask", source_ts=exch_ts, local_ts=local_ts)
+            meta = MetaData(
+                seq=self._next_seq(),
+                topic="bidask",
+                source_ts=exch_ts,
+                local_ts=local_ts,
+                tap_seq=pending_tap_seq(),
+            )
             return BidAskEvent(
                 meta=meta,
                 symbol=symbol,
