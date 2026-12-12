@@ -1,60 +1,55 @@
 # ClickHouse 增量備份設計（THESHOW）
 
-狀態：設計草稿，未實作、未部署。所有「未驗證」項目須在隔離的 ClickHouse 實測後才能當作事實。
+狀態：設計已依指示修訂，機制已在隔離容器驗證；尚未實作進正式程式，未部署。
 
 ## 1. 現況（唯讀量測，2026-12-12）
 
-- 每日 `BACKUP DATABASE hft` 是完整快照，不是增量。
-- 12/10 備份 25,665 檔，41.86 GiB；其中 `hft.market_data` 41.59 GiB（135 個分區），其他表合計 < 0.3 GiB。
-- 因此每天的備份大小 ≈ 整個行情表，與當日新增量無關。
-- 目前保留 2 份（清理條件為 `age_days > RETAIN_DAYS`，RETAIN_DAYS=1）。
+- 現行每日 `BACKUP DATABASE hft` 是完整快照，每份約 42 GiB（12/10：25,665 檔、41.86 GiB；其中 `hft.market_data` 41.59 GiB）。
+- 清理條件為 `age_days > RETAIN_DAYS`，實際保留 2 份。
 
-## 2. 目標
+## 2. 指示（2026-12-12）
 
-- 把每日寫入量（估計約 1 GiB/日，依 202612 分區 2.63 GiB 推算，未驗證）當作備份成本，而不是整表。
-- 保留可還原的鏈，還原步驟可重複。
+- 只有 **基準（baseline）** 是完整備份，其後全部是增量。
+- 基準為「完整運行的第一天」，日期待確認。
+- 備份只需涵蓋一個月內的資料。
 
-## 3. 方案
+## 3. 機制（已在隔離容器驗證）
 
-每週一份完整備份（base），之後每日增量（incremental）以「前一份成功備份」為 base，形成鏈：
+測試：ClickHouse 25.12.3 容器（與 THESHOW 同版本），合成資料，不連 `hft`。
 
-```
-FULL(Sun) <- INC(Mon) <- INC(Tue) <- ... <- INC(Sat) <- FULL(next Sun)
-```
+1. `BACKUP DATABASE t TO File('/backups/full')`：3M 列 → 24 MB
+2. 新增 1M 列 → `BACKUP ... SETTINGS base_backup = File('/backups/full')` → inc1 96 KB
+3. 新增 1M 列 → `BACKUP ... SETTINGS base_backup = File('/backups/inc1')` → inc2 118 KB
+4. `RESTORE DATABASE t AS t_restored FROM File('/backups/inc2')` → 5,000,000 列、總和 2,499,997,500,000，與來源相同。
 
-- 增量語法（ClickHouse `BACKUP ... SETTINGS base_backup = Disk('backup_local', 'daily_YYYYMMDD/')`）：**未驗證**，需在 25.12.3 實測。
-- 還原需依鏈依序執行，**未驗證**。
+結論：增量只含新增分區，還原需要整條鏈（inc2 → inc1 → full）。
 
-## 4. 保留規則（關鍵，錯了會失去還原能力）
+**未驗證**：真實行情每日增量大小（估計約 1 GiB/日，依 202612 分區推算）；ClickHouse 合併（merge）造成的 part 重寫對增量大小的影響；THESHOW 上的 TTL 刪除對鏈的影響。
 
-- 基底（base）被刪除後，其後的增量全部無法還原。
-- 因此清理只能整條鏈一起刪，且只有在新 FULL 驗證成功之後才可刪舊鏈。
-- 不得依 `age_days` 單獨刪目錄（現行 `_cleanup_old_backups` 的邏輯不適用於鏈）。
+## 4. 矛盾點（需你決定）
 
-## 5. 空間風險
+「全部增量」與「只保留一個月」在鏈式模型下互相衝突：
 
-- 新 FULL 需要約 42 GiB 空間，且舊鏈在新 FULL 驗證前必須保留。
-- 峰值需求 ≈ 舊鏈 + 新 FULL。目前可用空間約 39 GB，**不足以在舊鏈仍存在時建立新 FULL**。
-- 因此 FULL 必須在釋放空間後才能開始。
-- 起點：可直接以目前的 `daily_20261211`（完整、BACKUP_CREATED）作為第一條鏈的 base，不必重做 FULL。
+- 增量依賴整條鏈，基準不能刪，而且 inc_N 依賴 inc_{N-1}。
+- 因此即使只要一個月，舊增量也無法單獨刪除；鏈只會越來越長。
+- 若要真的把保留期限在一個月，只有兩種辦法：
+  - (a) 每月重設基準（相當於每月一次完整備份），與「只有第一天完整」衝突。
+  - (b) 改用「只備份近 30 天分區」（`BACKUP TABLE ... PARTITIONS`），需要另外驗證。
 
-## 6. 實作範圍（若獲批准）
+## 5. 空間與清理規則
 
-1. `src/hft_platform/ops/backup.py`：新增模式 `full|incremental`，記錄 base 名稱（可寫入 `manifest.json`）。
-2. 清理改為鏈感知：只刪除「已被更新的完整鏈」。
-3. 測試：`tests/unit/test_backup_manager.py` 擴充鏈判斷與刪除條件（用 mock 客戶端）。
-4. 排程：crontab 變更（每日增量、每週完整）。**屬於正式機變更，需你明確批准。**
-5. 還原演練：在隔離的 ClickHouse 容器完成「完整 + 增量」還原並比對列數與摘要。**需先恢復本機 Docker。**
+- 基準約 42 GiB 且會隨行情累積變大；它本身就是最大的成本。
+- 清理必須整條鏈一起判斷，不能用 `age_days` 單獨刪目錄（會刪到基準而讓之後所有增量失效）。
+- 現行 cron 的清理邏輯會在下次執行時刪掉舊目錄，**在改成鏈感知清理之前不可啟用增量排程**。
 
-## 7. 未執行／未驗證
+## 6. 實作範圍（需批准後）
 
-- ClickHouse 增量語法與 base 行為：未在任何 ClickHouse 實測。
-- 每日增量實際大小：未量測（只有估計值）。
-- 還原流程：未測。
-- 本機 ClickHouse 目前離線（docker.service inactive），無法做隔離測試。
+1. `src/hft_platform/ops/backup.py`：增量模式，base 記錄於 manifest。
+2. 清理改為鏈感知。
+3. 單元測試（mock）加上隔離容器的整合測試。
+4. 正式機：crontab 變更與第一個基準的建立，需你明確批准。
 
-## 8. 需要的決定
+## 7. 需要你確認
 
-1. 同意採用「每週 FULL + 每日增量」，還是每日增量加上每 N 天 FULL？
-2. 第一條鏈是否以 `daily_20261211` 作 base？
-3. 恢復本機 Docker 以進行隔離還原測試（需你執行 `! sudo systemctl start docker`）。
+1. 「完整運行的第一天」是哪一天？
+2. 對「全部增量」與「一個月」的矛盾，選 (a)、(b) 或保留整條鏈不設期限？
