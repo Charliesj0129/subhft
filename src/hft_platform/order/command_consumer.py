@@ -57,12 +57,14 @@ from numba import njit
 
 from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, OrderIntent, Side, StormGuardState
 from hft_platform.hotpath._intrinsics import cpu_relax, load_acquire, rdtsc, read_tsc
+from hft_platform.hotpath.dispatch_control import DC_WIDTH, dispatch_control_allows
 from hft_platform.hotpath.kernel import clock_now, take_cmd
 from hft_platform.hotpath.layout import (
     CMD_CMD_ID,
     CMD_CREATED_NS,
     CMD_DEADLINE_MONO,
     CMD_DECISION_PRICE,
+    CMD_DISPATCH_EPOCH,
     CMD_GIL_TSC,
     CMD_INTENT_ID,
     CMD_KIND,
@@ -93,6 +95,7 @@ V_BAD_RING = -2
 V_GO = 0
 V_ABORT_HALT = 1
 V_ABORT_DEADLINE = 2
+V_ABORT_GATE = 6
 
 ABORT_HALT = 1
 ABORT_DEADLINE = 2
@@ -113,11 +116,21 @@ HP_KEY_PREFIX = "hp-"
 def halt_raised(ctl: Any, out_row: Any) -> bool:
     """True when new orders must not leave: HALT, an unknown state word, or a HALT-stamped row."""
     state = INTRINSIC_ACQUIRE(ctl, K_SG_STATE)
-    return state == SG_HALT or state < SG_NORMAL or state > SG_HALT or out_row[CMD_SG_STATE] == SG_HALT
+    stamped = out_row[CMD_SG_STATE]
+    return (
+        state == SG_HALT
+        or state < SG_NORMAL
+        or state > SG_HALT
+        or stamped == SG_HALT
+        or stamped < SG_NORMAL
+        or stamped > SG_HALT
+    )
 
 
 @njit(cache=True, nogil=True)
-def take_checked(slots: Any, cursors: Any, mask: int, out_row: Any, ctl: Any, clk: Any, spin_ticks: int) -> int:
+def take_checked(
+    slots: Any, cursors: Any, mask: int, out_row: Any, ctl: Any, clk: Any, spin_ticks: int, dispatch_ctl: Any = None
+) -> int:
     """Take one command into out_row and run the HALT and deadline checks; no Python object is created.
 
     Spins with cpu_relax for up to spin_ticks TSC ticks while the ring is empty (0 polls once). Returns V_IDLE
@@ -145,6 +158,11 @@ def take_checked(slots: Any, cursors: Any, mask: int, out_row: Any, ctl: Any, cl
             deadline = out_row[CMD_DEADLINE_MONO]
             if deadline != 0 and clock_now(ctl, clk)[1] > deadline:
                 verdict = V_ABORT_DEADLINE
+        if verdict == V_GO and dispatch_ctl is not None:
+            if out_row.size <= CMD_DISPATCH_EPOCH:
+                verdict = V_ABORT_GATE
+            elif not dispatch_control_allows(dispatch_ctl, out_row[CMD_DISPATCH_EPOCH], clock_now(ctl, clk)[1]):
+                verdict = V_ABORT_GATE
     if out_row.shape[0] > CMD_VERDICT_TSC:
         out_row[CMD_VERDICT_TSC] = INTRINSIC_TSC()
     return verdict
@@ -289,7 +307,18 @@ class CommandConsumer:
         spin_ns: int = DEFAULT_SPIN_NS,
         idle_sleep_ns: int = DEFAULT_IDLE_SLEEP_NS,
         cpu: int | None = None,
+        idle_policy: str = "sleep",
+        dispatch_ctl: np.ndarray | None = None,
     ) -> None:
+        if dispatch_ctl is not None:
+            if dispatch_ctl.dtype != np.int64 or dispatch_ctl.ndim != 1 or dispatch_ctl.size < DC_WIDTH:
+                raise ConsumerConfigError("dispatch_ctl must be an int64 dispatch control array")
+            if ring.slots.shape[1] <= CMD_DISPATCH_EPOCH:
+                raise ConsumerConfigError("dispatch control requires command epoch word")
+        if idle_policy not in ("sleep", "busy"):
+            raise ConsumerConfigError("idle_policy must be sleep or busy")
+        if idle_policy == "busy" and cpu is None:
+            raise ConsumerConfigError("busy idle requires a pinned consumer CPU")
         if ring.slots.shape[1] <= CMD_TAKE_TSC:
             raise ConsumerConfigError("command ring is too narrow for the take stamp")
         if ctl.dtype != np.int64 or ctl.ndim != 1 or ctl.shape[0] <= K_SG_STATE:
@@ -314,6 +343,8 @@ class CommandConsumer:
         self._observer = observer
         self._recorder = recorder
         self._stamped = ring.slots.shape[1] > CMD_SDK_TSC
+        self._idle_policy = idle_policy
+        self._dispatch_ctl = dispatch_ctl
         self._cpu = cpu
         self._spin_ticks = spin_ns * hz // NS_PER_S
         self._idle_sleep_s = idle_sleep_ns / NS_PER_S
@@ -323,7 +354,14 @@ class CommandConsumer:
         self.died: BaseException | None = None
         self.taken = 0
         self.dispatched = 0
-        self.aborted = {ABORT_HALT: 0, ABORT_DEADLINE: 0, ABORT_BUILD_FAILED: 0, ABORT_NOT_SENT: 0, ABORT_SHUTDOWN: 0}
+        self.aborted = {
+            ABORT_HALT: 0,
+            ABORT_DEADLINE: 0,
+            ABORT_BUILD_FAILED: 0,
+            ABORT_NOT_SENT: 0,
+            ABORT_SHUTDOWN: 0,
+            V_ABORT_GATE: 0,
+        }
         self.other = 0
         self.outcome_unknown = 0
         self.abort_sink_failed = 0
@@ -349,6 +387,7 @@ class CommandConsumer:
         return {
             "taken": self.taken,
             "dispatched": self.dispatched,
+            "aborted_gate": self.aborted[V_ABORT_GATE],
             "aborted_halt": self.aborted[ABORT_HALT],
             "aborted_deadline": self.aborted[ABORT_DEADLINE],
             "aborted_build_failed": self.aborted[ABORT_BUILD_FAILED],
@@ -412,7 +451,11 @@ class CommandConsumer:
         """One poll: take and settle at most one command. Returns the verdict (V_IDLE when nothing was taken)."""
         if self._backlog:
             self._flush_feedback()
-        verdict = int(take_checked(self._slots, self._cursors, self._mask, self._row, self._ctl, self._clk, spin_ticks))
+        verdict = int(
+            take_checked(
+                self._slots, self._cursors, self._mask, self._row, self._ctl, self._clk, spin_ticks, self._dispatch_ctl
+            )
+        )
         if verdict < 0:
             return verdict
         if self._stamped:
@@ -434,8 +477,9 @@ class CommandConsumer:
                     continue
                 if verdict == V_IDLE:
                     spin = 0
-                    self.idle_sleeps += 1
-                    time.sleep(self._idle_sleep_s)
+                    if self._idle_policy == "sleep":
+                        self.idle_sleeps += 1
+                        time.sleep(self._idle_sleep_s)
                 elif verdict == V_BAD_RING:
                     logger.critical("command_consumer_bad_ring")
                     return
@@ -472,10 +516,14 @@ class CommandConsumer:
         sent_phase = False
         try:
             cmd = self._builder(fields)
-            if self._stamped:
+            dispatch_row = getattr(self._dispatch, "dispatch_row", None)
+            if self._stamped and dispatch_row is None:
                 self._row[CMD_SDK_TSC] = read_tsc()
             sent_phase = True
-            self._dispatch(cmd)
+            if dispatch_row is None:
+                self._dispatch(cmd)
+            else:
+                dispatch_row(cmd, self._row)
         except DispatchNotSent as exc:
             logger.warning("command_consumer_not_sent", cmd_id=fields[CMD_CMD_ID], error=str(exc))
             self._abort(ABORT_NOT_SENT, fields)
