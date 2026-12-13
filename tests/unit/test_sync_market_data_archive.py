@@ -50,11 +50,13 @@ def _no_subprocess(monkeypatch):
 class FakeLocal:
     """Local ClickHouse: answers digests from state, records every statement in order."""
 
-    def __init__(self, *, before, after=None, staged=SOURCE, stage_exists=False):
+    def __init__(self, *, before, after=None, staged=SOURCE, stage_exists=False, stage_keys=None, insert_error=None):
         self.before = before
         self.after = after if after is not None else SOURCE
         self.staged = staged
         self.stage_exists = stage_exists
+        self.stage_keys = stage_keys if stage_keys is not None else staged[0]
+        self.insert_error = insert_error
         self.inserted = False
         self.sql: list[str] = []
 
@@ -63,8 +65,15 @@ class FakeLocal:
         if sql.startswith("EXISTS TABLE"):
             return "1\n" if self.stage_exists else "0\n"
         if sql.startswith(f"INSERT INTO {sync.TABLE} "):
+            if self.insert_error is not None:
+                self.inserted = True  # blocks may have landed before the failure
+                raise self.insert_error
             self.inserted = True
             return ""
+        if "uniqExact(" in sql and f"FROM {STAGE} " in sql:
+            return f"{self.staged[0]}\t{self.stage_keys}\n"
+        if "HAVING n > 1" in sql and f"FROM {STAGE} " in sql:
+            return "TMFL6\t1765350000000000000\t1765350000000100000\t0\t2\n"
         if sql.startswith(("CREATE TABLE", "DROP TABLE")):
             return ""
         if sql.startswith("SELECT count()") and f"FROM {STAGE} " in sql:
@@ -134,7 +143,7 @@ def test_fully_matching_partition_is_skipped_without_any_write():
     assert result["status"] == "already_synced"
     assert result["local_rows"] == SOURCE[0]
     assert stream.calls == []
-    assert not any(q.startswith(("CREATE", "INSERT", "DROP", "EXISTS")) for q in local.sql)
+    assert not any(q.startswith(("CREATE", "INSERT", "DROP")) for q in local.sql)
 
 
 def test_partial_local_partition_is_flagged_with_exact_remediation_and_nothing_written():
@@ -467,6 +476,107 @@ def test_every_statement_of_a_transfer_parses_with_clickhouse_format():
     _run(local, remote=remote, stream=stream)
     statements = [*local.sql, *remote.sql, *(sql for call in stream.calls for sql in call)]
     assert any("ANTI JOIN" in sql for sql in statements)
+    for sql in statements:
+        returncode, err = _ch_format(sql)
+        assert returncode == 0, (sql, err.splitlines()[:3])
+
+
+# --- review fixes: non-atomic insert, leftover staging, key uniqueness ---------------------------
+
+
+def test_final_insert_failure_raises_with_staging_table_on_timeout():
+    local = FakeLocal(
+        before=(8_400_000, "999"), insert_error=sync.subprocess.TimeoutExpired(cmd="clickhouse-client", timeout=1800)
+    )
+
+    with pytest.raises(sync.SyncError) as info:
+        _run(local, repair_partial=True)
+
+    assert info.value.staging_table == STAGE
+    assert "not atomic" in str(info.value)
+    assert info.value.remediation == (
+        f"DROP TABLE {STAGE}; uv run python scripts/sync_market_data_archive.py "
+        f"--partitions {PARTITION} --sync --repair-partial"
+    )
+    assert not any(q.startswith("DROP") for q in local.sql)
+    _assert_never_destructive(local)
+
+
+def test_final_insert_failure_raises_with_staging_table_on_client_error():
+    local = FakeLocal(before=(0, "0"), insert_error=sync.SyncError("query failed (exit 210): connection refused"))
+
+    with pytest.raises(sync.SyncError) as info:
+        _run(local)
+
+    assert info.value.staging_table == STAGE
+    assert "connection refused" in str(info.value)
+    assert "converges" in str(info.value)
+    assert not any(q.startswith("DROP") for q in local.sql)
+
+
+def test_leftover_staging_is_reported_when_partition_already_matches():
+    local = FakeLocal(before=SOURCE, stage_exists=True)
+    stream = FakeStream()
+
+    with pytest.raises(sync.SyncError) as info:
+        _run(local, stream=stream)
+
+    assert info.value.staging_table == STAGE
+    assert info.value.remediation == f"DROP TABLE {STAGE}"
+    assert "already matches" in str(info.value) and "leftover staging table" in str(info.value)
+    assert stream.calls == []
+    assert not any(q.startswith(("CREATE", "INSERT", "DROP")) for q in local.sql)
+
+
+def test_non_unique_staged_keys_refuse_insert_when_local_rows_exist():
+    local = FakeLocal(before=(8_400_000, "999"), stage_keys=SOURCE[0] - 3)
+
+    with pytest.raises(sync.StagingVerificationError) as info:
+        _run(local, repair_partial=True)
+
+    message = str(info.value)
+    assert info.value.staging_table == STAGE
+    assert "NOT unique" in message and "3 duplicates" in message
+    assert "seq_no may be 0" in message
+    assert "TMFL6\t1765350000000000000\t1765350000000100000\t0\t2" in message
+    assert _main_table_writes(local) == []
+    assert not any(q.startswith("DROP") for q in local.sql)
+    (uniq,) = [q for q in local.sql if "uniqExact(" in q]
+    assert uniq == (
+        f"SELECT count() AS rows, uniqExact(symbol, exch_ts, ingest_ts, seq_no) AS keys FROM {STAGE} FORMAT TSV"
+    )
+
+
+def test_non_unique_staged_keys_allowed_when_partition_missing_locally():
+    # With no local rows the anti-join filters nothing, so duplicates in the source copy over
+    # faithfully and the post-insert digest still proves the result.
+    local = FakeLocal(before=(0, "0"), stage_keys=SOURCE[0] - 3)
+
+    result = _run(local)
+
+    assert result["status"] == "inserted"
+    assert not any("uniqExact(" in q for q in local.sql)
+
+
+def test_post_insert_mismatch_message_mentions_non_unique_key():
+    local = FakeLocal(before=(8_400_000, "999"), after=(37_199_998, "777"))
+
+    with pytest.raises(sync.SyncError) as info:
+        _run(local, repair_partial=True)
+
+    assert "is not unique" in str(info.value)
+    assert "seq_no 0" in str(info.value)
+
+
+@pytest.mark.skipif(_CH is None, reason="clickhouse binary not installed")
+def test_every_statement_of_a_repair_parses_with_clickhouse_format():
+    local = FakeLocal(before=(8_400_000, "999"), stage_keys=SOURCE[0] - 3)
+    remote = FakeRemote()
+    with pytest.raises(sync.StagingVerificationError):
+        _run(local, remote=remote, repair_partial=True)
+    statements = [*local.sql, *remote.sql]
+    assert any("uniqExact(" in sql for sql in statements)
+    assert any("HAVING n > 1" in sql for sql in statements)
     for sql in statements:
         returncode, err = _ch_format(sql)
         assert returncode == 0, (sql, err.splitlines()[:3])

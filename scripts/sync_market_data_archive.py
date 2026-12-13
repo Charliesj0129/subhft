@@ -20,8 +20,17 @@ Safety properties
 * **Stages, verifies, then inserts.** Each partition is streamed into its own staging
   table (``hft.market_data_sync_stage_<YYYYMMDD>``) and compared with the source by
   ``count()`` and digest. ``hft.market_data`` is written only after that check passes, so
-  an interrupted stream can never leave a partial partition in the archive. The staging
+  an interrupted *stream* can never leave a partial partition in the archive. The staging
   table is dropped after success and kept (and named) on any failure.
+* **The final insert is NOT atomic.** ClickHouse commits an ``INSERT ... SELECT`` block by
+  block, so a timeout or client failure during it can leave the partition partial. That
+  failure is raised with the staging table's name. A rerun with ``--repair-partial`` (after
+  confirming the server finished the INSERT and dropping the kept staging table) converges:
+  it adds only the keys still missing and never re-inserts or deletes existing rows.
+* **Staged keys must be unique before a repair.** When the partition already holds local
+  rows, the staged ``(symbol, exch_ts, ingest_ts, seq_no)`` keys must be unique
+  (``count()`` = ``uniqExact``); otherwise the anti-join could not tell a missing duplicate
+  from a present one (``seq_no`` can be 0 from the recorder) and the insert is refused.
 * **Never deletes or overwrites local rows.** ``market_data`` is a plain ``MergeTree``:
   re-inserting duplicates rather than replaces. The insert is a ``LEFT ANTI JOIN`` on
   ``(symbol, exch_ts, ingest_ts, seq_no)``, so only keys missing locally are added.
@@ -358,6 +367,31 @@ def _missing_key_insert_sql(stage: str, partition: str, columns: Sequence[str]) 
     )
 
 
+def _check_staged_keys_unique(local: QueryClient, stage: str, partition: str) -> None:
+    """Refuse a missing-key insert whose staged keys are not unique; keep the staging table.
+
+    With duplicate keys an anti-join cannot tell "this copy is missing" from "another copy
+    with the same key is present", so it would silently under-fill the partition.
+    """
+    keys = ", ".join(JOIN_KEY)
+    line = local.query(f"SELECT count() AS rows, uniqExact({keys}) AS keys FROM {stage} FORMAT TSV", timeout=600)
+    rows, unique = (int(v) for v in line.strip().split("\t"))
+    if rows == unique:
+        return
+    examples = local.query(
+        f"SELECT {keys}, count() AS n FROM {stage} GROUP BY {keys} HAVING n > 1 ORDER BY n DESC LIMIT 5 FORMAT TSV",
+        timeout=600,
+    ).strip()
+    raise StagingVerificationError(
+        f"staged keys ({keys}) are NOT unique for {partition}: {rows:,} rows but {unique:,} distinct keys "
+        f"({rows - unique:,} duplicates; seq_no may be 0 from the recorder). A missing-key insert cannot repair "
+        f"this partition safely; nothing was inserted into {TABLE}. Staging table kept: {stage}. "
+        f"Example duplicate keys ({keys}, count):\n{examples}",
+        staging_table=stage,
+        remediation=f"inspect duplicate keys in {stage}, then DROP TABLE {stage}; repair this partition manually",
+    )
+
+
 def _repair_command(partition: str) -> str:
     return f"uv run python scripts/sync_market_data_archive.py --partitions {partition} --sync --repair-partial"
 
@@ -427,7 +461,18 @@ def transfer_partition(
         "remote_digest": remote_digest,
         "local_rows_before": local_rows,
     }
+    stage = _stage_table(partition)
     if (local_rows, local_digest) == (remote_rows, remote_digest):
+        if _table_exists(local, stage):
+            # Most likely a crash after the insert and before DROP TABLE. Never drop it here:
+            # it is the operator's evidence of what the interrupted run staged.
+            raise SyncError(
+                f"partition {partition} already matches the source, but a leftover staging table {stage} exists "
+                "(an earlier run probably stopped after its insert and before dropping it). "
+                f"Nothing was written. Inspect it, then run: DROP TABLE {stage}",
+                staging_table=stage,
+                remediation=f"DROP TABLE {stage}",
+            )
         return {**result, "status": "already_synced", "local_rows": local_rows, "local_digest": local_digest}
     if local_rows:
         _check_partial(
@@ -437,7 +482,6 @@ def transfer_partition(
             repair_partial=repair_partial,
         )
 
-    stage = _stage_table(partition)
     if _table_exists(local, stage):
         raise SyncError(
             f"staging table {stage} already exists from an earlier run; nothing was written. "
@@ -468,7 +512,21 @@ def transfer_partition(
             remediation=f"inspect {stage}, then DROP TABLE {stage}  -- and re-run this script",
         )
 
-    local.query(_missing_key_insert_sql(stage, partition, columns), timeout=1800)
+    if local_rows:
+        _check_staged_keys_unique(local, stage, partition)
+
+    try:
+        local.query(_missing_key_insert_sql(stage, partition, columns), timeout=1800)
+    except (SyncError, subprocess.TimeoutExpired) as exc:
+        repair = _repair_command(partition)
+        raise SyncError(
+            f"missing-key INSERT into {TABLE} failed for {partition}: {exc}. The insert is not atomic, so "
+            f"some blocks may have landed; no local rows were deleted. Staging table kept: {stage}. "
+            "Confirm the server is no longer running the INSERT (system.processes), then run "
+            f"DROP TABLE {stage}  and  {repair}  -- the rerun adds only keys still missing, so it converges.",
+            staging_table=stage,
+            remediation=f"DROP TABLE {stage}; {repair}",
+        ) from exc
 
     after_rows, after_digest = _partition_digest(local, partition)
     result.update(local_rows=after_rows, local_digest=after_digest, inserted_rows=after_rows - local_rows)
@@ -476,7 +534,9 @@ def transfer_partition(
         raise SyncError(
             f"post-insert verification FAILED for {partition}: local {after_rows:,}/{after_digest} != "
             f"source {remote_rows:,}/{remote_digest}. No local rows were deleted; staging table kept: {stage}. "
-            "The partition may hold keys whose payload differs from the source -- inspect before any repair.",
+            f"Either a key ({', '.join(JOIN_KEY)}) is not unique -- e.g. seq_no 0 from the recorder -- so the "
+            "anti-join skipped a source row whose key already existed locally, or an existing key's payload "
+            "differs from the source. Inspect before any repair.",
             staging_table=stage,
         )
 
