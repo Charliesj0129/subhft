@@ -1,0 +1,55 @@
+# P0 unit 08 — StormGuard / Kill Switch
+
+Each row is classified independently for the local check and production Python
+path. Kernel `MET` requires the stated local target to have actually been run;
+production `MET` requires evidence on the production Python path itself. The
+local kernel checks below have narrower coverage than the service targets, as
+described in each row. Earlier measurements are historical; no broker,
+production host, shadow deployment, or CPU isolation was used. `NOT_MET`
+identifies work still possible, including unproven zero-defect claims.
+
+| Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
+|---|---|---|---|---|---|---|
+| 本地 HALT 狀態生效 P99 | ≤10 μs | `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run python scripts/roadmap/unit08_signal_bench.py --samples 1000000` | n=1,000,000; P50 249 ns, P99 322 ns, P99.99 13,303 ns | MET | NEEDS_PROD | Atomic one-way signal only; no StormGuard lock, callbacks, concurrent readers, broker, or service wiring. This is not end-to-end HALT latency. 2026-12-06: `raise_halt` previously stored 1 (`SG_WARM`) into the word the kernel reads, so NEW stayed allowed; it now raises `K_SG_STATE` to `SG_HALT` by atomic max (`tests/unit/hotpath/test_hotpath_money_safety.py`). Rerun with the same command: P50 247 ns, P99 478 ns, P99.99 18,066 ns. |
+| HALT 後違規新增曝險 | 0 | `.venv/bin/python scripts/roadmap/unit08_exposure_probe.py` | 2026-12-13 enforce probe approved 1 of 2 sells against one long lot, final position 0 | NOT_MET | NOT_MET | StormGuard alone lacks aggregate reservations. The probe defaults to enforce. This is a local counterexample, not a broker fill. Explicit exemptions can also submit during HALT. The separate real-thread probe ran 10,000 submit/HALT races with zero gate failures: `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run python scripts/roadmap/unit08_race_probe.py --races 10000`. |
+| Safety State Transition 覆蓋率 | 100% | `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run pytest -q -n 0 --no-cov tests/unit/test_unit08_state_transition_matrix.py` | 16/16 state endpoint pairs, including 12/12 distinct edges; 17 tests pass | MET | NOT_MET | Fixed four-state endpoint oracle; all 12 distinct edges fail when `_transition` is disabled. The matrix sets the initial state directly and does not cover all hold, hysteresis, concurrency, failure, or restart branches; production-wide coverage remains unproven. |
+| 安全撤單指令遺失 | 0 | `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run pytest -q -n 0 --no-cov tests/unit/test_unit08_safety.py tests/unit/test_halt_canceller.py` | Queue-backpressure and drain scenarios tested | NOT_MET | NOT_MET | `cancel_all_live_orders` has no production caller; bounded tests do not establish broker delivery or survival of worker crash, cancellation, and shutdown. |
+| Reduce-only 規則錯誤 | 0 | `.venv/bin/python scripts/roadmap/unit08_exposure_probe.py` | 2026-12-13 enforce probe approved 1 sell with 1 available lot, pending quantities (0, 0) after fill | NOT_MET | NOT_MET | With enforcement off, independent approvals can exceed the settled position. Exemptions and force-flat still need end-to-end assessment. Malformed quantities (fraction, string, null, bool) no longer qualify as position-reducing; the corresponding production-path regressions failed before the fix. Check: `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run pytest -q -n 0 --no-cov tests/unit/test_unit08_reduce_quantity_types.py tests/unit/test_unit08_safety.py`. The quantity checks alone do not constrain exemptions. |
+| Risk State Fault Injection | 10^8 | `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run python scripts/roadmap/unit08_fault_model.py --cases 210000000` | 210,000,000 cases; 105,002,127 invalid-state injections; 0 mismatches; 1.802 s | MET | NEEDS_PROD | Independent fixed truth table over 32 gate combinations; four invalid state values. No service crashes, persistence failures, real concurrency, or broker faults. |
+| Kill Switch 競態測試 | 10^9 | `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run python scripts/roadmap/unit08_kernel_races.py --races 1000000000` | 1,000,000,000 races; 0 post-HALT failures; 1,087,549 pre-HALT observations; 187.278 s | MET | NEEDS_PROD | Two real threads test the standalone atomic HALT signal. The durable file latch and production submit path are separate. The 10^9 count predates the 2026-12-06 atomic-max `raise_halt`; after it, `--races 1000000` reported 0 post-HALT failures (the full 10^9 was not rerun). StormGuard transitions now reach the kernel word synchronously through `StormGuard.set_state_sink`. |
+| HALT 原因可追溯率 | 100% | `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run pytest -q -n 0 --no-cov tests/unit/test_unit08_transition_order.py tests/unit/test_stormguard_transition_metric.py` | Ordered publication scenario tested | NOT_MET | NOT_MET | Audit can fail and reason labels are bounded; no complete end-to-end traceability denominator. |
+| 重啟後 HALT 持久化恢復率 | 100% | `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 timeout 100s uv run pytest -q -n 0 --no-cov tests/unit/test_boot_halt_does_not_restart_into_trading.py tests/unit/test_durable_manual_latches.py` | 41 cases completed; timeout (exit 124) | NOT_MET | NOT_MET | The generic in-memory `trigger_halt` does not itself persist every reason; no complete crash/restart campaign. The next supervisor case waits in asyncio; this sandbox rejects local socketpair send with EPERM, preventing the executor from reliably waking the event loop. The other 44 non-supervisor/non-reconciliation cases passed without a helper. With a temporary `/tmp/unit08_pytest_wakeup.py` helper that polls the event loop every 10 ms, `PYTHONPATH=/tmp UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 timeout 90s uv run pytest -p unit08_pytest_wakeup -q -n 0 --no-cov tests/unit/test_boot_halt_does_not_restart_into_trading.py tests/unit/test_durable_manual_latches.py` passed 56 cases; the helper is not a production fix or crash-recovery campaign. |
+| 未授權自動解除安全限制 | 0 | `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run pytest -q -n 0 --no-cov tests/unit/test_unit08_kill_switch_release.py tests/unit/test_unit08_manual_latch_race.py` | 6 tests pass; both no-token release and new-activation race failed before their fixes | NOT_MET | NOT_MET | `deactivate` requires a token and audited release; conditional manual release now serializes its condition with new activation. Audit failure retains the latch. Generic HALT can still recover after cooldown; automatic releases have policy conditions. Three additional production-path regressions pass: repeated timestamp activations of the kill switch and manual latch now carry random generation IDs, and default kill-switch release locks legacy paths against concurrent activation. Command: `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run pytest -q -n 0 --no-cov tests/unit/test_unit08_manual_latch_generation.py tests/unit/test_unit08_kill_switch_generation.py`. Other interleavings, process crashes and complete service behavior remain unproven. |
+
+The 10,000-race Python probe projected 93.04 hours for 10^9 iterations; the
+kernel signal probe is not a substitute for those full Python-service races.
+The constrained 1,600-case shadow comparison covers NEW orders with no
+positions and reported zero mismatches; it does not establish full parity.
+
+Additional production-path regressions, not sufficient to change the row
+statuses above:
+
+- An unreadable latch's shared marker cannot identify its generation. A stale
+  marker used to release a later damaged kill-switch or manual-latch record;
+  release now refuses such records, as well as parseable JSON missing required
+  latch fields. Legacy kill-switch records containing a reason remain supported.
+  An operator must investigate and repair damaged state before an audited
+  release. The unreadable and malformed-record cases failed before their fixes
+  and passed afterward: `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run pytest -q -n 0 --no-cov tests/unit/test_unit08_unreadable_release.py`.
+- A transition logger exception used to interrupt `trigger_halt` before marking
+  outstanding dispatch tickets or firing the HALT callback. Logging now happens
+  outside the state lock after those safety actions; a standard logging fallback
+  reports failure. The regression failed before the fix and passed afterward:
+  `UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run pytest -q -n 0 --no-cov tests/unit/test_unit08_halt_logging_failure.py`.
+- The historical aggregate exposure counterexample concerns StormGuard alone.
+  With the shared pending ledger, the same synthetic HALT probe admits one
+  sell, settles at flat, and retires the reservation. The default engine
+  setting is still off. Exemptions and broker recovery remain outside this probe.
+
+The Python transition harness measured P50 30,716 ns, P99 105,590 ns,
+P99.99 552,158 ns across 1,000,000 samples, while other local checks were
+running:
+`UV_CACHE_DIR=/tmp/unit08-uv-cache UV_NO_SYNC=1 uv run python scripts/roadmap/unit08_halt_latency.py --samples 1000000`.
+It includes synchronous transition, metrics, and audit, but no callback,
+competing transition thread, or broker. No target relaxation is inferred from
+this local measurement.

@@ -104,8 +104,15 @@ def _write_config(tmp_path, extra_config=None):
     return str(cfg_path)
 
 
-def _make_engine(tmp_path, monkeypatch, extra_config=None):
-    """Create RiskEngine with all external deps mocked."""
+def _make_engine(tmp_path, monkeypatch, extra_config=None, position_store=None):
+    """Create RiskEngine with all external deps mocked.
+
+    The engine fails closed (POSITION_UNAVAILABLE) without a position provider,
+    so it is wired to a PositionStore the way bootstrap wires it. Pass the store
+    the test applies fills to so risk and fills see one book.
+    """
+    if position_store is None:
+        position_store = _make_position_store(monkeypatch)
     monkeypatch.setenv("HFT_RISK_FAST_GATE", "0")
     monkeypatch.setenv("HFT_STORMGUARD_STORM_COOLDOWN_S", "0")
     monkeypatch.setenv("HFT_STORMGUARD_HALT_COOLDOWN_S", "0")
@@ -127,7 +134,7 @@ def _make_engine(tmp_path, monkeypatch, extra_config=None):
 
         from hft_platform.risk.engine import RiskEngine
 
-        engine = RiskEngine(cfg_path, intent_q, order_q)
+        engine = RiskEngine(cfg_path, intent_q, order_q, position_provider=position_store)
         engine.metrics = None
         engine.latency = None
 
@@ -166,8 +173,8 @@ class TestFullPipelineSingleSymbol:
     """Test 1: Buy/sell cycle -> risk approve -> fill -> position -> PnL."""
 
     async def test_buy_sell_cycle_pnl(self, tmp_path, monkeypatch):
-        engine, intent_q, order_q = _make_engine(tmp_path, monkeypatch)
         store = _make_position_store(monkeypatch)
+        engine, intent_q, order_q = _make_engine(tmp_path, monkeypatch, position_store=store)
 
         # Submit buy intent
         buy_intent = _make_intent(intent_id=1, side=Side.BUY, price=_price(100), qty=10)
@@ -210,8 +217,8 @@ class TestFullPipelineMultiSymbol:
     """Test 2: 3 symbols processed simultaneously."""
 
     async def test_three_symbols(self, tmp_path, monkeypatch):
-        engine, intent_q, order_q = _make_engine(tmp_path, monkeypatch)
         store = _make_position_store(monkeypatch)
+        engine, intent_q, order_q = _make_engine(tmp_path, monkeypatch, position_store=store)
 
         symbols = ["2330", "2317", "2454"]
         prices = [_price(100), _price(200), _price(50)]
@@ -522,8 +529,8 @@ class TestOrderLifecycleComplete:
     """Test 11: Intent -> risk -> partial fills -> full fill."""
 
     async def test_partial_then_full_fill(self, tmp_path, monkeypatch):
-        engine, intent_q, order_q = _make_engine(tmp_path, monkeypatch)
         store = _make_position_store(monkeypatch)
+        engine, intent_q, order_q = _make_engine(tmp_path, monkeypatch, position_store=store)
 
         # Submit intent for 100 qty
         intent = _make_intent(intent_id=1, side=Side.BUY, price=_price(100), qty=100)

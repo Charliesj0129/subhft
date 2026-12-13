@@ -84,7 +84,7 @@ def engine(tmp_path):
     cfg_path = _write_config(tmp_path, max_daily_loss=100_000_000)
     q_in = asyncio.Queue()
     q_out = asyncio.Queue()
-    return RiskEngine(cfg_path, q_in, q_out)
+    return RiskEngine(cfg_path, q_in, q_out, position_provider=lambda *_: 0)
 
 
 @pytest.fixture
@@ -96,7 +96,7 @@ def engine_with_dispatcher(tmp_path):
     mock_dispatcher = MagicMock()
     mock_dispatcher.notify_daily_loss = AsyncMock()
     mock_dispatcher.notify_halt = AsyncMock()
-    eng = RiskEngine(cfg_path, q_in, q_out, notification_dispatcher=mock_dispatcher)
+    eng = RiskEngine(cfg_path, q_in, q_out, notification_dispatcher=mock_dispatcher, position_provider=lambda *_: 0)
     return eng, mock_dispatcher
 
 

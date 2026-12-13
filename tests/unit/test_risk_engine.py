@@ -21,7 +21,7 @@ def engine(tmp_path):
     """)
     q_in = asyncio.Queue()
     q_out = asyncio.Queue()
-    return RiskEngine(str(cfg), q_in, q_out)
+    return RiskEngine(str(cfg), q_in, q_out, position_provider=lambda *_: 0)
 
 
 @pytest.mark.asyncio

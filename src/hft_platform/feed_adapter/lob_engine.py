@@ -85,6 +85,7 @@ class BookState:
         "bid_depth_total",
         "ask_depth_total",
         "normalizer_seq",
+        "tap_seq",
         "_cached_stats",
     )
 
@@ -109,6 +110,7 @@ class BookState:
         self.bid_depth_total: int = 0
         self.ask_depth_total: int = 0
         self.normalizer_seq: int = 0
+        self.tap_seq: int = 0
 
         # _cached_stats retained as a slot placeholder; no longer used at runtime
         # (get_stats() now creates a new LOBStatsEvent per tick to avoid shared-ref corruption).
@@ -256,6 +258,7 @@ class BookState:
                 bid_depth=int(self.bid_depth_total),
                 ask_depth=int(self.ask_depth_total),
                 normalizer_seq=self.normalizer_seq,
+                tap_seq=self.tap_seq,
                 local_ts=self.local_ts,
             )
 
@@ -698,6 +701,7 @@ class LOBEngine:
                 return None
             # Propagate normalizer seq for downstream ordering (Bug #10 fix)
             book.normalizer_seq = bidask_event.meta.seq
+            book.tap_seq = bidask_event.meta.tap_seq
             if bidask_event.fused_stats is not None:
                 fs = bidask_event.fused_stats
                 exch_ts = bidask_event.meta.source_ts

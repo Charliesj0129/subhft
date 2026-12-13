@@ -110,9 +110,16 @@ def test_a_recovered_lots_history_is_not_booked_as_todays_pnl_on_its_first_fill(
     )
     router.normalizer.normalize_fill = MagicMock(return_value=_close_at_entry(entry))
 
+    router._maybe_persist_fill_dedup = MagicMock()
+
+    async def apply_fill_inline(fill):
+        return store.on_fill(fill)
+
+    store.on_fill_async = apply_fill_inline
     asyncio.run(_route_one(router, store, "acc:R47:TMFJ6"))
 
     assert store.positions["acc:R47:TMFJ6"].net_qty == 0
+    router._maybe_persist_fill_dedup.assert_called_once()
     # Closed at its entry price with no fee: today's PnL is zero.
     booked = [c.args[1] for c in risk_engine.notify_fill_pnl.call_args_list]
     assert sum(booked) == 0, booked

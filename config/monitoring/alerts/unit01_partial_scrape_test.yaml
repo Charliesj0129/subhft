@@ -1,0 +1,25 @@
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 5s
+
+tests:
+  - name: a scrape that recovers before evaluation remains visible
+    interval: 5s
+    input_series:
+      - series: 'hft_metrics_partial_scrape{job="hft-engine",instance="engine:9090"}'
+        values: "1 stale _ _ _ _ _ _ _ _ _ _ _"
+    alert_rule_test:
+      - eval_time: 10s
+        alertname: MetricsPartialScrape
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: hft-engine
+              instance: "engine:9090"
+            exp_annotations:
+              summary: "Metrics scrape is incomplete"
+              description: "hft-engine at engine:9090 returned partial metrics in the last minute; one or more collectors may be missing."
+      - eval_time: 1m5s
+        alertname: MetricsPartialScrape
+        exp_alerts: []

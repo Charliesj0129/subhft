@@ -64,6 +64,16 @@ _KV_SECRET_RE = re.compile(r"(?i)((?:" + _SECRET_NAME + r")[\"']?\s*[:=]\s*)(\"[
 _NATIONAL_ID_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z][12]\d{8}(?![A-Za-z0-9])")
 _NATIONAL_ID_MASK = "***ID***"
 
+_KV_NAME_STEMS: tuple[str, ...] = tuple(
+    dict.fromkeys(re.split(r"[\[\(\\?*+.{|]", alt)[0] for alt in _SECRET_NAME.split("|"))
+)
+_NATIONAL_ID_SCREEN_RE = re.compile(r"[12]\d{8}")
+_TELEGRAM_MIN_LEN = 39
+_NATIONAL_ID_MIN_LEN = 10
+_KEY_VERDICT_CAP = 4096
+_KEY_VERDICTS: dict[str, bool] = {}
+_key_verdicts_for: frozenset[str] = _SENSITIVE_PATTERNS
+
 
 def _mask_kv_value(m: "re.Match[str]") -> str:
     # A value an earlier pass already masked (`token=***TELEGRAM_TOKEN***`) keeps its
@@ -73,6 +83,24 @@ def _mask_kv_value(m: "re.Match[str]") -> str:
     return m.group(1) + _MASK
 
 
+def _may_hold_kv_secret(v: str) -> bool:
+    """False only when ``_KV_SECRET_RE`` provably cannot match ``v``.
+
+    Every alternative of the pattern starts with one of ``_KV_NAME_STEMS``. For an
+    ASCII string, a case-insensitive match implies that stem occurs in the
+    lowercased text, so its absence rules the regex out. A non-ASCII string is
+    never screened: Unicode case folding (the Kelvin sign, the long s) lets the
+    pattern match text whose ``lower()`` does not contain the stem.
+    """
+    if not v.isascii():
+        return True
+    lowered = v.lower()
+    for stem in _KV_NAME_STEMS:
+        if stem in lowered:
+            return True
+    return False
+
+
 def _scrub_value_str(v: str) -> str:
     if "eyJ" in v:
         v = _JWT_RE.sub(_JWT_MASK, v)
@@ -80,11 +108,30 @@ def _scrub_value_str(v: str) -> str:
         v = _BEARER_RE.sub(r"\1***", v)
     # Cheap pre-check: a Telegram bot token always contains `:`. Skip regex
     # for the common case (log messages with no colon).
-    if ":" in v:
+    if ":" in v and len(v) >= _TELEGRAM_MIN_LEN:
         v = _TELEGRAM_BOT_TOKEN_RE.sub(_TELEGRAM_TOKEN_MASK, v)
-    if ":" in v or "=" in v:
+    if (":" in v or "=" in v) and _may_hold_kv_secret(v):
         v = _KV_SECRET_RE.sub(_mask_kv_value, v)
-    return _NATIONAL_ID_RE.sub(_NATIONAL_ID_MASK, v)
+    if len(v) >= _NATIONAL_ID_MIN_LEN and _NATIONAL_ID_SCREEN_RE.search(v) is not None:
+        return _NATIONAL_ID_RE.sub(_NATIONAL_ID_MASK, v)
+    return v
+
+
+def _key_verdicts() -> dict[str, bool]:
+    """Memo of ``key -> is sensitive``, dropped whenever ``_SENSITIVE_PATTERNS`` is replaced."""
+    global _key_verdicts_for
+    if _key_verdicts_for is not _SENSITIVE_PATTERNS:
+        _KEY_VERDICTS.clear()
+        _key_verdicts_for = _SENSITIVE_PATTERNS
+    return _KEY_VERDICTS
+
+
+def _classify_key(key: str, verdicts: dict[str, bool]) -> bool:
+    lowered = key.lower()
+    sensitive = any(p in lowered for p in _SENSITIVE_PATTERNS)
+    if len(verdicts) < _KEY_VERDICT_CAP:
+        verdicts[key] = sensitive
+    return sensitive
 
 
 def _scrub_mapping(d: MutableMapping[Any, Any]) -> MutableMapping[Any, Any]:
@@ -92,10 +139,15 @@ def _scrub_mapping(d: MutableMapping[Any, Any]) -> MutableMapping[Any, Any]:
     recursing into nested dict / list values. Non-str keys (e.g. int, tuple
     in metric labels) are skipped for the key-pattern check but their values
     are still recursed into."""
+    verdicts = _key_verdicts()
     for key in list(d):
-        if isinstance(key, str) and any(p in key.lower() for p in _SENSITIVE_PATTERNS):
-            d[key] = _MASK
-            continue
+        if isinstance(key, str):
+            sensitive = verdicts.get(key)
+            if sensitive is None:
+                sensitive = _classify_key(key, verdicts)
+            if sensitive:
+                d[key] = _MASK
+                continue
         v = d[key]
         if isinstance(v, str):
             d[key] = _scrub_value_str(v)

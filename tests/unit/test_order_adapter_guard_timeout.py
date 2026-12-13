@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -136,23 +136,37 @@ async def test_guard_timeout_does_not_call_circuit_breaker_record_failure(tmp_co
 
 
 @pytest.mark.asyncio
-async def test_actual_broker_failure_calls_circuit_breaker_record_failure(tmp_config):
+async def test_actual_broker_failure_calls_circuit_breaker_record_failure(tmp_config, monkeypatch):
     """An actual broker error (non-transient, exhausted retries) DOES call record_failure."""
     adapter = _make_adapter(tmp_config)
-    adapter._api_timeout_s = 0.01
 
-    def _raise(*a, **kw):
-        raise ValueError("broker exploded")
+    broker_call = MagicMock(side_effect=ValueError("broker exploded"))
+
+    async def run_blocking(fn, *args, **kwargs):
+        """Deliver the broker's known error without depending on worker scheduling."""
+        return fn(*args)
+
+    blocking = AsyncMock(side_effect=run_blocking)
+    monkeypatch.setattr(adapter, "_run_blocking_call", blocking)
 
     result = await adapter._call_api(
         "place_order",
-        _raise,
+        broker_call,
         intent=_make_intent(),
         max_retries=0,
     )
 
     assert result is None
+    blocking.assert_awaited_once()
+    assert len(blocking.await_args.args) == 1
+    assert callable(blocking.await_args.args[0])
+    assert blocking.await_args.kwargs.keys() == {"_on_late", "_track_broker", "_safety"}
+    assert callable(blocking.await_args.kwargs["_on_late"])
+    assert blocking.await_args.kwargs["_track_broker"] is True
+    assert blocking.await_args.kwargs["_safety"] is False
+    broker_call.assert_called_once_with()
     adapter.circuit_breaker.record_failure.assert_called_once()
+    assert len(adapter._phantom_order_keys) == 0
 
 
 @pytest.mark.asyncio

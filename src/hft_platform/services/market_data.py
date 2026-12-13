@@ -25,7 +25,13 @@ from hft_platform.engine.event_bus import RingBufferBus
 from hft_platform.events import BidAskEvent, FeatureUpdateEvent, LOBStatsEvent, TickEvent
 from hft_platform.feature.engine import FeatureEngine
 from hft_platform.feed_adapter.lob_engine import LOBEngine
-from hft_platform.feed_adapter.normalizer import MarketDataNormalizer, SymbolMetadata
+from hft_platform.feed_adapter.normalizer import (
+    MarketDataNormalizer,
+    SymbolMetadata,
+    clear_pending_tap_seq,
+    pending_tap_seq,
+    set_pending_tap_seq,
+)
 
 # TODO: replace with BrokerClientProtocol once WU-1 merges
 from hft_platform.feed_adapter.shioaji.signatures import detect_crash_signature
@@ -281,6 +287,9 @@ class MarketDataService(MarketDataObservabilityMixin, MarketDataReconnectMixin, 
         storm_guard: Any | None = None,
         wal_writer: Any | None = None,
     ):
+        self._hotpath_ingress: Any = None
+        self._hotpath_fault: Any = None
+        self._hotpath_read_tsc: Any = None
         self.bus = bus
         # Cache bus method refs to avoid per-tick getattr (DEC-10)
         self._bus_publish_nowait = getattr(bus, "publish_nowait", None)
@@ -883,8 +892,11 @@ class MarketDataService(MarketDataObservabilityMixin, MarketDataReconnectMixin, 
         try:
             while self.running:
                 msg = await self.raw_queue.get()
-                if isinstance(msg, tuple) and len(msg) == 2:
-                    _exchange, raw = msg
+                tap_seq = 0
+                if isinstance(msg, tuple) and len(msg) in (2, 3):
+                    _exchange, raw = msg[0], msg[1]
+                    if len(msg) == 3:
+                        tap_seq = int(msg[2])
                 else:
                     raw = msg
                 self.last_event_ts = timebase.now_s()
@@ -927,7 +939,11 @@ class MarketDataService(MarketDataObservabilityMixin, MarketDataReconnectMixin, 
                             sample = getattr(raw, "code", None) or raw_type
                         logger.info("MD Raw Recv", type=raw_type, sample=str(sample)[:200])
 
-                self._process_raw(raw)
+                set_pending_tap_seq(tap_seq)
+                try:
+                    self._process_raw(raw)
+                finally:
+                    clear_pending_tap_seq()
                 self.raw_queue.task_done()
                 if self.raw_queue.empty():
                     # The next get() suspends on its own.
@@ -1385,7 +1401,26 @@ class MarketDataService(MarketDataObservabilityMixin, MarketDataReconnectMixin, 
     # -- broker callback -----------------------------------------------------
 
     def _on_shioaji_event(self, *args: Any, **kwargs: Any) -> None:
-        """Unified callback for Shioaji events."""
+        """Unified callback for Shioaji events.
+
+        The tap sequence of this callback is taken from the direct tap when one runs here, else from the
+        pending value a dispatcher worker set. It is carried through the raw queue to the normalizer,
+        which runs later on the loop thread, so it is passed explicitly rather than read from a thread-local.
+        """
+        tap_seq = pending_tap_seq()
+        ingress = getattr(self, "_hotpath_ingress", None)
+        if ingress is not None:
+            tap_seq = 0
+            try:
+                cb_tsc = self._hotpath_read_tsc()
+                tap_seq = int(ingress(args, kwargs, cb_tsc) or 0)
+            except Exception:
+                if self._hotpath_fault is not None:
+                    try:
+                        self._hotpath_fault()
+                    except Exception:
+                        logger.exception("hotpath_direct_fault_latch_failed")
+                logger.exception("hotpath_direct_ingress_failed")
         try:
             if not self._raw_first_seen:
                 self._raw_first_seen = True
@@ -1451,7 +1486,10 @@ class MarketDataService(MarketDataObservabilityMixin, MarketDataReconnectMixin, 
                     if isinstance(shards, ShardedMDPipeline):
                         shards.offer(msg)
                     else:
-                        self.loop.call_soon_threadsafe(self._enqueue_raw, exchange, msg)
+                        if tap_seq:
+                            self.loop.call_soon_threadsafe(self._enqueue_raw, exchange, msg, tap_seq)
+                        else:
+                            self.loop.call_soon_threadsafe(self._enqueue_raw, exchange, msg)
                 else:
                     if self._cb_drop_parse_miss:
                         self._cb_drop_parse_miss.inc()
@@ -1979,10 +2017,14 @@ class MarketDataService(MarketDataObservabilityMixin, MarketDataReconnectMixin, 
         finally:
             self._record_pending_puts -= 1
 
-    def _enqueue_raw(self, exchange: Any, msg: Any) -> None:
-        """Enqueue raw quote messages with backpressure handling."""
+    def _enqueue_raw(self, exchange: Any, msg: Any, tap_seq: int = 0) -> None:
+        """Enqueue raw quote messages with backpressure handling.
+
+        A positive tap_seq makes the item a 3-tuple so the consumer can set it pending for the normalizer.
+        """
         try:
-            self.raw_queue.put_nowait((exchange, msg))
+            item = (exchange, msg, tap_seq) if tap_seq else (exchange, msg)
+            self.raw_queue.put_nowait(item)
             self._raw_consecutive_drops = 0
         except asyncio.QueueFull:
             self._raw_dropped_count += 1
