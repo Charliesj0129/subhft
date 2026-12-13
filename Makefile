@@ -125,6 +125,7 @@ typecheck: ## Run mypy type checker
 
 discipline: ## Run AST-based discipline enforcement (HFT-* rules in scripts/check_discipline.py)
 	uv run python scripts/check_discipline.py --ci
+	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_discipline_module_metrics.py
 
 discipline-strict: ## Run discipline enforcement in strict mode (warnings block too)
 	uv run python scripts/check_discipline.py --ci --strict
@@ -155,7 +156,7 @@ commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git
 	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
 
 harness-check: agent-docs-check suppressions-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
-	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_discipline_module_metrics.py tests/unit/test_check_agent_docs_absent_text.py
+	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
 	$(PY) scripts/audit_broad_except.py

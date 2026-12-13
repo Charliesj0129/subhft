@@ -25,35 +25,6 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
-  # ── ExecFillDataLossDetected ────────────────────────────────────
-  - interval: 1m
-    name: fill-data-loss fires on the exported counter series
-    input_series:
-      - series: "exec_fill_data_loss_total"
-        values: "0 0 0 1 1 1 1 1 1 1 1 1"
-    alert_rule_test:
-      - eval_time: 2m
-        alertname: ExecFillDataLossDetected
-        exp_alerts: []
-      - eval_time: 5m
-        alertname: ExecFillDataLossDetected
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-            exp_annotations:
-              summary: "Fill data loss detected"
-              description: "Fill events have been permanently lost."
-
-  - interval: 1m
-    name: fill-data-loss stays quiet while the counter is flat
-    input_series:
-      - series: "exec_fill_data_loss_total"
-        values: "0+0x12"
-    alert_rule_test:
-      - eval_time: 10m
-        alertname: ExecFillDataLossDetected
-        exp_alerts: []
-
   # ── StrategyBoundToNoLiveSymbols ────────────────────────────────
   - interval: 1m
     name: bound-to-no-live-symbols fires during the session
@@ -1872,3 +1843,32 @@ tests:
                 intent-output rule that could not see any of them. Backtested over the 14 days to 2026-09-10: 3
                 firings, all genuine, covering the 09-01/09-02 outage the old rule missed entirely.
               runbook_url: "docs/runbooks/alpha-development-workflow.md"
+
+  # ── ExecFillDataLossDetected ────────────────────────────────────
+  - interval: 1m
+    name: fill-data-loss fires on the exported counter series
+    input_series:
+      - series: "exec_fill_data_loss_total"
+        values: "0 0 0 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ExecFillDataLossDetected
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ExecFillDataLossDetected
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Fill data loss detected"
+              description: "Fill events have been permanently lost."
+
+  - interval: 1m
+    name: fill-data-loss stays quiet while the counter is flat
+    input_series:
+      - series: "exec_fill_data_loss_total"
+        values: "0+0x12"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ExecFillDataLossDetected
+        exp_alerts: []
