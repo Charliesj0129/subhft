@@ -113,9 +113,8 @@ def _run(
         ch_host="localhost",
         ch_user="default",
         ch_password="",
-        chain=True,
         poll_interval_s=0.0,
-        **kwargs,
+        **{"chain": True, **kwargs},
     )
     failures: list[Exception] = []
     monkeypatch.setattr(BackupManager, "_report_failure", lambda self, name, err, dur: failures.append(err))
@@ -144,7 +143,14 @@ def test_first_run_is_a_window_full_with_exact_sql(env, monkeypatch, tmp_path: P
     assert (ok, failures) == (True, [])
     assert client.commands == [FULL_SQL]
     assert _manifest(tmp_path) == [
-        {"name": "daily_20261213", "kind": "full", "base": None, "day": "2026-12-13", "status": "BACKUP_CREATED"}
+        {
+            "name": "daily_20261213",
+            "kind": "full",
+            "base": None,
+            "day": "2026-12-13",
+            "status": "BACKUP_CREATED",
+            "partitions": PARTS,
+        }
     ]
 
 
@@ -164,6 +170,7 @@ def test_incremental_uses_the_latest_created_backup_as_base(env, monkeypatch, tm
         "base": incr,
         "day": "2026-12-13",
         "status": "BACKUP_CREATED",
+        "partitions": PARTS,
     }
 
 
@@ -218,17 +225,17 @@ def test_window_backup_sql_rejects_self_base_and_bad_names() -> None:
     assert window_backup_sql("daily_20261213", list(reversed(PARTS)), None) == FULL_SQL
 
 
-def test_same_day_rerun_refuses_and_runs_nothing(env, monkeypatch, tmp_path: Path) -> None:
+def test_same_day_rerun_is_a_successful_noop_after_created_backup(env, monkeypatch, tmp_path: Path) -> None:
     _seed(tmp_path, "daily_20261213")
     _write_manifest(tmp_path, [("daily_20261213", "full", None, TODAY)])
     client = FakeClient()
 
     ok, failures = _run(tmp_path, client, monkeypatch)
 
-    assert ok is False
+    assert (ok, failures) == (True, [])
     assert client.commands == []
-    assert "already in the chain manifest" in str(failures[0])
     assert _dirs(tmp_path) == ["daily_20261213"]
+    assert [r["name"] for r in _manifest(tmp_path)] == ["daily_20261213"]
 
 
 def test_failed_backup_is_not_recorded(env, monkeypatch, tmp_path: Path) -> None:
@@ -352,7 +359,8 @@ def test_legacy_backups_stay_until_a_window_full_exists(env, monkeypatch, tmp_pa
     assert _dirs(tmp_path) == legacy  # FULL not yet CREATED at cleanup time; ClickHouse is fake
 
 
-def test_legacy_backups_go_once_the_window_full_is_created(env, monkeypatch, tmp_path: Path) -> None:
+def test_legacy_backups_pruned_with_opt_in_once_window_full_created(env, monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HFT_BACKUP_PRUNE_LEGACY", "1")
     legacy = [_n(_ago(3)), _n(_ago(2))]
     full = _n(_ago(1))
     _seed(tmp_path, *legacy, full)
@@ -454,3 +462,158 @@ def test_window_backup_sql_parses_with_clickhouse_format(base: str | None) -> No
     result = _parses(sql)
     assert result.returncode == 0, result.stderr.splitlines()[:3]
     assert "EXCEPT TABLE" in result.stdout
+
+
+# ── Review fixes (FIX FIRST round) ───────────────────────────
+
+
+def test_legacy_cleanup_refused_when_chain_manifest_exists(env, monkeypatch, tmp_path: Path) -> None:
+    # Chain mode switched off after a chain exists: age-based cleanup would orphan or
+    # delete the chain, so the legacy path must refuse and touch nothing.
+    full, incr = _n(_ago(20)), _n(_ago(19))
+    _seed(tmp_path, full, incr)
+    _write_manifest(tmp_path, [(full, "full", None, _ago(20)), (incr, "incremental", full, _ago(19))])
+    client = FakeClient(history=[(full, "BACKUP_CREATED"), (incr, "BACKUP_CREATED")])
+
+    ok, failures = _run(tmp_path, client, monkeypatch, chain=False, retain_days=1)
+
+    assert ok is False
+    assert "chain_manifest.json" in str(failures[0])
+    assert client.commands == []
+    assert _dirs(tmp_path) == [full, incr]
+    mgr = BackupManager(backup_dir=str(tmp_path), ch_host="localhost", retain_days=1, chain=False)
+    with pytest.raises(BackupError, match="chain_manifest.json"):
+        mgr._cleanup_old_backups()
+    assert _dirs(tmp_path) == [full, incr]
+
+
+def test_missing_chain_dir_plans_full_when_base_dir_missing(env, monkeypatch, tmp_path: Path) -> None:
+    full, incr = _n(_ago(3)), _n(_ago(1))
+    _seed(tmp_path, full)  # the newest incremental's directory is gone
+    _write_manifest(tmp_path, [(full, "full", None, _ago(3)), (incr, "incremental", full, _ago(1))])
+    client = FakeClient()
+
+    ok, failures = _run(tmp_path, client, monkeypatch)
+
+    assert (ok, failures) == (True, [])
+    assert client.commands == [FULL_SQL]
+    assert _manifest(tmp_path)[-1]["kind"] == "full"
+    assert _manifest(tmp_path)[-1]["base"] is None
+
+
+def test_backup_script_passes_chain_flag_with_default_off() -> None:
+    script = (Path(__file__).resolve().parents[2] / "scripts" / "clickhouse_backup.sh").read_text()
+    assert '-e HFT_BACKUP_CHAIN="${HFT_BACKUP_CHAIN:-0}"' in script
+
+
+def test_manifest_records_window_partitions_after_full(env, monkeypatch, tmp_path: Path) -> None:
+    ok, _ = _run(tmp_path, FakeClient(), monkeypatch)
+
+    assert ok is True
+    assert _manifest(tmp_path)[-1]["partitions"] == PARTS
+
+
+class RestoreClient:
+    """Fake client for verify_restore: equal counts, records every query."""
+
+    def __init__(self) -> None:
+        self.queries: list[tuple[str, Any]] = []
+        self.commands: list[str] = []
+
+    def command(self, sql: str) -> None:
+        self.commands.append(sql)
+
+    def query(self, sql: str, parameters: Any = None) -> MagicMock:
+        self.queries.append((sql, parameters))
+        result = MagicMock()
+        result.result_rows = [("market_data",), ("orders",)] if "system.tables" in sql else [(7,)]
+        return result
+
+
+def test_verify_restore_compares_window_partitions_only_for_window_backup(monkeypatch, tmp_path: Path) -> None:
+    name = "daily_20261212"
+    (tmp_path / "chain_manifest.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "backups": [
+                    {
+                        "name": name,
+                        "kind": "full",
+                        "base": None,
+                        "day": "2026-12-12",
+                        "status": "BACKUP_CREATED",
+                        "partitions": PARTS,
+                    }
+                ],
+            }
+        )
+    )
+    client = RestoreClient()
+    monkeypatch.setattr(BackupManager, "_client", lambda self: client)
+    mgr = BackupManager(backup_dir=str(tmp_path), ch_host="localhost", chain=True)
+
+    result = mgr.verify_restore(name)
+
+    assert result == {"market_data": (7, 7), "orders": (7, 7)}
+    md = [(s, p) for s, p in client.queries if "market_data" in s and "count()" in s]
+    assert md == [
+        (
+            "SELECT count() FROM hft.market_data WHERE _partition_id IN {partitions:Array(String)}",
+            {"partitions": PARTS},
+        ),
+        (
+            "SELECT count() FROM hft_restore_test.market_data WHERE _partition_id IN {partitions:Array(String)}",
+            {"partitions": PARTS},
+        ),
+    ]
+    orders = [s for s, _ in client.queries if "orders" in s]
+    assert orders == ["SELECT count() FROM hft.orders", "SELECT count() FROM hft_restore_test.orders"]
+
+
+def test_verify_restore_compares_whole_table_for_legacy_backup(monkeypatch, tmp_path: Path) -> None:
+    client = RestoreClient()
+    monkeypatch.setattr(BackupManager, "_client", lambda self: client)
+    mgr = BackupManager(backup_dir=str(tmp_path), ch_host="localhost")
+
+    assert mgr.verify_restore("daily_20261101") == {"market_data": (7, 7), "orders": (7, 7)}
+    assert ("SELECT count() FROM hft.market_data", None) in client.queries
+
+
+def test_legacy_backups_kept_without_prune_opt_in(env, monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("HFT_BACKUP_PRUNE_LEGACY", raising=False)
+    legacy = [_n(_ago(3)), _n(_ago(2))]
+    full = _n(_ago(1))
+    _seed(tmp_path, *legacy, full)
+    _write_manifest(tmp_path, [(full, "full", None, _ago(1))])
+
+    ok, _ = _run(tmp_path, FakeClient(), monkeypatch)
+
+    assert ok is True
+    assert _dirs(tmp_path) == sorted([*legacy, full])
+
+
+def test_save_manifest_fsyncs_file_then_directory(monkeypatch, tmp_path: Path) -> None:
+    import os
+
+    from hft_platform.ops.backup_chain import BackupRecord
+
+    events: list[str] = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd: int) -> None:
+        events.append("fsync-dir" if Path(f"/proc/self/fd/{fd}").resolve() == tmp_path.resolve() else "fsync-file")
+        real_fsync(fd)
+
+    def replace(src: Any, dst: Any) -> None:
+        events.append("replace")
+        real_replace(src, dst)
+
+    monkeypatch.setattr("hft_platform.ops.backup.os.fsync", fsync)
+    monkeypatch.setattr("hft_platform.ops.backup.os.replace", replace)
+    mgr = BackupManager(backup_dir=str(tmp_path), ch_host="localhost", chain=True)
+
+    mgr._save_manifest([BackupRecord("daily_20261212", "full", None, date(2026, 12, 12), "BACKUP_CREATED")])
+
+    assert events == ["fsync-file", "replace", "fsync-dir"]
+    assert [r["name"] for r in _manifest(tmp_path)] == ["daily_20261212"]
