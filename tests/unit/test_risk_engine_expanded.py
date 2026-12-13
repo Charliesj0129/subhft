@@ -90,7 +90,7 @@ def engine(tmp_path: Any, _mock_singletons: None) -> RiskEngine:
     cfg_path = _write_config(str(tmp_path))
     iq: asyncio.Queue = asyncio.Queue()
     oq: asyncio.Queue = asyncio.Queue()
-    return RiskEngine(cfg_path, iq, oq)
+    return RiskEngine(cfg_path, iq, oq, position_provider=lambda *_: 0)
 
 
 # ---------------------------------------------------------------------------
@@ -292,9 +292,10 @@ class TestReloadConfig:
             "strategies": {"s1": {}},
         }
         engine.on_config_reload(new_cfg)
-        assert engine.config is new_cfg
+        assert engine.config == new_cfg
+        assert engine.config is not new_cfg
         for v in engine.validators:
-            assert v.config is new_cfg
+            assert v.config is engine.config
 
     def test_reload_config_reads_file(self, engine: RiskEngine, tmp_path: Any) -> None:
         # Rewrite the config file with changed value

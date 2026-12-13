@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from hft_platform.recorder.loader import WALLoaderService
+from tests.unit.time_stub import sleepless_time
 
 
 class TestLoaderInsertRetry(unittest.TestCase):
@@ -55,15 +56,9 @@ class TestLoaderInsertRetry(unittest.TestCase):
         self.assertTrue(result)
         loader.ch_client.insert.assert_called_once()
 
-    @patch("time.sleep")
-    def test_insert_batch_retry_on_failure(self, mock_sleep):
+    @patch("hft_platform.recorder._loader_ch.time", new_callable=sleepless_time)
+    def test_insert_batch_retry_on_failure(self, stub_time):
         """Test insert retries on transient failure."""
-        # ``patch("time.sleep")`` replaces the attribute on the *stdlib* module,
-        # so the mock records every sleep in the process for as long as the
-        # patch is active -- including ones made by background threads other
-        # tests left running. ``mock_sleep.call_count`` was therefore a count of
-        # unrelated work: 80 instead of 2 in CI on 2026-09-01, green locally.
-        # Attribute the sleeps by thread instead.
         own_sleeps: list[float] = []
         this_thread = threading.get_ident()
 
@@ -71,7 +66,7 @@ class TestLoaderInsertRetry(unittest.TestCase):
             if threading.get_ident() == this_thread:
                 own_sleeps.append(seconds)
 
-        mock_sleep.side_effect = _record
+        stub_time.sleep.side_effect = _record
 
         loader = WALLoaderService(wal_dir=self.wal_dir, archive_dir=self.archive_dir)
         loader.ch_client = MagicMock()
@@ -90,8 +85,8 @@ class TestLoaderInsertRetry(unittest.TestCase):
         self.assertEqual(loader.ch_client.insert.call_count, 3)
         self.assertEqual(len(own_sleeps), 2)
 
-    @patch("time.sleep")
-    def test_insert_batch_fails_after_max_retries(self, mock_sleep):
+    @patch("hft_platform.recorder._loader_ch.time", new_callable=sleepless_time)
+    def test_insert_batch_fails_after_max_retries(self, stub_time):
         """Test insert fails after max retries exhausted."""
         loader = WALLoaderService(wal_dir=self.wal_dir, archive_dir=self.archive_dir)
         loader.ch_client = MagicMock()

@@ -439,7 +439,7 @@ class TestProcessSingleFile:
         assert result is False
         svc._quarantine_corrupt_file.assert_called_once()
 
-    def test_insert_failure_writes_to_dlq(self, tmp_path):
+    def test_insert_failure_retains_wal_for_retry(self, tmp_path):
         svc = _make_svc(tmp_path)
         svc._insert_with_dedup = MagicMock(return_value=False)
         os.makedirs(svc.wal_dir)
@@ -448,16 +448,18 @@ class TestProcessSingleFile:
         fpath = _make_wal_file(svc.wal_dir, "market_data_300.jsonl", json.dumps(row) + "\n")
         result = process_single_file(svc, fpath, force=True)
         assert result is False
-        svc._write_to_dlq.assert_called_once()
+        svc._write_to_dlq.assert_not_called()
+        assert os.path.exists(fpath)
 
-    def test_empty_file_archived_without_insert(self, tmp_path):
+    def test_empty_file_quarantined_without_insert(self, tmp_path):
         svc = _make_svc(tmp_path)
         os.makedirs(svc.wal_dir)
         os.makedirs(svc.archive_dir)
         fpath = _make_wal_file(svc.wal_dir, "market_data_400.jsonl", "")
         result = process_single_file(svc, fpath, force=True)
-        assert result is True
+        assert result is False
         svc._insert_with_dedup.assert_not_called()
+        svc._quarantine_corrupt_file.assert_called_once()
 
     def test_strict_order_rejects_out_of_order_file(self, tmp_path):
         svc = _make_svc(tmp_path)

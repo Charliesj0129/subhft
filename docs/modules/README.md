@@ -7,6 +7,7 @@
 
 | Module | Doc | Responsibility |
 |--------|-----|----------------|
+| `hotpath/` | [hotpath.md](hotpath.md) | Compiled tick-to-command kernel and packed rings |
 | `feed_adapter/` | [feed_adapter.md](feed_adapter.md) | Multi-broker ingestion, normalization, LOB |
 | `feature/` | [feature.md](feature.md) | 27 LOB-derived features (v3), burst detection |
 | `engine/` | [engine.md](engine.md) | RingBufferBus event routing (Disruptor pattern) |

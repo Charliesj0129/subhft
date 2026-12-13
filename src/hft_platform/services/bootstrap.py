@@ -26,14 +26,19 @@ from hft_platform.feature.engine import FeatureEngine
 from hft_platform.feature.profile import load_feature_profile_registry
 from hft_platform.feature.rollout import load_feature_rollout_controller
 from hft_platform.feed_adapter.normalizer import SymbolMetadata
+from hft_platform.hotpath.assembly import MODE_OFF as HOTPATH_OFF
+from hft_platform.hotpath.assembly import load_hotpath_config
 from hft_platform.observability.latency import LatencyRecorder
 from hft_platform.ops.manual_rearm import ManualRearmGate
 from hft_platform.ops.platform_inputs import PlatformDegradeInputs
 from hft_platform.ops.strategy_governor import parse_persisted_quarantines
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.recorder.worker import RecorderService
+from hft_platform.risk.admission import MODE_ENFORCE, bind_risk_engine, pending_ledger_mode, refuse_multiple_accounts
+from hft_platform.risk.admission_journal import AdmissionJournal
 from hft_platform.risk.engine import RiskEngine
 from hft_platform.risk.storm_guard import StormGuard
+from hft_platform.services._md_sharded import md_workers_from_env
 from hft_platform.services.market_data import MarketDataService
 from hft_platform.services.registry import ServiceRegistry
 from hft_platform.strategy.runner import StrategyRunner
@@ -340,6 +345,7 @@ class SystemBootstrapper:
         self._lease_refresh_lost: bool = False
         self._on_lease_lost: Any | None = None  # callback: storm_guard.trigger_halt
         self._last_role: str = "engine"
+        self.hotpath_assembly: Any | None = None
 
     def _get_runtime_role(self) -> str:
         raw = os.getenv("HFT_RUNTIME_ROLE", "engine").strip().lower().replace("-", "_")
@@ -440,6 +446,80 @@ class SystemBootstrapper:
         except Exception as exc:
             logger.debug("operation_fallback", error=str(exc))
             return
+
+    def _wire_pending_admission(self, risk_engine: RiskEngine, order_client: Any) -> None:
+        """Bind one SharedAdmission to the risk engine when HFT_PENDING_LEDGER=enforce.
+
+        off (default) builds nothing, so the assembly is the pre-ledger one. enforce
+        refuses startup when more than one trading account is configured; the
+        gateway, when enabled, receives the same object via risk_engine.admission.
+        The account is read from get_default_account_id() at each admission,
+        because the broker session is not authenticated yet at boot.
+        """
+        if pending_ledger_mode() != MODE_ENFORCE:
+            return
+        refuse_multiple_accounts(self.settings)
+        account_provider = getattr(order_client, "get_default_account_id", None)
+        if not callable(account_provider):
+            raise RuntimeError("HFT_PENDING_LEDGER=enforce needs a broker with get_default_account_id()")
+        bind_risk_engine(risk_engine, account_provider, journal=AdmissionJournal())
+        logger.info("pending_admission_enforced")
+
+    def _wire_hotpath(
+        self,
+        strategy_runner: Any,
+        family_resolver: Any,
+        price_scale_provider: Any,
+        order_client: Any,
+    ) -> Any | None:
+        """Build the compiled hot-path assembly when hotpath.mode is shadow or enforce.
+
+        off (default) returns before anything is built or imported, so the service graph is the
+        pre-switch one. enforce raises HotpathBootRefused (startup refused) when a precondition fails.
+        The engine itself is built later, on the assembly thread, once R47's contract is resolved.
+        """
+        config = load_hotpath_config()
+        if config.mode == HOTPATH_OFF:
+            return None
+        md_workers = md_workers_from_env()
+        if md_workers >= 1:
+            if config.mode == "enforce":
+                from hft_platform.hotpath.assembly import HotpathBootRefused
+
+                raise HotpathBootRefused(
+                    "hotpath.mode=enforce refuses sharded market data (HFT_MD_WORKERS>=1): "
+                    "the tap sequence is not carried through MD shards"
+                )
+            logger.error("hotpath_refused_sharded_md", workers=md_workers)
+            return None
+        if self._resolve_broker_id() == "fubon" and config.mode == "enforce":
+            from hft_platform.hotpath.assembly import HotpathBootRefused
+
+            raise HotpathBootRefused("hotpath.mode=enforce refuses Fubon: compiled order dispatch is not ported")
+        from hft_platform.hotpath.assembly import build_hotpath_assembly
+
+        return build_hotpath_assembly(
+            settings=self.settings,
+            strategies=list(getattr(strategy_runner, "strategies", None) or ()),
+            family_resolver=family_resolver,
+            price_scale=price_scale_provider.price_scale,
+            order_client=order_client,
+            config=config,
+        )
+
+    def _wire_hotpath_ingress(self, md_client: Any, md_service: Any, broker_id: str) -> None:
+        if self.hotpath_assembly is not None:
+            ingress = self.hotpath_assembly.ingest_callback
+            setter = getattr(md_client, "set_hotpath_ingress", None)
+            if setter is not None:
+                setter(ingress)
+            else:
+                from hft_platform.hotpath._intrinsics import read_tsc
+
+                read_tsc()
+                md_service._hotpath_fault = self.hotpath_assembly._latch_current_ingress_fault
+                md_service._hotpath_read_tsc = read_tsc
+                md_service._hotpath_ingress = ingress
 
     def _check_session_ownership(self, role: str) -> bool:
         """Non-blocking preflight: warn if another runtime already holds the feed session.
@@ -1127,6 +1207,7 @@ class SystemBootstrapper:
             position_provider=position_store,
             storm_guard=storm_guard,
         )
+        self._wire_pending_admission(risk_engine, order_client)
         # Late-bind risk_engine to router (created after router due to dependency order)
         exec_service.set_risk_engine(risk_engine)
         # Late-bind phantom resolver for orphaned fill auto-reconciliation.
@@ -1180,6 +1261,7 @@ class SystemBootstrapper:
                 dedup_store=dedup_store,
                 storm_guard=storm_guard,
                 policy=gateway_policy,
+                admission=risk_engine.admission,
             )
 
         # StrategyRunner: use intent_channel when gateway enabled, else risk_queue
@@ -1251,6 +1333,13 @@ class SystemBootstrapper:
         # fragile alias-dict propagation that was the Bug 12 root cause.
         if hasattr(order_adapter, "set_contract_resolver"):
             order_adapter.set_contract_resolver(family_resolver)
+        self.hotpath_assembly = self._wire_hotpath(strategy_runner, family_resolver, price_scale_provider, order_client)
+        self._wire_hotpath_ingress(md_client, md_service, broker_id)
+        if self.hotpath_assembly is not None:
+            md_service.publish_full_events = True
+            self.hotpath_assembly.bind_runtime(risk_engine, position_store, order_adapter)
+            strategy_runner.hotpath_assembly = self.hotpath_assembly
+            exec_service.hotpath_assembly = self.hotpath_assembly
 
         # After broker login+subscription, re-resolve strategy/governor symbols with alias map
         md_service._post_connect_hooks.append(strategy_runner.resolve_symbol_aliases)

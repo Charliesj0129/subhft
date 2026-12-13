@@ -9,7 +9,7 @@
 ```
 Base YAML (config/base/main.yaml)
   → Env YAML (config/env/{mode}/main.yaml)
-    → config/settings.py
+    → optional local settings.py overrides
       → 環境變數 (HFT_*, CLICKHOUSE_*, REDIS_*, ...)
         → CLI 參數 (--mode, --symbols, ...)
 ```
@@ -235,6 +235,8 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
 | `HFT_GATEWAY_ENABLED` | `0` | `1` = 啟用 CE-M2 Order/Risk Gateway（多節點路由） | 單節點部署保持 `0` |
+| `HFT_PENDING_LEDGER` | `off` | 共用 pending-exposure admission（`risk/admission.py` 的 `SharedAdmission`），gateway on/off 兩條路徑用同一物件。`off` = 不建立 admission，組裝與先前完全相同；`enforce` = 每筆 NEW 在進入 `order_queue` 或 `OrderAdapter.execute` 前原子保留 pending 數量（反向在途單不互抵、HALT 時只允許不跨過 0 的減倉、DLQ 重送時排除自身保留量重新驗證），並停用 gateway `ExposureStore` 的依年齡釋放（`HFT_EXPOSURE_ORDER_TTL_S` 失效）。帳號於每次 admission 由 `get_default_account_id()` 取得，空值即拒單；其他值在開機時拒絕啟動 | 僅開機讀取。`enforce` 會在送出 NEW 前等待預留紀錄落盤，異常時拒絕新增委託。成交套用與終態證據決定釋放時機。重啟仍需對帳，詳見[預留帳本](../modules/pending-exposure-ledger.md) |
+| `HFT_TRADING_ACCOUNTS` | 空值 | 逗號分隔的交易帳號清單（與 settings `trading_accounts` 合併）。`HFT_PENDING_LEDGER=enforce` 時超過一個不同帳號即拒絕啟動 | 單帳號部署可不設 |
 | `HFT_GATEWAY_HA_ENABLED` | `0` | `1` = 啟用 active/standby leader lease gating | 單節點維持 `0` |
 | `HFT_GATEWAY_LEADER_LEASE_PATH` | `.state/gateway_leader.lock` | Gateway leader lease 檔案路徑 | 主備需共享同一路徑 |
 | `HFT_GATEWAY_LEADER_LEASE_REFRESH_S` | `0.5` | Leader lease heartbeat 週期（秒） | 小於 0.5 可加速切換但增加 I/O |
@@ -303,6 +305,7 @@ Shadow deployment note:
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
 | `HFT_EXPOSURE_MAX_SYMBOLS` | `10000` | ExposureStore 最大標的數（記憶體基數上限） | 標的少時可縮小至 1000 |
+| `HFT_EXPOSURE_MAX_ORDERS` | `10000` | ExposureStore 具名訂單預留數上限 | 滿載時拒絕新增具名預留；未知訂單不依 TTL 釋放 |
 | `HFT_RECORDER_MODE` | `direct` | `wal_first` = WAL-only 寫入路徑（CE-M3） | 生產環境建議 `wal_first` |
 | `HFT_TS_TZ` | `Asia/Taipei` | 時區假設（無時區時間戳解析） | 跨區部署務必顯式設定 |
 | `HFT_RECONNECT_TZ` | `Asia/Taipei` | reconnect 時段判斷時區 | 與 `HFT_TS_TZ` 保持一致 |
@@ -324,8 +327,9 @@ Shadow deployment note:
 | `HFT_STORMGUARD_ORDER_RTT_STORM_WINDOW_S` | `60` | 上述幾筆須落在幾秒內 | 配合 count |
 | `HFT_STORMGUARD_ORDER_RTT_STORM_DWELL_S` | `300` | 最後一筆慢單後要安靜幾秒 STORM 才結束 | 越長擺盪越少、停報價越久 |
 | `HFT_RECON_LATCH_RELEASE_AFTER_CLEAN` | `2` | 連續幾次乾淨對帳自動解除 `reconciliation_mismatch` latch | 至少 1 |
-| `HFT_DIAG_TRACE_ENABLED` | `0` | `1` = 啟用事件決策 trace 採樣 | 僅事故期間啟用 |
-| `HFT_DIAG_TRACE_SAMPLE_EVERY` | `100` | 每 N 事件採樣一筆決策 trace | 流量大時可提高 |
+| `HFT_DIAG_TRACE_ENABLED` | `0` | `1` = 啟用背景決策 trace，關鍵事件不取樣 | 僅事故期間啟用 |
+| `HFT_DIAG_TRACE_SAMPLE_EVERY` | `100` | 每 N 筆非關鍵事件記錄一筆 | 流量大時可提高 |
+| `HFT_DIAG_TRACE_BUFFER_CAPACITY` | `8192` | 背景決策 trace 緩衝筆數，下限 1，無法解析的值使用預設值 | 滿載時丟棄新事件，累計於 `trace_buffer_dropped_total` |
 | `HFT_ALPHA_AUDIT_ENABLED` | `0` | `1` = 啟用 Alpha 審計模式（release gate 必須設置） | `release-first-ops-gate` 前必須設為 `1` |
 | `HFT_FRONT_MONTH_WATCH_S` | `60` | 近月一致性檢查間隔（秒）：行情是否訂到交易所規則的近月、各策略是否在近月；輸出 `front_month_*` gauge（`ops/front_month_watch.py`） | `0` = 停用（`FrontMonthWatchStalled` 會告警） |
 

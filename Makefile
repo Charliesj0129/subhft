@@ -48,7 +48,7 @@ test-collect: ## Verify all tests can be collected (no import errors)
 	uv run pytest tests/unit --collect-only -q
 
 coverage: ## Run tests with coverage (70% minimum)
-	uv run pytest tests/unit --cov-fail-under=70 -q -n auto --dist worksteal
+	uv run pytest tests/unit --cov-fail-under=70 --cov-report=xml -q -n auto --dist worksteal
 
 coverage-html: ## Generate HTML coverage report
 	uv run pytest tests/unit --cov-report=html:htmlcov
@@ -155,8 +155,23 @@ suppressions-check: ## No new reasonless noqa/type-ignore in src (ratchet: scrip
 commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
 	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
 
-harness-check: agent-docs-check suppressions-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
-	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py
+.PHONY: p0-evidence-check
+p0-evidence-check: ## Verify P0 targets, status columns and command inputs
+	$(PY) scripts/check_p0_evidence.py
+
+harness-check: agent-docs-check suppressions-check p0-evidence-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
+	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_p0_evidence.py
+	uv run pytest --no-cov -q -p no:cacheprovider \
+		tests/unit/test_shared_admission.py tests/unit/test_admission_journal.py tests/unit/test_admission_release_adapter.py \
+		tests/unit/hotpath/test_hotpath_assembly.py::test_full_journal_blocks_arming_on_initial_build_and_roll \
+		tests/unit/hotpath/test_hotpath_journal.py::test_segment_header_survives_partial_writes_or_refuses_no_progress \
+		tests/unit/hotpath/test_hotpath_journal.py::test_full_flag_clears_only_after_breaker_transition_is_published \
+		tests/unit/test_check_coverage_domains.py tests/unit/test_roadmap_07_default_assembly.py \
+		tests/unit/test_unit01_causal_trace.py \
+		tests/unit/test_unit09_directory_sync_coalescing.py tests/unit/test_unit09_recorder_single_copy.py \
+		tests/unit/test_unit10_branch_closure_execution.py tests/unit/test_unit10_branch_closure_order.py \
+		tests/unit/test_unit10_branch_closure_risk.py
+	$(PY) scripts/roadmap/unit01_causal_probe.py
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
 	$(PY) scripts/audit_broad_except.py
@@ -254,6 +269,7 @@ clean-all: clean ## Clean everything
 # ============================================================================
 
 ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check coverage ## Run full CI pipeline locally
+	$(MAKE) coverage-domain
 
 .PHONY: test-unit-ci coverage-branch-gate coverage-domain coverage-markdown test-integration-ci test-clickhouse-writer-smoke
 .PHONY: perf-gate-default perf-gate-recorder-io perf-gate-risk-heavy
@@ -275,7 +291,7 @@ coverage-branch-gate: ## Enforce minimum coverage threshold from latest unit-tes
 	uv run coverage report --fail-under=70
 
 coverage-domain: ## Enforce per-package coverage floors (risk/order/execution/gateway/recorder/alpha)
-	uv run python scripts/check_coverage_domains.py coverage.xml
+	uv run python scripts/check_coverage_domains.py --require-all coverage.xml
 
 coverage-markdown: ## Print coverage summary in markdown-friendly text
 	uv run coverage report

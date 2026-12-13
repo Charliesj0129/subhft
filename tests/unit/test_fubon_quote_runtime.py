@@ -1478,7 +1478,7 @@ class TestMessageRouting:
     ) -> None:
         from hft_platform.feed_adapter.fubon.quote_runtime import FubonQuoteRuntime
 
-        def boom(self: Any, msg: Any) -> None:
+        def boom(self: Any, msg: Any, cb_tsc: int | None = None) -> None:
             raise RuntimeError("router bug")
 
         monkeypatch.setattr(FubonQuoteRuntime, "_route_data", boom)

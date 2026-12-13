@@ -6,6 +6,7 @@ Verifies that write_to_dlq() calls fsync to ensure crash safety.
 from __future__ import annotations
 
 import os
+import stat
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -26,10 +27,19 @@ def test_dlq_write_calls_fsync(tmp_path):
     svc = _make_svc(tmp_path)
     rows = [{"symbol": "2330", "price": 100}]
 
-    with patch("os.fsync", wraps=os.fsync) as mock_fsync:
+    synced = []
+    real_fsync = os.fsync
+
+    def record_fsync(fd):
+        synced.append(os.fstat(fd).st_mode)
+        real_fsync(fd)
+
+    with patch("os.fsync", side_effect=record_fsync):
         write_to_dlq(svc, "market_data", rows, "test error")
 
-    assert mock_fsync.call_count == 1, f"Expected 1 fsync call, got {mock_fsync.call_count}"
+    assert len(synced) == 2
+    assert stat.S_ISREG(synced[0])
+    assert stat.S_ISDIR(synced[1])
 
 
 def test_dlq_write_creates_file(tmp_path):

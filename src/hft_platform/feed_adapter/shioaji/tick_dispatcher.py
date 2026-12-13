@@ -27,14 +27,27 @@ from typing import Any, Callable
 
 from structlog import get_logger
 
+from hft_platform.feed_adapter.normalizer import clear_pending_tap_seq, set_pending_tap_seq
 from hft_platform.feed_adapter.shioaji import router as _router
 
 logger = get_logger("feed_adapter.tick_dispatcher")
 
 _USE_RING_BUFFER: bool = os.environ.get("HFT_TICK_RING_BUFFER", "0") == "1"
 
-# Type alias for queue items: (args, kwargs) or None (sentinel).
-_Item = tuple[tuple[Any, ...], dict[str, Any]] | None
+_Item = tuple[tuple[Any, ...], dict[str, Any], int] | None
+
+
+def _run_with_tap(handler: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any], tap_seq: int) -> None:
+    """Run one legacy handler with its callback's tap sequence pending, clearing it afterwards.
+
+    The pending value is cleared in a finally, so a handler that raises cannot leak its tap
+    sequence into the next callback handled on the same thread.
+    """
+    set_pending_tap_seq(tap_seq)
+    try:
+        handler(*args, **kwargs)
+    finally:
+        clear_pending_tap_seq()
 
 
 class TickDispatcher:
@@ -76,6 +89,10 @@ class TickDispatcher:
         "_processed",
         "_use_deque",
         "_on_drop_callback",
+        "_hotpath_ingress",
+        "_hotpath_fault",
+        "_hotpath_read_tsc",
+        "hotpath_errors",
     )
 
     def __init__(
@@ -110,6 +127,19 @@ class TickDispatcher:
         # (e.g., FeatureEngine.mark_gap_all). Invoked on broker callback
         # thread, so callback MUST be cheap and non-blocking.
         self._on_drop_callback: Callable[[], None] | None = None
+        self._hotpath_ingress: Any = None
+        self._hotpath_fault: Any = None
+        self._hotpath_read_tsc: Any = None
+        self.hotpath_errors = 0
+
+    def set_hotpath_ingress(self, ingress: Any) -> None:
+        if ingress is not None:
+            from hft_platform.hotpath._intrinsics import read_tsc
+
+            read_tsc()
+            self._hotpath_read_tsc = read_tsc
+        self._hotpath_fault = getattr(getattr(ingress, "__self__", None), "_latch_current_ingress_fault", None)
+        self._hotpath_ingress = ingress
 
     # ------------------------------------------------------------------
     # Public read-only counters (for diagnostics / backward compat)
@@ -136,18 +166,37 @@ class TickDispatcher:
     # ------------------------------------------------------------------
 
     def enqueue_tick(self, *args: Any, **kwargs: Any) -> None:
-        """Non-blocking callback ingress: broker thread enqueues, worker executes."""
+        """Non-blocking callback ingress: broker thread enqueues, worker executes.
+
+        The hot-path tap runs first and returns this callback's tap sequence (0 when refused). The
+        sequence travels with the queued item and is pending while the legacy handler runs, so the
+        normalizer stamps it on the event this callback produces.
+        """
+        ingress = self._hotpath_ingress
+        tap_seq = 0
+        if ingress is not None:
+            try:
+                cb_tsc = self._hotpath_read_tsc()
+                tap_seq = int(ingress(args, kwargs, cb_tsc) or 0)
+            except Exception:
+                if self._hotpath_fault is not None:
+                    try:
+                        self._hotpath_fault()
+                    except Exception:
+                        logger.exception("hotpath_quote_fault_latch_failed")
+                self.hotpath_errors += 1
+                logger.exception("hotpath_quote_ingress_failed", errors=self.hotpath_errors)
         metrics = self._metrics
         start_ns = time.perf_counter_ns() if metrics else 0
         try:
             if not self._quote_dispatch_async:
-                self._process_tick_fn(*args, **kwargs)
+                _run_with_tap(self._process_tick_fn, args, kwargs, tap_seq)
                 return
             self.start_worker()
             if self._use_deque:
-                self._enqueue_deque(args, kwargs, metrics)
+                self._enqueue_deque(args, kwargs, tap_seq, metrics)
             else:
-                self._enqueue_queue(args, kwargs, metrics)
+                self._enqueue_queue(args, kwargs, tap_seq, metrics)
         finally:
             if metrics and hasattr(metrics, "shioaji_quote_callback_ingress_latency_ns"):
                 try:
@@ -160,15 +209,16 @@ class TickDispatcher:
         self,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
+        tap_seq: int,
         metrics: Any | None,
     ) -> None:
         """Enqueue via queue.Queue (legacy path)."""
         q = self._queue
         if q is None:
-            self._process_tick_fn(*args, **kwargs)
+            _run_with_tap(self._process_tick_fn, args, kwargs, tap_seq)
             return
         try:
-            q.put_nowait((args, kwargs))
+            q.put_nowait((args, kwargs, tap_seq))
             self._enqueued += 1
             if metrics and (self._enqueued % self._metrics_every == 0):
                 try:
@@ -184,6 +234,7 @@ class TickDispatcher:
         self,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
+        tap_seq: int,
         metrics: Any | None,
     ) -> None:
         """Enqueue via bounded deque (lock-free path).
@@ -196,14 +247,14 @@ class TickDispatcher:
         dq = self._deque
         ev = self._deque_event
         if dq is None or ev is None:
-            self._process_tick_fn(*args, **kwargs)
+            _run_with_tap(self._process_tick_fn, args, kwargs, tap_seq)
             return
         # len(deque) is O(1) and atomic in CPython.
         if len(dq) >= self._queue_size:
             self._on_drop(metrics)
             return
         # append is atomic in CPython (GIL-protected C call).
-        dq.append((args, kwargs))
+        dq.append((args, kwargs, tap_seq))
         self._enqueued += 1
         if metrics and (self._enqueued % self._metrics_every == 0):
             try:
@@ -286,9 +337,9 @@ class TickDispatcher:
                         continue
                     batch_count = 0
 
-                    a, kw = item
+                    a, kw, tap = item
                     try:
-                        process_fn(*a, **kw)
+                        _run_with_tap(process_fn, a, kw, tap)
                     except Exception as exc:
                         logger.error("Quote dispatch worker error", error=str(exc))
                     batch_count += 1
@@ -300,9 +351,9 @@ class TickDispatcher:
                             break
                         if nxt is None:
                             continue
-                        na, nkw = nxt
+                        na, nkw, ntap = nxt
                         try:
-                            process_fn(*na, **nkw)
+                            _run_with_tap(process_fn, na, nkw, ntap)
                         except Exception as exc:
                             logger.error("Quote dispatch worker error", error=str(exc))
                         batch_count += 1
@@ -365,9 +416,9 @@ class TickDispatcher:
                                 break
                             if item is None:
                                 continue
-                            a, kw = item
+                            a, kw, tap = item
                             try:
-                                process_fn(*a, **kw)
+                                _run_with_tap(process_fn, a, kw, tap)
                             except Exception as exc:
                                 logger.error("Quote dispatch worker error", error=str(exc))
                             batch_count += 1

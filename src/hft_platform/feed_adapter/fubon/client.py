@@ -62,6 +62,7 @@ class FubonClient:
         "_order_gateway",
         "_account_gateway",
         "_quote_runtime",
+        "_hotpath_ingress",
         "_symbols",
     )
 
@@ -85,6 +86,7 @@ class FubonClient:
         # Re-initialised with a real SDK handle after login().
         self._order_gateway: FubonOrderGateway = FubonOrderGateway(sdk=None)
         self._account_gateway: FubonAccountGateway = FubonAccountGateway(sdk=None)
+        self._hotpath_ingress: Any = None
         self._quote_runtime: FubonQuoteRuntime = FubonQuoteRuntime(sdk=None)
 
     # ------------------------------------------------------------------ #
@@ -143,6 +145,8 @@ class FubonClient:
         # A second login replaces the runtime: stop the old one first, or its socket and its slot stay held.
         self._quote_runtime.stop()
         self._quote_runtime = FubonQuoteRuntime(sdk=sdk)
+        if self._hotpath_ingress is not None:
+            self._quote_runtime.set_hotpath_ingress(self._hotpath_ingress)
         if self._on_order_cb is not None and self._on_deal_cb is not None:
             try:
                 self._wire_execution_callbacks()
@@ -178,6 +182,10 @@ class FubonClient:
     # Quote / subscription
     # ------------------------------------------------------------------ #
 
+    def set_hotpath_ingress(self, ingress: Any) -> None:
+        self._hotpath_ingress = ingress
+        self._quote_runtime.set_hotpath_ingress(ingress)
+
     def subscribe_basket(self, cb: Callable[..., Any]) -> None:
         """Register *cb* as both tick and bidask handler, then subscribe."""
         self._quote_runtime.register_quote_callbacks(cb, cb)
@@ -200,6 +208,8 @@ class FubonClient:
         if self._symbols:
             # Re-create runtime with current SDK to get a fresh state.
             self._quote_runtime = FubonQuoteRuntime(sdk=self._api)
+            if self._hotpath_ingress is not None:
+                self._quote_runtime.set_hotpath_ingress(self._hotpath_ingress)
             self._quote_runtime.subscribe(self._symbols)
         return True
 
@@ -251,6 +261,10 @@ class FubonClient:
     def cancel_order(self, trade: Any) -> Any:
         """Delegate to FubonOrderGateway.cancel_order."""
         return self._order_gateway.cancel_order(trade)
+
+    def list_open_orders(self) -> list[Any]:
+        """Delegate to FubonOrderGateway.list_open_orders (raises when the broker cannot answer)."""
+        return self._order_gateway.list_open_orders()
 
     def update_order(
         self,

@@ -6,8 +6,10 @@ argument so that the public API stays in ``loader.py``.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import glob
+import hashlib
 import os
 import shutil
 import tempfile
@@ -18,6 +20,7 @@ from hft_platform.recorder._loader_common import (
     logger,
     timebase,
 )
+from hft_platform.utils import jsonfast
 
 # ---------------------------------------------------------------------------
 # Manifest helpers (P1-1)
@@ -187,18 +190,23 @@ def extract_file_ts(fname: str) -> int:
     """Extract nanosecond timestamp from WAL filename (EC-2).
 
     Filename formats:
-    - ``{table}_{nanosecond_ts}.jsonl``
+    - ``{table}_{nanosecond_ts}.jsonl`` (legacy)
+    - ``{table}_{nanosecond_ts}_{sequence}.jsonl``
     - ``batch_{nanosecond_ts}_{sequence}.jsonl``
 
     Returns 0 if parsing fails.
     """
     try:
         base = fname.rsplit(".", 1)[0]
-        if base.startswith("batch_"):
+        if base.startswith(("batch_", "emergency_")):
             parts = base.split("_")
             if len(parts) >= 3:
                 return int(parts[1])
-        ts_str = base.rsplit("_", 1)[-1]
+        parts = base.rsplit("_", 2)
+
+        if len(parts) == 3 and parts[-1].isdigit() and parts[-2].isdigit() and int(parts[-2]) >= 10**17:
+            return int(parts[-2])
+        ts_str = parts[-1]
         return int(ts_str)
     except (ValueError, IndexError):
         return 0
@@ -247,11 +255,16 @@ def parse_table_from_filename(fname: str) -> str:
     if base.startswith("emergency"):
         return "unknown"
     stem = os.path.splitext(fname)[0]
+    parts = stem.split("_")
+    for index, part in enumerate(parts[:-1]):
+        if part.isdigit() and int(part) >= 10**17:
+            stem = "_".join(parts[: index + 1])
+            break
     for audit_table in _AUDIT_TABLES:
         if stem == audit_table or stem.startswith(f"{audit_table}_"):
             return audit_table
-    if "_" in fname:
-        base = "_".join(fname.split("_")[:-1])
+    if "_" in stem:
+        base = stem.rsplit("_", 1)[0]
     if base.startswith("hft."):
         base = base.split(".", 1)[1]
     if base.startswith("market_data"):
@@ -294,6 +307,80 @@ def parse_batch_table_name(table_name: str) -> str:
     return result
 
 
+def _batch_integrity_valid(lines: list, raw_lines: list[str]) -> bool:
+    """Validate versioned sections before inserting any part of the file.
+
+    Legacy split files advertised remaining rows rather than rows in the
+    section, so their counts cannot safely be validated retrospectively.
+    """
+    expected: int | None = None
+    expected_hash = ""
+    digest = hashlib.sha256()
+    seen = 0
+    versioned = "__wal_version__" in lines[0]
+    file_integrity = "__wal_file_sections__" in lines[0] or "__wal_file_sha256__" in lines[0]
+    expected_sections = lines[0].get("__wal_file_sections__")
+    expected_file_hash = lines[0].get("__wal_file_sha256__")
+    sections = []
+    if file_integrity and (
+        not versioned
+        or type(expected_sections) is not int
+        or expected_sections < 1
+        or not isinstance(expected_file_hash, str)
+        or len(expected_file_hash) != 64
+    ):
+        return False
+    for obj, raw in zip(lines, raw_lines, strict=True):
+        if isinstance(obj, dict) and "__wal_table__" in obj:
+            if not isinstance(obj["__wal_table__"], str) or not obj["__wal_table__"]:
+                return False
+            if ("__wal_version__" in obj) != versioned:
+                return False
+            has_file_integrity = "__wal_file_sections__" in obj or "__wal_file_sha256__" in obj
+            if has_file_integrity != file_integrity:
+                return False
+            if file_integrity and (
+                type(obj.get("__wal_file_sections__")) is not int
+                or obj.get("__wal_file_sections__") != expected_sections
+                or obj.get("__wal_file_sha256__") != expected_file_hash
+            ):
+                return False
+            if "__sha256__" in obj and "__wal_version__" not in obj:
+                return False
+            if expected is not None and (seen != expected or digest.hexdigest() != expected_hash):
+                return False
+            expected = None
+            seen = 0
+            digest = hashlib.sha256()
+            if "__wal_version__" in obj:
+                count = obj.get("__row_count__")
+                expected_hash = obj.get("__sha256__")
+                if (
+                    obj["__wal_version__"] != 2
+                    or type(count) is not int
+                    or count < 0
+                    or not isinstance(expected_hash, str)
+                    or len(expected_hash) != 64
+                ):
+                    return False
+                expected = count
+                digest.update(jsonfast.dumps([obj["__wal_table__"], count]) + b"\n")
+                if file_integrity:
+                    sections.append([obj["__wal_table__"], count, expected_hash])
+        else:
+            seen += 1
+            if expected is not None:
+                digest.update(raw.encode("utf-8") + b"\n")
+    if expected is not None and (seen != expected or digest.hexdigest() != expected_hash):
+        return False
+    if file_integrity:
+        return (
+            len(sections) == expected_sections
+            and hashlib.sha256(jsonfast.dumps(sections)).hexdigest() == expected_file_hash
+        )
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Single-file processing
 # ---------------------------------------------------------------------------
@@ -331,7 +418,19 @@ def _process_single_file_inner(svc: Any, fpath: str, fname: str, force: bool) ->
         except OSError:
             return False
 
-    # EC-2: Strict ordering check
+    archive_path = os.path.join(svc.archive_dir, fname)
+    if os.path.lexists(archive_path):
+        try:
+            _archive_without_overwrite(fpath, archive_path)
+            mark_processed(svc, fpath)
+            return True
+        except FileExistsError:
+            logger.error("WAL archive destination exists; retaining source", file=fname)
+            return False
+        except OSError as exc:
+            logger.error("WAL archive retry failed; retaining source", file=fname, error=str(exc))
+            return False
+
     if svc._strict_order:
         file_ts = extract_file_ts(fname)
         with svc._loader_stats_lock:
@@ -354,6 +453,7 @@ def _process_single_file_inner(svc: Any, fpath: str, fname: str, force: bool) ->
 
     # Read all lines from file
     all_lines: list = []
+    raw_lines: list[str] = []
     corrupt_lines = 0
     try:
         with open(fpath, "r") as f:
@@ -369,36 +469,36 @@ def _process_single_file_inner(svc: Any, fpath: str, fname: str, force: bool) ->
                         continue
                     try:
                         all_lines.append(_loads(line))
+                        raw_lines.append(line)
                     except Exception as _exc:  # noqa: BLE001
                         corrupt_lines += 1
             finally:
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
-        if corrupt_lines > 0 and not all_lines:
-            svc._quarantine_corrupt_file(fpath, fname, f"All {corrupt_lines} lines corrupt")
+        if corrupt_lines:
+            svc._quarantine_corrupt_file(fpath, fname, f"{corrupt_lines} corrupt lines")
             return False
-        elif corrupt_lines > 0:
-            logger.warning(
-                "Partial corruption in WAL file",
-                file=fname,
-                corrupt_lines=corrupt_lines,
-                valid_rows=len(all_lines),
-            )
 
+    except UnicodeDecodeError:
+        svc._quarantine_corrupt_file(fpath, fname, "invalid UTF-8")
+        return False
     except FileNotFoundError:
         return False
 
     if not all_lines:
-        try:
-            shutil.move(fpath, os.path.join(svc.archive_dir, fname))
-        except FileNotFoundError:
-            pass
-        return True
+        svc._quarantine_corrupt_file(fpath, fname, "empty WAL file; possible truncation")
+        return False
 
     # CC-4: Detect multi-table batch format
     is_batch = isinstance(all_lines[0], dict) and "__wal_table__" in all_lines[0]
+    if not is_batch and fname.startswith(("batch_", "emergency_")):
+        svc._quarantine_corrupt_file(fpath, fname, "missing WAL batch header")
+        return False
 
     if is_batch:
+        if not _batch_integrity_valid(all_lines, raw_lines):
+            svc._quarantine_corrupt_file(fpath, fname, "invalid versioned batch integrity")
+            return False
         table_batches: list[tuple[str, list]] = []
         current_table = None
         current_rows: list = []
@@ -415,15 +515,18 @@ def _process_single_file_inner(svc: Any, fpath: str, fname: str, force: bool) ->
         if current_table and current_rows:
             table_batches.append((current_table, current_rows))
 
+        validated_batches = []
         for target_table, rows in table_batches:
             try:
                 parsed_table = parse_batch_table_name(target_table)
             except ValueError:
                 logger.warning("Unknown batch table name, skipping batch entry", table=target_table, file=fname)
                 return False
+            validated_batches.append((parsed_table, rows))
+        for parsed_table, rows in validated_batches:
             success = svc._insert_with_dedup(parsed_table, rows, fname)
             if not success:
-                svc._write_to_dlq(parsed_table, rows, "insert_failed_after_retries")
+                logger.error("WAL insert failed; retaining file for retry", file=fname, table=parsed_table)
                 return False
     else:
         target_table = parse_table_from_filename(fname)
@@ -433,12 +536,12 @@ def _process_single_file_inner(svc: Any, fpath: str, fname: str, force: bool) ->
 
         success = svc._insert_with_dedup(target_table, all_lines, fname)
         if not success:
-            svc._write_to_dlq(target_table, all_lines, "insert_failed_after_retries")
+            logger.error("WAL insert failed; retaining file for retry", file=fname, table=target_table)
             return False
 
     # Move to archive
     try:
-        shutil.move(fpath, os.path.join(svc.archive_dir, fname))
+        _archive_without_overwrite(fpath, archive_path)
         logger.info("Archived file", file=fname)
         mark_processed(svc, fpath)
 
@@ -450,6 +553,59 @@ def _process_single_file_inner(svc: Any, fpath: str, fname: str, force: bool) ->
         return True
     except FileNotFoundError:
         return False
+    except FileExistsError:
+        logger.error("WAL archive destination exists; retaining source", file=fname)
+        return False
+
+
+def _archive_contents_match(source: str, destination: str) -> bool:
+    if os.path.samefile(source, destination):
+        return True
+    if os.stat(source).st_size != os.stat(destination).st_size:
+        return False
+    hashes = []
+    for path in (source, destination):
+        digest = hashlib.sha256()
+        with open(path, "rb") as file:
+            for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                digest.update(chunk)
+        hashes.append(digest.digest())
+    return hashes[0] == hashes[1]
+
+
+def _archive_without_overwrite(source: str, destination: str) -> None:
+    """Publish an archive exclusively before removing the original WAL."""
+    try:
+        os.link(source, destination)
+    except FileExistsError:
+        if not _archive_contents_match(source, destination):
+            raise
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        if os.path.lexists(destination):
+            if not _archive_contents_match(source, destination):
+                raise FileExistsError(errno.EEXIST, "archive collision", destination) from exc
+        else:
+            fd, temporary = tempfile.mkstemp(prefix=".wal-archive-", dir=os.path.dirname(destination))
+            try:
+                with os.fdopen(fd, "wb") as output, open(source, "rb") as input_file:
+                    shutil.copyfileobj(input_file, output)
+                    output.flush()
+                    os.fsync(output.fileno())
+                try:
+                    os.link(temporary, destination)
+                except FileExistsError:
+                    if not _archive_contents_match(source, destination):
+                        raise
+            finally:
+                os.unlink(temporary)
+    archive_fd = os.open(os.path.dirname(destination), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(archive_fd)
+    finally:
+        os.close(archive_fd)
+    os.unlink(source)
 
 
 def process_files(svc: Any, force: bool = False) -> None:

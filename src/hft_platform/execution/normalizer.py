@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional
 
@@ -174,15 +175,26 @@ class ExecutionNormalizer:
                 return candidate
         return "UNKNOWN"
 
-    def _normalize_ts_ns(self, value: Any) -> int:
+    def _normalize_ts_ns(self, value: Any, *, reject_nonfinite: bool = False) -> int:
         if value is None:
             return timebase.now_ns()
+
+        if isinstance(value, int) and 100_000_000_000_000_000 < value <= 9_223_372_036_854_775_807:
+            return value
+        if isinstance(value, str):
+            text = value.strip()
+            if 18 <= len(text) <= 19 and text.isascii() and text.isdecimal():
+                integer_value = int(text)
+                if 100_000_000_000_000_000 < integer_value <= 9_223_372_036_854_775_807:
+                    return integer_value
         try:
             # Use float arithmetic to avoid Decimal allocation on exec path.
             # Detect magnitude then multiply, rounding at the end.
             fv = float(value)
         except (TypeError, ValueError, OverflowError):
             return timebase.now_ns()
+        if reject_nonfinite and not math.isfinite(fv):
+            raise ValueError("nonfinite execution timestamp")
         if fv <= 0.0:
             return timebase.now_ns()
         if fv > 1e17:
@@ -283,6 +295,57 @@ class ExecutionNormalizer:
             logger.error("Order normalization failed", error=str(e), data=d)
             return None
 
+    @staticmethod
+    def _positive_qty(value: Any) -> int | None:
+        """A strictly positive whole quantity from an int or a decimal string; anything else is None."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value if value > 0 else None
+        if isinstance(value, str):
+            text = value.strip()
+            if text.isascii() and text.isdecimal():
+                number = int(text)
+                return number if number > 0 else None
+        return None
+
+    def _first_positive_qty(self, holders: tuple[Any, ...], keys: tuple[str, ...]) -> int | None:
+        for holder in holders:
+            if holder is None:
+                continue
+            for key in keys:
+                quantity = self._positive_qty(self._payload_get(holder, key))
+                if quantity is not None:
+                    return quantity
+        return None
+
+    def terminal_filled_qty(self, raw: RawExecEvent, admitted_quantity: int | None = None) -> int | None:
+        """Final filled quantity a CANCELLED status itself reports, or None when it reports none.
+
+        The status block carries the quantity the order was held at and the quantity the broker
+        cancelled; what is left was traded: filled = order_quantity - cancel_quantity. Both must be
+        present, strictly positive and consistent (cancelled <= held). When ``admitted_quantity`` is
+        given (the quantity the admission reserved for the command), the held quantity must equal it:
+        an order the broker holds at another quantity (an amend, a partial replace, a status of
+        another order) says nothing about what traded against the admitted lots. A cancel quantity of zero is
+        not read as "nothing cancelled": a cancelled order with nothing cancelled contradicts itself,
+        and a payload that leaves the field at its default says nothing about the fills. None means
+        the fill count is UNKNOWN, never zero, so the caller must not retire anything on it.
+        """
+        d, _ = self._unwrap_data(raw)
+        if not isinstance(d, dict):
+            return None
+        status_payload = d.get("status")
+        holders = (status_payload if isinstance(status_payload, dict) else None, d)
+        fm = self.field_map
+        held = self._first_positive_qty(holders, fm.order_quantity_keys())
+        cancelled = self._first_positive_qty(holders, fm.cancel_quantity_keys())
+        if held is None or cancelled is None or cancelled > held:
+            return None
+        if admitted_quantity is not None and held != admitted_quantity:
+            return None
+        return held - cancelled
+
     def _record_unattributed_order(self, *, ord_no: str, seq_no: str, other_id: str, custom_field: str) -> None:
         """Count (and once per shape, describe) an order we cannot attribute.
 
@@ -342,11 +405,21 @@ class ExecutionNormalizer:
 
             # Map action/side
             action = get("action")
-            side = Side.BUY
-            if action is not None:
-                s = str(action).lower()
-                if "sell" in s or action == -1:  # Broker may use Int or String
+            if isinstance(action, Side):
+                side = action
+            elif action == -1:
+                side = Side.SELL
+            elif type(action) is int and action == 1:
+                side = Side.BUY
+            else:
+                action_name = str(action).rsplit(".", 1)[-1].strip().lower()
+                if action_name == "buy":
+                    side = Side.BUY
+                elif action_name == "sell":
                     side = Side.SELL
+                else:
+                    logger.error("fill_rejected_unknown_side", action_type=type(action).__name__)
+                    return None
 
             # Resolve symbol via broker field map; prefer full_code aliases.
             sym = self._first_str(d, fm.symbol_keys())
@@ -354,6 +427,10 @@ class ExecutionNormalizer:
                 c = get("contract")
                 if c:
                     sym = self._first_str(c, fm.symbol_keys())
+            if not sym:
+                logger.critical("fill_rejected_missing_symbol", side=side.name, qty=qty)
+                self.metrics.execution_events_total.labels(type="fill_rejected_no_symbol").inc()
+                return None
 
             strategy_id = self._resolve_strategy_id(raw)
             order_id = self._first_str(d, fm.order_id_keys())
@@ -375,6 +452,7 @@ class ExecutionNormalizer:
                 tax = breakdown.tax
 
             fill_id = self._first_str(d, fm.sequence_id_keys())
+            match_ts_ns = None
             if not fill_id:
                 # Synthesize a fill_id when broker omits seqno (e.g. reconnect replays).
                 # This enables downstream dedup to catch duplicate fills.
@@ -395,8 +473,8 @@ class ExecutionNormalizer:
                 # same reason it is there: without it, two different orders
                 # filling the same qty at the same price in the same
                 # nanosecond collapse into one.
-                _exch_ts = self._normalize_ts_ns(get("ts"))
-                fill_id = f"synth_{sym}|{order_id}|{side.name}|{scale_price}|{qty}|{_exch_ts}"
+                match_ts_ns = self._normalize_ts_ns(get("ts"), reject_nonfinite=True)
+                fill_id = f"synth_{sym}|{order_id}|{side.name}|{scale_price}|{qty}|{match_ts_ns}"
                 self.metrics.synthetic_fill_id_total.inc()
                 logger.info(
                     "synthetic_fill_id_generated",
@@ -441,11 +519,13 @@ class ExecutionNormalizer:
                 fee=fee,
                 tax=tax,
                 ingest_ts_ns=raw.ingest_ts_ns,
-                match_ts_ns=self._normalize_ts_ns(get("ts")),
+                match_ts_ns=(
+                    match_ts_ns if match_ts_ns is not None else self._normalize_ts_ns(get("ts"), reject_nonfinite=True)
+                ),
                 client_order_id=client_order_id or "",
             )
-        except (KeyError, TypeError, ValueError, AttributeError) as _exc:
-            logger.error("Fill normalization failed", error=str(_exc), data=d)
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as _exc:
+            logger.error("Fill normalization failed", error=str(_exc))
             return None
 
     def _map_status(

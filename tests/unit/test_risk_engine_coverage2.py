@@ -75,7 +75,7 @@ strategies:
 def engine(risk_config):
     q_in = asyncio.Queue()
     q_out = asyncio.Queue()
-    return RiskEngine(risk_config, q_in, q_out)
+    return RiskEngine(risk_config, q_in, q_out, position_provider=lambda *_: 0)
 
 
 def _make_intent(**kwargs):
@@ -119,14 +119,14 @@ def test_init_greeks_provider_import_error(risk_config):
 
 
 def test_position_provider_positions_dict_net_qty_none(risk_config):
-    """Position provider with net_qty=None returns 0."""
+    """Position provider with net_qty=None is unavailable."""
     pos = SimpleNamespace(symbol="2330", strategy_id="s1", net_qty=None)
     provider = SimpleNamespace(positions={"key1": pos})
     q_in = asyncio.Queue()
     q_out = asyncio.Queue()
     eng = RiskEngine(risk_config, q_in, q_out, position_provider=provider)
-    result = eng._current_strategy_symbol_net_position("2330", "s1")
-    assert result == 0
+    with pytest.raises(TypeError):
+        eng._current_strategy_symbol_net_position("2330", "s1")
 
 
 def test_position_provider_positions_dict_filters_symbol(risk_config):
@@ -389,7 +389,7 @@ async def test_run_order_queue_full_consecutive_triggers_halt(risk_config):
     q_out = asyncio.Queue(maxsize=1)
     q_out.put_nowait("filler")
 
-    eng = RiskEngine(risk_config, q_in, q_out)
+    eng = RiskEngine(risk_config, q_in, q_out, position_provider=lambda *_: 0)
     eng._rejection_sink = asyncio.Queue(maxsize=1000)
     eng._dlq_drain_interval = 999
     eng._oq_full_halt_threshold = 2

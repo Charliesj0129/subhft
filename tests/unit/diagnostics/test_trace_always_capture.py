@@ -33,6 +33,7 @@ class TestEmitAlways:
         for i in range(5):
             sampler.emit_always(stage="order_enqueue_api", trace_id=f"t{i}", payload={"i": i})
 
+        assert sampler.close()
         files = list(tmp_path.glob("*.jsonl"))
         assert len(files) == 1
         lines = files[0].read_text(encoding="utf-8").splitlines()
@@ -73,6 +74,7 @@ class TestEmitAlways:
         for i in range(3):
             sampler.emit(stage="market_event", trace_id=f"m{i}", payload={"i": i})
 
+        assert sampler.close()
         lines = sorted(tmp_path.glob("*.jsonl"))[0].read_text(encoding="utf-8").splitlines()
         assert len(lines) == 4
         recs = [json.loads(line) for line in lines]
@@ -97,8 +99,9 @@ class TestEmitAlways:
 
         monkeypatch.setattr("pathlib.Path.open", _boom)
 
-        # Must swallow OSError silently; emit_always returns None always.
         assert sampler.emit_always(stage="order_dispatch_error", trace_id="t1", payload={"err": "x"}) is None
+        assert not sampler.close()
+        assert sampler.write_errors_total == 1
 
     def test_emit_always_preserves_trace_id_and_stage(self, tmp_path):
         """Output schema must match emit() so downstream consumers (replay,
@@ -112,6 +115,7 @@ class TestEmitAlways:
 
         sampler.emit_always(stage="risk_check", trace_id="abc-123", payload={"approved": True})
 
+        assert sampler.close()
         rec = json.loads(list(tmp_path.glob("*.jsonl"))[0].read_text(encoding="utf-8").strip())
         assert rec["stage"] == "risk_check"
         assert rec["trace_id"] == "abc-123"

@@ -125,6 +125,7 @@ class _FeatureState:
     warm_count: int
     quality_flags: int = 0
     normalizer_seq: int = 0
+    tap_seq: int = 0
 
 
 _RET_AUTOCOV_WINDOW = 40  # ~5s at 125ms tick cadence
@@ -556,6 +557,9 @@ class FeatureEngine:
                 prev.quality_flags = qflags
                 if normalizer_seq > 0:
                     prev.normalizer_seq = normalizer_seq
+                tap_seq = int(getattr(stats_resolved, "tap_seq", 0) or 0)
+                if tap_seq > 0:
+                    prev.tap_seq = tap_seq
                 # Keep prev.values and prev.warm_count unchanged (stale re-emit)
                 with self._state_lock:
                     self._last_update_ns[symbol] = _now_ns()
@@ -601,6 +605,7 @@ class FeatureEngine:
         # OOO detection BEFORE computation to prevent kernel state corruption.
         # _compute_values mutates EMA/OFI accumulators.
         normalizer_seq = int(getattr(stats_resolved, "normalizer_seq", 0) or 0)
+        tap_seq = int(getattr(stats_resolved, "tap_seq", 0) or 0)
         is_ooo = False
         if prev is not None:
             prev_nseq = getattr(prev, "normalizer_seq", 0) or 0
@@ -672,6 +677,7 @@ class FeatureEngine:
                 prev.warm_count = warm_count
                 prev.quality_flags = qflags
                 prev.normalizer_seq = normalizer_seq
+                prev.tap_seq = tap_seq
             else:
                 self._states[symbol] = _FeatureState(
                     seq=seq,
@@ -681,6 +687,7 @@ class FeatureEngine:
                     warm_count=warm_count,
                     quality_flags=qflags,
                     normalizer_seq=normalizer_seq,
+                    tap_seq=tap_seq,
                 )
 
             self._last_update_ns[symbol] = _now_ns()

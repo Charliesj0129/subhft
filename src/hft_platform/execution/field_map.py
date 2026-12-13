@@ -32,6 +32,8 @@ class BrokerExecFieldMap(Protocol):
     def symbol_keys(self) -> tuple[str, ...]: ...
     def filled_qty_keys(self) -> tuple[str, ...]: ...
     def submitted_qty_keys(self) -> tuple[str, ...]: ...
+    def order_quantity_keys(self) -> tuple[str, ...]: ...
+    def cancel_quantity_keys(self) -> tuple[str, ...]: ...
     def operation_type_keys(self) -> tuple[str, ...]: ...
     def operation_code_keys(self) -> tuple[str, ...]: ...
 
@@ -61,6 +63,14 @@ class _BaseFieldMap:
 
     def submitted_qty_keys(self) -> tuple[str, ...]:
         return ("quantity", "qty", "volume")
+
+    def order_quantity_keys(self) -> tuple[str, ...]:
+        """Status-block key for the quantity the broker holds the order at (Shioaji: status.order_quantity)."""
+        return ("order_quantity",)
+
+    def cancel_quantity_keys(self) -> tuple[str, ...]:
+        """Status-block key for the quantity the broker cancelled (Shioaji: status.cancel_quantity)."""
+        return ("cancel_quantity",)
 
     def operation_type_keys(self) -> tuple[str, ...]:
         return ("op_type",)

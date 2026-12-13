@@ -1,15 +1,35 @@
 import asyncio
+import hashlib
 import os
+import tempfile
 import threading
 from typing import Any, Callable, Dict
 
 from structlog import get_logger
 
 from hft_platform.core import timebase
+from hft_platform.core.settlement import settle_on_cancel
+from hft_platform.recorder.writer import WriterRetainedError
 from hft_platform.utils import jsonfast
 from hft_platform.utils.serialization import serialize
 
 logger = get_logger("recorder.batcher")
+
+
+class _EmergencyPublishedUnsynced:
+    """The emergency file is visible to replay but a step after publication failed.
+
+    Falsy, so a caller that only tests truthiness still sees "not durably
+    written"; a caller that decides about retry must compare against
+    ``EMERGENCY_PUBLISHED_UNSYNCED`` instead, because the rows already have a
+    replayable copy and a retry would create a second one.
+    """
+
+    def __bool__(self) -> bool:
+        return False
+
+
+EMERGENCY_PUBLISHED_UNSYNCED = _EmergencyPublishedUnsynced()
 
 
 class BackpressurePolicy:
@@ -554,14 +574,18 @@ class Batcher:
             self._memory_guard.note_rows_removed(flush_buf.row_count)
         return flush_buf
 
-    def _wal_emergency_dump(self, flush_buf: ColumnarBuffer) -> bool:
+    def _wal_emergency_dump(self, flush_buf: ColumnarBuffer) -> bool | _EmergencyPublishedUnsynced:
         """Last-resort WAL dump when the normal write path fails entirely.
 
         Writes buffer contents as JSONL to the WAL directory so data is not
         silently lost on double-fault (writer failure + WAL fallback failure).
         This method MUST NOT raise — any failure is logged and accepted.
 
-        Returns True if WAL dump succeeded, False otherwise.
+        Returns True if WAL dump succeeded. Returns False if nothing was
+        published, so the rows still need another home.
+        Returns ``EMERGENCY_PUBLISHED_UNSYNCED`` (falsy) if the file was already
+        published when a later step, the directory sync, failed: replay will
+        read that file, so retrying the rows would make them replayable twice.
         """
         try:
             rows = flush_buf.to_row_dicts()
@@ -576,20 +600,53 @@ class Batcher:
         if not rows:
             return True
 
+        published = False
+        filepath = ""
         try:
             wal_dir = os.getenv("HFT_WAL_DIR", ".wal")
             os.makedirs(wal_dir, exist_ok=True)
             ts_ns = timebase.now_ns()
-            filename = f"emergency_{ts_ns}.jsonl"
-            filepath = os.path.join(wal_dir, filename)
+            row_lines = [jsonfast.dumps(row) + b"\n" for row in rows]
+            digest = hashlib.sha256(jsonfast.dumps([self.table_name, len(rows)]) + b"\n")
+            for line in row_lines:
+                digest.update(line)
+            section_hash = digest.hexdigest()
+            file_hash = hashlib.sha256(jsonfast.dumps([[self.table_name, len(rows), section_hash]])).hexdigest()
+            header = {
+                "__wal_table__": self.table_name,
+                "__row_count__": len(rows),
+                "__wal_version__": 2,
+                "__sha256__": section_hash,
+                "__wal_file_sections__": 1,
+                "__wal_file_sha256__": file_hash,
+            }
+            fd, temporary = tempfile.mkstemp(suffix=".tmp", dir=wal_dir)
+            random_suffix = os.path.basename(temporary)[3:-4]
+            filepath = os.path.join(wal_dir, f"emergency_{ts_ns}_{random_suffix}.jsonl")
+            try:
+                try:
+                    f = open(fd, "wb")
+                except BaseException:
+                    os.close(fd)
+                    raise
+                with f:
+                    f.write(jsonfast.dumps(header) + b"\n")
+                    for line in row_lines:
+                        f.write(line)
+                    f.flush()
+                    os.fsync(f.fileno())
 
-            header = {"__wal_table__": self.table_name, "__row_count__": len(rows)}
-            with open(filepath, "wb") as f:
-                f.write(jsonfast.dumps(header) + b"\n")
-                for row in rows:
-                    f.write(jsonfast.dumps(row) + b"\n")
-                f.flush()
-                os.fsync(f.fileno())
+                os.link(temporary, filepath)
+                published = True
+                os.unlink(temporary)
+                dir_fd = os.open(wal_dir, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
 
             logger.warning(
                 "emergency_wal_dump_written",
@@ -599,6 +656,15 @@ class Batcher:
             )
             return True
         except Exception as e:
+            if published:
+                logger.error(
+                    "emergency_wal_dump_published_but_not_synced",
+                    table=self.table_name,
+                    row_count=len(rows),
+                    path=filepath,
+                    error=str(e),
+                )
+                return EMERGENCY_PUBLISHED_UNSYNCED
             logger.error(
                 "emergency_wal_dump_failed",
                 table=self.table_name,
@@ -606,6 +672,39 @@ class Batcher:
                 error=str(e),
             )
             return False
+
+    async def _settle_failed_flush(self, flush_buf: ColumnarBuffer) -> bool:
+        """Give rows whose write failed exactly one emergency copy.
+
+        Returns True when a replayable copy exists, including a published file
+        whose directory sync failed (re-injecting those rows would replay them
+        twice; the pipeline is reported degraded instead). Returns False after
+        re-injecting the rows for retry because no copy was published.
+        """
+
+        # Retain exclusive ownership until publication or re-injection is settled,
+        # including when the caller is cancelled during the filesystem operation.
+        def release_published(published: bool) -> None:
+            if published:
+                flush_buf.clear()
+
+        task = asyncio.create_task(self._publish_or_reinject(flush_buf))
+        return await settle_on_cancel(task, release_published)
+
+    async def _publish_or_reinject(self, flush_buf: ColumnarBuffer) -> bool:
+        wal_ok = await asyncio.to_thread(self._wal_emergency_dump, flush_buf)
+        if wal_ok is EMERGENCY_PUBLISHED_UNSYNCED:
+            if self._health_tracker:
+                try:
+                    self._health_tracker.record_event("wal_failure", table=self.table_name, count=flush_buf.row_count)
+                except Exception as exc:
+                    logger.debug("operation_fallback", error=str(exc))
+            return True
+        if wal_ok:
+            return True
+        await self._reinject_failed_buffer(flush_buf)
+        flush_buf.clear()
+        return False
 
     async def _write_flush_buffer(self, flush_buf: ColumnarBuffer) -> None:
         if self.writer:
@@ -625,16 +724,17 @@ class Batcher:
                     rows = flush_buf.to_row_dicts()
                     if rows:
                         await self.writer.write(self.table_name, rows)
+            except WriterRetainedError:
+                logger.error(
+                    "WAL flush failed; rows retained for retry", table=self.table_name, count=flush_buf.row_count
+                )
             except asyncio.TimeoutError:
                 logger.error(
                     "Write timeout - data written to WAL",
                     table=self.table_name,
                     count=flush_buf.row_count,
                 )
-                wal_ok = self._wal_emergency_dump(flush_buf)
-                if not wal_ok:
-                    await self._reinject_failed_buffer(flush_buf)
-                    flush_buf.clear()  # Release standby reference to prevent memory leak
+                if not await self._settle_failed_flush(flush_buf):
                     return
             except ConnectionError as e:
                 logger.error(
@@ -643,10 +743,7 @@ class Batcher:
                     error=str(e),
                     count=flush_buf.row_count,
                 )
-                wal_ok = self._wal_emergency_dump(flush_buf)
-                if not wal_ok:
-                    await self._reinject_failed_buffer(flush_buf)
-                    flush_buf.clear()
+                if not await self._settle_failed_flush(flush_buf):
                     return
             except Exception as e:
                 logger.error(
@@ -656,10 +753,7 @@ class Batcher:
                     error_type=type(e).__name__,
                     count=flush_buf.row_count,
                 )
-                wal_ok = self._wal_emergency_dump(flush_buf)
-                if not wal_ok:
-                    await self._reinject_failed_buffer(flush_buf)
-                    flush_buf.clear()
+                if not await self._settle_failed_flush(flush_buf):
                     return
         # Successful write (or WAL fallback succeeded) — reset reinject counter
         self._reinject_consecutive_failures = 0
