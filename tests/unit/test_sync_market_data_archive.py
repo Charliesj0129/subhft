@@ -1,12 +1,15 @@
 """Decision logic and SQL of scripts/sync_market_data_archive.py, with mocked ClickHouse clients.
 
-No test contacts a ClickHouse server or the production host: every client is an in-memory fake
+No test contacts a ClickHouse server or the production host (the parse test runs only the
+local `clickhouse format` parser): every client is an in-memory fake
 and the module's subprocess entry points are replaced by functions that fail the test if reached.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -435,3 +438,35 @@ def test_sync_failure_reports_staging_table_in_json(monkeypatch, capsys):
     assert code == 1
     assert f'"staging_table": "{STAGE}"' in out.out
     assert "FAILED" in out.err
+
+
+# ── Every generated statement parses on a real ClickHouse parser ───────────
+# The fakes above match SQL by prefix, so a statement ClickHouse would reject could
+# still pass. `clickhouse format` parses without a server; skipped when absent.
+
+_CH = shutil.which("clickhouse")
+# Captured at import, before the autouse guard replaces subprocess.Popen; used only to run
+# the local parser binary, never a ClickHouse client or server.
+_REAL_POPEN = subprocess.Popen
+
+
+def _ch_format(sql: str) -> tuple[int, str]:
+    assert _CH is not None
+    with _REAL_POPEN(
+        [_CH, "format"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as proc:
+        _out, err = proc.communicate(sql, timeout=20)
+    return proc.returncode, err
+
+
+@pytest.mark.skipif(_CH is None, reason="clickhouse binary not installed")
+def test_every_statement_of_a_transfer_parses_with_clickhouse_format():
+    local = FakeLocal(before=(0, "0"))
+    remote = FakeRemote()
+    stream = FakeStream()
+    _run(local, remote=remote, stream=stream)
+    statements = [*local.sql, *remote.sql, *(sql for call in stream.calls for sql in call)]
+    assert any("ANTI JOIN" in sql for sql in statements)
+    for sql in statements:
+        returncode, err = _ch_format(sql)
+        assert returncode == 0, (sql, err.splitlines()[:3])
