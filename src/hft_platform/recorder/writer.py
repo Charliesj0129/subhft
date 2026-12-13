@@ -1122,3 +1122,9 @@ class DataWriter:
 
         # Shutdown thread pool — wait=True only if we successfully drained
         self._executor.shutdown(wait=drained)
+        # An insert may have fallen back to WAL while shutdown waited.
+        try:
+            if not await asyncio.to_thread(self.wal.sync_pending_directory):
+                logger.error("WAL directory sync incomplete on shutdown")
+        except Exception as exc:
+            logger.error("WAL directory sync failed on shutdown", error_type=type(exc).__name__)
