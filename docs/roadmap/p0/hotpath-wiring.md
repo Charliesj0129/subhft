@@ -17,6 +17,8 @@ Tests: `tests/unit/hotpath/test_hotpath_assembly.py`.
 - A missing file means `off`. A non-empty `HFT_HOTPATH_MODE` overrides `mode`.
 - An unknown mode, an unknown key, an unquoted `off` (YAML reads it as a boolean) or a negative CPU
   raises `HotpathConfigError` at boot.
+- The hot-path requires `HFT_MD_WORKERS=0`. `shadow` with `HFT_MD_WORKERS>=1` logs `hotpath_refused_sharded_md`
+  and boots as `off`; `enforce` refuses boot (`HotpathBootRefused`), because the R47 tap sequence is not carried through MD shards.
 - `off` builds nothing: `SystemBootstrapper._wire_hotpath` returns `None` before importing the compiled
   modules, adds no resolver hook and starts no thread.
 - `shadow` builds the stack described below. Its consumer's dispatcher (`ShadowDispatcher`, delegating to

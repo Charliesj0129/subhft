@@ -37,6 +37,7 @@ from hft_platform.recorder.worker import RecorderService
 from hft_platform.risk.admission import MODE_ENFORCE, bind_risk_engine, pending_ledger_mode, refuse_multiple_accounts
 from hft_platform.risk.engine import RiskEngine
 from hft_platform.risk.storm_guard import StormGuard
+from hft_platform.services._md_sharded import md_workers_from_env
 from hft_platform.services.market_data import MarketDataService
 from hft_platform.services.registry import ServiceRegistry
 from hft_platform.strategy.runner import StrategyRunner
@@ -478,6 +479,17 @@ class SystemBootstrapper:
         """
         config = load_hotpath_config()
         if config.mode == HOTPATH_OFF:
+            return None
+        md_workers = md_workers_from_env()
+        if md_workers >= 1:
+            if config.mode == "enforce":
+                from hft_platform.hotpath.assembly import HotpathBootRefused
+
+                raise HotpathBootRefused(
+                    "hotpath.mode=enforce refuses sharded market data (HFT_MD_WORKERS>=1): "
+                    "the tap sequence is not carried through MD shards"
+                )
+            logger.error("hotpath_refused_sharded_md", workers=md_workers)
             return None
         if self._resolve_broker_id() == "fubon" and config.mode == "enforce":
             from hft_platform.hotpath.assembly import HotpathBootRefused
