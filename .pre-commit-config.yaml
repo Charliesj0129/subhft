@@ -28,7 +28,7 @@ repos:
       - id: conflict-markers
         name: Detect conflict markers (AWG-03)
         entry: >-
-          bash -c 'if grep -nE "^(<{7}|={7}|>{7})( |$)" "$@"; then echo "BLOCKED: conflict markers found"; exit 1; fi' conflict-markers
+          bash -c 'grep -HnE -- "^((<{7}|={7}|>{7})([[:space:]]|$)|[|]{7} )" "$@"; rc=$?; if [ "$rc" -eq 0 ]; then echo "BLOCKED: conflict markers found"; exit 1; fi; [ "$rc" -eq 1 ]' conflict-markers
         language: system
         types_or: [python, markdown, yaml]
         pass_filenames: true

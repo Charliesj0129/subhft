@@ -26,6 +26,27 @@ def _tracked_yaml_files() -> list[str]:
     return [p for p in out.split("\0") if p]
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that rejects a mapping with the same key twice; PyYAML keeps the last value silently."""
+
+
+def _construct_unique_mapping(loader: _UniqueKeyLoader, node: yaml.MappingNode, deep: bool = False) -> dict:
+    seen = set()
+    for key_node, _value in node.value:
+        if key_node.tag == "tag:yaml.org,2002:merge":
+            continue
+        key = loader.construct_object(key_node, deep=deep)
+        if key in seen:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping", node.start_mark, f"duplicate key {key!r}", key_node.start_mark
+            )
+        seen.add(key)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
+
+
+_UniqueKeyLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping)
+
+
 def _yaml_parse_errors(paths: list[str]) -> list[str]:
     errors = []
     for rel in paths:
@@ -34,25 +55,38 @@ def _yaml_parse_errors(paths: list[str]) -> list[str]:
             continue
         try:
             with path.open(encoding="utf-8") as fh:
-                list(yaml.safe_load_all(fh))
+                list(yaml.load_all(fh, Loader=_UniqueKeyLoader))
         except yaml.YAMLError as exc:
             errors.append(f"{rel}: {str(exc).splitlines()[0]}")
     return errors
 
 
-def _conflict_marker_entry() -> list[str]:
+def _conflict_marker_hook() -> dict:
     config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
     for repo in config["repos"]:
         for hook in repo["hooks"]:
             if hook["id"] == "conflict-markers":
-                return shlex.split(hook["entry"])
+                return hook
     raise AssertionError("conflict-markers hook missing from .pre-commit-config.yaml")
+
+
+def _conflict_marker_entry() -> list[str]:
+    return shlex.split(_conflict_marker_hook()["entry"])
 
 
 def test_every_tracked_yaml_file_parses() -> None:
     files = _tracked_yaml_files()
     assert ".pre-commit-config.yaml" in files
     assert _yaml_parse_errors(files) == []
+
+
+def test_yaml_scan_reports_duplicate_keys_but_allows_merge_keys(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "dup.yaml").write_text("a: 1\nb: 2\na: 3\n", encoding="utf-8")
+    (tmp_path / "merge.yaml").write_text("base: &b {x: 1}\nchild:\n  <<: *b\n  y: 2\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+    errors = _yaml_parse_errors(["dup.yaml", "merge.yaml"])
+    assert len(errors) == 1
+    assert errors[0].startswith("dup.yaml:")
 
 
 def test_yaml_scan_reports_a_broken_file(tmp_path: Path, monkeypatch) -> None:
@@ -72,6 +106,16 @@ def test_pre_commit_config_passes_pre_commit_validation() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_conflict_marker_hook_is_wired_to_run_on_every_commit() -> None:
+    hook = _conflict_marker_hook()
+    assert hook.get("pass_filenames", True) is True
+    assert hook["language"] == "system"
+    assert {"python", "markdown", "yaml"} <= set(hook["types_or"])
+    assert "exclude" not in hook
+    assert "files" not in hook
+    assert set(hook.get("stages", ["pre-commit"])) & {"pre-commit", "commit"}
+
+
 def _run_hook(entry: list[str], files: list[Path]) -> int:
     return subprocess.run([*entry, *map(str, files)], capture_output=True, text=True).returncode
 
@@ -80,7 +124,7 @@ def test_conflict_marker_hook_blocks_each_marker_in_any_argument_position(tmp_pa
     entry = _conflict_marker_entry()
     clean = tmp_path / "clean.py"
     clean.write_text("x = 1\n", encoding="utf-8")
-    for marker in ("<<<<<<< HEAD", "=======", ">>>>>>> feature"):
+    for marker in ("<<<<<<< HEAD", "=======", ">>>>>>> feature", "||||||| base", "=======\r", "=======\t"):
         marked = tmp_path / "marked.py"
         marked.write_text(f"a = 1\n{marker}\nb = 2\n", encoding="utf-8")
         assert _run_hook(entry, [marked]) == 1, marker
@@ -90,7 +134,27 @@ def test_conflict_marker_hook_blocks_each_marker_in_any_argument_position(tmp_pa
 def test_conflict_marker_hook_allows_headings_rules_and_comparisons(tmp_path: Path) -> None:
     entry = _conflict_marker_entry()
     doc = tmp_path / "doc.md"
-    doc.write_text("Title\n=====\n\n========\n\ntext <<<<<<<< not a marker\n", encoding="utf-8")
+    doc.write_text("Title\n=====\n\n========\n\ntext <<<<<<<< not a marker\n|||||||\n|a|b|\n", encoding="utf-8")
     code = tmp_path / "code.py"
     code.write_text("ok = a == b\nshift = 1 << 7\n", encoding="utf-8")
     assert _run_hook(entry, [doc, code]) == 0
+
+
+def test_conflict_marker_hook_fails_closed_when_a_file_cannot_be_read(tmp_path: Path) -> None:
+    entry = _conflict_marker_entry()
+    clean = tmp_path / "clean.py"
+    clean.write_text("x = 1\n", encoding="utf-8")
+    assert _run_hook(entry, [clean, tmp_path / "missing.py"]) != 0
+
+
+def test_conflict_marker_hook_accepts_every_tracked_file_it_would_scan() -> None:
+    out = subprocess.run(
+        ["git", "ls-files", "-z", "--", "*.py", "*.md", "*.yml", "*.yaml"],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+    ).stdout.decode()
+    files = [REPO_ROOT / p for p in out.split("\0") if p and (REPO_ROOT / p).is_file()]
+    entry = _conflict_marker_entry()
+    for start in range(0, len(files), 500):
+        assert _run_hook(entry, files[start : start + 500]) == 0
