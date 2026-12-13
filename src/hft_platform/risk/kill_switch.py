@@ -24,7 +24,6 @@ stop is a release nobody authorized.
 
 from __future__ import annotations
 
-import json
 import os
 import uuid
 from contextlib import ExitStack
@@ -35,6 +34,7 @@ from hft_platform.core import timebase
 from hft_platform.ops import release_audit
 from hft_platform.ops.runtime_state_store import atomic_write_json, exclusive_lock
 from hft_platform.risk.latch_presence import latch_present
+from hft_platform.risk.latch_record import read_record
 
 DEFAULT_PATH = ".state/kill_switch"
 LEGACY_PATHS: tuple[str, ...] = (".runtime/kill_switch",)
@@ -100,8 +100,9 @@ def read_payload(path: str | None = None) -> dict[str, Any]:
     it as active regardless, because presence is the signal.
     """
     target = active_path(path) or path or kill_switch_path()
-    with open(target, "r") as fh:
-        data: dict[str, Any] = json.load(fh)
+    data = read_record(Path(target))
+    if not isinstance(data, dict):
+        raise ValueError("damaged kill switch record")
     return data
 
 
@@ -117,8 +118,7 @@ def _records(path: str | None) -> dict[str, Any]:
         if not latch_present(candidate):
             continue
         try:
-            with open(candidate, "r") as fh:
-                found[candidate] = json.load(fh)
+            found[candidate] = read_record(Path(candidate))
         except (OSError, ValueError):
             found[candidate] = release_audit.UNREADABLE_TOKEN
     return found

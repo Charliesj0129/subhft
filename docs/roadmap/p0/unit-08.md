@@ -53,3 +53,20 @@ running:
 It includes synchronous transition, metrics, and audit, but no callback,
 competing transition thread, or broker. No target relaxation is inferred from
 this local measurement.
+
+## Local release and exposure checks, 2026-12-14
+
+`.venv/bin/python -m pytest -q --no-cov tests/unit/test_unit08_latch_integrity.py tests/unit/test_reconciliation_latch_ends_when_books_agree.py tests/unit/test_admission_release_hooks.py`
+passed 44 tests. Three reproductions showed a fresh mismatch stop inheriting
+clean samples from before activation, during the broker query or before the
+release lock. Reconciliation now captures the stop before each sample and
+compares it under the release lock. Ambiguous JSON, invalid identities,
+non-regular files and non-boolean approval cannot authorize automatic release.
+The audit requires an actor and syncs the directory before removal.
+
+`.venv/bin/python scripts/roadmap/unit08_exposure_probe.py` approved the first
+of two sells against one long lot and finished flat with no pending quantity.
+The probe now rejects three false successes reproduced with fault injection
+(all declined, missing reservation, failed send marker). No broker was involved.
+These checks leave both zero-defect targets open. They do not cover every
+cooldown, failure during a system crash, or every dispatch path.

@@ -65,7 +65,17 @@ PACKAGE_FLOORS: dict[str, float] = {
 DEFAULT_FLOOR: float = 70.0
 
 
-CRITICAL_FILES = frozenset({"core/settlement.py", "core/write_all.py", "risk/admission_journal.py"})
+CRITICAL_FILES = frozenset(
+    {
+        "core/settlement.py",
+        "core/write_all.py",
+        "risk/admission_journal.py",
+        "risk/kill_switch.py",
+        "risk/manual_latches.py",
+        "risk/latch_record.py",
+        "ops/release_audit.py",
+    }
+)
 
 
 def _critical_coverage_complete(root: ET.Element) -> bool:

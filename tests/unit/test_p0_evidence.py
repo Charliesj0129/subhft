@@ -55,3 +55,45 @@ def test_p0_inventory_fails_when_a_unit_is_unavailable(tmp_path, monkeypatch, ca
     monkeypatch.setattr("sys.argv", ["check_p0_evidence"])
     assert gate.main() == 1
     assert "unit-01.md" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo tests/unit/test_shared_admission.py",
+        "pytest --collect-only tests/unit/test_shared_admission.py",
+        "pytest --help tests/unit/test_shared_admission.py",
+        "pytest -q # tests/unit/test_shared_admission.py",
+        "pytest tests/unit/test_shared_admission.py ; true",
+        "python -c 'pass' scripts/roadmap/unit08_signal_bench.py",
+        "python scripts/roadmap/unit08_signal_bench.py --help",
+        "pytest tests/unit/test_shared_admission.py.bak",
+    ],
+)
+def test_met_rejects_reference_without_a_measurement_command(command):
+    with pytest.raises(ValueError):
+        gate.check_unit(TABLE.replace("pytest tests/unit/test_shared_admission.py", command), TARGETS)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "UV_OFFLINE=1 uv run --no-sync python -u scripts/roadmap/unit08_signal_bench.py --samples 1000000",
+        ".venv/bin/python -m pytest -q tests/unit/test_shared_admission.py",
+        "uv run pytest -n 2 --no-cov tests/unit/test_shared_admission.py",
+    ],
+)
+def test_met_accepts_measurement_commands_without_running_them(command):
+    assert gate.check_unit(TABLE.replace("pytest tests/unit/test_shared_admission.py", command), TARGETS)[0][0] == "MET"
+
+
+def test_evidence_rejects_a_link_to_inputs_outside_the_checkout(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    inputs = root / "tests" / "unit"
+    inputs.mkdir(parents=True)
+    external = tmp_path / "external.py"
+    external.write_text("pass")
+    (inputs / "test_shared_admission.py").symlink_to(external)
+    monkeypatch.setattr(gate, "ROOT", root)
+    with pytest.raises(ValueError):
+        gate.check_unit(TABLE, TARGETS)

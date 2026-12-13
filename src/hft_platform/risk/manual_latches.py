@@ -25,7 +25,6 @@ the container's writable layer there and do not survive a recreate.
 
 from __future__ import annotations
 
-import json
 import os
 import uuid
 from collections.abc import Callable
@@ -36,6 +35,7 @@ from hft_platform.core import timebase
 from hft_platform.ops import release_audit
 from hft_platform.ops.runtime_state_store import atomic_write_json, exclusive_lock
 from hft_platform.risk.latch_presence import latch_present
+from hft_platform.risk.latch_record import read_record
 
 DEFAULT_DIR = ".state/manual_latches"
 DIR_ENV = "HFT_MANUAL_LATCH_DIR"
@@ -92,7 +92,7 @@ def active(directory: Path | None = None) -> dict[str, str]:
         if not latch_present(path):
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_record(path)
             found[name] = str(data.get("reason", "unknown")) if isinstance(data, dict) else "unreadable"
         except (OSError, ValueError):
             found[name] = "unreadable"
@@ -101,7 +101,7 @@ def active(directory: Path | None = None) -> dict[str, str]:
 
 def _record(path: Path) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return read_record(path)
     except (OSError, ValueError):
         return release_audit.UNREADABLE_TOKEN
 
@@ -124,6 +124,14 @@ def _valid_record(record: Any, name: str) -> bool:
         and isinstance(record.get("actor"), str)
         and type(record.get("timestamp_ns")) is int
     )
+
+
+def snapshot(name: str, directory: Path | None = None) -> dict[str, Any] | None:
+    """Capture the exact stop before collecting evidence for conditional release."""
+    record = _record(_latch_path(name, directory))
+    if isinstance(record, dict) and _valid_record(record, name):
+        return record
+    return None
 
 
 def release(name: str, *, token: str, reason: str, actor: str, directory: Path | None = None) -> bool:
@@ -186,7 +194,7 @@ def release_when(
         record = _record(target)
         if not _valid_record(record, name):
             return False
-        if not condition(record):
+        if condition(record) is not True:
             return False
         if not reason.strip():
             raise ValueError("a release needs a reason")

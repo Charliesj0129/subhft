@@ -25,15 +25,19 @@ feature-parity: ## Run cross-path feature parity gate (Python/hftbacktest)
 # Testing
 # ============================================================================
 
+# pytest-cov combines every worker shard in a checkout. Hold the directory
+# lock across the entire run so another Make target cannot erase or mix them.
+COVERAGE_PYTEST := flock --nonblock --verbose . uv run pytest
+
 # Sharded across cores (see test-unit-ci for why). -q rather than -v: with
 # workers interleaving output, per-test lines arrive out of order and are more
 # noise than signal — use `make test-file` / `make test-node` when you want to
 # watch an individual test.
 test: ## Run unit tests
-	uv run pytest tests/unit -q --tb=short -n auto --dist worksteal
+	$(COVERAGE_PYTEST) tests/unit -q --tb=short -n auto --dist worksteal
 
 test-all: ## Run all tests (unit + integration)
-	uv run pytest tests/ -q --tb=short -n auto --dist worksteal
+	$(COVERAGE_PYTEST) tests/ -q --tb=short -n auto --dist worksteal
 
 test-integration: ## Run integration tests only
 	uv run pytest tests/integration -v --tb=short -m "not slow" --no-cov
@@ -45,13 +49,13 @@ verify-ce3: ## Verify CE3 hardening (scale-out + replay contract + outage drills
 		tests/integration/test_wal_outage_drills.py -q
 
 test-collect: ## Verify all tests can be collected (no import errors)
-	uv run pytest tests/unit --collect-only -q
+	$(COVERAGE_PYTEST) tests/unit --collect-only -q
 
 coverage: ## Run tests with coverage (70% minimum)
-	uv run pytest tests/unit --cov-fail-under=70 --cov-report=xml -q -n auto --dist worksteal
+	$(COVERAGE_PYTEST) tests/unit --cov-fail-under=70 --cov-report=xml -q -n auto --dist worksteal
 
 coverage-html: ## Generate HTML coverage report
-	uv run pytest tests/unit --cov-report=html:htmlcov
+	$(COVERAGE_PYTEST) tests/unit --cov-report=html:htmlcov
 	@echo "Coverage report: htmlcov/index.html"
 
 # ============================================================================
@@ -166,8 +170,12 @@ harness-check: agent-docs-check suppressions-check p0-evidence-check ## Agent ha
 		tests/unit/hotpath/test_hotpath_assembly.py::test_full_journal_blocks_arming_on_initial_build_and_roll \
 		tests/unit/hotpath/test_hotpath_journal.py::test_segment_header_survives_partial_writes_or_refuses_no_progress \
 		tests/unit/hotpath/test_hotpath_journal.py::test_full_flag_clears_only_after_breaker_transition_is_published \
-		tests/unit/test_check_coverage_domains.py tests/unit/test_roadmap_07_default_assembly.py \
+		tests/unit/test_check_coverage_domains.py tests/unit/test_coverage_writer_lock.py tests/unit/test_roadmap_07_default_assembly.py \
 		tests/unit/test_unit01_causal_trace.py \
+		tests/unit/test_admission_release_hooks.py tests/unit/test_reconciliation_latch_ends_when_books_agree.py \
+		tests/unit/test_unit08_latch_integrity.py tests/unit/test_unit08_kill_switch_release.py tests/unit/test_unit08_manual_latch_generation.py \
+		tests/unit/test_unit08_latch_unreadable.py tests/unit/test_unit08_unreadable_release.py \
+		tests/unit/test_unit08_manual_latch_race.py tests/unit/test_unit08_kill_switch_generation.py \
 		tests/unit/test_unit09_directory_sync_coalescing.py tests/unit/test_unit09_recorder_single_copy.py \
 		tests/unit/test_unit10_branch_closure_execution.py tests/unit/test_unit10_branch_closure_order.py \
 		tests/unit/test_unit10_branch_closure_risk.py
@@ -285,7 +293,7 @@ ci: format-check lint typecheck discipline float-gate dependency-boundary test-h
 # pytest-cov combines the per-worker data files itself, so the branch and
 # domain coverage gates below are unaffected.
 test-unit-ci: ## Run unit tests in CI mode and emit coverage.xml
-	uv run pytest tests/unit -q -n auto --dist worksteal --cov=src/hft_platform --cov-report=term-missing --cov-report=xml --timeout=10 -p no:hypothesis -p no:faulthandler
+	$(COVERAGE_PYTEST) tests/unit -q -n auto --dist worksteal --cov=src/hft_platform --cov-report=term-missing --cov-report=xml --timeout=10 -p no:hypothesis -p no:faulthandler
 
 coverage-branch-gate: ## Enforce minimum coverage threshold from latest unit-test run
 	uv run coverage report --fail-under=70
