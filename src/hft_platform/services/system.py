@@ -166,6 +166,17 @@ def _mtm_repeat_ticks_from_env() -> int:
     return max(0, value)
 
 
+def _bind_hotpath_recovery(system: Any) -> None:
+    """Couple an enforcing hot path to automatic recovery; a shadow hot path is a pure observer and is never bound."""
+    from hft_platform.hotpath.assembly import MODE_ENFORCE
+
+    hotpath = getattr(system, "hotpath_assembly", None)
+    if hotpath is None or getattr(hotpath, "mode", None) != MODE_ENFORCE:
+        return
+    system.auto_recovery._hotpath = hotpath
+    hotpath.bind_recovery(system.auto_recovery)
+
+
 def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
     """Boot into HALT under the boot-recovery hold when automatic restart recovery is on.
 
@@ -206,10 +217,7 @@ def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
         strategies=(lambda: list(getattr(runner, "strategies", None) or [])),
         on_armed=lambda: _on_auto_recovery_armed(system),
     )
-    hotpath = getattr(system, "hotpath_assembly", None)
-    if hotpath is not None:
-        system.auto_recovery._hotpath = hotpath
-        hotpath.bind_recovery(system.auto_recovery)
+    _bind_hotpath_recovery(system)
     system.auto_recovery.engage()
     binder = getattr(getattr(system, "order_adapter", None), "set_restart_recovery", None)
     if callable(binder):

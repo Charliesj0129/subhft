@@ -44,6 +44,7 @@ only in stop() the journal closed. kernel_cpu and consumer_cpu are applied insid
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import stat
 import struct
@@ -78,6 +79,7 @@ REANCHOR_PERIOD_S = 0.01
 FEEDBACK_PERIOD_S = 0.001
 INLINE_BATCH = 256
 STOP_TIMEOUT_S = 5.0
+SHADOW_RESEED_WINDOW_S = 5.0
 THREAD_NAME = "hotpath-assembly"
 _CONFIG_KEYS = frozenset(
     {
@@ -405,6 +407,27 @@ def _disarm(engine: Any) -> None:
     disarm_trading(engine.ctl)
 
 
+def _shadow_guarded(neutral: Any = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Make a legacy-facing hook total in shadow: a failure is counted, logged and disarms; enforce propagates."""
+
+    def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(fn)
+        def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+            if self.mode != MODE_SHADOW:
+                return fn(self, *args, **kwargs)
+            try:
+                return fn(self, *args, **kwargs)
+            except Exception:
+                self.shadow_hook_errors += 1
+                logger.exception("hotpath_shadow_hook_failed", hook=fn.__name__)
+                self._mismatch("shadow_hook_error")
+                return neutral
+
+        return wrapper
+
+    return decorate
+
+
 class HotpathAssembly:
     """Owns the hot-path stack of one process: lazy build on symbol binding, rebuild on rebind, ordered stop.
 
@@ -479,6 +502,12 @@ class HotpathAssembly:
         self._terminal_seen: dict[str, None] = {}
         self._fills_applied: dict[str, int] = {}
         self._terminals_pending: dict[str, tuple[Any, int]] = {}
+        self.shadow_reseeds = 0
+        self.shadow_reseed_failures = 0
+        self.shadow_hook_errors = 0
+        self._last_shadow_reseed: float | None = None
+        self._shadow_task: Any = None
+        self._shadow_clock: Callable[[], float] = time.monotonic
 
     def bind_runtime(self, risk_engine: Any, position_store: Any, order_adapter: Any = None) -> None:
         self.risk_engine = risk_engine
@@ -530,8 +559,36 @@ class HotpathAssembly:
         self._reseed_scheduled = False
         if self._stop.is_set():
             return
+        if self.mode == MODE_SHADOW:
+            self._schedule_shadow_reseed(reason)
+            return
         if self.recovery is not None:
             self.recovery.escalate("hotpath_lockstep:" + reason)
+
+    def _schedule_shadow_reseed(self, reason: str) -> None:
+        """Reseed the shadow kernel locally, at most once per window; a refused window stays pending for reanchor."""
+        if self._shadow_task is not None and not self._shadow_task.done():
+            return
+        now = self._shadow_clock()
+        if self._last_shadow_reseed is not None and now - self._last_shadow_reseed < SHADOW_RESEED_WINDOW_S:
+            return
+        loop = self._loop
+        if loop is None:
+            return
+        self._last_shadow_reseed = now
+        self.shadow_reseeds += 1
+        logger.warning("hotpath_shadow_reseed", reason=reason, reseeds=self.shadow_reseeds)
+        self._shadow_task = loop.create_task(self._run_shadow_reseed(reason))
+
+    async def _run_shadow_reseed(self, reason: str) -> None:
+        try:
+            ok = await self.prepare_recovery()
+        except Exception:
+            logger.exception("hotpath_shadow_reseed_error", reason=reason)
+            ok = False
+        if not ok:
+            self.shadow_reseed_failures += 1
+            logger.warning("hotpath_shadow_reseed_failed", reason=reason, failures=self.shadow_reseed_failures)
 
     async def prepare_recovery(self) -> bool:
         stack = self.stack
@@ -626,6 +683,7 @@ class HotpathAssembly:
         sell = bool(st._inflight_sell_oids.get(symbol)) or bool(st._active_sell_oid.get(symbol))
         self._feedback(FBK_TRACKED, symbol, v0=int(buy), v1=int(sell))
 
+    @_shadow_guarded()
     def before_event(self, event: Any, eligible: bool = True, track_gate: Any = None) -> Any:
         from hft_platform.events import BidAskEvent, LOBStatsEvent, TickEvent
 
@@ -654,6 +712,7 @@ class HotpathAssembly:
             return sells
         return None
 
+    @_shadow_guarded()
     def on_strategy_skipped(self, strategy: Any) -> None:
         self.policy_blocked(strategy)
 
@@ -701,6 +760,7 @@ class HotpathAssembly:
             if kind == r47.IBK_NEW:
                 self._apply_kernel_release(symbol, side, False)
 
+    @_shadow_guarded(False)
     def after_strategy(self, strategy: Any, event: Any, intents: Any, before: Any) -> bool:
         from hft_platform.events import LOBStatsEvent
         from hft_platform.hotpath import r47
@@ -736,6 +796,7 @@ class HotpathAssembly:
                                 self._apply_kernel_release(event.symbol, side, False)
         return self.mode == MODE_ENFORCE
 
+    @_shadow_guarded()
     def on_risk_feedback(self, feedback: Any) -> None:
         from hft_platform.hotpath import layout as L
 
@@ -744,6 +805,7 @@ class HotpathAssembly:
         flags = (L.FBF_WAS_APPROVED if feedback.was_approved else 0) | (L.FBF_SIDE_NONE if feedback.side is None else 0)
         self._feedback(L.FBK_RISK_FEEDBACK, feedback.symbol, side=int(feedback.side or 0), flags=flags)
 
+    @_shadow_guarded()
     def after_event(self, event: Any) -> None:
         from hft_platform.contracts.execution import FillEvent, OrderEvent
         from hft_platform.events import GapEvent
@@ -756,6 +818,7 @@ class HotpathAssembly:
         elif isinstance(event, (FillEvent, OrderEvent)) and event.strategy_id == self.strategy_id:
             self._tracked(event.symbol)
 
+    @_shadow_guarded()
     def on_fill_applied(self, fill: Any) -> None:
         from hft_platform.hotpath import layout as L
 
@@ -777,6 +840,7 @@ class HotpathAssembly:
             self._terminals_pending.pop(key)
             self.on_order_terminal(pending[0], pending[1])
 
+    @_shadow_guarded()
     def on_order_terminal(self, event: Any, target: int) -> None:
         from hft_platform.hotpath import layout as L
 
@@ -1239,7 +1303,7 @@ class HotpathAssembly:
                 self._feedback(FBK_SYMBOL_ENABLE, symbol, v0=1)
             self.reseed()
         self.builds += 1
-        if self.recovery is not None and self.recovery.armed and self._loop is not None:
+        if self.recovery is not None and self.recovery.armed and self._loop is not None and self.mode == MODE_ENFORCE:
             self._loop.call_soon_threadsafe(self.recovery.escalate, "hotpath_stack_rebuilt")
         logger.info("hotpath_stack_built", mode=self.mode, symbols=list(symbols), builds=self.builds)
 
