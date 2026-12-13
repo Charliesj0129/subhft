@@ -260,6 +260,41 @@ def test_off_builds_nothing_in_wire_hotpath(monkeypatch: pytest.MonkeyPatch) -> 
     assert resolver.mock_calls == []
 
 
+def test_shadow_refuses_sharded_md_and_builds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HFT_HOTPATH_MODE", "shadow")
+    monkeypatch.setenv("HFT_MD_WORKERS", "2")
+    resolver = MagicMock()
+    builder = MagicMock(side_effect=AssertionError("sharded md must not build"))
+    with patch.object(asm, "build_hotpath_assembly", builder):
+        result = SystemBootstrapper({})._wire_hotpath(MagicMock(), resolver, MagicMock(), MagicMock())
+    assert result is None
+    builder.assert_not_called()
+    assert resolver.mock_calls == []
+
+
+def test_enforce_refuses_sharded_md_at_boot(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HFT_HOTPATH_MODE", "enforce")
+    monkeypatch.setenv("HFT_MD_WORKERS", "2")
+    resolver = MagicMock()
+    builder = MagicMock(side_effect=AssertionError("sharded md must not build"))
+    with patch.object(asm, "build_hotpath_assembly", builder):
+        with pytest.raises(HotpathBootRefused, match="HFT_MD_WORKERS"):
+            SystemBootstrapper({})._wire_hotpath(MagicMock(), resolver, MagicMock(), MagicMock())
+    builder.assert_not_called()
+    resolver.add_hook.assert_not_called()
+
+
+def test_shadow_still_builds_when_md_is_not_sharded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HFT_HOTPATH_MODE", "shadow")
+    monkeypatch.setenv("HFT_MD_WORKERS", "0")
+    sentinel = object()
+    builder = MagicMock(return_value=sentinel)
+    with patch.object(asm, "build_hotpath_assembly", builder):
+        result = SystemBootstrapper({})._wire_hotpath(MagicMock(), MagicMock(), MagicMock(), MagicMock())
+    assert result is sentinel
+    builder.assert_called_once()
+
+
 def test_off_builds_nothing_in_full_bootstrap_build(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     from contextlib import ExitStack
 
