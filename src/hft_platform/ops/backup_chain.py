@@ -32,6 +32,8 @@ class BackupRecord:
     base: str | None
     day: date
     status: str  # ClickHouse system.backups status, e.g. BACKUP_CREATED
+    # market_data partitions a window backup holds; empty for records that predate it
+    partitions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

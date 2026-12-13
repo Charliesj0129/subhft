@@ -16,10 +16,13 @@ cd "$PROJECT_DIR"
 # Retention is set here, not in the container env: `docker exec -e` overrides
 # the creation-time value, so changing it needs no container recreate. 3 daily
 # backups (~12.5G each) because they share a disk with the data (2026-10-03).
+# HFT_BACKUP_CHAIN is passed here for the same reason: a container recreate must
+# never flip chain mode silently. 0 (legacy full-database backup) unless cron sets it.
 rc=0
 docker compose exec -T \
     -e HFT_BACKUP_ENABLED="${HFT_BACKUP_ENABLED:-1}" \
     -e HFT_BACKUP_RETAIN_DAYS="${HFT_BACKUP_RETAIN_DAYS:-3}" \
+    -e HFT_BACKUP_CHAIN="${HFT_BACKUP_CHAIN:-0}" \
     hft-engine python -c "
 from hft_platform.ops.backup import BackupManager
 import sys
