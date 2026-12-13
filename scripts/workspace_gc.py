@@ -2,30 +2,28 @@
 
 Why: "git worktree remove" and "rm -rf" delete git-ignored files and local-only
 commits, and here those are often the only copy of evidence (decision traces,
-audit fallbacks, unpushed Codex work). A clean "git status" does not mean nothing
-would be lost. This is the one deletion path for workspace directories: a target
-goes only after everything that cannot be regenerated is archived and verified.
+audit fallbacks, unpushed Codex work). This is the one deletion path for
+workspace directories: a target goes only after it is archived and verified.
 
-Per target (any failure leaves the target on disk; the next target still runs):
-  1. target: a real directory strictly inside an --allowed-root, not a symlink,
-     no process with its cwd or an open file inside it;
-  2. every git repository inside it (worktree, clone, submodule, separate
-     git dir) is classified; refused when a merge/rebase/bisect is in progress,
-     a refs/worktree ref exists, or a clone has worktrees outside the target;
-  3. commits: every ref, HEAD and every stash entry is fetched into --archive-git
-     under refs/archive/workspace-gc/<stamp>/<target>/<n>/ and each is verified
-     there by object id. Reflog-only commits are NOT archived;
-  4. tracked changes (staged or not) go into a byte-exact binary patch;
-  5. every file not tracked (untracked, ignored, assume-unchanged, skip-worktree,
-     or any file of a repo with no commit yet) goes into a tar with empty dirs;
-     regenerable caches (a venv with pyvenv.cfg, CACHE_DIR_NAMES) are skipped
-     and refused if they hold a nested repository; secret files (.env*) are
-     recorded by path, never copied;
-  6. the target is planned again after archiving; any change refuses removal;
-  7. --apply only: linked worktrees are unregistered (branch refs stay), the
-     directory goes.
-
-Without --apply nothing is written or deleted; the plan is printed.
+Design: do not decide what is "safe to drop" from git's view of the tree --
+filters, autocrlf, skip-worktree, staged-vs-worktree states and deinit-ed
+submodules all made that guess lose data. Instead:
+  * files: one tar of EVERY file under the target, raw bytes, tracked or not,
+    including git-dir metadata (config, index, reflogs, hooks), except
+    git object stores (objects/), regenerable caches (CACHE_DIR_NAMES, a venv
+    with pyvenv.cfg) and secret files (.env*: path recorded, never copied);
+  * commits: every ref, reflog entry, worktree HEAD and submodule git dir
+    commit is wrapped as parent of one "keep" commit, fetched into
+    --archive-git at refs/archive/workspace-gc/<stamp>/<path-hash>/<n>
+    (never overwritten), and each commit is checked present there;
+  * the target is fingerprinted (size, mtime, ctime, inode per entry) before
+    and after archiving; any difference refuses removal.
+Refused up front: symlink/out-of-root targets, busy targets (cwd or open fd),
+mount points inside, repos inside caches, merges/rebases in progress, locked
+worktrees, worktrees outside the target, shallow repos, an --archive-git with
+alternates. Removal: linked worktrees deepest-first via "git worktree remove",
+then the directory. Without --apply nothing is written or deleted.
+Restore: check out refs (manifest lists every sha by name), extract the tar over it.
 Exit codes: 0 every target done (or planned), 1 a target refused or failed, 2 usage.
 """
 
@@ -60,7 +58,7 @@ CACHE_DIR_NAMES = frozenset(
 _VENV_NAMES = frozenset({".venv", "venv"})
 _SECRET_SAFE_SUFFIXES = (".example", ".sample", ".template")
 _IN_PROGRESS = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")
-_DIFF = ("-c", "color.ui=never", "diff", "--binary", "--no-color", "--no-ext-diff", "--no-textconv", "HEAD")
+_UPLOAD_ANY_SHA = "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack"
 
 
 class Refused(RuntimeError):
@@ -69,35 +67,44 @@ class Refused(RuntimeError):
 
 @dataclass
 class RepoRecord:
-    path: str
+    git_dir: str
+    worktree: str | None
     linked_worktree: bool
-    head: str
-    git_dir: str = ""
-    refs: dict[str, str] = field(default_factory=dict)
-    archived_under: str | None = None
-    patch: str | None = None
+    commits: dict[str, str] = field(default_factory=dict)
+    keep_commit: str | None = None
+    archive_ref: str | None = None
 
 
 @dataclass
 class TargetPlan:
     target: Path
     repos: list[RepoRecord] = field(default_factory=list)
-    keep: dict[str, tuple[int, int]] = field(default_factory=dict)
+    entries: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
     skipped_secrets: list[str] = field(default_factory=list)
     skipped_cache_dirs: int = 0
-    status_digest: str = ""
 
 
-def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, timeout=1800)
+def _run(args: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(args, cwd=cwd, capture_output=True, stdin=subprocess.DEVNULL, timeout=1800)
+
+
+def _git(git_dir: Path, *args: str, check: bool = True) -> str:
+    return _git_cmd(["git", f"--git-dir={git_dir}", *args], str(git_dir), check)
+
+
+def _ag(repo: Path, *args: str, check: bool = True) -> str:
+    """git in the archive repository (a work tree path, so a linked worktree works too)."""
+    return _git_cmd(["git", "-C", str(repo), *args], str(repo), check)
+
+
+def _git_cmd(cmd: list[str], where: str, check: bool) -> str:
+    args = cmd[2:]
+    git_dir = where
+    r = _run(cmd)
     if check and r.returncode != 0:
         err = r.stderr.decode(errors="replace").strip()[:300]
-        raise Refused(f"git {' '.join(args)} in {repo} failed: {err}")
-    return r
-
-
-def _out(repo: Path, *args: str) -> str:
-    return os.fsdecode(_git(repo, *args).stdout).strip()
+        raise Refused(f"git {' '.join(args)} ({git_dir}) failed: {err}")
+    return os.fsdecode(r.stdout).strip()
 
 
 def is_secret_file(name: str) -> bool:
@@ -110,15 +117,21 @@ def _is_cache_dir(path: Path) -> bool:
     return path.name in CACHE_DIR_NAMES
 
 
-def _is_git_marker(path: Path) -> bool:
-    """A real repository marker: a .git dir with HEAD, or a 'gitdir:' file."""
-    if path.is_dir():
-        return (path / "HEAD").exists()
+def _is_git_dir(path: Path) -> bool:
+    """A git directory (bare, .git, modules/x, worktrees/x): HEAD plus objects or commondir."""
+    return (path / "HEAD").is_file() and ((path / "objects").is_dir() or (path / "commondir").is_file())
+
+
+def _gitfile_target(path: Path) -> Path | None:
     try:
         with path.open("rb") as f:
-            return f.read(7) == b"gitdir:"
+            head = f.read(4096)
     except OSError:
-        return False
+        return None
+    if not head.startswith(b"gitdir:"):
+        return None
+    raw = Path(os.fsdecode(head[7:].strip()))
+    return (path.parent / raw).resolve() if not raw.is_absolute() else raw.resolve()
 
 
 def busy_pids(target: Path, proc: Path = Path("/proc")) -> list[int]:
@@ -159,109 +172,141 @@ def validate_target(raw: Path, allowed_roots: list[Path]) -> Path:
     return target
 
 
-def _walk(target: Path, plan: TargetPlan) -> tuple[list[Path], list[Path]]:
-    """Repos and kept dirs/files candidates; caches are skipped after a nested-repo check."""
-    repos: list[Path] = []
-    files: list[Path] = []
+def _refuse_repo_in_cache(cache_dir: Path) -> None:
+    for dirpath, dirnames, filenames in os.walk(cache_dir):
+        here = Path(dirpath)
+        if _is_git_dir(here) or (".git" in filenames and _gitfile_target(here / ".git")):
+            raise Refused(f"cache dir {cache_dir} holds a repository at {here}")
+        if ".git" in dirnames and _is_git_dir(here / ".git"):
+            raise Refused(f"cache dir {cache_dir} holds a repository at {here}")
+
+
+def _scan(plan: TargetPlan) -> tuple[list[Path], list[tuple[Path, Path]]]:
+    """Fill plan.entries; return git dirs and (worktree, git_dir) pairs found under the target."""
+    target = plan.target
+    git_dirs: list[Path] = []
+    worktrees: list[tuple[Path, Path]] = []
     for dirpath, dirnames, filenames in os.walk(target):
         here = Path(dirpath)
-        if ".git" in dirnames or ".git" in filenames:
-            if not _is_git_marker(here / ".git"):
-                raise Refused(f"{here / '.git'} is neither a repository nor a cache marker")
-            repos.append(here)
+        if here != target and os.path.ismount(here):
+            raise Refused(f"{here} is a mount point inside the target")
+        if _is_git_dir(here):
+            git_dirs.append(here)
+            if "objects" in dirnames:
+                dirnames.remove("objects")
+        gitfile = here / ".git"
+        if ".git" in filenames:
+            gd = _gitfile_target(gitfile)
+            if gd is None:
+                raise Refused(f"{gitfile} is neither a repository nor a 'gitdir:' file")
+            worktrees.append((here, gd))
+        elif ".git" in dirnames:
+            worktrees.append((here, (here / ".git").resolve()))
         kept = []
         for d in dirnames:
             p = here / d
-            if d == ".git":
+            if not p.is_symlink() and _is_cache_dir(p):
+                _refuse_repo_in_cache(p)
+                plan.skipped_cache_dirs += 1
                 continue
             if p.is_symlink():
-                files.append(p)
-                continue
-            if _is_cache_dir(p):
-                _refuse_nested_repo(p)
-                plan.skipped_cache_dirs += 1
+                _add(plan, p)
                 continue
             kept.append(d)
         dirnames[:] = kept
-        if not kept and not [f for f in filenames if f != ".git"] and here != target:
-            files.append(here)
-        files.extend(here / f for f in filenames if f != ".git")
-    return repos, files
+        if here != target:
+            _add(plan, here)
+        for name in filenames:
+            p = here / name
+            if is_secret_file(name):
+                plan.skipped_secrets.append(str(p.relative_to(target)))
+                continue
+            _add(plan, p)
+    return git_dirs, worktrees
 
 
-def _refuse_nested_repo(cache_dir: Path) -> None:
-    for dirpath, dirnames, filenames in os.walk(cache_dir):
-        if (".git" in dirnames or ".git" in filenames) and _is_git_marker(Path(dirpath) / ".git"):
-            raise Refused(f"cache dir {cache_dir} holds a repository at {dirpath}")
+def _add(plan: TargetPlan, p: Path) -> None:
+    st = p.lstat()
+    size = st.st_size if stat.S_ISREG(st.st_mode) else 0
+    plan.entries[str(p.relative_to(plan.target))] = (size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
 
 
-def _repo_record(repo: Path, target: Path) -> RepoRecord:
-    git_dir = Path(_out(repo, "rev-parse", "--absolute-git-dir"))
-    common = Path(_out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    linked = git_dir.resolve() != common.resolve()
+def _commits(git_dir: Path, linked: bool) -> dict[str, str]:
+    """name -> commit sha for everything this git dir can reach a commit from."""
+    names: dict[str, str] = {}
+    head = _git(git_dir, "rev-parse", "--verify", "-q", "HEAD", check=False)
+    if head:
+        names["HEAD"] = head
+    reflog_scope = ["HEAD"] if linked else ["--all", "HEAD"]
+    for i, sha in enumerate(_git(git_dir, "log", "-g", "--format=%H", *reflog_scope, check=False).split()):
+        names.setdefault(f"reflog/{i}", sha)
+    if not linked:
+        for line in _git(git_dir, "for-each-ref", "--format=%(objectname) %(refname)").splitlines():
+            sha, ref = line.split(" ", 1)
+            names[ref] = sha
+        for line in _git(git_dir, "worktree", "list", "--porcelain").splitlines():
+            if line.startswith("HEAD "):
+                names[f"worktree-head/{len(names)}"] = line[5:]
+    peeled: dict[str, str] = {}
+    for name, sha in names.items():
+        c = _git(git_dir, "rev-parse", "--verify", "-q", f"{sha}^{{commit}}", check=False)
+        if c:
+            peeled[name] = c
+    return peeled
+
+
+def _check_repo(git_dir: Path, target: Path, linked: bool) -> None:
     for marker in _IN_PROGRESS:
         if (git_dir / marker).exists():
-            raise Refused(f"{repo}: {marker} in progress")
-    if _out(repo, "for-each-ref", "refs/worktree", "refs/bisect"):
-        raise Refused(f"{repo}: has per-worktree or bisect refs")
-    head_r = _git(repo, "rev-parse", "--verify", "-q", "HEAD", check=False)
-    head = os.fsdecode(head_r.stdout).strip() if head_r.returncode == 0 else ""
-    refs: dict[str, str] = {}
-    if head:
-        refs["HEAD"] = head
-    if not linked:
-        for line in _out(repo, "for-each-ref", "--format=%(objectname) %(refname)").splitlines():
-            sha, ref = line.split(" ", 1)
-            refs[ref] = sha
-        stash = _git(repo, "log", "-g", "--format=%H", "refs/stash", check=False)
-        for i, sha in enumerate(os.fsdecode(stash.stdout).split()):
-            refs[f"stash/{i}"] = sha
-        for block in _out(repo, "worktree", "list", "--porcelain").split("\n\n")[1:]:
-            wt = Path(block.splitlines()[0].removeprefix("worktree ")).resolve()
-            if not wt.is_relative_to(target):
-                raise Refused(f"{repo} has a worktree outside the target: {wt}")
-    return RepoRecord(
-        path=str(repo.relative_to(target)) or ".", linked_worktree=linked, head=head, refs=refs, git_dir=str(common)
-    )
-
-
-def _tracked(repo: Path, head: str) -> set[str]:
-    """Paths whose committed content is current; anything else must be archived."""
-    if not head:
-        return set()
-    out = set()
-    for entry in _git(repo, "ls-files", "-v", "-z").stdout.split(b"\0"):
-        if len(entry) > 2 and entry[:1] == b"H":
-            out.add(os.fsdecode(entry[2:]))
-    return out
+            raise Refused(f"{git_dir}: {marker} in progress")
+    if (git_dir / "shallow").exists():
+        raise Refused(f"{git_dir}: shallow repository")
+    if linked:
+        if (git_dir / "locked").exists():
+            raise Refused(f"{git_dir}: locked worktree")
+        return
+    blocks = _git(git_dir, "worktree", "list", "--porcelain").split("\n\n")
+    for block in blocks[1:]:
+        lines = block.splitlines()
+        if not lines:
+            continue
+        wt = Path(lines[0].removeprefix("worktree ")).resolve()
+        if any(line.startswith("locked") for line in lines):
+            raise Refused(f"{git_dir}: worktree {wt} is locked")
+        if not wt.is_relative_to(target):
+            raise Refused(f"{git_dir} has a worktree outside the target: {wt}")
 
 
 def plan_target(target: Path) -> TargetPlan:
     plan = TargetPlan(target=target)
-    repos, files = _walk(target, plan)
-    tracked: dict[Path, set[str]] = {}
-    digest = hashlib.sha256()
-    for repo in repos:
-        rec = _repo_record(repo, target)
-        plan.repos.append(rec)
-        tracked[repo] = _tracked(repo, rec.head)
-        digest.update(_git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=no").stdout)
-        digest.update(json.dumps(rec.refs, sort_keys=True).encode())
-    plan.status_digest = digest.hexdigest()
-    git_dirs = [Path(r.git_dir).resolve() for r in plan.repos]
-    files = [p for p in files if not any(p.resolve().is_relative_to(g) for g in git_dirs if g.is_relative_to(target))]
-    by_depth = sorted(repos, key=lambda p: len(p.parts), reverse=True)
-    for p in files:
-        rel = str(p.relative_to(target))
-        if is_secret_file(p.name) and not p.is_dir():
-            plan.skipped_secrets.append(rel)
+    git_dirs, worktrees = _scan(plan)
+    seen: set[Path] = set()
+    for gd in git_dirs:
+        if gd.parent.name == "worktrees" and (gd / "commondir").is_file():
             continue
-        owner = next((r for r in by_depth if p.is_relative_to(r)), None)
-        if owner is not None and not p.is_dir() and str(p.relative_to(owner)) in tracked[owner]:
+        _check_repo(gd, target, linked=False)
+        plan.repos.append(
+            RepoRecord(git_dir=str(gd), worktree=None, linked_worktree=False, commits=_commits(gd, False))
+        )
+        seen.add(gd.resolve())
+    for wt, gd in worktrees:
+        gd = gd.resolve()
+        if gd in seen:
             continue
-        st = p.lstat()
-        plan.keep[rel] = (st.st_size if stat.S_ISREG(st.st_mode) else 0, st.st_mtime_ns)
+        if not gd.is_dir():
+            raise Refused(f"{wt}: git dir {gd} does not exist")
+        linked = (gd / "commondir").is_file()
+        _check_repo(gd, target, linked=linked)
+        plan.repos.append(
+            RepoRecord(git_dir=str(gd), worktree=str(wt), linked_worktree=linked, commits=_commits(gd, linked))
+        )
+        seen.add(gd)
     return plan
+
+
+def _path_key(target: Path) -> str:
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", target.name).strip("_.") or "x"
+    return f"{hashlib.sha256(os.fsencode(target)).hexdigest()[:16]}-{safe}"
 
 
 def _sha256(path: Path) -> str:
@@ -272,39 +317,53 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _safe(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_.") or "x"
+def _refuse_alternates(archive_git: Path) -> None:
+    common = Path(_ag(archive_git, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    if (common / "objects" / "info" / "alternates").exists():
+        raise Refused(f"--archive-git {archive_git} uses alternates; refusing to rely on borrowed objects")
 
 
-def archive_commits(rec: RepoRecord, repo: Path, archive_git: Path, prefix: str) -> None:
-    """Fetch every ref of rec into archive_git under prefix and verify each object id there."""
-    if not rec.refs:
+def archive_commits(rec: RepoRecord, archive_git: Path, ref: str) -> None:
+    """Wrap every commit as a parent of one keep commit, fetch it into archive_git, verify each."""
+    if not rec.commits:
         return
-    tmp = []
-    for name, sha in rec.refs.items():
-        if name.startswith("stash/"):
-            ref = f"refs/workspace-gc-tmp/{name}"
-            _git(repo, "update-ref", ref, sha)
-            tmp.append(ref)
-    specs = [
-        f"+{('refs/workspace-gc-tmp/' + n) if n.startswith('stash/') else n}:{prefix}/{_safe(n)}" for n in rec.refs
-    ]
-    _git(archive_git, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", str(repo), *specs)
-    for ref in tmp:
-        _git(repo, "update-ref", "-d", ref)
-    for name, sha in rec.refs.items():
-        got = _out(archive_git, "rev-parse", "--verify", f"{prefix}/{_safe(name)}")
-        if got != sha:
-            raise Refused(f"archive ref for {name} is {got}, expected {sha}")
-    rec.archived_under = prefix
+    src = Path(rec.git_dir)
+    if _ag(archive_git, "for-each-ref", ref):
+        raise Refused(f"{ref} already exists in the archive; never overwritten")
+    tree = _git(src, "hash-object", "-t", "tree", "-w", "--stdin", check=True)
+    parents = [a for sha in dict.fromkeys(rec.commits.values()) for a in ("-p", sha)]
+    env_id = ["-c", "user.name=workspace-gc", "-c", "user.email=workspace-gc@localhost"]
+    keep = _git(src, *env_id, "commit-tree", tree, *parents, "-m", f"workspace-gc keep {rec.git_dir}")
+    r = _run(
+        [
+            "git",
+            "-C",
+            str(archive_git),
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            _UPLOAD_ANY_SHA,
+            str(src),
+            f"{keep}:{ref}",
+        ]
+    )
+    if r.returncode != 0:
+        raise Refused(f"fetch into archive failed: {r.stderr.decode(errors='replace').strip()[:300]}")
+    if _ag(archive_git, "rev-parse", "--verify", ref) != keep:
+        raise Refused(f"archive ref {ref} does not point at keep commit {keep}")
+    for name, sha in rec.commits.items():
+        if _ag(archive_git, "cat-file", "-t", sha, check=False) != "commit":
+            raise Refused(f"commit {sha} ({name}) missing from the archive")
+    rec.keep_commit, rec.archive_ref = keep, ref
 
 
 def archive_target(plan: TargetPlan, dest: Path, archive_git: Path, stamp: str) -> dict:
-    """Write commits into archive_git and patch/tar/manifest into dest (must not exist)."""
     if dest.exists():
         raise Refused(f"archive dir {dest} already exists; never overwritten")
     if dest.resolve().is_relative_to(plan.target) or archive_git.resolve().is_relative_to(plan.target):
         raise Refused("archive location is inside the target")
+    _refuse_alternates(archive_git)
     dest.mkdir(parents=True)
     try:
         return _archive_into(plan, dest, archive_git, stamp)
@@ -314,78 +373,72 @@ def archive_target(plan: TargetPlan, dest: Path, archive_git: Path, stamp: str) 
 
 
 def _archive_into(plan: TargetPlan, dest: Path, archive_git: Path, stamp: str) -> dict:
-    artifacts: dict[str, str] = {}
-    base = f"refs/archive/workspace-gc/{stamp}/{_safe(str(plan.target))}"
+    base = f"refs/archive/workspace-gc/{stamp}/{_path_key(plan.target)}"
     for i, rec in enumerate(plan.repos):
-        repo = plan.target / rec.path
-        archive_commits(rec, repo, archive_git, f"{base}/{i}")
-        if rec.head:
-            diff = _git(repo, *_DIFF).stdout
-            if diff:
-                patch = dest / f"repo{i}.patch"
-                patch.write_bytes(diff)
-                rec.patch = patch.name
-                artifacts[patch.name] = _sha256(patch)
-    tar_path = dest / "untracked.tar.gz"
+        archive_commits(rec, archive_git, f"{base}/{i}")
+    tar_path = dest / "files.tar.gz"
     with tarfile.open(tar_path, "w:gz", compresslevel=1) as tar:
-        for rel in plan.keep:
+        for rel in plan.entries:
             tar.add(plan.target / rel, arcname=rel, recursive=False)
     with tarfile.open(tar_path, "r:gz") as tar:
-        got = {m.name: m.size for m in tar}
-    want = {rel: size for rel, (size, _) in plan.keep.items()}
-    if got != want:
-        missing = sorted(set(want) - set(got))[:5]
-        raise Refused(f"tar does not match plan (missing or resized: {missing or 'sizes differ'})")
-    artifacts[tar_path.name] = _sha256(tar_path)
+        members = {m.name: m for m in tar}
+    if set(members) != set(plan.entries):
+        missing = sorted(set(plan.entries) - set(members))[:5]
+        raise Refused(f"tar entries differ from plan (missing: {missing})")
+    for rel, (size, *_rest) in plan.entries.items():
+        m = members[rel]
+        if m.isreg() and m.size != size:
+            raise Refused(f"tar size of {rel} is {m.size}, planned {size}")
     manifest = {
         "target": str(plan.target),
         "archive_git": str(archive_git),
         "repos": [asdict(r) for r in plan.repos],
-        "untracked_entries": len(plan.keep),
+        "entries": len(plan.entries),
         "skipped_secret_paths": plan.skipped_secrets,
         "skipped_cache_dirs": plan.skipped_cache_dirs,
-        "artifacts_sha256": artifacts,
+        "files_tar_sha256": _sha256(tar_path),
+        "restore": "git checkout <sha from repos[].commits> in a fresh worktree, then tar xzf files.tar.gz over it",
     }
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=2))
     return manifest
 
 
 def _unchanged_since(plan: TargetPlan) -> None:
-    again = plan_target(plan.target)
-    if again.keep != plan.keep or again.status_digest != plan.status_digest:
-        changed = sorted(set(again.keep) ^ set(plan.keep))[:5]
-        raise Refused(f"{plan.target} changed while archiving ({changed or 'content/refs'}); not removed")
+    again = TargetPlan(target=plan.target)
+    _scan(again)
+    if again.entries != plan.entries:
+        changed = sorted(
+            k for k in set(again.entries) | set(plan.entries) if again.entries.get(k) != plan.entries.get(k)
+        )
+        raise Refused(f"{plan.target} changed while archiving ({changed[:5]}); not removed")
 
 
 def remove_target(plan: TargetPlan) -> None:
     pids = busy_pids(plan.target)
     if pids:
         raise Refused(f"{plan.target} became busy (pids {pids[:10]}); archived but not removed")
-    for rec in plan.repos:
-        if rec.linked_worktree:
-            repo = plan.target / rec.path
-            common = _out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
-            r = subprocess.run(
-                ["git", "--git-dir", common, "worktree", "remove", "--force", str(repo)],
-                capture_output=True,
-                timeout=600,
-            )
-            if r.returncode != 0:
-                raise Refused(f"worktree remove {repo}: {r.stderr.decode(errors='replace').strip()[:200]}")
+    linked = [r for r in plan.repos if r.linked_worktree and r.worktree]
+    for rec in sorted(linked, key=lambda r: len(Path(r.worktree or "").parts), reverse=True):
+        common = Path(rec.git_dir) / Path((Path(rec.git_dir) / "commondir").read_text().strip())
+        r = _run(
+            ["git", f"--git-dir={common.resolve()}", "worktree", "remove", "--force", "--force", str(rec.worktree)]
+        )
+        if r.returncode != 0:
+            raise Refused(f"worktree remove {rec.worktree}: {r.stderr.decode(errors='replace').strip()[:200]}")
     if plan.target.exists():
         shutil.rmtree(plan.target)
 
 
 def _archive_dir(archive_root: Path, target: Path) -> Path:
-    return archive_root / _safe(str(target))
+    return archive_root / _path_key(target)
 
 
 def process(raw: Path, args: argparse.Namespace) -> str:
     target = validate_target(raw, args.allowed_root)
     plan = plan_target(target)
     summary = (
-        f"{target}: repos={len(plan.repos)} refs={sum(len(r.refs) for r in plan.repos)} "
-        f"keep={len(plan.keep)} secrets_skipped={len(plan.skipped_secrets)}"
+        f"{target}: repos={len(plan.repos)} commits={sum(len(set(r.commits.values())) for r in plan.repos)} "
+        f"entries={len(plan.entries)} secrets_skipped={len(plan.skipped_secrets)}"
     )
     if not args.apply:
         return f"PLAN {summary}"
@@ -400,8 +453,10 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("targets", nargs="+", type=Path)
     ap.add_argument("--allowed-root", action="append", type=Path, required=True)
-    ap.add_argument("--archive-root", type=Path, required=True, help="existing dir for patches, tars, manifests")
-    ap.add_argument("--archive-git", type=Path, required=True, help="repository that receives refs/archive/...")
+    ap.add_argument("--archive-root", type=Path, required=True, help="existing dir for tars and manifests")
+    ap.add_argument(
+        "--archive-git", type=Path, required=True, help="non-bare repository that receives refs/archive/..."
+    )
     ap.add_argument("--stamp", default=datetime.now(timezone.utc).strftime("%Y%m%d"))
     ap.add_argument("--apply", action="store_true", help="archive, verify, then remove (default: plan only)")
     args = ap.parse_args(argv)

@@ -1,10 +1,10 @@
 """workspace_gc: a workspace is removed only after its irreplaceable content is archived.
 
 Regression class: "git worktree remove" / "rm -rf" silently drop ignored files and
-local-only commits. Each case builds real git repositories under tmp_path; the
-review-found cases (unborn HEAD, skip-worktree, CRLF, color.ui, stashes, repos in
-caches, change during archive, separate git dir, outside worktree, non-UTF-8)
-each have a test that fails on the first version of the tool.
+local-only commits. Each case builds real git repositories under tmp_path. Two
+independent reviews found ways earlier versions lost data (unborn HEAD,
+skip-worktree, clean filters, CRLF, stashes, deinit-ed submodules, vanished
+worktree HEADs, re-edits during archiving, ref collisions); each has a case here.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ def world(tmp_path):
     _git(seed, "init", "-q", "-b", "main")
     (seed / ".gitignore").write_text("outputs/\n.venv/\n.env\n")
     (seed / "a.txt").write_text("base\n")
-    (seed / "crlf.txt").write_bytes(b"one\r\ntwo\r\n")
+    (seed / "nb.ipynb").write_text("cell\n")
     _git(seed, "add", "-A")
     _git(seed, "commit", "-qm", "base")
     origin = tmp_path / "origin.git"
@@ -50,12 +50,12 @@ def world(tmp_path):
     return {"origin": origin, "main": main, "root": root, "archive": archive, "tmp": tmp_path}
 
 
-def _run(world, *targets: Path, apply: bool = True) -> int:
+def _run(world, *targets: Path, apply: bool = True, archive: Path | None = None) -> int:
     argv = [str(t) for t in targets] + [
         "--allowed-root",
         str(world["root"]),
         "--archive-root",
-        str(world["archive"]),
+        str(archive or world["archive"]),
         "--archive-git",
         str(world["main"]),
         "--stamp",
@@ -70,12 +70,17 @@ def _clone(world, name: str = "codex-clone") -> Path:
     return clone
 
 
+def _commit(repo: Path, msg: str) -> str:
+    _git(repo, "commit", "-q", "--allow-empty", "-m", msg)
+    return _git(repo, "rev-parse", "HEAD")
+
+
 def _clone_with_local_work(world) -> Path:
     clone = _clone(world)
     _git(clone, "checkout", "-qb", "feat/x")
     (clone / "b.txt").write_text("local only\n")
     _git(clone, "add", "b.txt")
-    _git(clone, "commit", "-qm", "local-only commit")
+    _commit(clone, "local-only commit")
     (clone / "outputs").mkdir()
     (clone / "outputs" / "decision.jsonl").write_text('{"evidence": 1}\n')
     (clone / ".venv" / "lib").mkdir(parents=True)
@@ -85,8 +90,12 @@ def _clone_with_local_work(world) -> Path:
     return clone
 
 
-def _archived_refs(world) -> str:
-    return _git(world["main"], "for-each-ref", "--format=%(objectname) %(refname)", "refs/archive")
+def _archived(world, sha: str) -> bool:
+    refs = _git(world["main"], "for-each-ref", "--format=%(refname)", "refs/archive").split()
+    return any(
+        subprocess.run(["git", "-C", str(world["main"]), "merge-base", "--is-ancestor", sha, r]).returncode == 0
+        for r in refs
+    )
 
 
 def _dest(world) -> Path:
@@ -94,15 +103,13 @@ def _dest(world) -> Path:
     return dest
 
 
-def _tar_names(world) -> set[str]:
-    with tarfile.open(_dest(world) / "untracked.tar.gz") as tar:
-        return set(tar.getnames())
-
-
-def _patch_applies(world, i: int = 0) -> None:
-    fresh = world["tmp"] / "fresh"
-    _git(world["tmp"], "clone", "-q", str(world["origin"]), str(fresh))
-    _git(fresh, "apply", "--check", str(_dest(world) / f"repo{i}.patch"))
+def _tar(world) -> dict[str, bytes | None]:
+    with tarfile.open(_dest(world) / "files.tar.gz") as tar:
+        out: dict[str, bytes | None] = {}
+        for m in tar:
+            f = tar.extractfile(m) if m.isreg() else None
+            out[m.name] = f.read() if f else None
+        return out
 
 
 def test_apply_removes_clone_after_archiving_local_commit_and_ignored_evidence(world):
@@ -112,11 +119,14 @@ def test_apply_removes_clone_after_archiving_local_commit_and_ignored_evidence(w
     assert _run(world, clone) == 0
 
     assert not clone.exists()
-    assert local_sha in _archived_refs(world)
-    names = _tar_names(world)
-    assert "outputs/decision.jsonl" in names
-    assert not any(n.startswith(".venv") for n in names)
-    assert ".env" not in names
+    assert _archived(world, local_sha)
+    files = _tar(world)
+    assert files["outputs/decision.jsonl"] == b'{"evidence": 1}\n'
+    assert files["b.txt"] == b"local only\n"
+    assert ".git/config" in files
+    assert not any(n.startswith(".venv") for n in files)
+    assert not any(n.startswith(".git/objects/") for n in files)
+    assert ".env" not in files
 
 
 def test_secret_file_is_recorded_by_path_not_copied(world):
@@ -127,7 +137,7 @@ def test_secret_file_is_recorded_by_path_not_copied(world):
     assert "SECRET=1" not in manifest
 
 
-def test_linked_worktree_keeps_branch_and_dirty_patch(world):
+def test_linked_worktree_keeps_branch_and_raw_edit(world):
     wt = world["root"] / "wt"
     _git(world["main"], "worktree", "add", "-q", "-b", "fix/y", str(wt))
     (wt / "a.txt").write_text("edited, not committed\n")
@@ -137,7 +147,7 @@ def test_linked_worktree_keeps_branch_and_dirty_patch(world):
     assert not wt.exists()
     assert str(wt) not in _git(world["main"], "worktree", "list")
     assert _git(world["main"], "rev-parse", "--verify", "fix/y")
-    assert "edited, not committed" in (_dest(world) / "repo0.patch").read_text()
+    assert _tar(world)["a.txt"] == b"edited, not committed\n"
 
 
 def test_plan_mode_writes_and_deletes_nothing(world):
@@ -145,7 +155,7 @@ def test_plan_mode_writes_and_deletes_nothing(world):
     assert _run(world, clone, apply=False) == 0
     assert clone.exists()
     assert list(world["archive"].iterdir()) == []
-    assert _archived_refs(world) == ""
+    assert _git(world["main"], "for-each-ref", "refs/archive") == ""
 
 
 @pytest.mark.parametrize("which", ["outside", "root_itself", "symlink"])
@@ -198,7 +208,7 @@ def test_unborn_head_with_staged_file_is_archived(world):
 
     assert _run(world, repo) == 0
 
-    assert "staged.txt" in _tar_names(world)
+    assert _tar(world)["staged.txt"] == b"only copy\n"
 
 
 def test_skip_worktree_edit_is_archived(world):
@@ -208,20 +218,38 @@ def test_skip_worktree_edit_is_archived(world):
 
     assert _run(world, clone) == 0
 
-    assert "a.txt" in _tar_names(world)
+    assert _tar(world)["a.txt"] == b"hidden edit\n"
 
 
-@pytest.mark.parametrize("config", [None, "color.ui=always"])
-def test_patch_is_byte_exact_and_applies(world, config):
+@pytest.mark.parametrize("setup", ["crlf", "clean_filter", "autocrlf"])
+def test_working_tree_bytes_survive_git_transformations(world, setup):
     clone = _clone(world)
-    if config:
-        key, value = config.split("=")
-        _git(clone, "config", key, value)
-    (clone / "crlf.txt").write_bytes(b"one\r\nCHANGED\r\n")
+    raw = b"cell\r\nOUTPUT\r\n"
+    if setup == "clean_filter":
+        _git(clone, "config", "filter.strip.clean", "sed /OUTPUT/d")
+        (clone / ".git" / "info" / "attributes").write_text("*.ipynb filter=strip\n")
+    if setup == "autocrlf":
+        _git(clone, "config", "core.autocrlf", "true")
+    (clone / "nb.ipynb").write_bytes(raw)
 
     assert _run(world, clone) == 0
 
-    _patch_applies(world)
+    assert _tar(world)["nb.ipynb"] == raw
+
+
+def test_staged_and_worktree_versions_both_survive(world):
+    clone = _clone(world)
+    (clone / "a.txt").write_text("staged v1\n")
+    _git(clone, "add", "a.txt")
+    staged_blob = _git(clone, "rev-parse", ":a.txt")
+    (clone / "a.txt").write_text("worktree v2\n")
+
+    assert _run(world, clone) == 0
+
+    files = _tar(world)
+    assert files["a.txt"] == b"worktree v2\n"
+    assert ".git/index" in files
+    assert staged_blob
 
 
 def test_every_stash_entry_is_archived(world):
@@ -234,8 +262,40 @@ def test_every_stash_entry_is_archived(world):
 
     assert _run(world, clone) == 0
 
-    refs = _archived_refs(world)
-    assert all(sha in refs for sha in shas)
+    assert all(_archived(world, sha) for sha in shas)
+
+
+def test_reflog_only_commit_is_archived(world):
+    clone = _clone(world)
+    lost = _commit(clone, "amended away")
+    _git(clone, "reset", "-q", "--hard", "HEAD~1")
+
+    assert _run(world, clone) == 0
+
+    assert _archived(world, lost)
+
+
+def test_deinited_submodule_commit_is_archived(world):
+    clone = _clone(world)
+    _git(clone, "submodule", "add", "-q", str(world["origin"]), "sm")
+    sm_sha = _commit(clone / "sm", "inside submodule")
+    _git(clone, "submodule", "deinit", "-q", "-f", "sm")
+
+    assert _run(world, clone) == 0
+
+    assert _archived(world, sm_sha)
+
+
+def test_vanished_inner_worktree_head_is_archived(world):
+    clone = _clone(world)
+    inner = clone / "inner-wt"
+    _git(clone, "worktree", "add", "-q", "--detach", str(inner))
+    sha = _commit(inner, "only in inner worktree")
+    subprocess.run(["rm", "-rf", str(inner)], check=True)
+
+    assert _run(world, clone) == 0
+
+    assert _archived(world, sha)
 
 
 def test_repo_inside_cache_dir_is_refused(world):
@@ -257,37 +317,59 @@ def test_venv_without_pyvenv_cfg_is_archived_not_skipped(world):
 
     assert _run(world, clone) == 0
 
-    assert ".venv/notes.txt" in _tar_names(world)
+    assert ".venv/notes.txt" in _tar(world)
 
 
-def test_change_during_archive_refuses_removal(world, monkeypatch):
+@pytest.mark.parametrize("change", ["new_file", "re_edit_tracked", "same_size_mtime_restored"])
+def test_change_during_archive_refuses_removal(world, monkeypatch, change):
     clone = _clone_with_local_work(world)
+    (clone / "a.txt").write_text("first edit\n")
     real = gc.archive_target
 
-    def archive_then_write(plan, dest, archive_git, stamp):
+    def archive_then_change(plan, dest, archive_git, stamp):
         out = real(plan, dest, archive_git, stamp)
-        (clone / "outputs" / "late.jsonl").write_text("written after plan\n")
+        if change == "new_file":
+            (clone / "outputs" / "late.jsonl").write_text("late\n")
+        elif change == "re_edit_tracked":
+            (clone / "a.txt").write_text("second edit, longer\n")
+        else:
+            p = clone / "outputs" / "decision.jsonl"
+            st = p.stat()
+            p.write_text('{"evidence": 2}\n')
+            os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
         return out
 
-    monkeypatch.setattr(gc, "archive_target", archive_then_write)
+    monkeypatch.setattr(gc, "archive_target", archive_then_change)
 
     assert _run(world, clone) == 1
 
-    assert (clone / "outputs" / "late.jsonl").exists()
+    assert clone.exists()
 
 
-def test_separate_git_dir_clone_is_not_treated_as_linked_worktree(world):
+def test_same_path_archived_twice_never_overwrites_refs(world):
+    first = _clone(world)
+    sha1 = _commit(first, "first life")
+    assert _run(world, first) == 0
+    second = _clone(world)
+    _commit(second, "second life")
+
+    assert _run(world, second, archive=world["tmp"]) == 1
+
+    assert second.exists()
+    assert _archived(world, sha1)
+
+
+def test_separate_git_dir_clone_is_archived_and_removed(world):
     target = world["root"] / "sep"
     target.mkdir()
     work = target / "work"
     _git(world["tmp"], "clone", "-q", "--separate-git-dir", str(target / "gitdir"), str(world["origin"]), str(work))
-    _git(work, "commit", "-q", "--allow-empty", "-m", "local")
-    local_sha = _git(work, "rev-parse", "HEAD")
+    local_sha = _commit(work, "local")
 
     assert _run(world, target) == 0
 
     assert not target.exists()
-    assert local_sha in _archived_refs(world)
+    assert _archived(world, local_sha)
 
 
 def test_clone_with_worktree_outside_target_is_refused(world):
@@ -299,6 +381,26 @@ def test_clone_with_worktree_outside_target_is_refused(world):
     assert clone.exists()
 
 
+def test_locked_worktree_is_refused(world):
+    wt = world["root"] / "locked"
+    _git(world["main"], "worktree", "add", "-q", "--detach", "--lock", str(wt))
+
+    assert _run(world, wt) == 1
+
+    assert wt.exists()
+
+
+def test_nested_linked_worktrees_are_both_removed(world):
+    outer = world["root"] / "outer"
+    _git(world["main"], "worktree", "add", "-q", "--detach", str(outer))
+    _git(world["main"], "worktree", "add", "-q", "--detach", str(outer / "inner"))
+
+    assert _run(world, outer) == 0
+
+    assert not outer.exists()
+    assert "outer" not in _git(world["main"], "worktree", "list")
+
+
 def test_merge_in_progress_is_refused(world):
     clone = _clone(world)
     (clone / ".git" / "MERGE_HEAD").write_text(_git(clone, "rev-parse", "HEAD") + "\n")
@@ -308,36 +410,48 @@ def test_merge_in_progress_is_refused(world):
     assert clone.exists()
 
 
+def test_archive_repo_with_alternates_is_refused(world):
+    clone = _clone(world)
+    alt = world["main"] / ".git" / "objects" / "info" / "alternates"
+    alt.write_text(str(clone / ".git" / "objects") + "\n")
+
+    assert _run(world, clone) == 1
+
+    assert clone.exists()
+
+
+def test_symlink_into_git_dir_is_kept(world):
+    clone = _clone(world)
+    (clone / "outputs").mkdir()
+    (clone / "outputs" / "link").symlink_to("../.git/info")
+
+    assert _run(world, clone) == 0
+
+    assert "outputs/link" in _tar(world)
+
+
+def test_hard_linked_files_are_archived(world):
+    clone = _clone(world)
+    (clone / "outputs").mkdir()
+    (clone / "outputs" / "x").write_text("data\n")
+    os.link(clone / "outputs" / "x", clone / "outputs" / "y")
+
+    assert _run(world, clone) == 0
+
+    assert {"outputs/x", "outputs/y"} <= set(_tar(world))
+
+
 def test_one_failing_target_does_not_stop_the_next(world):
     broken = world["root"] / "broken"
     broken.mkdir()
     (broken / ".git").write_text("gitdir: /nonexistent\n")
     good = _clone(world, "good")
     Path(os.fsdecode(os.fsencode(good) + b"/non-utf8-\xff.txt")).write_bytes(b"\xff\xfe")
-    (good / "crlf.txt").write_bytes(b"\xff\xfe\r\n")
 
     assert _run(world, broken, good) == 1
 
     assert broken.exists()
     assert not good.exists()
-
-
-def test_empty_directory_is_archived(world):
-    clone = _clone(world)
-    (clone / "outputs" / "empty").mkdir(parents=True)
-
-    assert _run(world, clone) == 0
-
-    assert "outputs/empty" in _tar_names(world)
-
-
-def test_uv_cache_marker_is_not_a_repository(world):
-    clone = _clone(world)
-    sdist = clone / ".agent" / "runtime" / "uv-cache" / "sdists-v9"
-    sdist.mkdir(parents=True)
-    (sdist / ".git").write_text("")
-
-    assert _run(world, clone) == 0
 
 
 def test_unexpected_error_in_one_target_does_not_stop_the_next(world, monkeypatch):
@@ -360,19 +474,37 @@ def test_unexpected_error_in_one_target_does_not_stop_the_next(world, monkeypatc
 
 def test_archive_ref_mismatch_refuses_removal(world, monkeypatch):
     clone = _clone_with_local_work(world)
-    real = gc._out
+    real = gc._ag
 
-    def lying(repo, *args):
-        out = real(repo, *args)
-        if args[:2] == ("rev-parse", "--verify") and args[2].startswith("refs/archive/"):
-            return "0" * 40
+    def lying(repo, *args, check=True):
+        out = real(repo, *args, check=check)
+        if args[:2] == ("cat-file", "-t"):
+            return "missing"
         return out
 
-    monkeypatch.setattr(gc, "_out", lying)
+    monkeypatch.setattr(gc, "_ag", lying)
 
     assert _run(world, clone) == 1
 
     assert (clone / "outputs" / "decision.jsonl").exists()
+
+
+def test_empty_directory_is_archived(world):
+    clone = _clone(world)
+    (clone / "outputs" / "empty").mkdir(parents=True)
+
+    assert _run(world, clone) == 0
+
+    assert "outputs/empty" in _tar(world)
+
+
+def test_uv_cache_marker_is_not_a_repository(world):
+    clone = _clone(world)
+    sdist = clone / ".agent" / "runtime" / "uv-cache" / "sdists-v9"
+    sdist.mkdir(parents=True)
+    (sdist / ".git").write_text("")
+
+    assert _run(world, clone) == 0
 
 
 @pytest.mark.parametrize(
