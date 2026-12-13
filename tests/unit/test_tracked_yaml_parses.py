@@ -36,6 +36,8 @@ def _construct_unique_mapping(loader: _UniqueKeyLoader, node: yaml.MappingNode, 
         if key_node.tag == "tag:yaml.org,2002:merge":
             continue
         key = loader.construct_object(key_node, deep=deep)
+        if not isinstance(key, (str, int, float, bool, type(None))):
+            key = repr(key)
         if key in seen:
             raise yaml.constructor.ConstructorError(
                 "while constructing a mapping", node.start_mark, f"duplicate key {key!r}", key_node.start_mark
@@ -57,7 +59,9 @@ def _yaml_parse_errors(paths: list[str]) -> list[str]:
             with path.open(encoding="utf-8") as fh:
                 list(yaml.load_all(fh, Loader=_UniqueKeyLoader))
         except yaml.YAMLError as exc:
-            errors.append(f"{rel}: {str(exc).splitlines()[0]}")
+            mark = getattr(exc, "problem_mark", None)
+            where = f":{mark.line + 1}" if mark is not None else ""
+            errors.append(f"{rel}{where}: {getattr(exc, 'problem', None) or str(exc).splitlines()[0]}")
     return errors
 
 
@@ -86,7 +90,7 @@ def test_yaml_scan_reports_duplicate_keys_but_allows_merge_keys(tmp_path: Path, 
     monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
     errors = _yaml_parse_errors(["dup.yaml", "merge.yaml"])
     assert len(errors) == 1
-    assert errors[0].startswith("dup.yaml:")
+    assert errors[0] == "dup.yaml:3: duplicate key 'a'"
 
 
 def test_yaml_scan_reports_a_broken_file(tmp_path: Path, monkeypatch) -> None:
@@ -107,6 +111,10 @@ def test_pre_commit_config_passes_pre_commit_validation() -> None:
 
 
 def test_conflict_marker_hook_is_wired_to_run_on_every_commit() -> None:
+    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    assert "exclude" not in config
+    assert "files" not in config
+    assert set(config.get("default_stages", ["pre-commit"])) & {"pre-commit", "commit"}
     hook = _conflict_marker_hook()
     assert hook.get("pass_filenames", True) is True
     assert hook["language"] == "system"

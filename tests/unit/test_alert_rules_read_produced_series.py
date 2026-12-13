@@ -261,6 +261,7 @@ def test_known_dark_reads_are_still_dark_and_still_read() -> None:
     for label, name in KNOWN_DARK_READS:
         assert (label, name) in reads, f"{label} no longer reads {name}: drop it from KNOWN_DARK_READS"
         assert name not in produced, f"{name} is exported now: drop it from KNOWN_DARK_READS"
+        assert name not in EXTERNAL_SERIES, f"{name} is listed as external now: drop it from KNOWN_DARK_READS"
 
 
 def test_expression_parser_keeps_metrics_and_drops_promql_syntax() -> None:
@@ -325,3 +326,27 @@ def test_producer_scan_counts_constructors_and_exposition_lines_only(tmp_path: P
     produced = produced_series(tmp_path)
     assert {"hft_fills_total", "hft_lag", "hft_textfile_pct", "hft_backup_rc"} <= produced
     assert not {"hft_fills", "hft_log_only_total", "hft_dict_only_total", "hft_consumer_only"} & produced
+
+
+def test_collector_scan_matches_the_live_metrics_registry() -> None:
+    from prometheus_client import REGISTRY
+
+    from hft_platform.observability.metrics import MetricsRegistry
+
+    MetricsRegistry.get()
+    live = {
+        sample.name
+        for collector in set(REGISTRY._names_to_collectors.values())
+        for metric in collector.collect()
+        for sample in metric.samples
+    }
+    live |= {
+        name
+        for collector in set(REGISTRY._names_to_collectors.values())
+        for metric in collector.collect()
+        if metric.type in {"counter", "histogram", "summary", "gauge"}
+        for name in exported_series(metric.name, metric.type, client_library=True)
+    }
+    scanned = _collector_series((REPO_ROOT / "src/hft_platform/observability/metrics.py").read_text(encoding="utf-8"))
+    assert scanned
+    assert scanned - live == set()
