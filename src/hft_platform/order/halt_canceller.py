@@ -30,7 +30,8 @@ async def _enqueue_cancel(order_queue: Any, command: OrderCommand) -> None:
     command.created_ns = now_ns
     command.deadline_ns = now_ns + 5_000_000_000
     command.intent.timestamp_ns = now_ns
-    MetricsRegistry.get().halt_cancel_orders_total.inc()
+    if (metrics := MetricsRegistry.get()) is not None:
+        metrics.halt_cancel_orders_total.inc()
 
 
 async def cancel_all_live_orders(order_adapter: Any, storm_guard: Any) -> int:

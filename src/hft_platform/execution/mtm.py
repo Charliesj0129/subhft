@@ -182,8 +182,9 @@ class MarkToMarketCalculator:
         pnl_map, unpriced, unpriced_symbols = self._evaluate()
         total = sum(pnl_map.values())
         metrics = MetricsRegistry.get()
-        metrics.portfolio_unrealized_pnl.set(total)
-        metrics.mtm_unpriced_positions.set(unpriced)
+        if metrics is not None:
+            metrics.portfolio_unrealized_pnl.set(total)
+            metrics.mtm_unpriced_positions.set(unpriced)
         return MtMSnapshot(
             total_scaled=total,
             priced=len(pnl_map),

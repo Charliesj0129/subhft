@@ -1,15 +1,18 @@
 """LiquidityGate keeps gating when the Prometheus counter is unavailable.
 
-``GATE_CHECKS`` is None when prometheus_client cannot be imported. The gate is
+MetricsRegistry.get() can return None where no registry is built. The gate is
 a risk decision: losing its metric must never change or break the decision.
 """
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
-from hft_platform.risk import liquidity_gate as liquidity_gate_module
 from hft_platform.risk.liquidity_gate import LiquidityGate
+
+_GET = "hft_platform.observability.metrics.MetricsRegistry.get"
 
 
 class _SpyCounter:
@@ -26,7 +29,7 @@ class _SpyCounter:
 
 @pytest.fixture
 def no_metrics(monkeypatch):
-    monkeypatch.setattr(liquidity_gate_module, "GATE_CHECKS", None)
+    monkeypatch.setattr(_GET, lambda: None)
 
 
 def test_wide_spread_is_rejected_when_counter_is_unavailable(no_metrics):
@@ -58,10 +61,10 @@ def test_zero_spread_is_accepted_without_counter(no_metrics):
 
 def test_decisions_are_identical_with_and_without_counter(monkeypatch):
     spreads = [0.0, 2.5, 5.0, 5.0001, 40.0]
-    monkeypatch.setattr(liquidity_gate_module, "GATE_CHECKS", None)
+    monkeypatch.setattr(_GET, lambda: None)
     without = [LiquidityGate(max_spread_pts=5.0).check(spread_pts=s) for s in spreads]
     spy = _SpyCounter()
-    monkeypatch.setattr(liquidity_gate_module, "GATE_CHECKS", spy)
+    monkeypatch.setattr(_GET, lambda: SimpleNamespace(liquidity_gate_checks_total=spy))
     with_counter = [LiquidityGate(max_spread_pts=5.0).check(spread_pts=s) for s in spreads]
 
     assert without == with_counter == [True, True, True, False, False]

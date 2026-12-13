@@ -12,6 +12,7 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -23,11 +24,7 @@ EXTERNAL_SERIES = {
     "node_filesystem_avail_bytes": "node-exporter",
     "node_filesystem_size_bytes": "node-exporter",
 }
-KNOWN_DARK_READS = {
-    ("ClickHouseSystemLogSizeCritical", "clickhouse_table_parts_bytes"): (
-        "no scrape target exports it; ClickHouse :9363 exports ClickHouseMetrics_*/ClickHouseAsyncMetrics_* only"
-    ),
-}
+KNOWN_DARK_READS: dict[tuple[str, str], str] = {}
 
 PROMQL_WORDS = frozenset(
     {
@@ -262,6 +259,15 @@ def test_known_dark_reads_are_still_dark_and_still_read() -> None:
         assert (label, name) in reads, f"{label} no longer reads {name}: drop it from KNOWN_DARK_READS"
         assert name not in produced, f"{name} is exported now: drop it from KNOWN_DARK_READS"
         assert name not in EXTERNAL_SERIES, f"{name} is listed as external now: drop it from KNOWN_DARK_READS"
+
+
+def test_a_listed_dark_read_is_exempt_from_the_finding(monkeypatch: pytest.MonkeyPatch) -> None:
+    rules = [{"alert": "Dark", "expr": "hft_dark_gauge > 1", "_file": "rules.yaml"}]
+    assert unproduced_reads(rules, set()) == ["rules.yaml:Dark reads hft_dark_gauge, which nothing exports"]
+
+    monkeypatch.setitem(KNOWN_DARK_READS, ("Dark", "hft_dark_gauge"), "exporter not deployed yet")
+
+    assert unproduced_reads(rules, set()) == []
 
 
 def test_expression_parser_keeps_metrics_and_drops_promql_syntax() -> None:
