@@ -682,7 +682,7 @@ jobs:
         if: ${{ !cancelled() }}
         # Fail-closed at -ll (medium+). B608 SQL-string findings carry
         # `# nosec B608` annotations after upstream input validation.
-        run: uv run bandit -r src/hft_platform/ -c pyproject.toml -ll -q
+        run: make bandit
 
       - name: Secret scanning (gitleaks)
         if: ${{ !cancelled() }}

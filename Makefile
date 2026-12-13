@@ -257,7 +257,7 @@ clean-all: clean ## Clean everything
 # CI Simulation
 # ============================================================================
 
-ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check coverage ## Run full CI pipeline locally
+ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check bandit coverage ## Run full CI pipeline locally
 
 .PHONY: test-unit-ci coverage-branch-gate coverage-domain coverage-markdown test-integration-ci test-clickhouse-writer-smoke
 .PHONY: perf-gate-default perf-gate-recorder-io perf-gate-risk-heavy
@@ -331,6 +331,10 @@ security-audit: ## Dependency security scan with pip-audit fallback to pip check
 		rc=0; uv run python -m pip check >> audit-output.txt || rc=$$?; \
 		cat audit-output.txt; exit $$rc; \
 	fi
+
+.PHONY: bandit
+bandit: ## Code security scan, the same command as the CI Security Scan job
+	uv run bandit -r src/hft_platform/ -c pyproject.toml -ll -q
 
 latency-audit: ## Validate alpha scorecards declare latency profile + pass Gate D 80% tolerance
 	uv run python -m hft_platform.alpha.latency_audit --strict
