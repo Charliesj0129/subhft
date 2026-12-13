@@ -1872,3 +1872,76 @@ tests:
       - eval_time: 10m
         alertname: ExecFillDataLossDetected
         exp_alerts: []
+
+  - interval: 1m
+    name: ClickHouseSystemLogSizeCritical fires once a table stays above 10 GiB for 10m and both jobs export it
+    input_series:
+      - series: 'clickhouse_table_parts_bytes{job="hft-engine",instance="hft-engine:8000",database="system",table="trace_log"}'
+        values: "11811160064+0x30"
+      - series: 'clickhouse_table_parts_bytes{job="wal-loader",instance="wal-loader:8000",database="system",table="trace_log"}'
+        values: "11811160064+0x30"
+      - series: 'clickhouse_table_parts_bytes{job="hft-engine",instance="hft-engine:8000",database="system",table="query_log"}'
+        values: "1073741824+0x30"
+      - series: 'clickhouse_table_parts_bytes{job="wal-loader",instance="wal-loader:8000",database="system",table="query_log"}'
+        values: "1073741824+0x30"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ClickHouseSystemLogSizeCritical
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ClickHouseSystemLogSizeCritical
+        exp_alerts:
+          - exp_labels:
+              table: trace_log
+              severity: warning
+            exp_annotations:
+              summary: "ClickHouse system log table > 10 GB"
+              description: "system.trace_log has exceeded 10 GB. TTL may not be running. Consider TRUNCATE."
+
+  - interval: 1m
+    name: ClickHouseSystemLogSizeCritical takes the larger exporter, not the sum
+    input_series:
+      - series: 'clickhouse_table_parts_bytes{job="hft-engine",instance="hft-engine:8000",database="system",table="trace_log"}'
+        values: "6442450944+0x30"
+      - series: 'clickhouse_table_parts_bytes{job="wal-loader",instance="wal-loader:8000",database="system",table="trace_log"}'
+        values: "6442450944+0x30"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ClickHouseSystemLogSizeCritical
+        exp_alerts: []
+
+  - interval: 1m
+    name: ClickHouseSystemLogSizeCritical fires when one exporter is above the threshold and the other is below it
+    input_series:
+      - series: 'clickhouse_table_parts_bytes{job="hft-engine",instance="hft-engine:8000",database="system",table="trace_log"}'
+        values: "11811160064+0x30"
+      - series: 'clickhouse_table_parts_bytes{job="wal-loader",instance="wal-loader:8000",database="system",table="trace_log"}'
+        values: "1073741824+0x30"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ClickHouseSystemLogSizeCritical
+        exp_alerts:
+          - exp_labels:
+              table: trace_log
+              severity: warning
+            exp_annotations:
+              summary: "ClickHouse system log table > 10 GB"
+              description: "system.trace_log has exceeded 10 GB. TTL may not be running. Consider TRUNCATE."
+
+  - interval: 1m
+    name: ClickHouseSystemLogSizeCritical stays quiet at or below 10 GiB and for tables outside the watched set
+    input_series:
+      - series: 'clickhouse_table_parts_bytes{job="hft-engine",instance="hft-engine:8000",database="system",table="trace_log"}'
+        values: "9663676416+0x30"
+      - series: 'clickhouse_table_parts_bytes{job="wal-loader",instance="wal-loader:8000",database="system",table="trace_log"}'
+        values: "9663676416+0x30"
+      - series: 'clickhouse_table_parts_bytes{job="hft-engine",instance="hft-engine:8000",database="system",table="text_log"}'
+        values: "10737418240+0x30"
+      - series: 'clickhouse_table_parts_bytes{job="hft-engine",instance="hft-engine:8000",database="system",table="metric_log"}'
+        values: "53687091200+0x30"
+      - series: 'clickhouse_table_parts_bytes{job="hft-engine",instance="hft-engine:8000",database="hft",table="trace_log"}'
+        values: "53687091200+0x30"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ClickHouseSystemLogSizeCritical
+        exp_alerts: []
