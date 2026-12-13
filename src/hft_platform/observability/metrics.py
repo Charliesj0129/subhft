@@ -327,6 +327,7 @@ class MetricsRegistry:
                 _pn("clickhouse_pool_active"),
                 _pn("clickhouse_pool_timeout_total"),
                 _pn("clickhouse_pool_checkout_latency_ms"),
+                _pn("clickhouse_table_parts_bytes"),
                 # CE-M2 Gateway SLO metrics
                 _pn("gateway_dedup_hits_total"),
                 _pn("gateway_reject_total"),
@@ -1506,6 +1507,11 @@ class MetricsRegistry:
             _pn("clickhouse_pool_checkout_latency_ms"),
             "ClickHouse connection pool checkout latency (ms)",
             buckets=[0.1, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000],
+        )
+        self.clickhouse_table_parts_bytes = Gauge(
+            _pn("clickhouse_table_parts_bytes"),
+            "Active on-disk bytes of a ClickHouse system log table (system.parts), sampled by the writer heartbeat",
+            ["database", "table"],
         )
 
         # CE-M2 Gateway SLO (CE2-07)
