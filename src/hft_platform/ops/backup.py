@@ -256,6 +256,13 @@ class BackupManager:
             return False
         if any(r.name == backup_name for r in records):
             raise BackupError(f"Backup '{backup_name}' is in the chain manifest but not CREATED; refusing to overwrite")
+        if (Path(self._backup_dir) / backup_name).exists():
+            # Not ours (e.g. today's legacy backup, or debris of an earlier run). Running
+            # BACKUP onto it would only write a BACKUP_FAILED row that marks it as debris.
+            raise BackupError(
+                f"'{backup_name}/' already exists in {self._backup_dir} but is not in the chain manifest; "
+                "refusing to back up onto it. Inspect it and move or remove it by hand."
+            )
         plan = plan_next(records, today, self._window_days)
         if plan.base is not None:
             missing = self._missing_chain_dirs(records, plan.base)
@@ -379,7 +386,20 @@ class BackupManager:
             doomed = set(deletable(records))
         except ChainError as exc:
             raise BackupError(f"Backup chain manifest is not restorable, deleting nothing: {exc}") from exc
-        created = {r.name for r in records if r.status == "BACKUP_CREATED"}
+        created_records = sorted((r for r in records if r.status == "BACKUP_CREATED"), key=lambda r: r.day)
+        created = {r.name for r in created_records}
+        if created_records:
+            missing = self._missing_chain_dirs(records, created_records[-1].name)
+            if missing:
+                # The newest chain is not restorable from disk: the older chains may be
+                # the only good copies. Delete nothing until a later run's newest chain
+                # is complete on disk; the caller takes a replacement FULL meanwhile.
+                logger.warning(
+                    "Newest backup chain incomplete on disk; skipping all deletions this run",
+                    newest=created_records[-1].name,
+                    missing=missing,
+                )
+                return frozenset(created)
         kept = created - doomed
 
         backup_root = Path(self._backup_dir)
@@ -477,6 +497,11 @@ class BackupManager:
             # a later rerun under the same name failed (BACKUP_ALREADY_EXISTS).
             if "BACKUP_FAILED" in statuses and "BACKUP_CREATED" not in statuses and name not in protected:
                 debris = backup_root / name
+                if (debris / ".backup").exists():
+                    # ClickHouse writes .backup last, so this directory holds a finished
+                    # backup; the FAILED row is from a later rerun under the same name.
+                    logger.warning("Keeping completed backup despite FAILED-only history", name=name)
+                    continue
                 if debris.is_dir():
                     logger.warning("Removing failed backup debris", name=name)
                     shutil.rmtree(debris)

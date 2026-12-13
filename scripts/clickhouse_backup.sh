@@ -18,11 +18,13 @@ cd "$PROJECT_DIR"
 # backups (~12.5G each) because they share a disk with the data (2026-10-03).
 # HFT_BACKUP_CHAIN is passed here for the same reason: a container recreate must
 # never flip chain mode silently. 0 (legacy full-database backup) unless cron sets it.
+# HFT_BACKUP_PRUNE_LEGACY=1 lets chain mode delete old full-database backups; 0 keeps them.
 rc=0
 docker compose exec -T \
     -e HFT_BACKUP_ENABLED="${HFT_BACKUP_ENABLED:-1}" \
     -e HFT_BACKUP_RETAIN_DAYS="${HFT_BACKUP_RETAIN_DAYS:-3}" \
     -e HFT_BACKUP_CHAIN="${HFT_BACKUP_CHAIN:-0}" \
+    -e HFT_BACKUP_PRUNE_LEGACY="${HFT_BACKUP_PRUNE_LEGACY:-0}" \
     hft-engine python -c "
 from hft_platform.ops.backup import BackupManager
 import sys
