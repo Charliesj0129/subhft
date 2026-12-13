@@ -205,6 +205,14 @@ class MetricsRegistry:
                 _pn("halt_drain_safety_intent_lost_total"),
                 _pn("loss_exit_orders_total"),
                 _pn("loss_exit_unpriced_total"),
+                _pn("startup_recon_status"),
+                _pn("startup_recon_positions_loaded"),
+                _pn("startup_recon_auto_corrected"),
+                _pn("startup_recon_not_comparable"),
+                _pn("portfolio_unrealized_pnl"),
+                _pn("mtm_unpriced_positions"),
+                _pn("halt_cancel_orders_total"),
+                _pn("hft_liquidity_gate_checks_total"),
                 _pn("kill_switch_flatten_blocked"),
                 # H2: HALT notification-callback dispatch observability
                 _pn("halt_callback_no_loop_total"),
@@ -2211,6 +2219,39 @@ class MetricsRegistry:
         self.reconciliation_untrusted_sample_streak = Gauge(
             _pn("reconciliation_untrusted_sample_streak"),
             "Consecutive reconciliation samples skipped as untrustworthy (straddled fill or partial broker snapshot)",
+        )
+        self.startup_recon_status = Gauge(
+            _pn("startup_recon_status"),
+            "Startup position reconciliation status (0=not_run, 1=pass, 2=discrepancy, 3=error)",
+        )
+        self.startup_recon_positions_loaded = Gauge(
+            _pn("startup_recon_positions_loaded"),
+            "Number of symbols loaded into PositionStore at startup",
+        )
+        self.startup_recon_auto_corrected = Gauge(
+            _pn("startup_recon_auto_corrected"),
+            "Number of position discrepancies auto-corrected at startup",
+        )
+        self.startup_recon_not_comparable = Gauge(
+            _pn("startup_recon_not_comparable"),
+            "Symbols the broker could not confirm at startup because orders route to a paper venue",
+        )
+        self.portfolio_unrealized_pnl = Gauge(
+            _pn("portfolio_unrealized_pnl"),
+            "Portfolio-level mark-to-market unrealized PnL (scaled int x10000)",
+        )
+        self.mtm_unpriced_positions = Gauge(
+            _pn("mtm_unpriced_positions"),
+            "Non-flat positions with no usable mid-price at the last mark-to-market",
+        )
+        self.halt_cancel_orders_total = Counter(
+            _pn("halt_cancel_orders_total"),
+            "Total CANCEL commands enqueued due to HALT state",
+        )
+        self.liquidity_gate_checks_total = Counter(
+            _pn("hft_liquidity_gate_checks_total"),
+            "Total liquidity gate checks",
+            ["result"],
         )
 
         # System (v2)
