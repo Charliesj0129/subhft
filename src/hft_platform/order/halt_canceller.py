@@ -92,7 +92,8 @@ async def cancel_all_live_orders(order_adapter: Any, storm_guard: Any) -> int:
     for c in batch:
         order_adapter.order_queue.put_nowait(c)
 
-    MetricsRegistry.get().halt_cancel_orders_total.inc(count)
+    if (metrics := MetricsRegistry.get()) is not None:
+        metrics.halt_cancel_orders_total.inc(count)
     logger.warning(
         "halt_cancel_enqueued",
         count=count,

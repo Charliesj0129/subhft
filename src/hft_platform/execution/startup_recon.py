@@ -28,6 +28,31 @@ from hft_platform.observability.metrics import MetricsRegistry
 
 logger = get_logger("startup_recon")
 
+
+def _set_recon_status(value: int) -> None:
+    metrics = MetricsRegistry.get()
+    if metrics is not None:
+        metrics.startup_recon_status.set(value)
+
+
+def _set_recon_positions_loaded(value: int) -> None:
+    metrics = MetricsRegistry.get()
+    if metrics is not None:
+        metrics.startup_recon_positions_loaded.set(value)
+
+
+def _set_recon_auto_corrected(value: int) -> None:
+    metrics = MetricsRegistry.get()
+    if metrics is not None:
+        metrics.startup_recon_auto_corrected.set(value)
+
+
+def _set_recon_not_comparable(value: int) -> None:
+    metrics = MetricsRegistry.get()
+    if metrics is not None:
+        metrics.startup_recon_not_comparable.set(value)
+
+
 #: Order modes under which the broker cannot confirm the platform's own
 #: positions, because orders are routed to a paper venue while
 #: ``list_positions()`` reads the real account. Mirrors
@@ -177,7 +202,7 @@ class StartupPositionVerifier:
             elapsed_us = (timebase.now_ns() - t0) // 1000
             if self.discrepancies:
                 self.status = 2
-                MetricsRegistry.get().startup_recon_status.set(2)
+                _set_recon_status(2)
                 logger.warning(
                     "startup_recon: discrepancies found",
                     count=len(self.discrepancies),
@@ -199,7 +224,7 @@ class StartupPositionVerifier:
                     )
             else:
                 self.status = 1
-                MetricsRegistry.get().startup_recon_status.set(1)
+                _set_recon_status(1)
                 logger.info(
                     "startup_recon: positions match",
                     symbols_checked=len(set(local_map) | set(broker_map)),
@@ -211,7 +236,7 @@ class StartupPositionVerifier:
             raise
         except Exception as exc:
             self.status = 3
-            MetricsRegistry.get().startup_recon_status.set(3)
+            _set_recon_status(3)
             logger.error(
                 "startup_recon: verification failed",
                 error=str(exc),
@@ -339,7 +364,7 @@ class StartupPositionVerifier:
         elif ckpt_valid:
             result = self._recover_checkpoint_only(ckpt_positions, account_id)
         else:
-            MetricsRegistry.get().startup_recon_status.set(3)
+            _set_recon_status(3)
             result = RecoveryResult(source="empty", halted=True)
 
         self._rebank_unaccounted_realized_pnl()
@@ -374,7 +399,8 @@ class StartupPositionVerifier:
         try:
             from hft_platform.observability.metrics import MetricsRegistry  # noqa: PLC0415
 
-            MetricsRegistry.get().startup_warnings_total.labels(component="checkpoint_identity").inc()
+            if (metrics := MetricsRegistry.get()) is not None:
+                metrics.startup_warnings_total.labels(component="checkpoint_identity").inc()
         except Exception as exc:  # noqa: BLE001 - metrics must never block recovery
             logger.debug("checkpoint_identity_metric_failed", error=str(exc))
         return True
@@ -564,7 +590,7 @@ class StartupPositionVerifier:
                 if broker_qty != 0:
                     self._distribute_correction(entries, broker_qty, account_id, merged, symbol=symbol)
 
-        MetricsRegistry.get().startup_recon_not_comparable.set(not_comparable)
+        _set_recon_not_comparable(not_comparable)
         if not_comparable:
             logger.warning(
                 "startup_recon_not_comparable_under_sim_order_mode",
@@ -577,7 +603,7 @@ class StartupPositionVerifier:
             )
 
         if has_critical:
-            MetricsRegistry.get().startup_recon_status.set(3)
+            _set_recon_status(3)
             return RecoveryResult(source="dual", halted=True, mismatches=mismatches)
 
         loaded = self._write_to_store(merged, account_id)
@@ -585,9 +611,9 @@ class StartupPositionVerifier:
         # matched anything, and a startup that verified nothing must not read as
         # a clean pass on the one gauge an operator looks at.
         status_val = 2 if (auto_corrected > 0 or not_comparable > 0) else 1
-        MetricsRegistry.get().startup_recon_status.set(status_val)
-        MetricsRegistry.get().startup_recon_positions_loaded.set(loaded)
-        MetricsRegistry.get().startup_recon_auto_corrected.set(auto_corrected)
+        _set_recon_status(status_val)
+        _set_recon_positions_loaded(loaded)
+        _set_recon_auto_corrected(auto_corrected)
         return RecoveryResult(
             source="dual",
             positions_loaded=loaded,
@@ -705,8 +731,8 @@ class StartupPositionVerifier:
                     "strategy_id": MANUAL_STRATEGY_ID,
                 }
         loaded = self._write_to_store(merged, account_id)
-        MetricsRegistry.get().startup_recon_status.set(1)
-        MetricsRegistry.get().startup_recon_positions_loaded.set(loaded)
+        _set_recon_status(1)
+        _set_recon_positions_loaded(loaded)
         return RecoveryResult(source="broker_only", positions_loaded=loaded)
 
     def _recover_checkpoint_only(
@@ -733,8 +759,8 @@ class StartupPositionVerifier:
                     "strategy_id": ckpt_strat,
                 }
         loaded = self._write_to_store(merged, account_id)
-        MetricsRegistry.get().startup_recon_status.set(1)
-        MetricsRegistry.get().startup_recon_positions_loaded.set(loaded)
+        _set_recon_status(1)
+        _set_recon_positions_loaded(loaded)
         return RecoveryResult(source="checkpoint_only", positions_loaded=loaded)
 
     def _classify_discrepancy(self, symbol: str, ckpt_qty: int, broker_qty: int) -> str:
