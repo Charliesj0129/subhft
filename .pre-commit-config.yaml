@@ -27,7 +27,8 @@ repos:
         stages: [commit-msg]
       - id: conflict-markers
         name: Detect conflict markers (AWG-03)
-        entry: bash -c 'grep -rn "<<<<<<< \|=======\|>>>>>>> " "$@" && echo "BLOCKED: conflict markers found" && exit 1 || exit 0'
+        entry: >-
+          bash -c 'if grep -nE "^(<{7}|={7}|>{7})( |$)" "$@"; then echo "BLOCKED: conflict markers found"; exit 1; fi' conflict-markers
         language: system
         types_or: [python, markdown, yaml]
         pass_filenames: true
