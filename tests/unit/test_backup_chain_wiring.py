@@ -1,12 +1,15 @@
 """BackupManager chain mode: window FULL / INCREMENTAL SQL, base choice, chain-aware deletion.
 
-Every ClickHouse call goes to a fake client; nothing here talks to a server.
+ClickHouse calls go to a fake client; nothing here talks to a server. The parse tests
+run the local `clickhouse format` parser (no server) and skip when it is absent.
 Design: docs/operations/clickhouse-incremental-backup-design.md.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -121,8 +124,8 @@ def _run(
 
 
 FULL_SQL = (
-    "BACKUP DATABASE hft EXCEPT TABLES hft.market_data, "
-    "TABLE hft.market_data PARTITIONS '20261201', '20261202', '20261203' "
+    "BACKUP TABLE hft.market_data PARTITIONS '20261201', '20261202', '20261203', "
+    "DATABASE hft EXCEPT TABLES hft.market_data "
     "TO Disk('backup_local', 'daily_20261213/') ASYNC"
 )
 
@@ -429,3 +432,25 @@ def test_legacy_path_still_backs_up_the_whole_database(env, monkeypatch, tmp_pat
     assert mgr.run_daily() is True
     assert client.commands == ["BACKUP DATABASE hft TO Disk('backup_local', 'daily_20261213/') ASYNC"]
     assert not (tmp_path / "chain_manifest.json").exists()
+
+
+# ── SQL parses on a real ClickHouse parser ────────────────────
+# String-equality tests above cannot catch SQL that ClickHouse rejects: the first
+# version of window_backup_sql matched its expected string and was still a syntax
+# error. `clickhouse format` parses without a server; skipped when it is absent.
+
+_CH = shutil.which("clickhouse")
+
+
+def _parses(sql: str) -> subprocess.CompletedProcess[str]:
+    assert _CH is not None
+    return subprocess.run([_CH, "format"], input=sql, capture_output=True, text=True, timeout=20, check=False)
+
+
+@pytest.mark.skipif(_CH is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("base", [None, "daily_20261212"])
+def test_window_backup_sql_parses_with_clickhouse_format(base: str | None) -> None:
+    sql = window_backup_sql("daily_20261213", ["20261201", "20261202"], base)
+    result = _parses(sql)
+    assert result.returncode == 0, result.stderr.splitlines()[:3]
+    assert "EXCEPT TABLE" in result.stdout

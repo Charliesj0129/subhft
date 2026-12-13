@@ -70,8 +70,11 @@ def window_backup_sql(backup_name: str, partitions: list[str], base: str | None)
         raise ValueError(f"Invalid market_data partition(s): {bad!r}")
     parts = ", ".join(f"'{p}'" for p in sorted(partitions))
     sql = (
-        f"BACKUP DATABASE hft EXCEPT TABLES hft.{_WINDOW_TABLE}, "
-        f"TABLE hft.{_WINDOW_TABLE} PARTITIONS {parts} "
+        # The TABLE element must come before DATABASE ... EXCEPT TABLES: ClickHouse 25.12
+        # parses a comma after the EXCEPT list as another excluded table and rejects the
+        # reverse order with a syntax error (verified on a scratch 25.12.3 server).
+        f"BACKUP TABLE hft.{_WINDOW_TABLE} PARTITIONS {parts}, "
+        f"DATABASE hft EXCEPT TABLES hft.{_WINDOW_TABLE} "
         f"TO {_disk_expr(backup_name)}"
     )
     if base is not None:
