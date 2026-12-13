@@ -31,7 +31,8 @@ class LiquidityGate:
 
         if spread_pts > self._max_spread_pts:
             self._total_rejected += 1
-            MetricsRegistry.get().liquidity_gate_checks_total.labels(result="rejected").inc()
+            if (metrics := MetricsRegistry.get()) is not None:
+                metrics.liquidity_gate_checks_total.labels(result="rejected").inc()
             logger.info(
                 "liquidity_gate_rejected",
                 spread_pts=round(spread_pts, 2),
@@ -39,5 +40,6 @@ class LiquidityGate:
             )
             return False
 
-        MetricsRegistry.get().liquidity_gate_checks_total.labels(result="passed").inc()
+        if (metrics := MetricsRegistry.get()) is not None:
+            metrics.liquidity_gate_checks_total.labels(result="passed").inc()
         return True
