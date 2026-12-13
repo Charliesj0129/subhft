@@ -395,3 +395,144 @@ async def test_router_binding_without_an_admission_leaves_the_adapter_unbound(tm
     router.set_risk_engine(SimpleNamespace(admission=None))
     router.set_fill_tracker(h.adapter)
     assert h.adapter._admission is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["released", "mark_failed", "mark_missing", "replay", "changed", "expired"])
+async def test_new_requires_one_confirmed_matching_reservation_at_sdk_entry(tmp_config, fault, monkeypatch):
+    from hft_platform.risk.pending_exposure import PendingExposureLedger
+
+    h = _Harness(tmp_config)
+    cmd = h.admit()
+    if fault == "released":
+        assert h.shared.release(cmd)
+    elif fault == "mark_failed":
+
+        def fail(record):
+            raise OSError("disk full")
+
+        h.shared._journal = fail
+    elif fault == "mark_missing":
+        monkeypatch.setattr(PendingExposureLedger, "mark_sent", lambda self, key: None)
+    elif fault == "replay":
+        h.shared.mark_sent(cmd.cmd_id)
+    elif fault == "expired":
+        cmd.deadline_ns = 1
+    else:
+        cmd.intent.qty += 1
+    sent = await h.adapter._dispatch_to_api(cmd)
+    assert h.placed == 0
+    assert sent is False
+    assert not h.adapter.live_orders
+    assert not h.adapter._pending_order_keys
+    if fault == "replay":
+        assert h.shared.reserved(cmd.cmd_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    ["none", "halt", "unknown", "account", "position", "side", "expired", "disabled", "cancelled", "invalid_type"],
+)
+async def test_durable_new_rechecks_authority_after_fsync(tmp_config, tmp_path, monkeypatch, change):
+    from hft_platform.risk import ledger_journal
+    from hft_platform.risk.admission_journal import AdmissionJournal
+
+    h = _Harness(tmp_config)
+    journal = AdmissionJournal(tmp_path)
+    h.shared._journal = journal
+    h.shared._account_provider = lambda: "private-test-label"
+    await journal.start()
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    confirm = AdmissionJournal.confirm
+
+    async def pause(self):
+        entered.set()
+        await resume.wait()
+        await confirm(self)
+
+    monkeypatch.setattr(AdmissionJournal, "confirm", pause)
+    cmd = h.admit()
+    task = asyncio.create_task(h.adapter._dispatch_to_api(cmd))
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        assert h.placed == 0
+        if change == "halt":
+            h.adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT, is_halt_exempt=lambda _: False)
+        elif change == "unknown":
+            h.adapter._storm_guard = SimpleNamespace(state=None)
+        elif change == "account":
+            h.shared._account_provider = lambda: "changed"
+        elif change == "position":
+            h.shared._position_provider = lambda *_: 5
+        elif change == "side":
+            cmd.intent.side = Side.SELL
+        elif change == "expired":
+            cmd.deadline_ns = 1
+        elif change == "disabled":
+            h.adapter._order_mode = "disabled"
+        elif change == "invalid_type":
+            cmd.intent.intent_type = False
+        if change == "cancelled":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert not h.adapter._pending_order_keys
+        else:
+            resume.set()
+            assert await task is (change == "none")
+        assert h.placed == int(change == "none")
+        if change == "none":
+            assert h.pending() == (1, 0)
+            h.shared.fill_applied(cmd.cmd_id, 1)
+        else:
+            assert not h.adapter.live_orders
+        assert h.pending() == (0, 0)
+    finally:
+        resume.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.to_thread(journal.close)
+    (path,) = tmp_path.glob("pending-ledger-*.journal")
+    assert b"private-test-label" not in path.read_bytes()
+    assert path.stat().st_mode & 0o077 == 0
+    records = ledger_journal.read_journal(path).records
+    assert [record["op"] for record in records[:3]] == ["observe_position", "admit", "mark_sent"]
+    assert records[-1]["op"] == ("terminal" if change == "none" else "abort_uncalled")
+    replayed = ledger_journal.replay_ledger(path)
+    assert replayed.sums("single", STRATEGY, SYMBOL, "BUY") == (0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["no_progress", "fsync", "unexpected"])
+async def test_failed_writer_prevents_sdk_entry_and_keeps_cancel_available(tmp_config, tmp_path, monkeypatch, failure):
+    from hft_platform.risk import ledger_journal as lj
+    from hft_platform.risk.admission_journal import AdmissionJournal
+
+    h = _Harness(tmp_config)
+    journal = AdmissionJournal(tmp_path)
+    h.shared._journal = journal
+    await journal.start()
+    try:
+        cmd = h.admit()
+        await journal.confirm()
+
+        def fail_sync(_fd):
+            if failure == "fsync":
+                raise OSError("injected fsync failure")
+            raise RuntimeError("unexpected writer failure")
+
+        if failure == "no_progress":
+            monkeypatch.setattr(lj, "_write", lambda *_: 0)
+        else:
+            monkeypatch.setattr(lj, "_fdatasync", fail_sync)
+        assert await h.adapter._dispatch_to_api(cmd) is False
+        assert h.placed == 0
+        assert not journal.ready
+        assert h.shared.admit(cmd) == (False, adm.R_JOURNAL)
+        cmd.intent.intent_type = IntentType.CANCEL
+        assert h.shared.admit(cmd) == (True, adm.OK)
+        assert await h.adapter._call_api("cancel_order", lambda: "cancelled", intent=cmd.intent) == "cancelled"
+    finally:
+        with pytest.raises(lj.JournalFailedError, match="incomplete"):
+            await asyncio.to_thread(journal.close)

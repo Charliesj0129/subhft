@@ -5,7 +5,7 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime as _datetime
 from datetime import timezone as _timezone
 from functools import partial, wraps
@@ -49,6 +49,7 @@ _EXPIRED_PHANTOM_MAX = 64
 _EXPIRED_PHANTOM_RETENTION_S = 4 * 3600.0
 _TERMINAL_BEFORE_REGISTERED = object()
 _GUARD_TIMEOUT = object()
+_ADMISSION_REFUSED = object()
 # ``_call_api`` result for a ``cancel_order`` whose wrapper timed out. Distinct from
 # ``None`` (a failure that is known to have failed): the first attempt may still be
 # running in the SDK thread, so the cancel may well have landed.
@@ -990,7 +991,7 @@ class OrderAdapter:
             self.metrics.order_halt_post_dispatch_cancel_total.inc()
         except Exception:  # noqa: BLE001 — metric must never block
             pass
-        if trade is None or trade is _GUARD_TIMEOUT:
+        if trade is None or trade is _GUARD_TIMEOUT or trade is _ADMISSION_REFUSED:
             # The broker call did not produce a trade object — nothing
             # to cancel locally. The caller has already DLQ'd the intent.
             logger.warning(
@@ -3898,6 +3899,8 @@ class OrderAdapter:
             ts, _ = self._recently_terminal_orders[oldest_key]
             if ts < cutoff or len(self._recently_terminal_orders) > self._recently_terminal_max:
                 self._recently_terminal_orders.popitem(last=False)
+                if oldest_key not in self.live_orders:
+                    self._cmd_trace_id_map.pop(oldest_key, None)
             else:
                 break
 
@@ -3909,6 +3912,8 @@ class OrderAdapter:
         ts, _ = entry
         if time.monotonic() - ts > self._recently_terminal_ttl_s:
             self._recently_terminal_orders.pop(order_key, None)
+            if order_key not in self.live_orders:
+                self._cmd_trace_id_map.pop(order_key, None)
             return False
         return True
 
@@ -4134,7 +4139,6 @@ class OrderAdapter:
             self._record_recent_terminal(order_key, reason="filled")
             self._cmd_created_ns_map.pop(order_key, None)
             self._cmd_tca_map.pop(order_key, None)
-            self._cmd_trace_id_map.pop(order_key, None)
         self._remove_pending_fill(order_key)
         try:
             self.metrics.live_order_completed_by_fill_total.inc()
@@ -4160,8 +4164,6 @@ class OrderAdapter:
                 self._cmd_created_ns_map.pop(order_key, None)
                 # Clean up TCA price tracking entry
                 self._cmd_tca_map.pop(order_key, None)
-                # L8: clean up trace_id map alongside TCA map
-                self._cmd_trace_id_map.pop(order_key, None)
                 self._remove_pending_fill(order_key)
                 # L8: emit canonical explanation. The lifecycle_status here is
                 # coarse — finer-grained classification (filled vs partial vs
@@ -4567,6 +4569,7 @@ class OrderAdapter:
                     )
                 return False
             if existing is not None:
+                self._emit_trace("order_reject", intent, {"reason": "duplicate_idempotency_key"})
                 logger.warning(
                     "duplicate_idempotency_key",
                     key=intent.idempotency_key,
@@ -5114,6 +5117,7 @@ class OrderAdapter:
         AMEND can, and releasing on an AMEND rejection would decrement a slot
         that this intent never took.
         """
+        self._emit_trace("order_reject", intent, {"reason": reason_code})
         self._record_local_reject(intent, reason, error_message, halt_exempt_blocked)
         if intent.intent_type == IntentType.NEW:
             self._send_dispatch_rejection(intent, reason_code, phantom_pending=False)
@@ -5372,6 +5376,19 @@ class OrderAdapter:
             return max(ref_price + scale, int(ref_price * 1.07))
         return max(scale, int(ref_price * 0.93))
 
+    def _send_guard(self, cmd: OrderCommand, owner: Any) -> bool:
+        """Refresh volatile NEW gates after API capacity and journal durability waits."""
+        if self._admission is not owner:
+            return False
+        if self._order_mode_refusal(cmd.intent) or (cmd.deadline_ns and time.monotonic_ns() > cmd.deadline_ns):
+            return False
+        state = StormGuardState.NORMAL if self._storm_guard is None else getattr(self._storm_guard, "state", None)
+        if type(state) not in (int, StormGuardState) or state not in (0, 1, 2, 3):
+            return False
+        if StormGuardState.HALT in (cmd.storm_guard_state, state):
+            return self._is_strategy_halt_exempt(cmd.intent.strategy_id) or self._intent_reduces_position(cmd.intent)
+        return True
+
     async def _dispatch_to_api(self, cmd: OrderCommand) -> bool:
         intent = cmd.intent
         # Re-checked at the broker boundary: the HALT drain dispatches queued
@@ -5384,6 +5401,13 @@ class OrderAdapter:
                 f"HFT_ORDER_MODE={getattr(self, '_order_mode', 'sim')} forbids this order",
                 order_mode_reason,
             )
+            return False
+        admission = getattr(self, "_admission", None)
+        if intent.intent_type == IntentType.NEW and admission is not None and not admission.matches_unsent(cmd):
+            if not self._refuse_live_duplicate(intent):
+                await self._reject_before_dispatch(
+                    intent, RejectionReason.VALIDATION_ERROR, "Missing NEW reservation", "admission_mismatch"
+                )
             return False
         cancel_target_key = ""
         self._emit_trace(
@@ -5598,10 +5622,20 @@ class OrderAdapter:
                 # post-dispatch check is safe because there is no HALT source.
                 ticket_id = self._begin_dispatch_ticket(intent)
                 trade: Any = None
-                admission = getattr(self, "_admission", None)
-                send_hooks: dict[str, Any] = (
-                    {} if admission is None else {"before_send": partial(admission.mark_sent, int(cmd.cmd_id))}
-                )
+                send_hooks: dict[str, Any] = {}
+                if admission is not None:
+
+                    async def authorize_new() -> bool:
+                        try:
+                            return await admission.authorize_send(cmd, partial(self._send_guard, cmd, admission))
+                        except asyncio.CancelledError:
+                            # This await precedes SDK entry. A cancellation after it
+                            # returns is ambiguous and must keep its reservation.
+                            self.reject_kernel_unsent(cmd)
+                            self._resolve_gateway_reservation(cmd, "admission_cancelled")
+                            raise
+
+                    send_hooks["before_send"] = authorize_new
                 try:
                     trade = await self._call_api(
                         "place_order",
@@ -5629,6 +5663,16 @@ class OrderAdapter:
                     # exception → _end_dispatch_ticket skips the defensive
                     # cancel branch (no broker artefact to cancel).
                     await self._end_dispatch_ticket(ticket_id, intent, trade, cmd.cmd_id)
+                if trade is _ADMISSION_REFUSED:
+                    self.reject_kernel_unsent(cmd)
+                    self._resolve_gateway_reservation(cmd, "admission_not_confirmed")
+                    await self._reject_before_dispatch(
+                        intent,
+                        RejectionReason.VALIDATION_ERROR,
+                        "Unconfirmed NEW reservation",
+                        "admission_not_confirmed",
+                    )
+                    return False
                 if trade is None or trade is _GUARD_TIMEOUT:
                     _is_timeout = trade is _GUARD_TIMEOUT
                     _fail_reason = "api_timeout" if _is_timeout else "api_failure"
@@ -6724,7 +6768,7 @@ class OrderAdapter:
         *args: Any,
         intent: OrderIntent | None = None,
         max_retries: int = 2,
-        before_send: Callable[[], None] | None = None,
+        before_send: Callable[[], Awaitable[bool]] | None = None,
         **kwargs: Any,
     ) -> Any | None:
         try:
@@ -6740,7 +6784,15 @@ class OrderAdapter:
 
         try:
             if before_send is not None:
-                before_send()
+                if await before_send() is not True:
+                    return _ADMISSION_REFUSED
+                max_retries = 0
+            elif (
+                op == "place_order"
+                and getattr(self, "_admission", None) is not None
+                and (intent is None or intent.intent_type != IntentType.FORCE_FLAT)
+            ):
+                return _ADMISSION_REFUSED
             for attempt in range(max_retries + 1):
                 # For mutating operations, wrap the broker call with a
                 # cancellation guard so a timed-out thread cannot actually
@@ -6956,17 +7008,20 @@ class OrderAdapter:
 
     def _emit_trace(self, stage: str, intent: OrderIntent, payload: dict[str, Any]) -> None:
         sampler = getattr(self, "_trace_sampler", None)
-        if sampler is None:
+        if sampler is None or not getattr(sampler, "enabled", True):
             return
         try:
+            from hft_platform.diagnostics.trace import ensure_trace_id
+
             # L5: every adapter trace is order-bearing (takes OrderIntent),
             # so bypass sample_every — incomplete chains break replay/explain.
             sampler.emit_always(
                 stage=stage,
-                trace_id=str(getattr(intent, "trace_id", "") or ""),
+                trace_id=ensure_trace_id(intent),
                 payload={
                     "strategy_id": intent.strategy_id,
                     "symbol": intent.symbol,
+                    "source_ts_ns": getattr(intent, "source_ts_ns", 0),
                     "intent_type": int(intent.intent_type),
                     **payload,
                 },

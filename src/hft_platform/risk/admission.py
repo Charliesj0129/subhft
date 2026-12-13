@@ -74,6 +74,7 @@ index and orphan the live reservation, which no fill or terminal could then find
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 from collections.abc import Callable, Mapping
@@ -82,6 +83,7 @@ from typing import Any, Protocol
 from structlog import get_logger
 
 from hft_platform.contracts.strategy import IntentType, Side, StormGuardState
+from hft_platform.risk.admission_journal import AdmissionJournal
 from hft_platform.risk.pending_exposure import ExposureError, ExposureLimitError, PendingExposureLedger
 from hft_platform.risk.validators import PositionLimitValidator
 
@@ -156,7 +158,13 @@ class AdmissionBackend(Protocol):
         self, key: tuple[str, str, str, str, int], account_limit: int, strategy_limit: int, reduce_only: bool = False
     ) -> None: ...
 
+    def revalidate_marked(
+        self, key: tuple[str, str, str, str, int], account_limit: int, strategy_limit: int, reduce_only: bool
+    ) -> None: ...
+
     def reject_unsent(self, key: tuple[str, str, str, str, int]) -> dict[str, Any] | None: ...
+
+    def abort_uncalled(self, key: tuple[str, str, str, str, int]) -> dict[str, Any] | None: ...
 
     def mark_sent(self, key: tuple[str, str, str, str, int]) -> dict[str, Any] | None: ...
 
@@ -183,7 +191,10 @@ def engine_reduce_only_provider(engine: Any) -> Callable[[str], bool]:
     """Reduce-only while the engine's StormGuard is in HALT and the strategy is not halt-exempt."""
 
     def reduce_only(strategy_id: str) -> bool:
-        return engine.storm_guard.state == StormGuardState.HALT and not engine._is_halt_exempt(strategy_id)
+        state = engine.storm_guard.state
+        if not isinstance(state, int) or isinstance(state, bool) or state not in (0, 1, 2, 3):
+            raise RuntimeError("unknown StormGuard state")
+        return state == StormGuardState.HALT and not engine._is_halt_exempt(strategy_id)
 
     return reduce_only
 
@@ -204,8 +215,50 @@ def bind_risk_engine(
 
 
 def _discard_record(record: dict[str, Any]) -> None:
-    """Default journal sink: keeps nothing (the durable journal is wired by its own packet)."""
+    """In-memory ledger for standalone model tests. Service bootstrap supplies an AdmissionJournal."""
     return None
+
+
+def _signature(cmd: Any) -> tuple[Any, ...]:
+    """Freeze dispatch fields independently of the mutable intent, including across typed queue copies."""
+    intent = cmd.intent
+    return (
+        intent.strategy_id,
+        intent.intent_id,
+        intent.symbol,
+        intent.side,
+        intent.qty,
+        intent.price,
+        intent.tif,
+        intent.price_type,
+        intent.contract,
+        intent.idempotency_key,
+        cmd.deadline_ns,
+        cmd.storm_guard_state,
+    )
+
+
+def _valid_new(cmd: Any) -> bool:
+    intent = cmd.intent
+    return (
+        type(intent.intent_type) in (int, IntentType)
+        and intent.intent_type == IntentType.NEW
+        and type(cmd.cmd_id) is int
+        and type(intent.intent_id) is int
+        and type(intent.qty) is int
+        and intent.qty > 0
+        and type(intent.price) is int
+        and type(cmd.deadline_ns) is int
+        and cmd.deadline_ns >= 0
+        and type(intent.side) in (int, Side)
+        and intent.side in (Side.BUY, Side.SELL)
+        and isinstance(intent.strategy_id, str)
+        and bool(intent.strategy_id)
+        and isinstance(intent.symbol, str)
+        and bool(intent.symbol)
+        and type(cmd.storm_guard_state) in (int, StormGuardState)
+        and cmd.storm_guard_state in (0, 1, 2, 3)
+    )
 
 
 class SharedAdmission:
@@ -228,6 +281,8 @@ class SharedAdmission:
         "_limit_provider",
         "_reduce_only_provider",
         "_journal",
+        "_journal_failed",
+        "_signatures",
         "_capacity",
         "_by_cmd",
         "_by_order",
@@ -259,6 +314,8 @@ class SharedAdmission:
         self._limit_provider = limit_provider
         self._reduce_only_provider = reduce_only_provider
         self._journal = journal if journal is not None else _discard_record
+        self._journal_failed = False
+        self._signatures: dict[int, tuple[Any, ...]] = {}
         self._capacity = capacity
         self._by_cmd: dict[int, tuple[str, str, str, str, int]] = {}
         self._by_order: dict[str, int] = {}
@@ -270,6 +327,14 @@ class SharedAdmission:
         self._cmd_of: dict[int, Any] = {}
         self._on_retire: Callable[[Any], None] | None = None
         self._account = ""
+
+    @property
+    def durable_journal(self) -> AdmissionJournal | None:
+        return self._journal if isinstance(self._journal, AdmissionJournal) else None
+
+    def _ready(self) -> bool:
+        journal = self.durable_journal
+        return not self._journal_failed and (journal is None or journal.ready)
 
     def set_retire_hook(self, hook: Callable[[Any], None] | None) -> None:
         """Register the callback run with the command each time a reservation retires (boot only).
@@ -311,7 +376,7 @@ class SharedAdmission:
         except Exception as exc:
             logger.warning("admission_account_provider_failed", error_type=type(exc).__name__)
             return "", R_ACCOUNT_UNAVAILABLE
-        if not isinstance(account, str) or not account:
+        if not isinstance(account, str) or not account.strip():
             return "", R_ACCOUNT_UNAVAILABLE
         if self._account and account != self._account:
             logger.error("admission_account_changed")
@@ -335,28 +400,60 @@ class SharedAdmission:
             if isinstance(limit, bool) or not hasattr(limit, "__index__") or int(limit) < 0:
                 raise TypeError("limit is not a non-negative integer")
             limit = int(limit)
-            reduce_only = bool(self._reduce_only_provider(strategy))
+            reduce_only = self._reduce_only_provider(strategy)
+            if type(reduce_only) is not bool:
+                raise TypeError("unknown reduce-only state")
         except Exception as exc:
             logger.warning("admission_limit_unavailable", error_type=type(exc).__name__)
             return 0, 0, False, R_LIMIT_UNAVAILABLE
         try:
-            self._emit(self._backend.observe_position(account, strategy, symbol, position))
-        except ExposureError:
-            return 0, 0, False, R_PENDING_FAULT
+            if not self._emit(self._backend.observe_position(account, strategy, symbol, position)):
+                return 0, 0, False, R_JOURNAL
+        except ExposureError as exc:
+            return 0, 0, False, self._fault_reason(exc)
         return position, limit, reduce_only, OK
 
-    def _emit(self, record: dict[str, Any] | None) -> None:
-        if record is not None:
-            self._journal(record)
+    def _emit(self, record: dict[str, Any] | None) -> bool:
+        if record is None:
+            return True
+        if self._journal_failed:
+            return False
+        try:
+            receipt = self._journal(record)
+            if receipt is not None and receipt is not True and (type(receipt) is not int or receipt != record["seq"]):
+                raise RuntimeError("journal rejected the record")
+        except Exception as exc:
+            self._journal_failed = True
+            logger.error("admission_journal_failed", error_type=type(exc).__name__)
+            return False
+        return True
+
+    def _fault_reason(self, exc: ExposureError) -> str:
+        if not self._emit(exc.record):
+            return R_JOURNAL
+        return R_PENDING_LIMIT if isinstance(exc, ExposureLimitError) else R_PENDING_FAULT
+
+    def _hook_failed(self, op: str, exc: Exception) -> None:
+        if isinstance(exc, ExposureError):
+            self._emit(exc.record)
+        else:
+            self._journal_failed = True
+        logger.error("admission_hook_failed", op=op, error_type=type(exc).__name__)
 
     def admit(self, cmd: Any) -> tuple[bool, str]:
         """Reserve the command's quantity; (True, "OK") when it may be queued."""
         intent = cmd.intent
+        if type(intent.intent_type) not in (int, IntentType):
+            return False, R_UNSUPPORTED
         intent_type = int(intent.intent_type)
         if intent_type in _BYPASS:
             return True, OK
         if intent_type != _NEW:
             return False, R_UNSUPPORTED
+        if not self._ready():
+            return False, R_JOURNAL
+        if not _valid_new(cmd):
+            return False, R_PENDING_LIMIT
         cmd_id = int(cmd.cmd_id)
         if cmd_id in self._by_cmd:
             return False, R_DUPLICATE
@@ -369,29 +466,21 @@ class SharedAdmission:
         if reason != OK:
             return False, reason
         qty = intent.qty
-        if isinstance(qty, bool) or type(qty) is not int or qty <= 0:
-            return False, R_PENDING_LIMIT
-        side = "BUY" if intent.side == Side.BUY else "SELL" if intent.side == Side.SELL else ""
-        if not side:
-            return False, R_PENDING_LIMIT
+        side = "BUY" if intent.side == Side.BUY else "SELL"
         _, limit, reduce_only, reason = self._inputs(intent, account)
         if reason != OK:
             return False, reason
         scope = (account, str(intent.strategy_id), str(intent.symbol), side)
         try:
             record = self._backend.admit(scope, qty, limit, limit, reduce_only)
-        except ExposureLimitError:
-            return False, R_PENDING_LIMIT
-        except ExposureError:
-            return False, R_PENDING_FAULT
+        except ExposureError as exc:
+            return False, self._fault_reason(exc)
         key = (scope[0], scope[1], scope[2], scope[3], int(record["order_id"]))
-        try:
-            self._journal(record)
-        except Exception as exc:
-            logger.error("admission_journal_failed", error_type=type(exc).__name__)
+        if not self._emit(record):
             self._release_key(key)
             return False, R_JOURNAL
         self._by_cmd[cmd_id] = key
+        self._signatures[cmd_id] = _signature(cmd)
         self._order_of[cmd_id] = (order_key, qty)
         self._by_order[order_key] = cmd_id
         self._cmd_of[cmd_id] = cmd
@@ -402,11 +491,17 @@ class SharedAdmission:
     def revalidate(self, cmd: Any) -> tuple[bool, str]:
         """Recheck a held reservation against current state, excluding its own quantity."""
         intent = cmd.intent
+        if type(intent.intent_type) not in (int, IntentType):
+            return False, R_UNSUPPORTED
         intent_type = int(intent.intent_type)
         if intent_type in _BYPASS:
             return True, OK
+        if intent_type != _NEW:
+            return False, R_UNSUPPORTED
+        if not self._ready():
+            return False, R_JOURNAL
         key = self._by_cmd.get(int(cmd.cmd_id))
-        if key is None:
+        if key is None or not self.matches_unsent(cmd):
             return False, R_UNKNOWN
         account, reason = self._derive_account()
         if reason != OK:
@@ -418,21 +513,20 @@ class SharedAdmission:
             return False, reason
         try:
             self._backend.revalidate(key, limit, limit, reduce_only)
-        except ExposureLimitError:
-            return False, R_PENDING_LIMIT
-        except ExposureError:
-            return False, R_PENDING_FAULT
+        except ExposureError as exc:
+            return False, self._fault_reason(exc)
         return True, OK
 
     def _release_key(self, key: tuple[str, str, str, str, int]) -> None:
         try:
             self._emit(self._backend.reject_unsent(key))
-        except ExposureError:
-            logger.error("admission_release_failed", order_id=key[4])
+        except Exception as exc:
+            self._hook_failed("reject_unsent", exc)
 
     def _forget(self, cmd_id: int) -> tuple[str, str, str, str, int] | None:
         """Drop every index entry of the command; the single place a reservation leaves the book."""
         key = self._by_cmd.pop(cmd_id, None)
+        self._signatures.pop(cmd_id, None)
         held = self._order_of.pop(cmd_id, None)
         if held is not None and self._by_order.get(held[0]) == cmd_id:
             del self._by_order[held[0]]
@@ -475,17 +569,69 @@ class SharedAdmission:
         self._release_key(key)
         return True
 
-    def mark_sent(self, cmd_id: int) -> None:
-        """Order-path hook: the command is about to be handed to the broker."""
-        cmd_id = int(cmd_id)
+    def matches_unsent(self, cmd: Any) -> bool:
+        return _valid_new(cmd) and cmd.cmd_id not in self._sent and self._signatures.get(cmd.cmd_id) == _signature(cmd)
+
+    def mark_sent(self, cmd_id: int) -> bool:
+        """Consume one reservation. Only authorize_send may turn this transition into an SDK call."""
         key = self._by_cmd.get(cmd_id)
-        if key is None:
-            return
+        if key is None or cmd_id in self._sent or not self._ready():
+            return False
         self._sent.add(cmd_id)
         try:
-            self._emit(self._backend.mark_sent(key))
+            record = self._backend.mark_sent(key)
+            if record is None:
+                self._journal_failed = True
+                return False
+            return self._emit(record)
         except Exception as exc:
-            logger.error("admission_hook_failed", op="mark_sent", error_type=type(exc).__name__)
+            self._hook_failed("mark_sent", exc)
+            return False
+
+    async def authorize_send(self, cmd: Any, guard: Callable[[], bool]) -> bool:
+        """Called once after API capacity is acquired. No SDK entry until the mark is durable."""
+        if not self.matches_unsent(cmd) or not self.revalidate(cmd)[0]:
+            return False
+        cmd_id = cmd.cmd_id
+        key = self._by_cmd[cmd_id]
+        allowed = False
+        try:
+            if not self.mark_sent(cmd_id):
+                return False
+            journal = self.durable_journal
+            if journal is not None:
+                async with asyncio.timeout(1):
+                    await journal.confirm()
+                if (
+                    self._by_cmd.get(cmd_id) != key
+                    or self._derive_account() != (key[0], OK)
+                    or self.terminal_held(cmd_id)
+                    or not self._ready()
+                ):
+                    return False
+                _, limit, reducing, reason = self._inputs(cmd.intent, key[0])
+                if reason != OK:
+                    return False
+                self._backend.revalidate_marked(key, limit, limit, reducing)
+            allowed = (
+                _valid_new(cmd)
+                and self._signatures.get(cmd_id) == _signature(cmd)
+                and cmd.cmd_id == cmd_id
+                and guard() is True
+            )
+            return allowed
+        except Exception as exc:
+            self._hook_failed("authorize_send", exc)
+            return False
+        finally:
+            if not allowed and self._by_cmd.get(cmd_id) == key and cmd_id in self._sent:
+                try:
+                    record = self._backend.abort_uncalled(key)
+                    if record is not None:
+                        self._emit(record)
+                        self._forget(cmd_id)
+                except Exception as exc:
+                    self._hook_failed("abort_uncalled", exc)
 
     def fill_applied(self, cmd_id: int, cumulative: int) -> None:
         """Execution hook: call after PositionStore applied the fill (cumulative filled qty).
@@ -504,7 +650,7 @@ class SharedAdmission:
             try:
                 self._emit(self._backend.settle_external(key, cumulative))
             except Exception as exc:
-                logger.error("admission_hook_failed", op="fill_applied", error_type=type(exc).__name__)
+                self._hook_failed("fill_applied", exc)
                 return
             self._applied[cmd_id] = cumulative
         applied = self._applied.get(cmd_id, 0)
@@ -529,7 +675,7 @@ class SharedAdmission:
             self._emit(self._backend.settle_external(key, cumulative))
             self._emit(self._backend.terminal(key, cumulative))
         except Exception as exc:
-            logger.error("admission_hook_failed", op="terminal", error_type=type(exc).__name__)
+            self._hook_failed("terminal", exc)
 
     def terminal_when_applied(self, cmd_id: int, target: int, *, broker_gone: bool = False) -> bool:
         """Retire the reservation once the fills a terminal status reports have been applied.

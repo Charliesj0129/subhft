@@ -211,6 +211,8 @@ class MetricsRegistry:
                 _pn("halt_callback_schedule_failed_total"),
                 _pn("halt_callback_dispatched_total"),
                 _pn("background_task_failed_total"),
+                _pn("trace_buffer_dropped_total"),
+                _pn("trace_write_errors_total"),
                 _pn("order_actions_total"),
                 _pn("order_reject_total"),
                 _pn("order_contract_code_resolution_total"),
@@ -755,6 +757,15 @@ class MetricsRegistry:
             _pn("loss_exit_unpriced_total"),
             "Exit triggers that could not be priced (no two-sided book), by trigger",
             ["trigger"],
+        )
+        self.trace_buffer_dropped_total = Counter(
+            _pn("trace_buffer_dropped_total"),
+            "Diagnostic trace records dropped by the bounded buffer",
+            ["reason"],
+        )
+        self.trace_write_errors_total = Counter(
+            _pn("trace_write_errors_total"),
+            "Diagnostic trace records lost to serialization or file errors",
         )
         self.kill_switch_flatten_blocked = Gauge(
             _pn("kill_switch_flatten_blocked"),

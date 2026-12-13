@@ -271,6 +271,10 @@ class GatewayService:
             intent = self._risk_engine.typed_frame_view(typed_frame)
         else:
             intent = envelope.intent  # type: ignore[union-attr]
+        if getattr(self._trace_sampler, "enabled", False) and not getattr(intent, "trace_id", ""):
+            from hft_platform.diagnostics.trace import ensure_trace_id
+
+            ensure_trace_id(intent)
         key = getattr(intent, "idempotency_key", "")
         is_typed_view = typed_frame is not None
         intent_type_value = int(intent.intent_type)
@@ -282,6 +286,9 @@ class GatewayService:
             if not callable(has_order_command) or not has_order_command(key):
                 self._rejected += 1
                 self._emit_reject("ORDER_ALREADY_RESERVED")
+                self._emit_trace(
+                    "gateway_reject", getattr(intent, "trace_id", ""), {"reason": "ORDER_ALREADY_RESERVED"}
+                )
                 self._record_latency(t0)
                 return
 
@@ -305,6 +312,7 @@ class GatewayService:
                 else:
                     self._rejected += 1
                     self._emit_reject("DEDUP_CAPACITY")
+                    self._emit_trace("gateway_reject", getattr(intent, "trace_id", ""), {"reason": "DEDUP_CAPACITY"})
                     self._feed_back_capacity_refusal(intent, key)
                     self._record_latency(t0)
                     return
@@ -348,6 +356,7 @@ class GatewayService:
             )
             self._rejected += 1
             self._emit_reject("DEDUP_IN_FLIGHT")
+            self._emit_trace("gateway_reject", getattr(intent, "trace_id", ""), {"reason": "DEDUP_IN_FLIGHT"})
 
             self._record_latency(t0)
             return
@@ -358,6 +367,7 @@ class GatewayService:
             self._dedup.commit(key, False, "ORDER_ALREADY_RESERVED", 0)
             self._rejected += 1
             self._emit_reject("ORDER_ALREADY_RESERVED")
+            self._emit_trace("gateway_reject", getattr(intent, "trace_id", ""), {"reason": "ORDER_ALREADY_RESERVED"})
             self._record_latency(t0)
             return
 
@@ -381,6 +391,7 @@ class GatewayService:
                         self._dedup.commit(key, False, "TTL_EXPIRED", 0)
                 self._rejected += 1
                 self._emit_reject("TTL_EXPIRED")
+                self._emit_trace("gateway_reject", getattr(intent, "trace_id", ""), {"reason": "TTL_EXPIRED"})
                 self._send_rejection_feedback(intent, "TTL_EXPIRED")
                 self._record_latency(t0)
                 return
@@ -1056,7 +1067,7 @@ class GatewayService:
         if sampler is None:
             return
         try:
-            sampler.emit(stage=stage, trace_id=str(trace_id or ""), payload=payload)
+            sampler.emit_always(stage=stage, trace_id=str(trace_id or ""), payload=payload)
         except Exception as exc:
             logger.debug("operation_fallback", error=str(exc))
             pass

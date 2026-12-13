@@ -59,11 +59,20 @@ async def test_default_assembly_rejects_second_unfilled_buy(tmp_path, monkeypatc
     second = OrderIntent(2, "s", "TEST", IntentType.NEW, Side.BUY, 1000, 1, TIF.LIMIT)
     registry.risk_queue.put_nowait(first)
     registry.risk_queue.put_nowait(second)
+    # This test runs the engine without HFTSystem.run, so own the same journal lifecycle here.
+    monkeypatch.chdir(tmp_path)
+    journal = registry.risk_engine.admission.durable_journal
+    assert journal is not None
+    await journal.start()
     task = asyncio.create_task(registry.risk_engine.run())
     try:
         await asyncio.wait_for(registry.risk_queue.join(), timeout=5)
     finally:
         task.cancel()
-        await task
+        try:
+            await task
+        finally:
+            await asyncio.to_thread(journal.close)
+    assert len(list((tmp_path / ".state").glob("pending-ledger-*.journal"))) == 1
     assert registry.order_queue.qsize() == 1
     assert registry.order_queue.get_nowait().intent.intent_id == first.intent_id

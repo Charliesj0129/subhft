@@ -105,8 +105,8 @@ def _get_trace_sampler() -> Any | None:
         from hft_platform.diagnostics.trace import get_trace_sampler
 
         return get_trace_sampler()
-    except ImportError:
-        logger.debug("Trace sampler unavailable", exc_info=True)
+    except Exception as exc:
+        logger.warning("trace_sampler_unavailable", error=str(exc))
         return None
 
 
@@ -644,6 +644,7 @@ class RiskEngine:
                             ttl_ms=intent.ttl_ns / 1_000_000,
                         )
                         self._emit_reject_metric(intent.strategy_id, "TTL_EXPIRED")
+                        self._emit_trace("risk_reject", intent, {"stage": "ttl", "reason": "TTL_EXPIRED"})
                         if self._rejection_sink is not None and self._may_send_feedback(
                             intent, first_sight, "TTL_EXPIRED"
                         ):
@@ -1197,6 +1198,7 @@ class RiskEngine:
         cmd_id = self._next_cmd_id()
         deadline = time.monotonic_ns() + 500_000_000
         created_ns = timebase.now_ns()
+        frame = self._trace_typed_command(frame, cmd_id, deadline, created_ns)
         return (
             "typed_order_cmd_v1",
             int(cmd_id),
@@ -1205,6 +1207,27 @@ class RiskEngine:
             int(created_ns),
             frame,
         )
+
+    def _trace_typed_command(self, frame: Any, cmd_id: int, deadline: int, created_ns: int) -> Any:
+        sampler = self._trace_sampler
+        if sampler is None or not getattr(sampler, "enabled", False):
+            return frame
+        traced = frame
+        try:
+            if isinstance(frame, (tuple, list)) and len(frame) >= 16 and frame[0] == "typed_intent_v1":
+                intent_view = self.typed_frame_view(frame)
+                if not intent_view.trace_id:
+                    from hft_platform.diagnostics.trace import ensure_trace_id
+
+                    traced = (*frame[:13], ensure_trace_id(intent_view), *frame[14:])
+            else:
+                from types import SimpleNamespace
+
+                intent_view = SimpleNamespace(trace_id=f"invalid-typed-command:{created_ns}:{cmd_id}")
+            self._emit_trace("risk_command", intent_view, {"cmd_id": cmd_id, "deadline_ns": deadline})
+        except Exception as exc:
+            logger.warning("risk_typed_command_trace_failed", error=str(exc))
+        return traced
 
     @property
     def monotonic_cmd_id(self) -> int:
@@ -1364,17 +1387,20 @@ class RiskEngine:
 
     def _emit_trace(self, stage: str, intent: Any, payload: dict[str, Any]) -> None:
         sampler = getattr(self, "_trace_sampler", None)
-        if sampler is None:
+        if sampler is None or not getattr(sampler, "enabled", True):
             return
         try:
+            from hft_platform.diagnostics.trace import ensure_trace_id
+
             # L5: every risk trace is order-bearing (takes intent), so bypass
             # sample_every — incomplete chains break replay/explain.
             sampler.emit_always(
                 stage=stage,
-                trace_id=str(getattr(intent, "trace_id", "") or ""),
+                trace_id=ensure_trace_id(intent),
                 payload={
                     "strategy_id": getattr(intent, "strategy_id", ""),
                     "symbol": getattr(intent, "symbol", ""),
+                    "source_ts_ns": getattr(intent, "source_ts_ns", 0),
                     **payload,
                 },
             )

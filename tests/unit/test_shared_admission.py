@@ -396,3 +396,135 @@ async def test_gateway_admission_refusal_releases_exposure_and_commits_dedup(tmp
     sent = await _run_gateway_path(engine, guard, [_intent(1, Side.BUY), _intent(2, Side.BUY)])
     assert sent == [1]
     assert engine.admission.pending_quantities("TXF", "s") == (1, 0)
+
+
+@pytest.mark.parametrize(
+    "op", ["observe_position", "admit", "reject_unsent", "mark_sent", "terminal", "settle_external"]
+)
+def test_journal_gap_blocks_future_exposure_but_not_cancel(op):
+    def fail(record):
+        if record["op"] == op:
+            raise OSError("injected journal failure")
+
+    shared, _ = _admission(limit=5, journal=fail)
+    cmd = _cmd(1, _intent(1, Side.BUY))
+    if op in ("observe_position", "admit"):
+        assert shared.admit(cmd) == (False, adm.R_JOURNAL)
+    else:
+        assert shared.admit(cmd)[0]
+        if op == "reject_unsent":
+            shared.release(cmd)
+        else:
+            shared.mark_sent(1)
+            if op == "terminal":
+                shared.terminal(1, 0)
+            elif op == "settle_external":
+                shared.fill_applied(1, 1)
+    assert shared.admit(_cmd(2, _intent(2, Side.BUY))) == (False, adm.R_JOURNAL)
+    assert shared.admit(_cmd(3, _intent(3, Side.BUY, intent_type=IntentType.CANCEL))) == (True, adm.OK)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("qty", 2),
+        ("qty", True),
+        ("symbol", "other"),
+        ("strategy_id", "other"),
+        ("side", Side.SELL),
+        ("intent_type", IntentType.AMEND),
+        ("intent_type", 7),
+        ("intent_id", 2),
+        ("price", 20000),
+    ],
+)
+def test_revalidate_rejects_changed_command_even_when_object_is_reused(field, value):
+    shared, _ = _admission(limit=5)
+    cmd = _cmd(1, _intent(1, Side.BUY))
+    assert shared.admit(cmd)[0]
+    setattr(cmd.intent, field, value)
+    assert shared.revalidate(cmd)[0] is False
+    assert shared.pending_quantities("TXF", "s") == (1, 0)
+
+
+def test_enforced_bootstrap_refuses_new_before_journal_start(tmp_path, monkeypatch):
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "enforce")
+    monkeypatch.delenv("HFT_TRADING_ACCOUNTS", raising=False)
+    engine = _engine(tmp_path, storm_guard=StormGuard())
+    client = MagicMock()
+    client.get_default_account_id.return_value = "synthetic"
+    SystemBootstrapper({})._wire_pending_admission(engine, client)
+    assert engine.admission.admit(_cmd(1, _intent(1, Side.BUY))) == (False, adm.R_JOURNAL)
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_requires_a_single_durable_owner_and_replays_fault_records(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from hft_platform.risk.ledger_journal import JournalFailedError, replay_ledger
+    from hft_platform.services.system import _admission_journal
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "enforce")
+    monkeypatch.delenv("HFT_TRADING_ACCOUNTS", raising=False)
+    engine = _engine(tmp_path, storm_guard=StormGuard())
+    SystemBootstrapper({})._wire_pending_admission(engine, SimpleNamespace(get_default_account_id=lambda: "synthetic"))
+    shared = engine.admission
+    system = SimpleNamespace(
+        risk_engine=engine,
+        order_adapter=SimpleNamespace(_admission=None),
+        exec_service=SimpleNamespace(_admission=shared),
+        gateway_service=None,
+    )
+    with pytest.raises(RuntimeError, match="owner"):
+        _admission_journal(system)
+    system.order_adapter._admission = shared
+    journal = _admission_journal(system)
+    await journal.start()
+    try:
+        bad = _cmd(1, _intent(1, Side.BUY, qty=2**63))
+        assert shared.admit(bad) == (False, adm.R_PENDING_FAULT)
+        good = _cmd(2, _intent(2, Side.BUY, symbol="other"))
+        assert shared.admit(good) == (True, adm.OK)
+        assert shared.release(good)
+        await journal.confirm()
+    finally:
+        await asyncio.to_thread(journal.close)
+    with pytest.raises(JournalFailedError):
+        await journal.start()
+    (path,) = (tmp_path / ".state").glob("pending-ledger-*.journal")
+    book = replay_ledger(path)
+    assert book.frozen("single", "TXF")
+    assert book.sums("single", "s", "other", "BUY") == (0, 0)
+    assert shared.admit(good) == (False, adm.R_JOURNAL)
+
+
+def test_explicit_journal_refusal_is_sticky():
+    shared, _ = _admission(journal=lambda record: record["op"] != "mark_sent")
+    assert shared.admit(_cmd(1, _intent(1, Side.BUY))) == (True, adm.OK)
+    assert shared.mark_sent(1) is False
+    assert shared.admit(_cmd(2, _intent(2, Side.BUY))) == (False, adm.R_JOURNAL)
+
+
+@pytest.mark.parametrize("missing", ["risk", "gateway", "execution", "adapter"])
+def test_enforced_boot_rejects_an_unbound_participant(monkeypatch, missing):
+    from types import SimpleNamespace
+
+    from hft_platform.risk.admission_journal import AdmissionJournal
+    from hft_platform.services.system import _admission_journal
+
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "enforce")
+    shared, _ = _admission(journal=AdmissionJournal())
+    system = SimpleNamespace(
+        risk_engine=SimpleNamespace(admission=None if missing == "risk" else shared),
+        order_adapter=SimpleNamespace(_admission=None if missing == "adapter" else shared),
+        exec_service=SimpleNamespace(_admission=None if missing == "execution" else shared),
+        gateway_service=SimpleNamespace(_admission=None if missing == "gateway" else shared),
+    )
+    with pytest.raises(RuntimeError, match="owner"):
+        _admission_journal(system)
+    system.risk_engine.admission = shared
+    system.order_adapter._admission = shared
+    system.exec_service._admission = shared
+    system.gateway_service._admission = shared
+    assert _admission_journal(system) is shared.durable_journal

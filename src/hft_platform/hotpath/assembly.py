@@ -1129,7 +1129,7 @@ class HotpathAssembly:
             self._mismatch("dispatch_error")
 
     async def _dispatch_on_loop(self, command: Any, generation: int) -> None:
-        from hft_platform.hotpath.risk import K_SG_STATE, K_TRADING_ENABLED
+        from hft_platform.hotpath.risk import K_INGRESS_FAULT, K_JOURNAL_FULL, K_SG_STATE, K_TRADING_ENABLED
 
         stack = self.stack
         if (
@@ -1137,6 +1137,8 @@ class HotpathAssembly:
             or self._mismatch_pending
             or stack is None
             or generation != self.arm_generation
+            or int(stack.engine.ctl[K_JOURNAL_FULL]) != 0
+            or int(stack.engine.ctl[K_INGRESS_FAULT]) != 0
             or int(stack.engine.ctl[K_TRADING_ENABLED]) != 1
             or not 0 <= int(stack.engine.ctl[K_SG_STATE]) < 3
         ):
@@ -1273,7 +1275,10 @@ class HotpathAssembly:
                 comparator = LockstepComparator(self._mismatch, self.config.lockstep_rearm_n)
             kwargs, dispatcher, aborts, others = self._consumer_kwargs(symbols, engine)
             consumer = self._consumer_factory(engine, **kwargs)
+            from hft_platform.hotpath.risk import K_JOURNAL_FULL
+
             self._ensure_journal()
+            self.journal.attach_full_flag(engine.ctl, K_JOURNAL_FULL)
             if self.config.drive == "thread":
                 engine.start(cpu=self.config.kernel_cpu)
             consumer.start()

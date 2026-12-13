@@ -6,6 +6,7 @@ local reproduction, not an inventory of all critical events or deployments.
 """
 
 import json
+import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +32,8 @@ def main() -> int:
         for trace_id in sorted(population):
             sampler.emit(stage="noncritical", trace_id=trace_id, payload={})
 
+        if not sampler.close():
+            raise RuntimeError("trace shutdown failed")
         records = [
             json.loads(line) for path in Path(directory).glob("*.jsonl") for line in path.read_text().splitlines()
         ]
@@ -38,9 +41,13 @@ def main() -> int:
         gateway_ids = {record["trace_id"] for record in records if record["stage"] == "gateway_reject"}
         noncritical_ids = {record["trace_id"] for record in records if record["stage"] == "noncritical"}
 
-    print(f"oracle_ids={len(population)} risk_ids={len(risk_ids)} gateway_ids={len(gateway_ids)}")
-    print(f"missing_risk={len(population - risk_ids)} missing_gateway={len(population - gateway_ids)}")
-    print(f"noncritical_ids={len(noncritical_ids)} missing_noncritical={len(population - noncritical_ids)}")
+    sys.stdout.write(f"oracle_ids={len(population)} risk_ids={len(risk_ids)} gateway_ids={len(gateway_ids)}" + "\n")
+    sys.stdout.write(
+        f"missing_risk={len(population - risk_ids)} missing_gateway={len(population - gateway_ids)}" + "\n"
+    )
+    sys.stdout.write(
+        f"noncritical_ids={len(noncritical_ids)} missing_noncritical={len(population - noncritical_ids)}" + "\n"
+    )
     return int(risk_ids != population or gateway_ids != population or noncritical_ids != population)
 
 

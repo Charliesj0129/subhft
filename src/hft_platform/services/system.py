@@ -30,6 +30,8 @@ from hft_platform.ops.manual_rearm import ManualRearmGate
 from hft_platform.ops.platform_degrade import get_shared_platform_degrade_controller
 from hft_platform.order.broker_worker import DEFAULT_CLOSE_TIMEOUT_NS
 from hft_platform.risk import daily_loss_state, kill_switch, manual_latches
+from hft_platform.risk.admission import MODE_ENFORCE, SharedAdmission, pending_ledger_mode
+from hft_platform.risk.admission_journal import AdmissionJournal
 from hft_platform.risk.expiry import DEFAULT_EXPIRY_CUTOFF_MINUTE
 from hft_platform.risk.loss_exit import TRIGGER_KILL_SWITCH, LossExitController, OpenPosition, is_platform_exit
 from hft_platform.risk.storm_guard import StormGuardState
@@ -122,6 +124,23 @@ _STATE_NOT_SUPPLIED: Any = object()
 #: Supervisor ticks between "still unpriceable" reminders. The supervisor runs
 #: at 1 Hz, so 3600 is hourly: 24 lines a day instead of 86,400.
 DEFAULT_MTM_INCOMPLETE_REPEAT_TICKS = 3600
+
+
+def _admission_journal(system: "HFTSystem") -> AdmissionJournal | None:
+    owner = getattr(system.risk_engine, "admission", None)
+    participants: tuple[object, ...] = (system.order_adapter, system.exec_service)
+    if system.gateway_service is not None:
+        participants += (system.gateway_service,)
+    if not isinstance(owner, SharedAdmission):
+        if pending_ledger_mode() == MODE_ENFORCE or any(
+            isinstance(getattr(service, "_admission", None), SharedAdmission) for service in participants
+        ):
+            raise RuntimeError("pending admission missing risk owner")
+        return None
+    journal = owner.durable_journal
+    if journal is None or any(getattr(service, "_admission", None) is not owner for service in participants):
+        raise RuntimeError("pending admission requires one journalled owner across risk, gateway, order and execution")
+    return journal
 
 
 async def _boot_order_token_epoch(order_adapter: Any) -> bool:
@@ -1170,6 +1189,7 @@ class HFTSystem:
             manual_rearm_required=False,
         )
 
+        journal: AdmissionJournal | None = None
         try:
             # Keep liveness observable while broker login or recovery blocks.
             self._start_service("health_server", self.health_server.run())
@@ -1312,6 +1332,9 @@ class HFTSystem:
                     logger.warning("Startup fill reconciliation failed", error=str(exc))
 
             if orders_enabled:
+                journal = _admission_journal(self)
+                if journal is not None:
+                    await journal.start()
                 await _boot_order_token_epoch(self.order_adapter)
                 self._start_service("exec_router", self.exec_service.run())
                 # CE-M2: start GatewayService when enabled; otherwise start RiskEngine standalone
@@ -1465,7 +1488,11 @@ class HFTSystem:
                 logger.info("GC re-enabled after trading session")
             # Use stop_async() for ordered shutdown: bridge → recorder drain → tasks.
             # The sync stop() skips the recorder drain path, risking data loss.
-            await self.stop_async()
+            try:
+                await self.stop_async()
+            finally:
+                if journal is not None:
+                    await asyncio.to_thread(journal.close)
 
     def _bind_checkpoint_identity(self) -> bool:
         """Name the logged-in account in the checkpoint identity, before recovery reads it.
@@ -3417,6 +3444,10 @@ class HFTSystem:
             reason="system_stop",
             manual_rearm_required=False,
         )
+        from hft_platform.diagnostics.trace import stop_trace_sampler
+
+        if not await stop_trace_sampler():
+            logger.error("decision_trace_shutdown_incomplete")
         logger.info("System stopped and tasks cleaned up")
 
     def stop(self):

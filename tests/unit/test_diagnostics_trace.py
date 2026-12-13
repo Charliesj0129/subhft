@@ -16,6 +16,7 @@ def test_trace_sampler_writes_and_replays(tmp_path):
     sampler = DecisionTraceSampler(enabled=True, sample_every=1, out_dir=str(tmp_path), max_bytes_per_file=1000000)
     sampler.emit(stage="gateway_reject", trace_id="t1", payload={"reason": "X"})
     sampler.emit(stage="risk_reject", trace_id="t1", payload={"reason": "Y"})
+    assert sampler.close()
     files = list(tmp_path.glob("*.jsonl"))
     assert files
     lines = files[0].read_text(encoding="utf-8").splitlines()
@@ -47,6 +48,7 @@ def test_sampler_disabled_emits_nothing(tmp_path):
 def test_sampler_post_init_creates_lock():
     sampler = DecisionTraceSampler(enabled=True, sample_every=1, out_dir="/tmp", max_bytes_per_file=1_000_000)
     assert sampler._lock is not None
+    assert sampler.close()
 
 
 def test_sampler_sampling_rate_skips_events(tmp_path):
@@ -54,6 +56,7 @@ def test_sampler_sampling_rate_skips_events(tmp_path):
     sampler = DecisionTraceSampler(enabled=True, sample_every=3, out_dir=str(tmp_path), max_bytes_per_file=1_000_000)
     for i in range(9):
         sampler.emit(stage="s", trace_id="t", payload={"i": i})
+    assert sampler.close()
     files = list(tmp_path.glob("*.jsonl"))
     assert files
     lines = files[0].read_text().splitlines()
@@ -64,6 +67,7 @@ def test_sampler_sampling_rate_skips_events(tmp_path):
 def test_sampler_emit_record_has_required_fields(tmp_path):
     sampler = DecisionTraceSampler(enabled=True, sample_every=1, out_dir=str(tmp_path), max_bytes_per_file=1_000_000)
     sampler.emit(stage="risk_check", trace_id="abc123", payload={"symbol": "2330"})
+    assert sampler.close()
     files = list(tmp_path.glob("*.jsonl"))
     record = json.loads(files[0].read_text().strip())
     assert "ts_ns" in record
@@ -76,6 +80,7 @@ def test_sampler_emit_creates_output_directory(tmp_path):
     nested_dir = tmp_path / "deep" / "nested" / "dir"
     sampler = DecisionTraceSampler(enabled=True, sample_every=1, out_dir=str(nested_dir), max_bytes_per_file=1_000_000)
     sampler.emit(stage="test", trace_id="t", payload={})
+    assert sampler.close()
     assert nested_dir.is_dir()
     assert list(nested_dir.glob("*.jsonl"))
 
@@ -85,6 +90,7 @@ def test_sampler_rollover_when_file_exceeds_max_bytes(tmp_path):
     sampler = DecisionTraceSampler(enabled=True, sample_every=1, out_dir=str(tmp_path), max_bytes_per_file=1)
     sampler.emit(stage="s1", trace_id="t1", payload={"x": "a" * 100})
     sampler.emit(stage="s2", trace_id="t2", payload={"x": "b" * 100})
+    assert sampler.close()
     files = sorted(tmp_path.glob("*.jsonl"))
     # Should have rolled over to a new file
     assert len(files) >= 2
@@ -93,19 +99,27 @@ def test_sampler_rollover_when_file_exceeds_max_bytes(tmp_path):
 def test_sampler_empty_trace_id_handled(tmp_path):
     sampler = DecisionTraceSampler(enabled=True, sample_every=1, out_dir=str(tmp_path), max_bytes_per_file=1_000_000)
     sampler.emit(stage="edge", trace_id="", payload={})
+    assert sampler.close()
     files = list(tmp_path.glob("*.jsonl"))
     record = json.loads(files[0].read_text().strip())
     assert record["trace_id"] == ""
 
 
-def test_sampler_emit_suppresses_exceptions(tmp_path):
+def test_sampler_emit_suppresses_exceptions(tmp_path, monkeypatch):
     # Even if the file write fails, emit must not raise
     sampler = DecisionTraceSampler(
         enabled=True, sample_every=1, out_dir="/nonexistent_root/bad/path", max_bytes_per_file=1_000_000
     )
+
+    def reject_directory(*args, **kwargs):
+        raise OSError("synthetic directory failure")
+
+    monkeypatch.setattr("pathlib.Path.mkdir", reject_directory)
     # Should not raise even though directory creation will fail on read-only root
     result = sampler.emit(stage="s", trace_id="t", payload={})
     assert result is None
+    assert not sampler.close()
+    assert sampler.write_errors_total == 1
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +146,7 @@ def test_from_env_enabled_true_variants():
     for val in ("1", "true", "yes", "on", "True", "YES"):
         with patch.dict(os.environ, {"HFT_DIAG_TRACE_ENABLED": val}, clear=False):
             sampler = DecisionTraceSampler.from_env()
+        assert sampler.close()
         assert sampler.enabled is True, f"Expected enabled=True for value {val!r}"
 
 
@@ -207,6 +222,7 @@ def test_rollover_path_returns_first_nonexistent_candidate(tmp_path):
     base = tmp_path / "20260405.jsonl"
     base.write_text("x")
     result = sampler._rollover_path(base)
+    assert sampler.close()
     assert result == tmp_path / "20260405.001.jsonl"
 
 
@@ -219,4 +235,5 @@ def test_rollover_path_returns_overflow_when_all_candidates_full(tmp_path):
         cand = tmp_path / f"20260405.{i:03d}.jsonl"
         cand.write_text("xx")  # 2 bytes > max_bytes_per_file=1
     result = sampler._rollover_path(base)
+    assert sampler.close()
     assert result == tmp_path / "20260405.overflow.jsonl"
