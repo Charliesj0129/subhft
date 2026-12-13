@@ -130,3 +130,86 @@ def test_script_names_only_existing_agent_files() -> None:
     named = {match.rstrip(".") for match in re.findall(r"\.agent/[A-Za-z0-9_./-]+", text)}
     missing = sorted(name for name in named if not (ROOT / name).exists())
     assert missing == []
+
+
+CRITICAL_FILES = ("core/settlement.py", "core/write_all.py", "risk/admission_journal.py")
+
+
+def _full_report(path, rates, prefix=""):
+    import xml.etree.ElementTree as ET
+
+    tree = ET.parse(_coverage_xml(path, rates))
+    for filename in CRITICAL_FILES:
+        domain = prefix + filename.split("/")[0]
+        package = tree.find(f"./packages/package[@name='{domain}']")
+        if package is None:
+            continue
+        classes = ET.SubElement(package, "classes")
+        module = ET.SubElement(classes, "class", filename=prefix.replace(".", "/") + filename)
+        ET.SubElement(
+            ET.SubElement(module, "lines"),
+            "line",
+            number="1",
+            hits="1",
+            branch="true",
+            **{"condition-coverage": "100% (2/2)"},
+        )
+    tree.write(path)
+    return path
+
+
+@pytest.mark.parametrize("filename", CRITICAL_FILES)
+@pytest.mark.parametrize("fault", ["missing", "line", "branch", "no_instrumentation"])
+def test_critical_file_cannot_hide_behind_domain_averages(tmp_path, filename, fault):
+    import xml.etree.ElementTree as ET
+
+    gate = _load_module()
+    path = _full_report(tmp_path / "coverage.xml", {**gate.PACKAGE_FLOORS, "core": 100})
+    tree = ET.parse(path)
+    module = tree.find(f".//class[@filename='{filename}']")
+    line = module.find("./lines/line")
+    if fault == "missing":
+        module.set("filename", "other.py")
+    elif fault == "line":
+        line.set("hits", "0")
+    elif fault == "branch":
+        line.set("condition-coverage", "50% (1/2)")
+    else:
+        line.attrib.pop("branch")
+        line.attrib.pop("condition-coverage")
+    tree.write(path)
+    assert gate.main(path, require_all=True) == 1
+
+
+@pytest.mark.parametrize("prefix", ["", "src.hft_platform.", "hft_platform."])
+def test_full_report_must_include_all_ratcheted_packages_at_their_own_floor(tmp_path, prefix):
+    gate = _load_module()
+    rates = {
+        prefix.rstrip(".") if key == "." and prefix else prefix + key: floor
+        for key, floor in gate.PACKAGE_FLOORS.items()
+    }
+    path = tmp_path / "coverage.xml"
+    rates[prefix + "core"] = 100
+    assert gate.main(_full_report(path, rates, prefix), require_all=True) == 0
+    del rates[prefix + "risk"]
+    assert gate.main(_full_report(path, rates, prefix), require_all=True) == 1
+
+
+@pytest.mark.parametrize("name", ["src.hft_platform.risk", "hft_platform.gateway", "src.hft_platform"])
+def test_package_prefix_cannot_hide_a_below_floor_domain(tmp_path, name):
+    gate = _load_module()
+    assert gate.main(_coverage_xml(tmp_path / "coverage.xml", {name: 75.0})) == 1
+
+
+@pytest.mark.parametrize("invalid", ["bad", "NaN", "inf", "-0.1", "1.01"])
+def test_invalid_rate_cannot_make_a_package_disappear(tmp_path, invalid):
+    path = tmp_path / "coverage.xml"
+    path.write_text(f'<coverage><packages><package name="risk" line-rate="{invalid}"/></packages></coverage>')
+    assert _load_module().main(path) == 1
+
+
+def test_empty_and_duplicate_reports_fail(tmp_path):
+    path = tmp_path / "coverage.xml"
+    gate = _load_module()
+    assert gate.main(_coverage_xml(path, {})) == 1
+    assert gate.main(_coverage_xml(path, {"risk": 100.0, "src.hft_platform.risk": 100.0})) == 1

@@ -12,6 +12,13 @@ Offline tick comparison: `uv run python scripts/roadmap/unit02_shadow.py
 --samples 10000` returned 10,000 samples and zero mismatches. This small run
 is a parity diagnostic, not the required million-sample latency measurement.
 
+On 2026-12-13, `.venv/bin/python scripts/roadmap/unit02_shadow.py --samples 1000000`
+found zero mismatches in 1,000,000 synthetic ticks. Shared-host P99 during CI
+was 30,161 ns for Python normalization, 14,577 ns for packed ingestion,
+1,368 ns for validation and 2,001 ns for the codec round trip. Only fields
+common to both paths were compared, with a single mapped symbol and frozen
+clock. These timings include Python overhead.
+
 | Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
 |---|---|---|---|---|---|---|
 | Schema Contract Test 通過率 | 100% | `uv run pytest --no-cov -q -n 2 tests/unit/test_contracts.py tests/unit/test_events_contract_ref.py tests/unit/test_event_immutability.py` | 51 passed | NOT_MET | NOT_MET | Existing selected tests are not a complete schema inventory. |

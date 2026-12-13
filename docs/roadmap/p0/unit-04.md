@@ -10,6 +10,12 @@ Owner decision C reclassification: all 12 specification rows were reviewed
 independently for each column. Measurements below identify their exact commands
 and scope; they are not evidence of a deployed service. The four bounded
 synthetic workloads that execute their stated local targets are MET / NEEDS_PROD.
+
+On 2026-12-13, `.venv/bin/python scripts/roadmap/unit04_normalize_shadow.py --samples 1000000`
+found zero mismatches in price, quantity, side and match timestamp across
+1,000,000 calls alternating two synthetic callbacks. With CI running on the
+same host, P99 was 3.493 μs for the integer kernel called from Python and
+56.016 μs for full Python normalization. Both exceeded the 1 μs target.
 The decoded-field normalization kernel
 does not cover the whole callback and remains NOT_MET / NOT_MET; the Python
 path was also measured above its target. The seven zero-loss, identity and
