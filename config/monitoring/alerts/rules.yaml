@@ -1211,7 +1211,7 @@ groups:
 
   # Fill data loss
   - alert: ExecFillDataLossDetected
-    expr: increase(exec_fill_data_loss[5m]) > 0
+    expr: increase(exec_fill_data_loss_total[5m]) > 0
     for: 0s
     labels:
         severity: critical
