@@ -60,6 +60,7 @@ class WALWriter:
         self._dir_fsync_min_ms = float(os.getenv("HFT_WAL_DIR_FSYNC_MIN_MS", "0") or "0")
         self._last_dir_fsync_ts = 0.0
         self._fsync_state_lock = threading.Lock()
+        self._pending_dir_fsync = False
         try:
             self._metrics = MetricsRegistry.get()
         except Exception as exc:
@@ -129,23 +130,51 @@ class WALWriter:
         os.fsync(fd)
         self._record_fsync_latency(writer, "file", (time.monotonic() - t0) * 1000.0)
 
-    def _maybe_fsync_dir(self, dir_path: str, *, writer: str) -> None:
+    def _maybe_fsync_dir(self, dir_path: str, *, writer: str, force: bool = False) -> bool:
+        """Sync ``dir_path`` unless a recent sync lets this one coalesce.
+
+        Returns True when a sync ran. A coalesced call returns False and leaves the
+        sync owed in ``_pending_dir_fsync``: the file just published is not durable
+        until a later call (or ``sync_pending_directory``) runs the sync. A failed sync
+        also stays owed. The owed flag is set and cleared only under
+        ``_fsync_state_lock``, so a link made while another thread's sync is in
+        flight is never reported as synced by that thread.
+        """
         with self._fsync_state_lock:
+            self._pending_dir_fsync = True
             now = time.monotonic()
             if (
-                self._last_dir_fsync_ts > 0
+                not force
+                and self._last_dir_fsync_ts > 0
                 and self._dir_fsync_min_ms > 0
                 and (now - self._last_dir_fsync_ts) * 1000.0 < self._dir_fsync_min_ms
             ):
-                return
+                return False
             dir_fd = os.open(dir_path, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 t0 = time.monotonic()
                 os.fsync(dir_fd)
-                self._last_dir_fsync_ts = time.monotonic()
-                self._record_fsync_latency(writer, "dir", (self._last_dir_fsync_ts - t0) * 1000.0)
             finally:
                 os.close(dir_fd)
+            self._last_dir_fsync_ts = time.monotonic()
+            self._pending_dir_fsync = False
+            self._record_fsync_latency(writer, "dir", (self._last_dir_fsync_ts - t0) * 1000.0)
+            return True
+
+    def sync_pending_directory(self) -> bool:
+        """Complete a coalesced directory sync that is still owed.
+
+        Returns True when no sync remains owed. Meant for shutdown and other
+        points where no later write will run the deferred sync.
+        """
+        with self._fsync_state_lock:
+            if not self._pending_dir_fsync:
+                return True
+        try:
+            return self._maybe_fsync_dir(self.wal_dir, writer="wal", force=True)
+        except OSError as exc:
+            logger.error("wal_directory_sync_failed", error=str(exc), path=self.wal_dir)
+            return False
 
     def _check_disk_space(self) -> bool:
         """Check available disk space; return True if sufficient."""
@@ -312,6 +341,7 @@ class WALBatchWriter:
         self._flush_in_progress = False
         self._inflight_rows = 0
         self._pending_dir_fsync = False
+        self._final_flush = False
         self._timer_failure_callback: Callable[[], None] | None = None
         self._timer_success_callback: Callable[[int], None] | None = None
 
@@ -385,23 +415,46 @@ class WALBatchWriter:
         os.fsync(fd)
         self._record_fsync_latency("file", (time.monotonic() - t0) * 1000.0)
 
-    def _maybe_fsync_dir(self, dir_path: str) -> None:
+    def _maybe_fsync_dir(self, dir_path: str, *, force: bool = False) -> bool:
+        """Sync ``dir_path`` unless a recent sync lets this one coalesce.
+
+        Returns True when a sync ran. A coalesced call returns False and leaves the
+        sync owed in ``_pending_dir_fsync``: the file just published is not durable
+        until a later flush, the timer or ``stop()`` runs it. A failed sync also
+        stays owed. The final flush never coalesces.
+        """
         with self._fsync_state_lock:
+            self._pending_dir_fsync = True
             now = time.monotonic()
             if (
-                self._last_dir_fsync_ts > 0
+                not (force or self._final_flush)
+                and self._last_dir_fsync_ts > 0
                 and self._dir_fsync_min_ms > 0
                 and (now - self._last_dir_fsync_ts) * 1000.0 < self._dir_fsync_min_ms
             ):
-                return
+                return False
             dir_fd = os.open(dir_path, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 t0 = time.monotonic()
                 os.fsync(dir_fd)
-                self._last_dir_fsync_ts = time.monotonic()
-                self._record_fsync_latency("dir", (self._last_dir_fsync_ts - t0) * 1000.0)
             finally:
                 os.close(dir_fd)
+            self._last_dir_fsync_ts = time.monotonic()
+            self._pending_dir_fsync = False
+            self._record_fsync_latency("dir", (self._last_dir_fsync_ts - t0) * 1000.0)
+            return True
+
+    def _directory_sync_is_owed(self) -> bool:
+        """True when a published file's directory sync is owed and the window allows it now.
+
+        Reads without ``_fsync_state_lock`` so the event loop never waits behind a
+        directory fsync that an executor thread is running.
+        """
+        if not getattr(self, "_pending_dir_fsync", False):
+            return False
+        if self._final_flush or self._dir_fsync_min_ms <= 0 or self._last_dir_fsync_ts <= 0:
+            return True
+        return (time.monotonic() - self._last_dir_fsync_ts) * 1000.0 >= self._dir_fsync_min_ms
 
     def _check_disk_space(self) -> bool:
         now = time.monotonic()
@@ -507,7 +560,7 @@ class WALBatchWriter:
         while True:
             with self._lock:
                 if not self._flush_in_progress:
-                    if self._buffer_rows == 0 and not self._pending_dir_fsync:
+                    if self._buffer_rows == 0 and not self._directory_sync_is_owed():
                         return True
                     self._flush_in_progress = True
                     flush_data = self._buffer
@@ -642,7 +695,6 @@ class WALBatchWriter:
         try:
             if self._pending_dir_fsync:
                 self._maybe_fsync_dir(self._wal_dir)
-                self._pending_dir_fsync = False
             self._write_batch_sync_impl(data, columnar_data, published)
         except Exception:
             for (kind, table, index), count in published.items():
@@ -733,7 +785,6 @@ class WALBatchWriter:
                     published[key] = published.get(key, 0) + count
                 os.unlink(tmp_path)
                 self._maybe_fsync_dir(dir_path)
-                self._pending_dir_fsync = False
             finally:
                 if os.path.exists(tmp_path):
                     try:
@@ -832,7 +883,7 @@ class WALBatchWriter:
                 elapsed_ms = (time.monotonic() - self._last_flush_ts) * 1000
                 if (
                     getattr(self, "_flush_in_progress", False)
-                    or (self._buffer_rows == 0 and not getattr(self, "_pending_dir_fsync", False))
+                    or (self._buffer_rows == 0 and not self._directory_sync_is_owed())
                     or elapsed_ms < self._batch_interval_ms
                 ):
                     continue
@@ -920,7 +971,11 @@ class WALBatchWriter:
                             logger.debug("operation_fallback", error=str(exc))
 
     def stop(self) -> None:
-        """Stop the background timer and flush remaining data."""
+        """Stop the background timer and flush remaining data.
+
+        The final flush completes every owed directory sync, coalescing or not.
+        """
+        self._final_flush = True
         self._timer_running = False
         if self._timer_thread is not None:
             self._timer_thread.join(timeout=5.0)
