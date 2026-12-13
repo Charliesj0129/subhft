@@ -193,12 +193,14 @@ def test_window_is_the_newest_partitions_only(env, monkeypatch, tmp_path: Path) 
     client = FakeClient(partitions=PARTS)
     _run(tmp_path, client, monkeypatch, window_partitions=3)
 
-    part_sql = next(sql for sql, _ in client.queries if "SELECT DISTINCT partition" in sql)
-    assert "table = 'market_data'" in part_sql
-    assert part_sql.endswith("ORDER BY partition DESC LIMIT 3")
+    # Values travel as server-side parameters, never spliced into the SQL text (bandit B608).
+    part_sql, part_params = next((s, p) for s, p in client.queries if "SELECT DISTINCT partition" in s)
+    assert "table = {table:String}" in part_sql
+    assert part_sql.endswith("ORDER BY partition DESC LIMIT {limit:UInt32}")
+    assert part_params == {"table": "market_data", "limit": 3}
     size_sql, size_params = next((s, p) for s, p in client.queries if "sum(bytes_on_disk)" in s)
-    assert "table != 'market_data' OR partition IN {partitions:Array(String)}" in size_sql
-    assert size_params == {"partitions": PARTS}
+    assert "table != {table:String} OR partition IN {partitions:Array(String)}" in size_sql
+    assert size_params == {"table": "market_data", "partitions": PARTS}
 
 
 @pytest.mark.parametrize(
