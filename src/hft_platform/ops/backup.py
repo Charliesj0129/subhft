@@ -361,8 +361,9 @@ class BackupManager:
             self._client()
             .query(
                 "SELECT DISTINCT partition FROM system.parts "
-                f"WHERE active AND database = 'hft' AND table = '{_WINDOW_TABLE}' "
-                f"ORDER BY partition DESC LIMIT {int(self._window_partitions)}"
+                "WHERE active AND database = 'hft' AND table = {table:String} "
+                "ORDER BY partition DESC LIMIT {limit:UInt32}",
+                parameters={"table": _WINDOW_TABLE, "limit": int(self._window_partitions)},
             )
             .result_rows
         )
@@ -518,8 +519,8 @@ class BackupManager:
                 self._client()
                 .query(
                     "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = 'hft' "
-                    f"AND (table != '{_WINDOW_TABLE}' OR partition IN {{partitions:Array(String)}})",
-                    parameters={"partitions": list(window)},
+                    "AND (table != {table:String} OR partition IN {partitions:Array(String)})",
+                    parameters={"table": _WINDOW_TABLE, "partitions": list(window)},
                 )
                 .result_rows
             )
