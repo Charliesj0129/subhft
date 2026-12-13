@@ -577,6 +577,50 @@ def test_empty_directory_is_archived(world):
     assert "outputs/empty" in _tar(world)
 
 
+@pytest.mark.parametrize("shape", ["dir", "file"])
+def test_reserved_external_prefix_in_target_is_refused(world, shape):
+    wt = world["root"] / "wt"
+    _git(world["main"], "worktree", "add", "-q", "--detach", str(wt))
+    if shape == "dir":
+        (wt / gc.EXTERNAL_PREFIX / "0").mkdir(parents=True)
+        (wt / gc.EXTERNAL_PREFIX / "0" / "HEAD").write_text("PRECIOUS\n")
+    else:
+        (wt / gc.EXTERNAL_PREFIX).write_text("PRECIOUS\n")
+
+    assert _run(world, wt) == 1
+
+    assert wt.exists()
+
+
+def test_unreadable_directory_refuses_before_anything_is_deleted(world):
+    clone = _clone(world)
+    locked = clone / "outputs" / "locked"
+    locked.mkdir(parents=True)
+    (locked / "data.txt").write_text("keep\n")
+    locked.chmod(0)
+    try:
+        assert _run(world, clone) == 1
+        assert (clone / "a.txt").exists()
+    finally:
+        locked.chmod(0o755)
+    assert (locked / "data.txt").exists()
+
+
+def test_failed_archive_removes_the_keep_ref_it_created(world, monkeypatch):
+    wt = world["root"] / "wt"
+    _git(world["main"], "worktree", "add", "-q", "--detach", str(wt))
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(gc.tarfile, "open", boom)
+
+    assert _run(world, wt) == 1
+
+    assert _git(world["main"], "for-each-ref", "refs/archive") == ""
+    assert wt.exists()
+
+
 @pytest.mark.parametrize(
     ("name", "secret"),
     [(".env", True), (".env.production", True), (".env.example", False), ("env.txt", False)],

@@ -173,6 +173,15 @@ def validate_target(raw: Path, allowed_roots: list[Path]) -> Path:
     return target
 
 
+def _raise(err: OSError) -> None:
+    raise Refused(f"cannot read {err.filename}: {err.strerror}")
+
+
+def _walk(root: Path):
+    """os.walk that refuses on an unreadable directory instead of silently skipping it."""
+    return os.walk(root, onerror=_raise)
+
+
 def _check_dir(path: Path, dev: int) -> None:
     if os.path.ismount(path) or path.lstat().st_dev != dev:
         raise Refused(f"{path} is a mount point or another device inside the target")
@@ -180,7 +189,7 @@ def _check_dir(path: Path, dev: int) -> None:
 
 def _check_cache(cache_dir: Path, dev: int) -> None:
     """A cache is dropped unarchived: it must hold no repository and cross no device."""
-    for dirpath, dirnames, filenames in os.walk(cache_dir):
+    for dirpath, dirnames, filenames in _walk(cache_dir):
         here = Path(dirpath)
         _check_dir(here, dev)
         dirnames[:] = [d for d in dirnames if not (here / d).is_symlink()]
@@ -195,6 +204,8 @@ def _add(plan: TargetPlan, rel: str, p: Path) -> None:
     if stat.S_ISSOCK(st.st_mode):
         raise Refused(f"{p} is a socket; it cannot be archived")
     size = st.st_size if stat.S_ISREG(st.st_mode) else 0
+    if rel in plan.entries:
+        raise Refused(f"two sources map to archive path {rel}")
     plan.entries[rel] = (size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
     plan.sources[rel] = p
 
@@ -202,7 +213,7 @@ def _add(plan: TargetPlan, rel: str, p: Path) -> None:
 def _scan_tree(plan: TargetPlan, root: Path, prefix: str) -> list[tuple[Path, Path]]:
     """Record every archivable entry under root; return (worktree, git_dir) for each .git gitfile."""
     gitfiles: list[tuple[Path, Path]] = []
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in _walk(root):
         here = Path(dirpath)
         _check_dir(here, plan.dev)
         if ".git" in filenames:
@@ -240,7 +251,7 @@ def _check_inner_repo(git_dir: Path, target: Path) -> None:
             raise Refused(f"{git_dir}: {marker} in progress")
     if (git_dir / "commondir").is_file():
         return
-    out = _git(git_dir, "worktree", "list", "--porcelain", check=False)
+    out = _git(git_dir, "worktree", "list", "--porcelain")
     for block in out.split("\n\n")[1:]:
         lines = block.splitlines()
         if not lines:
@@ -267,8 +278,10 @@ def _linked_commits(git_dir: Path) -> dict[str, str]:
 
 def plan_target(target: Path) -> TargetPlan:
     plan = TargetPlan(target=target, dev=target.lstat().st_dev)
+    if os.path.lexists(target / EXTERNAL_PREFIX):
+        raise Refused(f"{target / EXTERNAL_PREFIX} exists; that name is reserved for external git dirs")
     gitfiles = _scan_tree(plan, target, "")
-    for dirpath, dirnames, _files in os.walk(target):
+    for dirpath, dirnames, _files in _walk(target):
         here = Path(dirpath)
         dirnames[:] = [d for d in dirnames if not (here / d).is_symlink() and not _is_cache_dir(here / d)]
         if _is_git_dir(here):
@@ -337,6 +350,10 @@ def archive_target(plan: TargetPlan, dest: Path, stamp: str) -> dict:
         return _archive_into(plan, dest, stamp)
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
+        for rec in plan.linked:
+            if rec.keep_ref and rec.keep_commit:
+                _git(Path(rec.common_dir), "update-ref", "-d", rec.keep_ref, rec.keep_commit, check=False)
+                rec.keep_ref = rec.keep_commit = None
         raise
 
 
@@ -386,7 +403,7 @@ def _unchanged_since(plan: TargetPlan) -> None:
 
 
 def _rmtree_same_device(target: Path, dev: int) -> None:
-    for dirpath, dirnames, _files in os.walk(target):
+    for dirpath, dirnames, _files in _walk(target):
         here = Path(dirpath)
         _check_dir(here, dev)
         dirnames[:] = [d for d in dirnames if not (here / d).is_symlink()]
