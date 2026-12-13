@@ -507,6 +507,17 @@ def test_uv_cache_marker_is_not_a_repository(world):
     assert _run(world, clone) == 0
 
 
+@pytest.mark.parametrize("signature", [True, False])
+def test_cachedir_tag_marks_a_cache_only_with_the_signature(world, signature):
+    clone = _clone(world)
+    cache = clone / ".runtime" / "p2-uv-cache"
+    (cache / "sdists-v9").mkdir(parents=True)
+    (cache / "sdists-v9" / ".git").write_text("")
+    (cache / "CACHEDIR.TAG").write_bytes(gc._CACHEDIR_SIGNATURE + b"\n" if signature else b"not a tag\n")
+
+    assert _run(world, clone) == (0 if signature else 1)
+
+
 @pytest.mark.parametrize(
     ("name", "secret"),
     [(".env", True), (".env.production", True), (".env.example", False), ("env.txt", False)],

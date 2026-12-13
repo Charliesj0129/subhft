@@ -11,7 +11,7 @@ submodules all made that guess lose data. Instead:
   * files: one tar of EVERY file under the target, raw bytes, tracked or not,
     including git-dir metadata (config, index, reflogs, hooks), except
     git object stores (objects/), regenerable caches (CACHE_DIR_NAMES, a venv
-    with pyvenv.cfg) and secret files (.env*: path recorded, never copied);
+    with pyvenv.cfg, any dir with a CACHEDIR.TAG) and secret files (.env*: path recorded, never copied);
   * commits: every ref, reflog entry, worktree HEAD and submodule git dir
     commit is wrapped as parent of one "keep" commit, fetched into
     --archive-git at refs/archive/workspace-gc/<stamp>/<path-hash>/<n>
@@ -56,6 +56,8 @@ CACHE_DIR_NAMES = frozenset(
     }
 )
 _VENV_NAMES = frozenset({".venv", "venv"})
+# https://bford.info/cachedir/ -- uv, pytest and others mark their cache roots with this.
+_CACHEDIR_SIGNATURE = b"Signature: 8a477f597d28d172789f06886806bc55"
 _SECRET_SAFE_SUFFIXES = (".example", ".sample", ".template")
 _IN_PROGRESS = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")
 _UPLOAD_ANY_SHA = "--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack"
@@ -112,6 +114,12 @@ def is_secret_file(name: str) -> bool:
 
 
 def _is_cache_dir(path: Path) -> bool:
+    try:
+        with (path / "CACHEDIR.TAG").open("rb") as f:
+            if f.read(len(_CACHEDIR_SIGNATURE)) == _CACHEDIR_SIGNATURE:
+                return True
+    except OSError:
+        pass
     if path.name in _VENV_NAMES:
         return (path / "pyvenv.cfg").is_file()
     return path.name in CACHE_DIR_NAMES
