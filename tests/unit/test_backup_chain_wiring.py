@@ -617,3 +617,68 @@ def test_save_manifest_fsyncs_file_then_directory(monkeypatch, tmp_path: Path) -
 
     assert events == ["fsync-file", "replace", "fsync-dir"]
     assert [r["name"] for r in _manifest(tmp_path)] == ["daily_20261212"]
+
+
+# ── Review fixes (second round) ──────────────────────────────
+
+
+def test_no_deletion_when_newest_chain_incomplete_on_disk(env, monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HFT_BACKUP_PRUNE_LEGACY", "1")
+    old_full, old_incr = _n(_ago(40)), _n(_ago(39))  # older chain, intact
+    new_full, new_incr = _n(_ago(10)), _n(_ago(1))  # newest chain; new_incr directory is gone
+    legacy = _n(_ago(50))
+    _seed(tmp_path, old_full, old_incr, new_full, legacy)
+    _write_manifest(
+        tmp_path,
+        [
+            (old_full, "full", None, _ago(40)),
+            (old_incr, "incremental", old_full, _ago(39)),
+            (new_full, "full", None, _ago(10)),
+            (new_incr, "incremental", new_full, _ago(1)),
+        ],
+    )
+    client = FakeClient()
+
+    ok, failures = _run(tmp_path, client, monkeypatch)
+
+    assert (ok, failures) == (True, [])
+    assert client.commands == [FULL_SQL]  # the replacement FULL still runs
+    assert _dirs(tmp_path) == sorted([old_full, old_incr, new_full, legacy])
+    assert [r["name"] for r in _manifest(tmp_path)] == [old_full, old_incr, new_full, new_incr, "daily_20261213"]
+
+
+def test_today_dir_not_in_manifest_refuses_before_backup(env, monkeypatch, tmp_path: Path) -> None:
+    full = _n(_ago(1))
+    _seed(tmp_path, full, "daily_20261213")  # e.g. today's legacy backup already ran
+    (tmp_path / "daily_20261213" / ".backup").write_text("<config/>")
+    _write_manifest(tmp_path, [(full, "full", None, _ago(1))])
+    client = FakeClient()
+
+    ok, failures = _run(tmp_path, client, monkeypatch)
+
+    assert ok is False
+    assert isinstance(failures[0], BackupError)
+    assert "daily_20261213" in str(failures[0])
+    assert client.commands == []
+    assert _dirs(tmp_path) == sorted([full, "daily_20261213"])
+
+
+@pytest.mark.parametrize("chain", [True, False])
+def test_debris_loop_keeps_completed_backup_when_failed_only_history(env, monkeypatch, tmp_path: Path, chain) -> None:
+    # After a ClickHouse restart, a rerun under an existing name records only
+    # BACKUP_FAILED (BACKUP_ALREADY_EXISTS); the directory still holds a finished backup.
+    done = _n(_ago(1))
+    _seed(tmp_path, done)
+    (tmp_path / done / ".backup").write_text("<config/>")
+    client = FakeClient(history=[(done, "BACKUP_FAILED")])
+    mgr = BackupManager(backup_dir=str(tmp_path), ch_host="localhost", retain_days=30, chain=chain)
+    monkeypatch.setattr(BackupManager, "_client", lambda self: client)
+
+    mgr._make_room(PARTS if chain else None)
+
+    assert _dirs(tmp_path) == [done]
+
+
+def test_backup_script_passes_prune_legacy_flag_with_default_off() -> None:
+    script = (Path(__file__).resolve().parents[2] / "scripts" / "clickhouse_backup.sh").read_text()
+    assert '-e HFT_BACKUP_PRUNE_LEGACY="${HFT_BACKUP_PRUNE_LEGACY:-0}"' in script
