@@ -319,10 +319,12 @@ render-incident-timeline-json: ## Render incident timeline JSON from nightly_tra
 render-incident-timeline-md: ## Render incident timeline markdown from nightly_trace.jsonl
 	PYTHONPATH=src $(PY) scripts/render_incident_timeline.py nightly_trace.jsonl --format md --out diagnostics_timeline.md
 
-security-audit: ## Dependency security scan with pip-audit fallback to pip check
+PIP_AUDIT_IGNORE := PYSEC-2026-4403 PYSEC-2026-4404 PYSEC-2026-4405 PYSEC-2026-4406
+
+security-audit: ## Dependency security scan with pip-audit fallback to pip check (PIP_AUDIT_IGNORE: orjson 3.13.0 advisories with no fixed release, 2026-12-13)
 	@set -e; \
 	if uv run python -c "import pip_audit" >/dev/null 2>&1; then \
-		rc=0; uv run python -m pip_audit --progress-spinner off > audit-output.txt || rc=$$?; \
+		rc=0; uv run python -m pip_audit --progress-spinner off $(foreach id,$(PIP_AUDIT_IGNORE),--ignore-vuln $(id)) > audit-output.txt || rc=$$?; \
 		cat audit-output.txt; exit $$rc; \
 	else \
 		echo "pip-audit unavailable; fallback to pip check" > audit-output.txt; \
