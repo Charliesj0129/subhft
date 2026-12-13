@@ -3,8 +3,23 @@
 Owner gate: the journal design is accepted only if the added order-path latency
 is at most 15%. **Result: not met at either durability level, on either
 filesystem, at P50, P99 or mean** (details below). Two write-only P99.9 cells fall under 15%, but that column is too noisy to count.
-Nothing here is wired into a production path; `src/hft_platform/risk/ledger_journal.py`
-is unused by the services.
+The original benchmark below exercised the ledger separately. The Python service
+now uses `risk/admission_journal.py` only with pending admission enforced.
+The default remains off. This path requires a durable send mark and remains
+**outside the 15% budget**. The compiled ring measurement below covers a
+different mechanism. It cannot be used to accept the Python path.
+
+## Python admission smoke measurement on 2026-12-13
+
+`uv run python -m scripts.roadmap.unit07_admission_probe --samples 1000`
+measured risk evaluation through entry to a local broker double on a shared
+host during CI. All 1,000 synthetic NEW orders reached the double once.
+The journal contained 3,001 records in the expected sequence. Replay left
+zero pending lots after synthetic zero-fill terminals. P50 was 3.904 ms,
+P99 11.746 ms and P99.9 18.932 ms. This check includes adapter dispatch,
+journal confirmation and per-call thread scheduling. It excludes queueing,
+broker latency and terminal handling. There is no paired baseline in this
+smoke run. The percentage comparison below remains the earlier measurement.
 
 ## Verdict per durability level
 
@@ -157,8 +172,9 @@ Design change from P1: the order path no longer waits for any IO. The kernel
 commits a 64-byte record into a mlocked MAP_SHARED ring on tmpfs (`/dev/shm`)
 with a release store; process-crash durability comes from tmpfs surviving the
 process, and an off-path drainer thread makes records OS-crash durable with
-batched `fdatasync` to ext4 segment files. Nothing here is wired into the
-kernel or the services yet.
+batched `fdatasync` to ext4 segment files. The assembly now connects the
+full flag to the active engine. The compiled append benchmark still excludes
+the live admission and dispatch path.
 
 Command (WSL2 host, load average ~17 from other agents during the runs; one
 journal per run, capacity 65,536, drainer running, 64 chunks of 4,096 appends

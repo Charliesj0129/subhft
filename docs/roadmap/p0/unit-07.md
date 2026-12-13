@@ -33,19 +33,19 @@ complete pending-order lifecycle to the position limit validator.
 
 | Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
 |---|---:|---|---|---|---|---|
-| Risk Evaluation P50 | <=100 ns | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 70.73 ns, 1,000,000 samples | MET | NEEDS_PROD | Unwired `risk_check_new`; 86.62 ns in the 2026-12-04 reruns. |
-| Risk Evaluation P99 | <=1 us | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 77.59 ns, 1,000,000 samples | MET | NEEDS_PROD | Same measurement. |
-| Risk Evaluation P99.99 | <=5 us | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 7.60 us, 9.81 us, 9.02 us (three reruns, 2026-12-04) | NOT_MET | NEEDS_PROD | One run on 2026-12-01 passed at 2612.06 ns; every 2026-12-04 rerun failed and exited 1. No CPU isolation. |
-| Simulated risk decision throughput | >=10M/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 9.08M, 8.99M, 9.20M per second (three reruns, 2026-12-04) | NOT_MET | NEEDS_PROD | Includes timing and sample writes; not complete service throughput. |
-| Violating order leaks | 0 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 0 leaks among 999,685,641 illegal grid cases | MET | NOT_MET | Oracle and kernel agree on all 1,000,000,000 cases. Grid excludes other rules, lifecycle and integrations; zero production leaks unproven. |
-| Legal orders falsely rejected | <=0.0001% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 0/314,359 legal grid cases, 0% | MET | NOT_MET | The enumerated grid is not a representative legal-order population. |
+| Risk Evaluation P50 | ≤100 ns | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 70.73 ns, 1,000,000 samples | MET | NEEDS_PROD | Unwired `risk_check_new`; 86.62 ns in the 2026-12-04 reruns. |
+| Risk Evaluation P99 | ≤1 μs | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 77.59 ns, 1,000,000 samples | MET | NEEDS_PROD | Same measurement. |
+| Risk Evaluation P99.99 | ≤5 μs | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 7.60 us, 9.81 us, 9.02 us (three reruns, 2026-12-04) | NOT_MET | NEEDS_PROD | One run on 2026-12-01 passed at 2612.06 ns; every 2026-12-04 rerun failed and exited 1. No CPU isolation. |
+| 模擬風控決策吞吐量 | ≥10M/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 9.08M, 8.99M, 9.20M per second (three reruns, 2026-12-04) | NOT_MET | NEEDS_PROD | Includes timing and sample writes; not complete service throughput. |
+| 違規訂單漏放 | 0 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 0 leaks among 999,685,641 illegal grid cases | MET | NOT_MET | Oracle and kernel agree on all 1,000,000,000 cases. Grid excludes other rules, lifecycle and integrations; zero production leaks unproven. |
+| 合法訂單誤判率 | ≤0.0001% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 0/314,359 legal grid cases, 0% | MET | NOT_MET | The enumerated grid is not a representative legal-order population. |
 | Risk Rule Combination Tests | 10^9 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 1,000,000,000 cases; 0 mismatches; 41.554 s | MET | NEEDS_PROD | Full count executed against an independent oracle for the enumerated grid only; not proof of all production rule combinations. |
-| Unconfirmed-order exposure inclusion | 100% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python scripts/roadmap/unit_07_worst_fill.py` | 1,835,008 local cases, 64 fill subsets each, 0 mismatches | MET | NOT_MET | Model includes supplied pending buys and sells; it does not maintain lifecycle state. Default RiskEngine still approves both unfilled buys. Optional read-side pending snapshot is not wired to production and depends on atomic external reservation and position updates. Partial fills, cancels, restarts and broker reconciliation remain unresolved. |
-| Worst-case fill exposure calculation | 100% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python scripts/roadmap/unit_07_worst_fill.py` | 1,835,008 cases, 64 fill subsets each, 0 mismatches | MET | NOT_MET | Local single-symbol independent-fill model only; production does not feed it pending buy/sell lots or integrate fill lifecycle. Int64 overflow: `worst_fill_position` returns S_OVERFLOW, which `risk_decide_new` (P5) turns into an R_OVERFLOW reject instead of a slow path. |
-| Fail-closed correctness | 100% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync pytest -q -n 2 tests/unit/test_roadmap_07_reload_snapshot.py tests/unit/test_roadmap_07_reload_failure.py tests/unit/test_risk_config_reload.py tests/unit/test_risk_engine_behavior.py tests/unit/test_roadmap_07_fast_gate_startup.py --no-cov --tb=short` | 54 passed; full dependency coverage unproven | NOT_MET | NOT_MET | Enabled FastGate startup failures now abort; invalid boot thresholds abort and overlapping reloads block opening orders. Other failure modes remain unproven. |
-| Unauthorized risk configuration changes | 0 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync pytest -q -n 2 tests/unit/test_roadmap_07_reload_snapshot.py tests/unit/test_roadmap_07_reload_failure.py tests/unit/test_risk_config_reload.py tests/unit/test_risk_engine_behavior.py tests/unit/test_roadmap_07_fast_gate_startup.py --no-cov --tb=short` | 54 passed; one caller-alias mutation blocked; no authorization check on reload | NOT_MET | NOT_MET | Snapshot isolation is not authorization. Local reload has no caller authentication; production host authorization and repository controls are unverified. |
-| Real-time risk scenario calculations | >=100K/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_scenario_kernel.py --scenarios 100000 --positions 20 --samples 10000000` | 11,557,339 scenarios/s; 100,000 vector-oracle and 1,000 Python comparisons, 0 mismatches | MET | NEEDS_PROD | Offline 20-position Greek Taylor approximation with post-shock deltas; no runtime integration. |
-| Monte Carlo risk simulation | >=10M/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_scenario_kernel.py --scenarios 100000 --positions 20 --samples 10000000` | 30,665,230 samples/s; 10,000,000 vector-oracle and 1,000 Python comparisons, 0 mismatches | MET | NEEDS_PROD | Includes random generation and Numba P&L; independent normal shocks and Greek Taylor approximation, not full repricing. |
+| 未確認訂單曝險納入率 | 100% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python scripts/roadmap/unit_07_worst_fill.py` | 1,835,008 local cases, 64 fill subsets each, 0 mismatches | MET | NOT_MET | Model includes supplied pending buys and sells; it does not maintain lifecycle state. Default RiskEngine still approves both unfilled buys. Optional read-side pending snapshot is not wired to production and depends on atomic external reservation and position updates. Partial fills, cancels, restarts and broker reconciliation remain unresolved. |
+| 最壞成交情境曝險計算率 | 100% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python scripts/roadmap/unit_07_worst_fill.py` | 1,835,008 cases, 64 fill subsets each, 0 mismatches | MET | NOT_MET | Local single-symbol independent-fill model only; production does not feed it pending buy/sell lots or integrate fill lifecycle. Int64 overflow: `worst_fill_position` returns S_OVERFLOW, which `risk_decide_new` (P5) turns into an R_OVERFLOW reject instead of a slow path. |
+| Fail-closed 正確率 | 100% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync pytest -q -n 2 tests/unit/test_roadmap_07_reload_snapshot.py tests/unit/test_roadmap_07_reload_failure.py tests/unit/test_risk_config_reload.py tests/unit/test_risk_engine_behavior.py tests/unit/test_roadmap_07_fast_gate_startup.py --no-cov --tb=short` | 54 passed; full dependency coverage unproven | NOT_MET | NOT_MET | Enabled FastGate startup failures now abort; invalid boot thresholds abort and overlapping reloads block opening orders. Other failure modes remain unproven. |
+| 未授權風控設定修改 | 0 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync pytest -q -n 2 tests/unit/test_roadmap_07_reload_snapshot.py tests/unit/test_roadmap_07_reload_failure.py tests/unit/test_risk_config_reload.py tests/unit/test_risk_engine_behavior.py tests/unit/test_roadmap_07_fast_gate_startup.py --no-cov --tb=short` | 54 passed; one caller-alias mutation blocked; no authorization check on reload | NOT_MET | NOT_MET | Snapshot isolation is not authorization. Local reload has no caller authentication; production host authorization and repository controls are unverified. |
+| 即時風險情境計算 | 100K/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_scenario_kernel.py --scenarios 100000 --positions 20 --samples 10000000` | 11,557,339 scenarios/s; 100,000 vector-oracle and 1,000 Python comparisons, 0 mismatches | MET | NEEDS_PROD | Offline 20-position Greek Taylor approximation with post-shock deltas; no runtime integration. |
+| Monte Carlo Risk Simulation | 10M/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_scenario_kernel.py --scenarios 100000 --positions 20 --samples 10000000` | 30,665,230 samples/s; 10,000,000 vector-oracle and 1,000 Python comparisons, 0 mismatches | MET | NEEDS_PROD | Includes random generation and Numba P&L; independent normal shocks and Greek Taylor approximation, not full repricing. |
 
 ## Safety and operational limits
 
@@ -130,7 +130,7 @@ An experimental `pending_provider` can supply separate outstanding buy and sell
 quantities to `PositionLimitValidator`. It fails closed on malformed or failed
 snapshots and tests independent fill outcomes. This interface is not wired in
 bootstrap: `ExposureStore` only records notional, not direction or quantity,
-and its terminal release is not connected to execution callbacks. The caller
+and the enforced path uses a separate shared ledger for terminal release. The caller
 must make snapshot, decision and reservation atomic with position/fill updates;
 otherwise concurrent approvals or a fill can undercount. AMEND must conservatively
 include the old reservation until its outcome is confirmed. The existing default
@@ -146,27 +146,19 @@ tests/unit/test_roadmap_07_pending_snapshot.py --no-cov` passed 13 tests,
 including 108 safe starting states and candidate orders compared with an
 independent enumeration of all fill quantities. This finite test does not
 establish the 100% production metric or cover concurrent state transitions.
-The additional default-bootstrap regression in
-`tests/unit/test_roadmap_07_default_assembly.py` remains failing: both new
-orders reach `order_queue` with the gateway disabled. The current probe tests a
-standalone `RiskEngine`, not the bootstrap service graph. A complete fix must
-account for orders on that default route as well as the opt-in gateway route,
-and must reconcile fills and terminal statuses without releasing risk before
-the corresponding position is visible.
+On 2026-12-13 the standalone `.venv/bin/python scripts/roadmap/unit_07_pending_probe.py`
+still exited 1. Calling `RiskEngine.evaluate` twice in isolation grants both
+orders. The boot-only pending ledger setting still defaults to `off`.
 
-```text
-StrategyRunner -> risk_queue -> RiskEngine.run -> order_queue
-                                      X no pending reservation
-StrategyRunner -> GatewayService -> ExposureStore -> RiskEngine.evaluate
-ExecutionRouter -> PositionStore.on_fill_async -> fill tracker
-```
-
-The gateway is optional and reserves before risk; the risk queue is the
-default. A terminal order event can precede its deal, and an orphan deal may
-be applied through the retry path. Releasing the whole reservation on the
-first terminal event can therefore expose an unrecorded fill as available
-capacity. A safe implementation needs an order-identity mapping and must
-handle both fill paths, partial fills, late terminal events and recovery.
+With `HFT_PENDING_LEDGER=enforce`, the gateway-off bootstrap regression
+`tests/unit/test_roadmap_07_default_assembly.py` now queues only the first
+buy. Both paths reserve at the command boundary, after evaluation. The
+[ledger lifecycle](../../modules/pending-exposure-ledger.md) accounts for
+outstanding lots and fill/terminal order. `make harness-check` covers both
+paths, a delayed terminal, changed authority during fsync, startup with a
+missing owner, and a failed journal. Cross-boot recovery remains unproven.
+The [durable admission measurement](ledger-journal-latency.md) includes the
+adapter and disk wait. It cannot establish the risk-only latency target.
 
 The real `PositionLimitValidator` now uses the same position reading for its
 limit and cover decision; it rejects an over-limit order that crosses through

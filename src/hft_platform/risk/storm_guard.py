@@ -12,6 +12,7 @@ from typing import Any, Callable
 from structlog import get_logger
 
 from hft_platform.contracts.strategy import IntentType, OrderIntent, Side, StormGuardState
+from hft_platform.core import timebase
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.risk.drift_burst_detector import DriftBurstDetector
 
@@ -254,6 +255,8 @@ class StormGuard:
         # state lock and flushed via ``_emit_pending_transition`` afterwards
         # so Prometheus metric / audit locks never nest with ``_state_lock``.
         "_pending_transition_emit",
+        "_trace_sampler",
+        "_transition_seq",
         "_transition_emit_lock",
         # H1: dispatch tickets recorded across ``begin_dispatch`` /
         # ``end_dispatch``. ``trigger_halt`` flips ``halted`` on every
@@ -297,6 +300,10 @@ class StormGuard:
         position_provider: Callable[[str, str], int] | None = None,
     ):
         self.state = StormGuardState.NORMAL
+        from hft_platform.diagnostics.trace import get_trace_sampler
+
+        self._trace_sampler = get_trace_sampler()
+        self._transition_seq = 0
         self._state_sink: Callable[[int], None] | None = None
         self._state_subscribers: tuple[Callable[[int], None], ...] = ()
         self._exempt_subscribers: tuple[tuple[Any, Any], ...] = ()
@@ -1153,12 +1160,16 @@ class StormGuard:
             sink(int(new_state))
 
         # P1 fix: record intent to emit metrics/audit OUTSIDE the lock.
+        self._transition_seq += 1
+        transition_ts_ns = timebase.now_ns()
         self._pending_transition_emit.append(
             {
                 "old_state_int": old_state_int,
                 "new_state_int": int(new_state),
                 "old_name": old_name,
                 "new_name": new_state.name,
+                "transition_ts_ns": transition_ts_ns,
+                "trace_id": f"stormguard:{transition_ts_ns}:{self._transition_seq}",
                 "reason": reason,
             }
         )
@@ -1228,6 +1239,11 @@ class StormGuard:
         for entry in pending:
             new_state_int = entry["new_state_int"]
             old_state_int = entry["old_state_int"]
+            if StormGuardState.HALT in (new_state_int, old_state_int):
+                try:
+                    self._trace_sampler.emit_always(stage="halt_change", trace_id=entry["trace_id"], payload=entry)
+                except Exception as exc:
+                    logger.warning("stormguard_trace_emit_failed", stage="halt_change", error_type=type(exc).__name__)
             direction = "escalation" if new_state_int > old_state_int else "de_escalation"
 
             try:

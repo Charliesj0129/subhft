@@ -1,9 +1,11 @@
 # Pending exposure ledger core
 
-`src/hft_platform/risk/pending_exposure.py` is an unwired, synchronous,
-single-owner reference core. It does not change risk-engine, gateway, adapter,
-execution, broker or kernel behavior. Its public behavior is exercised in
-`tests/unit/test_pending_exposure.py`.
+`src/hft_platform/risk/pending_exposure.py` is the synchronous, single-owner
+ledger behind `SharedAdmission` when `HFT_PENDING_LEDGER=enforce`. The default
+is `off`. The Python order path uses reservations, external position observations
+and cumulative fills. The standalone core supports additional operations below.
+See `tests/unit/test_pending_exposure.py` for core behavior and
+`tests/unit/test_admission_release_adapter.py` for the adapter boundary.
 
 ## Identity and ownership
 
@@ -253,18 +255,40 @@ collection overlapping any over-budget call. Run the harness on an idle host bef
 judging a breach, and repeat it.
 
 
-## Durable journal (`risk/ledger_journal.py`, not wired)
+## Durable journal
 
-`LedgerJournal` persists the records this ledger returns, in sequence, with one
-writer thread doing group commit. Nothing in the services constructs it yet.
+For enabled order services with pending admission enforced, bootstrap binds
+`risk/admission_journal.py` to the shared owner. Each process opens an exclusive
+0600 file at `.state/pending-ledger-<uuid>.journal`. The account slot is stored
+as `single`. The engine checks owner identity across risk, gateway when present,
+order and execution. Missing ownership or startup failure prevents startup of
+order services. Cancellation during startup waits for the file-opening worker
+and closes any unclaimed writer, even under repeated cancellation. See
+`tests/unit/test_admission_journal.py`.
+
+A NEW reserves before queueing. The adapter consumes that reservation once
+and awaits durable `mark_sent` with a one-second deadline. It then checks
+the latest trading conditions before one broker attempt. If it can prove that
+the call never started, it records `abort_uncalled`. A possible broker attempt
+keeps the reservation until fill or terminal evidence arrives. Journal failure
+blocks further NEW orders and leaves cancellation available. Fills update the
+PositionStore before the router reports applied quantity to admission.
+
+The service drains the journal after stopping producers. This is a per-boot
+audit stream. There is no automatic cross-boot recovery from these files.
+Restart still requires broker reconciliation. Terminal records can be queued
+when a process crashes. No atomic PositionStore checkpoint is provided here.
+
+`risk/ledger_journal.py` provides the underlying group commit implementation.
 
 - The owner loop calls `append(record)` (no IO; stores a reference in a
   preallocated power-of-two ring and sets a `threading.Event`), then
   `await wait_durable(seq)` before the external action the record guards
-  (dispatch after `mark_sent`, PositionStore after `begin_apply`). All waiters
+  (in the service this is dispatch after `mark_sent`). All waiters
   of one batch share one future; a cancelled waiter does not cancel the others.
-- The writer drains every pending record, encodes with msgspec, issues one
-  `os.write`, and at `durability="fsync"` (default) one `fdatasync` per batch;
+- The writer drains pending records, encodes with msgspec and completes short
+  writes. Zero progress fails the journal. The default `durability="fsync"`
+  uses one `fdatasync` per batch. The standalone option
   `durability="write"` survives a process crash but not an OS crash. It then
   publishes the durable sequence via `call_soon_threadsafe`.
 - Fail-closed and sticky: a full ring, an out-of-sequence append, an encode

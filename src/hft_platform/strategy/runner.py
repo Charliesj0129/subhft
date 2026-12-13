@@ -33,6 +33,7 @@ from hft_platform.contracts.strategy import (
 )
 from hft_platform.core import timebase
 from hft_platform.core.pricing import PriceCodec, SymbolMetadataPriceScaleProvider
+from hft_platform.diagnostics.trace import ensure_trace_id
 from hft_platform.events import GapEvent
 from hft_platform.feed_adapter.normalizer import SymbolMetadata
 from hft_platform.observability.latency import LatencyRecorder
@@ -1527,17 +1528,20 @@ class StrategyRunner:
                                         intent = _typed_intent_with_decision_price(intent, _mid)
 
                     # L5: order-bearing — every OrderIntent gets a trace, no sampling.
-                    self._emit_trace_always(
-                        "strategy_intent_submit",
-                        trace_id,
-                        {
-                            "strategy_id": strategy.strategy_id,
-                            "intent_type": int(getattr(intent, "intent_type", -1))
-                            if not (isinstance(intent, tuple) and intent and intent[0] == "typed_intent_v1")
-                            else -2,
-                            "typed": bool(isinstance(intent, tuple) and intent and intent[0] == "typed_intent_v1"),
-                        },
-                    )
+                    if getattr(self._trace_sampler, "enabled", False):
+                        self._emit_trace_always(
+                            "strategy_intent_submit",
+                            intent[13]
+                            if isinstance(intent, tuple) and intent and intent[0] == "typed_intent_v1"
+                            else ensure_trace_id(intent),
+                            {
+                                "strategy_id": strategy.strategy_id,
+                                "intent_type": int(getattr(intent, "intent_type", -1))
+                                if not (isinstance(intent, tuple) and intent and intent[0] == "typed_intent_v1")
+                                else -2,
+                                "typed": bool(isinstance(intent, tuple) and intent and intent[0] == "typed_intent_v1"),
+                            },
+                        )
                     try:
                         if (
                             self._typed_intent_fastpath

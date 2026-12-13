@@ -35,6 +35,7 @@ from hft_platform.ops.strategy_governor import parse_persisted_quarantines
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.recorder.worker import RecorderService
 from hft_platform.risk.admission import MODE_ENFORCE, bind_risk_engine, pending_ledger_mode, refuse_multiple_accounts
+from hft_platform.risk.admission_journal import AdmissionJournal
 from hft_platform.risk.engine import RiskEngine
 from hft_platform.risk.storm_guard import StormGuard
 from hft_platform.services._md_sharded import md_workers_from_env
@@ -461,7 +462,7 @@ class SystemBootstrapper:
         account_provider = getattr(order_client, "get_default_account_id", None)
         if not callable(account_provider):
             raise RuntimeError("HFT_PENDING_LEDGER=enforce needs a broker with get_default_account_id()")
-        bind_risk_engine(risk_engine, account_provider)
+        bind_risk_engine(risk_engine, account_provider, journal=AdmissionJournal())
         logger.info("pending_admission_enforced")
 
     def _wire_hotpath(

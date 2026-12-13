@@ -156,6 +156,13 @@ class ExecutionRouter:
         # enrich FillEvent.trace_id so OrderExplanationAssembler can join on
         # (trace_id, client_order_id).
         self._cmd_trace_id_map: Dict[str, str] = cmd_trace_id_map if cmd_trace_id_map is not None else {}
+        self._trace_sampler: Any = None
+        try:
+            from hft_platform.diagnostics.trace import get_trace_sampler
+
+            self._trace_sampler = get_trace_sampler()
+        except Exception as exc:
+            logger.warning("execution_trace_sampler_unavailable", error_type=type(exc).__name__)
         self.running = False
         self.metrics = MetricsRegistry.get()
         self._dlq_retry_interval = int(os.getenv("HFT_DLQ_RETRY_INTERVAL", "100"))  # Retry DLQ every N events processed
@@ -745,6 +752,37 @@ class ExecutionRouter:
             return None
         return self.normalizer.order_id_resolver.resolve_order_key_candidate(order_id)
 
+    def _trace_fill(self, stage: str, fill: Any) -> None:
+        """Join every fill path before terminal callbacks can retire metadata."""
+        try:
+            sampler = getattr(self, "_trace_sampler", None)
+            if sampler is None or not sampler.enabled:
+                return
+            order_key = self._resolve_order_key_for_fill(fill)
+            if order_key is not None:
+                fill.client_order_id = order_key
+                original_trace = self._cmd_trace_id_map.get(order_key, "")
+                if original_trace:
+                    fill.trace_id = original_trace
+            if not fill.trace_id:
+                fill.trace_id = f"unresolved-fill:{timebase.now_ns()}"
+            sampler.emit_always(
+                stage=stage,
+                trace_id=fill.trace_id,
+                payload={
+                    "strategy_id": fill.strategy_id,
+                    "symbol": fill.symbol,
+                    "client_order_id": fill.client_order_id,
+                    "price": fill.price,
+                    "qty": fill.qty,
+                    "match_ts_ns": fill.match_ts_ns,
+                    "ingest_ts_ns": fill.ingest_ts_ns,
+                    "correlation": "unresolved" if fill.trace_id.startswith("unresolved-fill:") else "linked",
+                },
+            )
+        except Exception as exc:
+            logger.warning("execution_trace_emit_failed", stage=stage, error_type=type(exc).__name__)
+
     async def run(self) -> None:
         self.running = True
         ticker = asyncio.create_task(self._periodic_dlq_retry_ticks(), name="execution_dlq_retry_ticker")
@@ -856,6 +894,7 @@ class ExecutionRouter:
                         self._wal_fallback_write("deal_normalization_failed", raw.data)
                         continue
                     if fill_event:
+                        self._trace_fill("execution_fill", fill_event)
                         # Fill deduplication: prevent double-counting on broker reconnect.
                         # The key is the deal's identity (fill_dedup_key), not the
                         # order-scoped broker seqno the paper server reissues.
@@ -972,6 +1011,7 @@ class ExecutionRouter:
                         else:
                             delta = self.position_store.on_fill(fill_event)
                         self._register_fill_dedup_key(_dedup_key)
+                        self._trace_fill("execution_applied", fill_event)
                         self._admission_fill_applied(fill_event, _order_key)
 
                         if self._risk_engine is not None:
@@ -1094,6 +1134,7 @@ class ExecutionRouter:
                         _shutdown_wal("deal_normalization_failed", raw.data)
                         continue
                     if fill_event:
+                        self._trace_fill("execution_fill", fill_event)
                         _dedup_key = fill_dedup_key(fill_event)
                         if _dedup_key in self._seen_fill_ids:
                             continue
@@ -1151,7 +1192,7 @@ class ExecutionRouter:
                                 continue
                         if _dedup_key not in self._seen_fill_ids:
                             # TCA enrichment for shutdown drain fills
-                            _drain_order_key = self._order_id_map.get(fill_event.order_id)
+                            _drain_order_key = self._resolve_order_key_for_fill(fill_event)
                             if _drain_order_key is not None:
                                 _drain_tca = self._cmd_tca_map.get(_drain_order_key)
                                 if _drain_tca is not None:
@@ -1167,6 +1208,7 @@ class ExecutionRouter:
                                 )
                                 delta = self.position_store.on_fill(fill_event)
                                 self._register_fill_dedup_key(_dedup_key)
+                                self._trace_fill("execution_applied", fill_event)
                                 self._admission_fill_applied(fill_event, _drain_order_key)
                                 drained += 1
                                 # Persist fill via recorder queue (mapped) or WAL fallback
@@ -1270,6 +1312,7 @@ class ExecutionRouter:
         in_flight: Any = None
         try:
             for index, fill in enumerate(resolved):
+                self._trace_fill("execution_fill_recovered", fill)
                 _dedup_key = fill_dedup_key(fill)
                 if _dedup_key in self._seen_fill_ids or self._is_legacy_fill_duplicate(fill):
                     next_unattempted = index + 1
@@ -1299,6 +1342,7 @@ class ExecutionRouter:
                     continue
                 in_flight = None
                 self._register_fill_dedup_key(_dedup_key)
+                self._trace_fill("execution_applied", fill)
                 self._admission_fill_applied(fill, None)
                 applied += 1
         finally:
@@ -1354,6 +1398,7 @@ class ExecutionRouter:
             in_flight: Any = None
             try:
                 for index, fill in enumerate(resolved):
+                    self._trace_fill("execution_fill_recovered", fill)
                     next_unattempted = index
                     # Fill deduplication: skip fills already applied via the main path
                     _dedup_key = fill_dedup_key(fill)
@@ -1400,6 +1445,7 @@ class ExecutionRouter:
                         continue
                     in_flight = None
                     self._register_fill_dedup_key(_dedup_key)
+                    self._trace_fill("execution_applied", fill)
                     self._admission_fill_applied(fill, _order_key)
                     if self._risk_engine is not None and delta is not None:
                         pnl_delta_dlq = _net_pnl_delta(delta.realized_pnl - _pre_realized_dlq, fill)

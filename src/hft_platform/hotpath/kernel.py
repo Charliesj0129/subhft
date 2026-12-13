@@ -396,6 +396,15 @@ def is_faulted(g, ctl):
     return load_acquire(ctl, K_INGRESS_FAULT) != 0 or g[G_FAULT] != load_acquire(ctl, K_FAULT_ACK)
 
 
+@njit(cache=True, nogil=True, inline="always")
+def _new_fault_code(g, ctl):
+    if is_faulted(g, ctl):
+        return R_FAULTED
+    if load_acquire(ctl, K_JOURNAL_FULL) != 0:
+        return R_JOURNAL_FULL
+    return R_OK
+
+
 @njit(cache=True, nogil=True)
 def acknowledge_fault(ctl, g):
     """Control plane: acknowledge every fault latched so far and return the count.
@@ -488,11 +497,8 @@ def emit_intents_traced(
         qty = ib[k, IB_QTY]
         g[G_INTENT_SEQ] += 1
         intent_id = ctl[K_INTENT_ID_BASE] + g[G_INTENT_SEQ]
-        if is_faulted(g, ctl):
-            code, aux0, aux1 = R_FAULTED, 0, 0
-        elif load_acquire(ctl, K_JOURNAL_FULL) != 0:
-            code, aux0, aux1 = R_JOURNAL_FULL, 0, 0
-        else:
+        code, aux0, aux1 = _new_fault_code(g, ctl), 0, 0
+        if code == R_OK:
             code, aux0, aux1 = risk_decide_new(ctl, rk, s, side, price, qty, now_wall, now_mono, 0, 0)
         if SLOW_FIRST <= code <= SLOW_LAST:
             g[G_SLOW] += 1
@@ -528,11 +534,10 @@ def emit_intents_traced(
             g[G_CMD_ID] += 1
             cmd_id = ctl[K_CMD_ID_BASE] + g[G_CMD_ID]
             sg = ctl[K_SG_STATE]
-            if is_faulted(g, ctl):
-                code = R_FAULTED
-            elif sg == SG_HALT and not p5_post_approve_safety(ctl, rk, s, side, qty, 0, 0):
+            code = _new_fault_code(g, ctl)
+            if code == R_OK and sg == SG_HALT and not p5_post_approve_safety(ctl, rk, s, side, qty, 0, 0):
                 code = R_HALT_POST_APPROVE
-            else:
+            if code == R_OK:
                 deadline = now_mono + cf[CF_TTL_NS]
                 if write_cmd_traced(
                     cmds,
