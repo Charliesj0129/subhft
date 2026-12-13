@@ -678,7 +678,7 @@ jobs:
       - name: Code security scan (bandit)
         # Fail-closed at -ll (medium+). B608 SQL-string findings carry
         # `# nosec B608` annotations after upstream input validation.
-        run: uv run bandit -r src/hft_platform/ -c pyproject.toml -ll -q
+        run: make bandit
 
       - name: Secret scanning (gitleaks)
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7  # v2
