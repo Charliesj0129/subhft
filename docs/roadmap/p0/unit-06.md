@@ -6,6 +6,13 @@ proof on the production Python path. The repository inline-thread pytest plugin 
 is a local test fixture, not an executor-thread concurrency test; it replaces `asyncio.to_thread`
 with an inline call to avoid a sandbox teardown hang.
 
+On 2026-12-13, `.venv/bin/python scripts/roadmap/unit06_snapshot_shadow.py --samples 1000000`
+ran 1,000,000 comparisons over 256 repeated eight-symbol scenarios during CI.
+Both implementations agreed with the snapshot oracle and all reduce-only
+decisions matched. Snapshot P99 was 3,345 ns for the kernel and 24,485 ns for
+Python. Reduce-only P99 was 2,993 ns for the kernel and 3,699 ns for the Python
+policy. These measurements exclude broker fetch and runtime publication.
+
 | Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | 可比較快照對帳一致率 | 100% | `uv run python scripts/roadmap/unit06_snapshot_shadow.py --samples 1000000` | 1,000,000 eight-symbol comparisons; kernel and Python each 0 mismatches against dictionary oracle; 256 repeated scenarios | MET | NEEDS_BROKER | Multiple local accounts now make a sample untrusted; broker account attribution and completeness remain unproven. Local comparator results do not prove a complete live snapshot. |

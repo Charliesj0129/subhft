@@ -10,8 +10,8 @@ local commands run; a dash means no local measurement was possible or made.
 
 | Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
 |---|---|---|---|---|---|---|
-| 全域 Test Coverage | ≥98% | `make test-unit-ci` | 2026-12-05, full unit suite: 51,421/56,644 lines and 15,590/18,238 branches (89.5% combined). | NOT_MET | NOT_MET | Unit suite only. One test hit its 10 s timeout while other suites were running and passed alone. |
-| 資金安全關鍵 Branch Coverage | 100% | `make test-unit-ci`, then branch counts in `coverage.xml` for `risk`, `order`, `execution` and `gateway` | 2026-12-05: 3,707/3,714 branches (99.81%). | NOT_MET | NOT_MET | 7 branches missed, one each in `execution/normalizer.py`, `execution/positions.py`, `execution/router.py`, `order/adapter.py`, `risk/engine.py`, `risk/storm_guard.py` and `risk/validators.py`. |
+| 全域 Test Coverage | ≥98% | `make -k ci PYTEST_XDIST_AUTO_NUM_WORKERS=8` | 2026-12-13 unit suite covered 59,699/65,823 lines and 18,056/21,272 branches, 89.28% combined | NOT_MET | NOT_MET | 22,206 passed, 20 skipped, 10 expected failures and 357 warnings. The 40 package floors all passed. |
+| 資金安全關鍵 Branch Coverage | 100% | `make -k ci PYTEST_XDIST_AUTO_NUM_WORKERS=8` then sum the covered and total branch counts from `condition-coverage` in `coverage.xml` | 2026-12-13 covered 4,942/5,116 branches (96.60%) | NOT_MET | NOT_MET | Execution 1,244/1,264, gateway 504/510, order 1,521/1,592 and risk 1,673/1,750. The previous measurement covered a smaller codebase. |
 | Mutation Testing Score | ≥98% | `UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_boundary_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_arithmetic_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_reduction_mutation_probe.py` | Bounded negation: 30/30 killed; boundary: 16/16; arithmetic: 15/15; reduction: 6/6. Each had 0 survived, 0 timeout and 0 error. | NOT_MET | NOT_MET | Only selected operators in six validators' `check` methods and `RiskValidator.reduces_position`; no whole-project mutant inventory or score. Baselines run first, and setup/teardown failures, skips and timeouts are not counted as kills. The negation probe does not include the boundary test file. |
 | 安全關鍵可殺死 Mutants 通過率 | 100% | `UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_boundary_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_arithmetic_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_reduction_mutation_probe.py` | These bounded probes killed 30/30 negation, 16/16 boundary, 15/15 arithmetic and 6/6 reduction mutants; six boundary mutants survived before the added tests. | NOT_MET | NOT_MET | These 67 mutations are not the complete safety-critical inventory; equivalence and killability outside this subset remain unclassified. |
 | Flaky Test Rate | ≤0.001% | Historical integration subset; CI changes are deferred | 20/20 historical runs passed; not revalidated in this branch. | NOT_MET | NEEDS_GITHUB | The subset does not measure the global rate. |
@@ -122,6 +122,29 @@ The reduction probe mutates only selected comparison and addition operators
 inside `RiskValidator.reduces_position`, one at a time, in isolated child
 processes after an unmodified baseline. It reports 6/6 killed by the oracle;
 other operators, methods and safety-critical modules are outside its scope.
+
+## Local integration checks on 2026-12-13
+
+`make p0-evidence-check` verifies the original 118 P0 targets against all
+ten evidence tables. An edited target, missing command input or unsupported
+status fails the check. The checker reads document text without executing
+commands. `make harness-check` runs the positive and negative fixtures and
+the trace, admission, WAL and hot-path regressions. The new cases in
+`tests/unit/test_unit10_branch_closure_execution.py`,
+`tests/unit/test_unit10_branch_closure_order.py` and
+`tests/unit/test_unit10_branch_closure_risk.py` exercise selected safety
+decisions. The full-suite branch count above includes all four safety domains.
+
+`make ci` produces `coverage.xml` and invokes `make coverage-domain`.
+Both local and workflow checks now require all nine packages with individual
+floors. Coverage exports rooted at the project, package or source directory
+use the same floors. Empty, malformed and duplicate package entries fail.
+The full report must cover every line and branch in
+`src/hft_platform/core/settlement.py`, `src/hft_platform/core/write_all.py`
+and `src/hft_platform/risk/admission_journal.py`. An absent file or missing
+branch instrumentation fails even if the package average passes.
+`tests/unit/test_check_coverage_domains.py` covers each failure and valid
+reports. The 98% global and 100% safety targets remain open.
 
 ## CI workflow changes are in a separate PR
 
