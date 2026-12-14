@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
 import sys
 from pathlib import Path
@@ -61,8 +62,7 @@ def main() -> int:
         for line in violations:
             print(line)
         print(
-            "\nUse behavior-oriented names such as 'test_rejects_order_when_halt' "
-            "instead of coverage-oriented names."
+            "\nUse behavior-oriented names such as 'test_rejects_order_when_halt' instead of coverage-oriented names."
         )
         return 1
 
@@ -71,4 +71,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(
+        description="Check test function naming (test_<behavior>_<scenario>). Exit 0 pass, 1 findings, 2 usage."
+    ).parse_args()
     sys.exit(main())
