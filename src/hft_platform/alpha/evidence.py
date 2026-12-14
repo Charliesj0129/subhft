@@ -235,22 +235,60 @@ def is_sealed(directory: str | Path) -> bool:
     return (Path(directory) / MANIFEST_NAME).is_file()
 
 
+def stamp_rerun_link(stamp: Any) -> str | None:
+    """The run id a RunStamp's recorded config says the run repeats (ADR-009); None for a run of its own."""
+    invocation = stamp.get("invocation") if isinstance(stamp, Mapping) else None
+    config = invocation.get("config") if isinstance(invocation, Mapping) else None
+    link = config.get("reproduces") if isinstance(config, Mapping) else None
+    return str(link) if link else None
+
+
+def _read_sealed_object(path: Path, what: str) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{what} {path} cannot be read: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"{what} {path} is not a JSON object")
+    return payload
+
+
 def rerun_link(directory: str | Path) -> str | None:
     """The run id a sealed ``directory`` says it repeats (ADR-009); None for a run of its own or an unsealed one.
 
-    A manifest that cannot be read raises ``ValueError``: "not a rerun" must not be the answer by default.
+    The link is written twice: in the manifest, and in the run stamp inside ``meta.json``, which the
+    manifest's hashes cover. Either one makes the directory a rerun, so taking the manifest's copy out
+    does not turn a rerun into a run of its own. A manifest or a sealed meta that cannot be read raises
+    ``ValueError``: "not a rerun" must not be the answer by default.
     """
     manifest_path = Path(directory) / MANIFEST_NAME
     if not manifest_path.is_file():
         return None
+    link = _read_sealed_object(manifest_path, "evidence manifest").get("reproduces")
+    if link:
+        return str(link)
+    meta_path = Path(directory) / "meta.json"
+    if not meta_path.is_file():  # a validation directory has no run meta
+        return None
+    return stamp_rerun_link(_read_sealed_object(meta_path, "sealed run meta").get("run_stamp"))
+
+
+def rerun_refusal(scorecard_path: str | Path) -> str | None:
+    """Why a scorecard is not promotable as a run of its own (ADR-009); None when it is.
+
+    A rerun carries no verdict event, so a promotion event or a kill on its run id would rest on a run
+    that was never an evaluation.
+    """
+    path = Path(scorecard_path)
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"evidence manifest {manifest_path} cannot be read: {exc}") from exc
-    if not isinstance(manifest, dict):
-        raise ValueError(f"evidence manifest {manifest_path} is not a JSON object")
-    link = manifest.get("reproduces")
-    return str(link) if link else None
+        link = rerun_link(path.parent)
+    except ValueError as exc:
+        return str(exc)
+    if not link:
+        return None
+    return (
+        f"scorecard {path} belongs to a rerun of run {link!r}; a rerun is not new evidence. Promote the run it repeats."
+    )
 
 
 class EvidenceWriter:
