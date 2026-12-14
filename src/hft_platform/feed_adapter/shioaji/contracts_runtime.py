@@ -590,6 +590,31 @@ def _without_reference(row: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in row.items() if k != "reference"}
 
 
+class _LockHold:
+    """A lock taken once and released at most once, from as many places as need to.
+
+    ``refresh_contracts_and_symbols`` releases the refresh lock early on purpose (before the status file is
+    written, so the file does not report the lock busy) and its outer finally releases it on every other
+    exit. Releasing a plain ``threading.Lock`` twice raises, or, worse, releases the next holder's hold.
+    """
+
+    __slots__ = ("_held", "_lock")
+
+    def __init__(self, lock: Any) -> None:
+        self._lock = lock
+        self._held = False
+
+    def acquire(self) -> bool:
+        """Try to take the lock without blocking; the hold then owns the release."""
+        self._held = bool(self._lock.acquire(blocking=False))
+        return self._held
+
+    def release(self) -> None:
+        if self._held:
+            self._held = False
+            self._lock.release()
+
+
 class ContractsRuntime:
     """Contracts cache/preflight/refresh runtime."""
 
@@ -961,7 +986,8 @@ class ContractsRuntime:
     def refresh_contracts_and_symbols(self) -> None:
         if not self._client.api:
             return
-        if not self._client._contract_refresh_lock.acquire(blocking=False):
+        hold = _LockHold(self._client._contract_refresh_lock)
+        if not hold.acquire():
             logger.info("contract_refresh_skipped_locked")
             self.write_refresh_status(result="skipped_locked")
             try:
@@ -971,7 +997,21 @@ class ContractsRuntime:
                 logger.debug("operation_fallback", error=str(exc))
                 pass
             return
+        # Nothing may sit between the acquire above and this try. A pass that raised anywhere after taking the
+        # lock used to leave it held for good (the release lived in a finally much further down), and every
+        # later pass then logged contract_refresh_skipped_locked forever. THESHOW 2026-12-13.
+        try:
+            self._refresh_holding_lock(hold)
+        finally:
+            hold.release()
 
+    def _refresh_holding_lock(self, hold: _LockHold) -> None:
+        """One refresh pass. The caller holds the refresh lock through hold and releases it on any exit.
+
+        The pass still releases early, through the same hold, at the points where the status file must not
+        report the lock busy (the integrity failures, and just before the final status write); releasing
+        twice is a no-op.
+        """
         # Pool mode: ``config_path`` points at a QuoteConnectionPool shard, which
         # is also the only mode where the rebuild is safely shareable — see
         # ``_reuse_shared_rebuild``. Computed up front because the reuse decision
@@ -995,7 +1035,7 @@ class ContractsRuntime:
                     # Hand the slot on before the per-facade tail: siblings still
                     # queued behind it must not wait for our resubscribe.
                     _release_rebuild_slot()
-                    self._reuse_shared_rebuild(shared)
+                    self._reuse_shared_rebuild(shared, hold)
                     return
             else:
                 # A wedged owner must not wedge the whole pool. Rebuild alone —
@@ -1140,7 +1180,7 @@ class ContractsRuntime:
                     if rebuild_slot_held:
                         _release_rebuild_slot()
                         rebuild_slot_held = False
-                    self._client._contract_refresh_lock.release()
+                    hold.release()
                 return
 
             _t_write = time.monotonic()
@@ -1175,7 +1215,7 @@ class ContractsRuntime:
                     if rebuild_slot_held:
                         _release_rebuild_slot()
                         rebuild_slot_held = False
-                    self._client._contract_refresh_lock.release()
+                    hold.release()
                 return
             _ms_cache_write = (time.monotonic() - _t_write) * 1000.0
             # ``contract_cache_last_success_ts`` is deliberately NOT advanced
@@ -1378,13 +1418,13 @@ class ContractsRuntime:
                     self._client._resubscribe_all()
                 except Exception as exc:
                     logger.warning("contract_refresh_resubscribe_failed", error=str(exc))
-            self._client._contract_refresh_lock.release()
+            hold.release()
             if rebuild_error is not None:
                 self.write_refresh_status(result="error", error=rebuild_error)
             else:
                 self.write_refresh_status(result="ok")
 
-    def _reuse_shared_rebuild(self, shared: _SharedRebuild) -> None:
+    def _reuse_shared_rebuild(self, shared: _SharedRebuild, hold: _LockHold) -> None:
         """Complete this facade's refresh cycle from a sibling facade's rebuild.
 
         Skips the three expensive steps — reading the 13 MB contract cache,
@@ -1400,7 +1440,8 @@ class ContractsRuntime:
         ``write_symbols_yaml``, which needs the full contract list — so those
         keep the original path untouched.
 
-        Caller holds ``_contract_refresh_lock``; this method releases it.
+        Caller holds ``_contract_refresh_lock`` through ``hold``; this method releases it early (before the
+        status write) and the caller releases it on any other exit.
         """
         try:
             self._client._contract_refresh_version += 1
@@ -1464,7 +1505,7 @@ class ContractsRuntime:
                     self._client._resubscribe_all()
                 except Exception as exc:
                     logger.warning("contract_refresh_resubscribe_failed", error=str(exc))
-            self._client._contract_refresh_lock.release()
+            hold.release()
             self.write_refresh_status(result="ok_shared")
 
     def preflight_contracts(self) -> None:

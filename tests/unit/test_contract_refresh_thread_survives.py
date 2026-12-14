@@ -312,3 +312,109 @@ def test_a_clean_stop_clears_the_alive_metric(tmp_path: Path):
 
     assert client._set_thread_alive_metric.call_args_list[0] == call("contract_refresh", True)
     assert client._set_thread_alive_metric.call_args_list[-1] == call("contract_refresh", False)
+
+
+# --------------------------------------------------------------------------- #
+# The refresh lock is released on every exit                                   #
+# --------------------------------------------------------------------------- #
+#
+# The lock used to be taken at the top of refresh_contracts_and_symbols and released in a finally
+# ~330 lines further down. An exception raised between the two, or by the finally's own work before
+# its release line, left the lock held for good and every later pass logged skipped_locked.
+
+
+def _skipped_locked(logs: list[dict]) -> list[dict]:
+    return [e for e in logs if e.get("event") == "contract_refresh_skipped_locked"]
+
+
+def test_an_error_between_taking_the_lock_and_the_rebuild_does_not_leak_it(tmp_path: Path, monkeypatch):
+    client = _client(tmp_path)
+    client.config_path = str(tmp_path / "hft_quote_pool_x" / "symbols_group_0.yaml")  # pool-shard mode
+    runtime = ContractsRuntime(client)
+    monkeypatch.setattr(cr, "_acquire_rebuild_slot", MagicMock(side_effect=RuntimeError("slot wait failed")))
+
+    with pytest.raises(RuntimeError, match="slot wait failed"):
+        runtime.refresh_contracts_and_symbols()
+
+    assert client._contract_refresh_lock.locked() is False, "the failed pass leaked the lock"
+
+    client.config_path = str(tmp_path / "symbols.yaml")  # a later, ordinary pass
+    with structlog.testing.capture_logs() as logs:
+        runtime.refresh_contracts_and_symbols()
+    assert _skipped_locked(logs) == [], "every pass after the leak was skipped"
+    assert client._contract_refresh_lock.locked() is False
+
+
+def test_an_error_in_the_resubscribe_decision_does_not_leak_the_lock(tmp_path: Path, monkeypatch):
+    """The final finally does real work (the resubscribe decision) before the line that releases."""
+    client = _client(tmp_path)
+    client._contract_refresh_resubscribe_policy = "diff"
+    runtime = ContractsRuntime(client)
+    monkeypatch.setattr(cr, "_diff_should_resubscribe", MagicMock(side_effect=RuntimeError("decision failed")))
+
+    with pytest.raises(RuntimeError, match="decision failed"):
+        runtime.refresh_contracts_and_symbols()
+
+    assert client._contract_refresh_lock.locked() is False, "the failed pass leaked the lock"
+
+
+def test_an_error_in_the_shared_rebuild_slot_release_does_not_leak_the_lock(tmp_path: Path, monkeypatch):
+    client = _client(tmp_path)
+    client.config_path = str(tmp_path / "hft_quote_pool_x" / "symbols_group_0.yaml")
+    runtime = ContractsRuntime(client)
+    monkeypatch.setattr(cr, "_acquire_rebuild_slot", MagicMock(return_value=True))
+    monkeypatch.setattr(cr, "_take_shared_rebuild", MagicMock(return_value=None))
+    monkeypatch.setattr(cr, "_publish_shared_rebuild", MagicMock())
+    monkeypatch.setattr(cr, "_release_rebuild_slot", MagicMock(side_effect=RuntimeError("slot release failed")))
+
+    with pytest.raises(RuntimeError, match="slot release failed"):
+        runtime.refresh_contracts_and_symbols()
+
+    assert client._contract_refresh_lock.locked() is False, "the failed pass leaked the lock"
+
+
+def test_a_normal_pass_releases_the_lock_before_it_writes_the_status(tmp_path: Path):
+    """The early release is on purpose: the status file must not report the lock busy."""
+    client = _client(tmp_path)
+    runtime = ContractsRuntime(client)
+
+    runtime.refresh_contracts_and_symbols()
+
+    assert client._contract_refresh_lock.locked() is False
+    assert client._contract_refresh_last_status["lock_busy"] is False
+    assert client._contract_refresh_last_status["result"] == "ok"
+
+
+def test_a_pass_that_finds_the_lock_taken_skips_and_does_not_release_the_holders_lock(tmp_path: Path):
+    client = _client(tmp_path)
+    runtime = ContractsRuntime(client)
+    assert client._contract_refresh_lock.acquire(blocking=False)  # another thread's pass
+
+    with structlog.testing.capture_logs() as logs:
+        runtime.refresh_contracts_and_symbols()
+
+    assert len(_skipped_locked(logs)) == 1
+    assert client._contract_refresh_lock.locked() is True, "a skipped pass released a lock it never took"
+
+
+def test_a_lock_hold_releases_at_most_once():
+    lock = threading.Lock()
+    hold = cr._LockHold(lock)
+    assert hold.acquire() is True
+    hold.release()
+    assert lock.locked() is False
+
+    assert lock.acquire(blocking=False)  # the next holder
+    hold.release()  # a second release must not free it
+    assert lock.locked() is True
+
+
+def test_a_lock_hold_that_failed_to_acquire_never_releases():
+    lock = threading.Lock()
+    assert lock.acquire(blocking=False)
+    hold = cr._LockHold(lock)
+
+    assert hold.acquire() is False
+    hold.release()
+
+    assert lock.locked() is True
