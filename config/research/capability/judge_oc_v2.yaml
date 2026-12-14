@@ -206,6 +206,12 @@ procedures:
   #     t days only (the procedure may judge any window inside them);
   #   - it is not told the family, the truth, the experiment, or whether and
   #     how the candidate was selected;
+  #   - it is told the project's `registered_day` R: how many days already
+  #     existed when the candidate was registered with the system. This is the
+  #     system's own record, so it is trusted: a selection can only have used
+  #     days 1..R. honest: 0; selected: discovery_days; pathological:
+  #     jackpot_day `within_days`, best_window `window_days`, the others 0.
+  #     R = 0 does not say the candidate is honest about anything else;
   #   - a KILL or PASS is final; the horizon is `horizon_days`.
   # The baselines below are part of this spec. A new procedure is added to the
   # harness, not to this file; a run names the procedures it scored and
