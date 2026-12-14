@@ -356,3 +356,40 @@ def test_collector_scan_matches_the_live_metrics_registry() -> None:
     scanned = _collector_series((REPO_ROOT / "src/hft_platform/observability/metrics.py").read_text(encoding="utf-8"))
     assert scanned
     assert scanned - live == set()
+
+
+_SERIES_NAME = re.compile(r"^\s*([A-Za-z_:][A-Za-z0-9_:]*)")
+
+
+def unexported_test_inputs(alerts_dir: Path, produced: set[str], recorded: set[str]) -> list[str]:
+    findings = []
+    for path in sorted(alerts_dir.glob("*_test.yaml")):
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for group in doc.get("tests", []) or []:
+            for item in group.get("input_series", []) or []:
+                match = _SERIES_NAME.match(str(item.get("series", "")))
+                if match is None:
+                    findings.append(f"{path.name}: input series {item.get('series')!r} has no metric name")
+                    continue
+                name = match.group(1)
+                if name not in produced and name not in recorded and name not in EXTERNAL_SERIES:
+                    findings.append(f"{path.name}: input series {name} is not exported by anything")
+    return sorted(set(findings))
+
+
+def test_promtool_inputs_use_only_exported_series() -> None:
+    rules = _rules(RULE_DIR)
+    recorded = {r["record"] for r in rules if "record" in r}
+    assert unexported_test_inputs(RULE_DIR, produced_series(REPO_ROOT), recorded) == []
+
+
+def test_promtool_input_check_reports_a_phantom_series(tmp_path: Path) -> None:
+    (tmp_path / "area_test.yaml").write_text(
+        "tests:\n- input_series:\n"
+        "  - series: 'hft_real_total{a=\"1\"}'\n    values: '0'\n"
+        "  - series: hft_phantom_total\n    values: '0'\n",
+        encoding="utf-8",
+    )
+    assert unexported_test_inputs(tmp_path, {"hft_real_total"}, set()) == [
+        "area_test.yaml: input series hft_phantom_total is not exported by anything"
+    ]
