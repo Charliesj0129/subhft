@@ -126,6 +126,7 @@ format-check: ## Check code formatting without changes
 
 typecheck: ## Run mypy type checker
 	uv run mypy
+	uv run mypy --strict src/hft_platform/observability/metric_write.py src/hft_platform/gateway/dedup_snapshot.py src/hft_platform/execution/fill_validation.py
 
 discipline: ## Run AST-based discipline enforcement (HFT-* rules in scripts/check_discipline.py)
 	uv run python scripts/check_discipline.py --ci
@@ -159,19 +160,26 @@ suppressions-check: ## No new reasonless noqa/type-ignore in src (ratchet: scrip
 commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
 	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
 
+.PHONY: p0-completion-check
+p0-completion-check: ## Fail if the inventory has outstanding local or production targets
+	$(PY) scripts/check_p0_evidence.py --require-complete
+
 .PHONY: p0-evidence-check
 p0-evidence-check: ## Verify P0 targets, status columns and command inputs
 	$(PY) scripts/check_p0_evidence.py
 
 harness-check: agent-docs-check suppressions-check p0-evidence-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
-	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_p0_evidence.py
-	uv run pytest --no-cov -q -p no:cacheprovider \
+	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_p0_evidence.py
+	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider \
 		tests/unit/test_shared_admission.py tests/unit/test_admission_journal.py tests/unit/test_admission_release_adapter.py \
 		tests/unit/hotpath/test_hotpath_assembly.py::test_full_journal_blocks_arming_on_initial_build_and_roll \
 		tests/unit/hotpath/test_hotpath_journal.py::test_segment_header_survives_partial_writes_or_refuses_no_progress \
 		tests/unit/hotpath/test_hotpath_journal.py::test_full_flag_clears_only_after_breaker_transition_is_published \
 		tests/unit/test_check_coverage_domains.py tests/unit/test_coverage_writer_lock.py tests/unit/test_roadmap_07_default_assembly.py \
-		tests/unit/test_unit01_causal_trace.py \
+		tests/unit/test_required_tests.py tests/unit/test_unit01_causal_trace.py \
+		tests/unit/test_unit03_snapshot_integrity.py tests/unit/test_unit03_corrupt_dedup_snapshot.py \
+		tests/unit/test_bootstrap_coverage.py::TestGatewayServiceWiring::test_gateway_enabled_creates_gateway_service \
+		tests/unit/test_cancel_before_deal.py tests/unit/test_auto_recovery.py tests/unit/test_unit04_execution_boundaries.py tests/unit/test_unit04_metric_scope.py \
 		tests/unit/test_admission_release_hooks.py tests/unit/test_reconciliation_latch_ends_when_books_agree.py \
 		tests/unit/test_unit08_latch_integrity.py tests/unit/test_unit08_kill_switch_release.py tests/unit/test_unit08_manual_latch_generation.py \
 		tests/unit/test_unit08_latch_unreadable.py tests/unit/test_unit08_unreadable_release.py \
@@ -179,6 +187,9 @@ harness-check: agent-docs-check suppressions-check p0-evidence-check ## Agent ha
 		tests/unit/test_unit09_directory_sync_coalescing.py tests/unit/test_unit09_recorder_single_copy.py \
 		tests/unit/test_unit10_branch_closure_execution.py tests/unit/test_unit10_branch_closure_order.py \
 		tests/unit/test_unit10_branch_closure_risk.py
+	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider \
+		tests/integration/test_execution_restart_recovery.py tests/integration/test_gateway_multi_runner.py \
+		tests/integration/test_order_risk_halt_pipeline.py tests/integration/test_risk_order_execution_pipeline.py
 	$(PY) scripts/roadmap/unit01_causal_probe.py
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path

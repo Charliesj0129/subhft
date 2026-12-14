@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from structlog import get_logger
 
 from hft_platform.core import timebase
+from hft_platform.observability.metric_write import metric_write
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.utils.serialization import serialize
 
@@ -121,7 +122,7 @@ class DecisionTraceSampler:
     def from_env(cls) -> DecisionTraceSampler:
         enabled = str(os.getenv("HFT_DIAG_TRACE_ENABLED", "0")).strip().lower() in {"1", "true", "yes", "on"}
         try:
-            sample_every = max(1, int(os.getenv("HFT_DIAG_TRACE_SAMPLE_EVERY", "100")))
+            sample_every = max(1, int(os.getenv("HFT_DIAG_TRACE_SAMPLE_EVERY", "1")))
         except ValueError:
             sample_every = 100
         out_dir = os.getenv("HFT_DIAG_TRACE_DIR", "outputs/decision_traces")
@@ -192,7 +193,8 @@ class DecisionTraceSampler:
                 except Exception as exc:
                     self.write_errors_total += 1
                     if self._error_metric is not None:
-                        self._error_metric.inc()
+                        with metric_write:
+                            self._error_metric.inc()
                     logger.error("decision_trace_write_failed", error_type=type(exc).__name__)
                 finally:
                     self.completed_total += 1
@@ -215,7 +217,8 @@ class DecisionTraceSampler:
             delta = total - self._reported_drops[index]
             if delta:
                 if self._drop_metric is not None:
-                    self._drop_metric.labels(reason=reason).inc(delta)
+                    with metric_write:
+                        self._drop_metric.labels(reason=reason).inc(delta)
                 self._reported_drops[index] = total
 
     def flush(self, timeout: float = 5.0) -> bool:

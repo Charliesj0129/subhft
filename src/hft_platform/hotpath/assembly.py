@@ -842,9 +842,10 @@ class HotpathAssembly:
 
     @_shadow_guarded()
     def on_order_terminal(self, event: Any, target: int) -> None:
+        from hft_platform.contracts.execution import is_order_terminal
         from hft_platform.hotpath import layout as L
 
-        if event.strategy_id != self.strategy_id or int(event.status) < 3:
+        if event.strategy_id != self.strategy_id or not is_order_terminal(event):
             return
         key = str(event.order_id)
         if key in self._terminal_seen:

@@ -111,7 +111,11 @@ def check_unit(text: str, expected: list[tuple[str, str]]) -> list[tuple[str, st
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument(
+        "--require-complete", action="store_true", help="reject any outstanding local or production row"
+    )
+    args = parser.parse_args()
+    incomplete = False
     local: Counter[str] = Counter()
     production: Counter[str] = Counter()
     try:
@@ -121,7 +125,10 @@ def main() -> int:
                 rows = check_unit(path.read_text(), expected)
             except ValueError as exc:
                 raise ValueError(f"{path.name}: {exc}") from exc
-            for kernel, service in rows:
+            for (metric, _), (kernel, service) in zip(expected, rows, strict=True):
+                if args.require_complete and (kernel != "MET" or service != "MET"):
+                    incomplete = True
+                    sys.stderr.write(f"U{unit} {metric} local={kernel} production={service}\n")
                 local[kernel] += 1
                 production[service] += 1
             sys.stdout.write(
@@ -135,7 +142,7 @@ def main() -> int:
         f"P0 inventory: {local.total()} targets. Recorded statuses only, no measurements rerun.\n"
         f"Local {dict(local)}\nProduction {dict(production)}\n"
     )
-    return 0
+    return int(incomplete)
 
 
 if __name__ == "__main__":

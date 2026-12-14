@@ -13,6 +13,11 @@ script = "scripts/check_agent_docs.py"
 ci = true
 via = "harness-check"
 
+[gate.p0-completion-check]
+script = "scripts/check_p0_evidence.py"
+ci = false
+reason = "Milestone acceptance requires external production and broker evidence. CI checks the inventory and both completion outcomes."
+
 [gate.p0-evidence-check]
 script = "scripts/check_p0_evidence.py"
 ci = true
