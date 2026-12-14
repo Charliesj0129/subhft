@@ -117,9 +117,9 @@ class TestWriteToDlq:
 
     def test_write_error_is_logged_not_raised(self, tmp_path):
         svc = _make_svc(tmp_path)
-        # Simulate open() failure after makedirs succeeds
+
         os.makedirs(svc.dlq_dir, exist_ok=True)
-        with patch("builtins.open", side_effect=OSError("disk full")):
+        with patch("hft_platform.recorder._loader_dlq.tempfile.mkstemp", side_effect=OSError("disk full")):
             # write_to_dlq catches exceptions internally
             write_to_dlq(svc, "market_data", [{}], "err")  # should not raise
         assert len(os.listdir(svc.dlq_dir)) == 0
@@ -275,13 +275,13 @@ class TestCleanupOldDlqFiles:
         cleanup_old_dlq_files(svc)
         assert os.path.exists(os.path.join(svc.dlq_dir, "market_data_1.jsonl"))
 
-    def test_deletes_old_files_when_no_archive_path(self, tmp_path):
+    def test_preserves_old_files_when_no_archive_path(self, tmp_path):
         svc = _make_svc(tmp_path)
         os.makedirs(svc.dlq_dir)
         fpath = _make_old_file(svc.dlq_dir, "market_data_old.jsonl", "{}")
 
         cleanup_old_dlq_files(svc)
-        assert not os.path.exists(fpath)
+        assert os.path.exists(fpath)
 
     def test_archives_old_files_when_archive_path_set(self, tmp_path):
         svc = _make_svc(tmp_path)
@@ -316,6 +316,7 @@ class TestCleanupOldDlqFiles:
     def test_increments_metrics_after_cleanup(self, tmp_path):
         svc = _make_svc(tmp_path)
         svc.metrics = MagicMock()
+        svc._dlq_archive_path = str(tmp_path / "dlq_archive")
         os.makedirs(svc.dlq_dir)
         _make_old_file(svc.dlq_dir, "market_data_x.jsonl", "{}")
 
@@ -339,13 +340,13 @@ class TestCleanupOldCorruptFiles:
         cleanup_old_corrupt_files(svc)
         assert os.path.exists(fpath)
 
-    def test_deletes_old_corrupt_files(self, tmp_path):
+    def test_preserves_old_corrupt_files(self, tmp_path):
         svc = _make_svc(tmp_path)
         os.makedirs(svc.corrupt_dir)
         fpath = _make_old_file(svc.corrupt_dir, "corrupt_old.jsonl", "{}")
 
         cleanup_old_corrupt_files(svc)
-        assert not os.path.exists(fpath)
+        assert os.path.exists(fpath)
 
     def test_keeps_recent_corrupt_files(self, tmp_path):
         svc = _make_svc(tmp_path)

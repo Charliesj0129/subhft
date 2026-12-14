@@ -1,11 +1,14 @@
 import asyncio
+import hashlib
 import os
+import tempfile
 import threading
 from typing import Any, Callable, Dict
 
 from structlog import get_logger
 
 from hft_platform.core import timebase
+from hft_platform.recorder.writer import WriterRetainedError
 from hft_platform.utils import jsonfast
 from hft_platform.utils.serialization import serialize
 
@@ -580,16 +583,46 @@ class Batcher:
             wal_dir = os.getenv("HFT_WAL_DIR", ".wal")
             os.makedirs(wal_dir, exist_ok=True)
             ts_ns = timebase.now_ns()
-            filename = f"emergency_{ts_ns}.jsonl"
-            filepath = os.path.join(wal_dir, filename)
+            row_lines = [jsonfast.dumps(row) + b"\n" for row in rows]
+            digest = hashlib.sha256(jsonfast.dumps([self.table_name, len(rows)]) + b"\n")
+            for line in row_lines:
+                digest.update(line)
+            section_hash = digest.hexdigest()
+            file_hash = hashlib.sha256(jsonfast.dumps([[self.table_name, len(rows), section_hash]])).hexdigest()
+            header = {
+                "__wal_table__": self.table_name,
+                "__row_count__": len(rows),
+                "__wal_version__": 2,
+                "__sha256__": section_hash,
+                "__wal_file_sections__": 1,
+                "__wal_file_sha256__": file_hash,
+            }
+            fd, temporary = tempfile.mkstemp(suffix=".tmp", dir=wal_dir)
+            random_suffix = os.path.basename(temporary)[3:-4]
+            filepath = os.path.join(wal_dir, f"emergency_{ts_ns}_{random_suffix}.jsonl")
+            try:
+                try:
+                    f = open(fd, "wb")
+                except BaseException:
+                    os.close(fd)
+                    raise
+                with f:
+                    f.write(jsonfast.dumps(header) + b"\n")
+                    for line in row_lines:
+                        f.write(line)
+                    f.flush()
+                    os.fsync(f.fileno())
 
-            header = {"__wal_table__": self.table_name, "__row_count__": len(rows)}
-            with open(filepath, "wb") as f:
-                f.write(jsonfast.dumps(header) + b"\n")
-                for row in rows:
-                    f.write(jsonfast.dumps(row) + b"\n")
-                f.flush()
-                os.fsync(f.fileno())
+                os.link(temporary, filepath)
+                os.unlink(temporary)
+                dir_fd = os.open(wal_dir, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
 
             logger.warning(
                 "emergency_wal_dump_written",
@@ -625,6 +658,10 @@ class Batcher:
                     rows = flush_buf.to_row_dicts()
                     if rows:
                         await self.writer.write(self.table_name, rows)
+            except WriterRetainedError:
+                logger.error(
+                    "WAL flush failed; rows retained for retry", table=self.table_name, count=flush_buf.row_count
+                )
             except asyncio.TimeoutError:
                 logger.error(
                     "Write timeout - data written to WAL",

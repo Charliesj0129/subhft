@@ -1,4 +1,6 @@
 import asyncio
+import logging
+import operator
 import os
 import threading
 import time
@@ -246,6 +248,7 @@ class StormGuard:
         # state lock and flushed via ``_emit_pending_transition`` afterwards
         # so Prometheus metric / audit locks never nest with ``_state_lock``.
         "_pending_transition_emit",
+        "_transition_emit_lock",
         # H1: dispatch tickets recorded across ``begin_dispatch`` /
         # ``end_dispatch``. ``trigger_halt`` flips ``halted`` on every
         # outstanding ticket atomically under ``_state_lock`` so an
@@ -361,6 +364,7 @@ class StormGuard:
         self._loop: asyncio.AbstractEventLoop | None = None
         # P1 fix: transition side-effect queue flushed outside _state_lock.
         self._pending_transition_emit: list[dict[str, Any]] = []
+        self._transition_emit_lock = threading.Lock()
         # H1: in-flight dispatch tickets (ticket_id -> {halted: bool}).
         # Populated by ``begin_dispatch`` and drained by ``end_dispatch``.
         # ``trigger_halt`` marks every outstanding ticket as ``halted=True``
@@ -923,12 +927,10 @@ class StormGuard:
 
             current_state = self.state
 
-        # P1 fix: flush metrics + audit outside _state_lock to avoid nested
-        # lock ordering with the Prometheus scraper thread.
-        self._emit_pending_transition()
-
         if fire_callback:
             self._fire_halt_callback()
+
+        self._emit_pending_transition()
 
         return current_state
 
@@ -1056,12 +1058,8 @@ class StormGuard:
                 # outer elif above).
                 if self.state == StormGuardState.WARM:
                     self._warm_entry_ts = now
-                current_state = self.state
-                # P1 fix: flush metrics + audit outside _state_lock.
-                # We don't transition here, so no pending entries — but
-                # call is a no-op when empty.
-                self._emit_pending_transition()
-                return current_state
+
+                return self.state
             # WARM re-escalation cooldown: suppress if we recently de-escalated
             # from WARM. Prevents 58/58 flip-flop when toxicity oscillates near
             # the 0.5 boundary.
@@ -1095,11 +1093,10 @@ class StormGuard:
 
             current_state = self.state
 
-        # P1 fix: flush metrics + audit outside _state_lock (drift-burst path).
-        self._emit_pending_transition()
-
         if fire_callback:
             self._fire_halt_callback()
+
+        self._emit_pending_transition()
 
         return current_state
 
@@ -1121,17 +1118,17 @@ class StormGuard:
           ``with self._state_lock:`` block (P1 fix).
         """
         old_state = self.state
+        old_name = old_state.name if isinstance(old_state, StormGuardState) else "INVALID"
+        old_state_int = int(old_state) if isinstance(old_state, StormGuardState) else -1
         self.state = new_state
         self.last_state_change = time.monotonic()
-
-        logger.warning("StormGuard Transition", old=old_state.name, new=new_state.name, reason=reason)
 
         # P1 fix: record intent to emit metrics/audit OUTSIDE the lock.
         self._pending_transition_emit.append(
             {
-                "old_state_int": int(old_state),
+                "old_state_int": old_state_int,
                 "new_state_int": int(new_state),
-                "old_name": old_state.name,
+                "old_name": old_name,
                 "new_name": new_state.name,
                 "reason": reason,
             }
@@ -1155,18 +1152,37 @@ class StormGuard:
         Called by every path that invokes ``_transition`` after releasing the
         state lock. Safe to call when no pending entries exist (no-op).
         """
-        # Pop under a tiny local swap to avoid losing entries if we are racing
-        # with another emitter (which should not happen — this function is
-        # single-threaded-caller by convention).
-        if not self._pending_transition_emit:
-            return
-        pending = self._pending_transition_emit
-        self._pending_transition_emit = []
 
+        if not self._transition_emit_lock.acquire(blocking=False):
+            return
+        owns_emit_lock = True
+        try:
+            while True:
+                with self._state_lock:
+                    if not self._pending_transition_emit:
+                        self._transition_emit_lock.release()
+                        owns_emit_lock = False
+                        return
+                    pending = self._pending_transition_emit
+                    self._pending_transition_emit = []
+                self._emit_transition_batch(pending)
+        finally:
+            if owns_emit_lock:
+                self._transition_emit_lock.release()
+
+    def _emit_transition_batch(self, pending: list[dict[str, Any]]) -> None:
+        """Publish one ordered batch without holding the state lock."""
         for entry in pending:
             new_state_int = entry["new_state_int"]
             old_state_int = entry["old_state_int"]
             direction = "escalation" if new_state_int > old_state_int else "de_escalation"
+
+            try:
+                logger.warning(
+                    "StormGuard Transition", old=entry["old_name"], new=entry["new_name"], reason=entry["reason"]
+                )
+            except Exception:
+                logging.getLogger(__name__).exception("StormGuard transition logging failed")
 
             # Update Metric — log at WARNING if metrics fail during a state
             # transition so operators know observability is degraded (INFRA-011).
@@ -1309,7 +1325,7 @@ class StormGuard:
         fire_callback = False
         with self._state_lock:
             now = time.monotonic()
-            if self.state < StormGuardState.STORM:
+            if self.state == StormGuardState.NORMAL or self.state == StormGuardState.WARM:
                 self._storm_entry_ts = now
             self._halt_entry_ts = now
             self._de_escalate_count = 0
@@ -1319,11 +1335,10 @@ class StormGuard:
             for ticket in self._inflight_dispatch_tickets.values():
                 ticket["halted"] = True
 
-        # P1 fix: flush metrics + audit outside _state_lock.
-        self._emit_pending_transition()
-
         if fire_callback:
             self._fire_halt_callback()
+
+        self._emit_pending_transition()
 
     def validate(self, intent: OrderIntent) -> tuple[bool, str]:
         """RiskEngine's StormGuard gate: the state policy, then broker back-pressure.
@@ -1421,6 +1436,9 @@ class StormGuard:
                     )
                     return True, "STORM_EXEMPT"
                 return False, "STORMGUARD_STORM_BLOCKED"
+        elif self.state != StormGuardState.NORMAL and self.state != StormGuardState.WARM:
+            if intent.intent_type not in (IntentType.CANCEL, IntentType.FORCE_FLAT):
+                return False, "STORMGUARD_INVALID_STATE"
         return True, "OK"
 
     def check_and_submit(
@@ -1498,7 +1516,7 @@ class StormGuard:
         self._position_provider = provider
 
     def _intent_reduces_position(self, intent: OrderIntent) -> bool:
-        """Bug 21 helper: True iff intent strictly reduces |net_position|.
+        """True only for a positive quantity that reduces without crossing zero.
 
         When ``position_provider`` is not wired (e.g. unit tests), returns False
         — conservative default that preserves the original HALT blocking.
@@ -1510,9 +1528,17 @@ class StormGuard:
             current = int(provider(intent.symbol, intent.strategy_id) or 0)
         except Exception:  # noqa: BLE001
             return False
-        if current == 0:
+        if isinstance(intent.qty, bool):
             return False
-        signed = int(intent.qty if intent.side == Side.BUY else -intent.qty)
+        try:
+            qty = operator.index(intent.qty)
+        except TypeError:
+            return False
+        if current == 0 or qty <= 0 or qty > abs(current):
+            return False
+        if intent.side not in (Side.BUY, Side.SELL):
+            return False
+        signed = qty if intent.side == Side.BUY else -qty
         return abs(current + signed) < abs(current)
 
     def set_session_active(self, active: bool) -> None:

@@ -85,7 +85,7 @@ def engine(tmp_path):
     cfg_path = _write_config(tmp_path, max_daily_loss=100_000_000)
     q_in = asyncio.Queue()
     q_out = asyncio.Queue()
-    return RiskEngine(cfg_path, q_in, q_out)
+    return RiskEngine(cfg_path, q_in, q_out, position_provider=lambda *_: 0)
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +212,7 @@ class TestConfigReloadUpdatesThreshold:
         cfg_path = _write_config(tmp_path, max_daily_loss=50_000_000)
         q_in = asyncio.Queue()
         q_out = asyncio.Queue()
-        eng = RiskEngine(cfg_path, q_in, q_out)
+        eng = RiskEngine(cfg_path, q_in, q_out, position_provider=lambda *_: 0)
 
         # Verify initial threshold
         validator = _get_daily_loss_validator(eng)

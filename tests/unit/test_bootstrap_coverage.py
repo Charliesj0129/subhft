@@ -30,6 +30,7 @@ from hft_platform.services.bootstrap import (
     validate_order_mode_safety,
     wait_for_readiness,
 )
+from tests.unit.time_stub import sleepless_time
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -277,7 +278,7 @@ class TestLeaseRefreshInnerLoop:
 
         with (
             patch("hft_platform.services.bootstrap.socket.create_connection", side_effect=_fake_conn),
-            patch("hft_platform.services.bootstrap.time.sleep", side_effect=self._patch_sleep_fast(bs)),
+            patch("hft_platform.services.bootstrap.time", sleepless_time(side_effect=self._patch_sleep_fast(bs))),
         ):
             bs._start_lease_refresh_thread(
                 host="redis",
@@ -327,7 +328,7 @@ class TestLeaseRefreshInnerLoop:
 
         with (
             patch("hft_platform.services.bootstrap.socket.create_connection", side_effect=_fake_conn),
-            patch("hft_platform.services.bootstrap.time.sleep", side_effect=_fast_sleep),
+            patch("hft_platform.services.bootstrap.time", sleepless_time(side_effect=_fast_sleep)),
         ):
             bs._start_lease_refresh_thread(
                 host="redis",
@@ -376,7 +377,7 @@ class TestLeaseRefreshInnerLoop:
 
         with (
             patch("hft_platform.services.bootstrap.socket.create_connection", side_effect=_fake_conn),
-            patch("hft_platform.services.bootstrap.time.sleep", side_effect=_fast_sleep),
+            patch("hft_platform.services.bootstrap.time", sleepless_time(side_effect=_fast_sleep)),
         ):
             bs._start_lease_refresh_thread(
                 host="redis",
@@ -416,7 +417,7 @@ class TestLeaseRefreshInnerLoop:
 
         with (
             patch("hft_platform.services.bootstrap.socket.create_connection", side_effect=_fake_conn),
-            patch("hft_platform.services.bootstrap.time.sleep", side_effect=self._patch_sleep_fast(bs)),
+            patch("hft_platform.services.bootstrap.time", sleepless_time(side_effect=self._patch_sleep_fast(bs))),
         ):
             bs._start_lease_refresh_thread(
                 host="redis",
@@ -456,7 +457,7 @@ class TestLeaseRefreshInnerLoop:
 
         with (
             patch("hft_platform.services.bootstrap.socket.create_connection", side_effect=_fake_conn),
-            patch("hft_platform.services.bootstrap.time.sleep", side_effect=self._patch_sleep_fast(bs)),
+            patch("hft_platform.services.bootstrap.time", sleepless_time(side_effect=self._patch_sleep_fast(bs))),
         ):
             bs._start_lease_refresh_thread(
                 host="redis",
@@ -492,7 +493,7 @@ class TestLeaseRefreshInnerLoop:
 
         with (
             patch("hft_platform.services.bootstrap.socket.create_connection", side_effect=_fake_conn),
-            patch("hft_platform.services.bootstrap.time.sleep", side_effect=self._patch_sleep_fast(bs)),
+            patch("hft_platform.services.bootstrap.time", sleepless_time(side_effect=self._patch_sleep_fast(bs))),
         ):
             bs._start_lease_refresh_thread(
                 host="redis",

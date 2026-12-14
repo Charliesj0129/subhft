@@ -221,7 +221,7 @@ async def test_risk_respects_symbol_scale(tmp_path, monkeypatch):
 
     intent_q = asyncio.Queue()
     order_q = asyncio.Queue()
-    engine = RiskEngine(str(risk_cfg), intent_q, order_q)
+    engine = RiskEngine(str(risk_cfg), intent_q, order_q, position_provider=lambda *_: 0)
 
     task = asyncio.create_task(engine.run())
     try:

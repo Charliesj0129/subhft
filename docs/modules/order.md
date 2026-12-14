@@ -90,3 +90,7 @@ The order of the remaining gates (rate limit, breakers, shadow, platform degrade
 
 - `BrokerPathMostlySilent` is defined in `config/monitoring/alerts/rules.yaml:337`. Its trigger thresholds are NOT VERIFIED.
 - Broker back-pressure is a StormGuard input (`BROKER_BACKPRESSURE` appears in `deadletter.py`, `adapter.py`, and `risk/storm_guard.py`). Its trigger rule is NOT VERIFIED.
+
+## Integration safety rationale
+
+A rejected or failed NEW may already have reached the broker; its reservation and identity remain protected when the outcome is ambiguous. Repeated refusals must not release another order's pending slot. Market-order selection after exposure reservation requires special handling because its execution price is unbounded.

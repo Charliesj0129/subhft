@@ -2,7 +2,6 @@
 
 import asyncio
 import time
-from unittest.mock import PropertyMock, patch
 
 import pytest
 
@@ -25,7 +24,7 @@ def engine(tmp_path):
     """)
     q_in = asyncio.Queue()
     q_out = asyncio.Queue(maxsize=4096)
-    eng = RiskEngine(str(cfg), q_in, q_out)
+    eng = RiskEngine(str(cfg), q_in, q_out, position_provider=lambda *_: 0)
     # Set drain interval to 1 for easier testing
     eng._dlq_drain_interval = 1
     return eng
@@ -258,19 +257,13 @@ class TestDlqDrainConcurrentHalt:
         engine._order_dlq.append((cmd2, now))
         engine._order_dlq.append((cmd3, now))
 
-        # _drain_order_dlq calls storm_guard.state per-item in this order:
-        #   1st call: top-level >= STORM guard (before loop) → NORMAL (proceed to loop)
-        #   2nd call: in-loop >= STORM recheck for cmd1 → NORMAL (cmd1 drains)
-        #   3rd call: in-loop >= STORM recheck for cmd2 → HALT (triggers mid-drain clear)
-        state_values = [StormGuardState.NORMAL, StormGuardState.NORMAL, StormGuardState.HALT]
+        class HaltAfterFirstPut(asyncio.Queue):
+            def put_nowait(self, item):
+                super().put_nowait(item)
+                engine.storm_guard.state = StormGuardState.HALT
 
-        with patch.object(
-            type(engine.storm_guard),
-            "state",
-            new_callable=PropertyMock,
-            side_effect=state_values,
-        ):
-            engine._drain_order_dlq()
+        engine.order_queue = HaltAfterFirstPut()
+        engine._drain_order_dlq()
 
         # cmd1 was drained before HALT was detected
         assert engine.order_queue.qsize() == 1

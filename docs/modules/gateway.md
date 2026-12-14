@@ -39,6 +39,15 @@ Steps 1-3 as documented in the `service.py` docstring (lines 8-10); step 4's syn
 - Thread lock: `threading.Lock` (exposure.py:118). The old "atomic CAS in ~200 ns" claim is removed (NOT VERIFIED).
 - Capacity: `HFT_EXPOSURE_MAX_SYMBOLS`, default `10000` (exposure.py:111). At the cap, `ExposureLimitError` is raised (eviction rules: AGENTS.md laws; code path NOT VERIFIED).
 
+- Per-order reservations are capped by `HFT_EXPOSURE_MAX_ORDERS` (default
+  10,000); at capacity, new tracked reservations are rejected.
+- Pending amend reservations track their command identity. An unknown or
+  superseded command cannot release a newer reservation.
+- Reservation age alone does not release exposure. Automatic fill/cancel
+  release is not wired; reservations may therefore accumulate until capacity
+  or a configured exposure limit blocks new orders. Restart recovery is not
+  provided by this store.
+
 ## IdempotencyStore
 
 - Window: `HFT_DEDUP_WINDOW_SIZE`, default `10000` (dedup.py:51).
@@ -77,6 +86,7 @@ Docstring (policy.py:1-7):
 |----------|---------|--------|
 | `HFT_GATEWAY_ENABLED` | `0` | services/bootstrap.py:329 |
 | `HFT_EXPOSURE_MAX_SYMBOLS` | `10000` | exposure.py:111 |
+| `HFT_EXPOSURE_MAX_ORDERS` | `10000` | exposure.py |
 | `HFT_DEDUP_WINDOW_SIZE` | `10000` | dedup.py:51 |
 | `HFT_DEDUP_PERSIST_ENABLED` | `1` | dedup.py:55 |
 | `HFT_INTENT_CHANNEL_SIZE` | `4096` | channel.py:116 |
@@ -86,3 +96,7 @@ Docstring (policy.py:1-7):
 | `HFT_GATEWAY_HALT_CANCEL` | `1` | policy.py:56 |
 | `HFT_GATEWAY_DEGRADE_ON_STORM` | `1` | policy.py:57 |
 | `HFT_GATEWAY_LEADER_LEASE_PATH` | `.state/gateway_leader.lock` | service.py:133 |
+
+## Integration safety rationale
+
+A reservation is not released merely because it aged: an order or amend may still be live at the broker. Negative or missing prices cannot reduce a reservation. A keyed release must not debit a different order. Duplicate requests cannot emit repeatable pending-slot feedback, and an ambiguous dispatch retains both exposure and deduplication state for reconciliation.

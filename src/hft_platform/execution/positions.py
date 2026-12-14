@@ -2,6 +2,7 @@ import dataclasses
 import os
 import threading
 from dataclasses import dataclass
+from operator import attrgetter
 from typing import Any, Dict
 
 from structlog import get_logger
@@ -15,6 +16,7 @@ logger = get_logger("positions")
 
 _PNL_SCALE: int = 10_000  # scaled int x10000 per NTD
 _MIN_PEAK_SCALED: int = int(os.getenv("HFT_DRAWDOWN_MIN_PEAK_SCALED", "100000000"))
+_realized_pnl_scaled = attrgetter("realized_pnl_scaled")
 
 
 @dataclass(slots=True)
@@ -149,6 +151,7 @@ class PositionStore:
         "_total_realized_pnl_scaled",
         "_evicted_realized_pnl_scaled",
         "_recovery_positions",
+        "_recovery_broker_alias",
         "__dict__",  # needed for test monkey-patching
     )
 
@@ -172,6 +175,7 @@ class PositionStore:
         self._fill_generation: int = 0
         # Recovery positions from crash recovery (keyed by "account:symbol")
         self._recovery_positions: Dict[str, Dict[str, Any]] = {}
+        self._recovery_broker_alias = ""
         # Portfolio-level tracking (exported drawdown gauge, checkpoint aggregates)
         self._peak_equity_scaled: int = 0  # High watermark of total realized PnL
         #: TAIFEX trading date the high-watermark above belongs to. Empty
@@ -314,15 +318,19 @@ class PositionStore:
     ) -> None:
         """Reinstate the portfolio aggregates a checkpoint recorded."""
         with self._fill_lock:
-            self._peak_equity_scaled = peak_equity_scaled
-            self._total_realized_pnl_scaled = total_realized_pnl_scaled
-            self._evicted_realized_pnl_scaled = 0
+            self._restore_portfolio_aggregates_locked(peak_equity_scaled, total_realized_pnl_scaled)
+
+    def _restore_portfolio_aggregates_locked(self, peak_equity_scaled: int, total_realized_pnl_scaled: int) -> None:
+        """Restore aggregates; caller holds the fill lock."""
+        self._peak_equity_scaled = peak_equity_scaled
+        self._total_realized_pnl_scaled = total_realized_pnl_scaled
+        self._evicted_realized_pnl_scaled = 0
 
     def rebank_unaccounted_realized_pnl(self, total_realized_pnl_scaled: int) -> int:
         """Make the evicted bank absorb realized PnL no restored position carries.
 
         Recovery does not reinstate every position a checkpoint recorded, and it
-        should not: ``load_recovery`` drops flat entries, and the broker-sourced
+        should not: empty flat entries can be dropped, and the broker-sourced
         paths replace the checkpoint's positions outright. Their realized PnL is
         still money the account made, and ``_peak_equity_scaled`` -- restored
         from the same checkpoint -- still contains it.
@@ -350,14 +358,18 @@ class PositionStore:
         Returns the banked amount.
         """
         with self._fill_lock:
-            accounted = sum(p.realized_pnl_scaled for p in self.positions.values()) + sum(
-                int(rdata.get("realized_pnl_scaled", 0) or 0)
-                for rdata in self._recovery_positions.values()
-                if isinstance(rdata, dict)
-            )
-            self._evicted_realized_pnl_scaled = total_realized_pnl_scaled - accounted
-            self._total_realized_pnl_scaled = total_realized_pnl_scaled
-            return self._evicted_realized_pnl_scaled
+            return self._rebank_unaccounted_realized_pnl_locked(total_realized_pnl_scaled)
+
+    def _rebank_unaccounted_realized_pnl_locked(self, total_realized_pnl_scaled: int) -> int:
+        """Rebank aggregates; caller holds the fill lock."""
+        accounted = sum(p.realized_pnl_scaled for p in self.positions.values()) + sum(
+            int(rdata.get("realized_pnl_scaled", 0) or 0)
+            for rdata in self._recovery_positions.values()
+            if isinstance(rdata, dict)
+        )
+        self._evicted_realized_pnl_scaled = total_realized_pnl_scaled - accounted
+        self._total_realized_pnl_scaled = total_realized_pnl_scaled
+        return self._evicted_realized_pnl_scaled
 
     def net_qty_for_symbol(self, symbol: str, strategy_id: str | None = None) -> int:
         """Return aggregate net_qty for *symbol*, optionally filtered by strategy.
@@ -426,7 +438,7 @@ class PositionStore:
                 if isinstance(rdata, dict)
             )
             self._total_realized_pnl_scaled = (
-                sum(p.realized_pnl_scaled for p in self.positions.values())
+                sum(map(_realized_pnl_scaled, self.positions.values()))
                 + self._evicted_realized_pnl_scaled
                 + recovery_realized
             )
@@ -448,10 +460,10 @@ class PositionStore:
         When *strategy_id* is provided the recovery entry is keyed by
         ``account:strategy:symbol`` so the correct strategy receives its
         recovered position on first fill.  Without *strategy_id* the key
-        is ``account:symbol`` (legacy behaviour, matched by symbol-suffix
-        fallback).
+        is ``account:symbol`` (legacy behaviour, matched within that account).
         """
-        if net_qty == 0:
+
+        if net_qty == 0 and (not strategy_id or (realized_pnl_scaled == 0 and fees_scaled == 0)):
             return
         if strategy_id:
             rkey = f"{account_id}:{strategy_id}:{symbol}"
@@ -523,12 +535,11 @@ class PositionStore:
         on_fill_async() to avoid blocking the event loop.
         """
         key = self._key(fill.account_id, fill.strategy_id, fill.symbol)
-
         # Merge recovery and apply the fill under the same lock.
         with self._fill_lock:
             self._fill_generation += 1
             # Merge recovery position on first fill for this key.
-            # Priority: account:strategy:symbol → account:symbol → suffix search.
+
             # Only a key with no live position takes one: seeding never runs on
             # an existing position, so popping for it dropped the recovered lot.
             recovery = None
@@ -537,7 +548,8 @@ class PositionStore:
             if recovery is not None:
                 self._seed_from_recovery(key, fill, recovery)
 
-            return self._on_fill_python(fill, key)
+            delta = self._on_fill_python(fill, key)
+            return delta
 
     def realized_before_fill(self, fill: FillEvent) -> int:
         """Gross realized PnL *fill*'s position carries before the fill is applied.
@@ -556,40 +568,75 @@ class PositionStore:
             if rkey is None:
                 return 0
             rdata = self._recovery_positions[rkey]
-            return int(rdata.get("realized_pnl_scaled", 0) or 0) if isinstance(rdata, dict) else 0
+            realized = int(rdata.get("realized_pnl_scaled", 0) or 0) if isinstance(rdata, dict) else 0
+            alias_key = self._additional_alias_key_for(fill, rkey)
+            if alias_key is not None:
+                realized += int(self._recovery_positions[alias_key].get("realized_pnl_scaled", 0) or 0)
+            return realized
 
     def _pop_recovery_for(self, fill: FillEvent) -> Dict[str, Any] | None:
         """Take the recovered lot that belongs to *fill*'s strategy, if any. Caller holds ``_fill_lock``."""
         rkey = self._recovery_key_for(fill)
         if rkey is None:
             return None
-        if rkey not in (f"{fill.account_id}:{fill.strategy_id}:{fill.symbol}", f"{fill.account_id}:{fill.symbol}"):
-            logger.info(
-                "recovery_position_matched_by_symbol",
-                recovery_key=rkey,
-                fill_account=fill.account_id,
-                symbol=fill.symbol,
-            )
+        alias_key = self._additional_alias_key_for(fill, rkey)
+        if alias_key is not None:
+            flat = self._recovery_positions[rkey]
+            combined = dict(self._recovery_positions[alias_key])
+            combined["realized_pnl_scaled"] += flat.get("realized_pnl_scaled", 0)
+            combined["fees_scaled"] += flat.get("fees_scaled", 0)
+            self._recovery_positions.pop(rkey)
+            self._recovery_positions.pop(alias_key)
+            return combined
         return self._recovery_positions.pop(rkey)
+
+    def _additional_alias_key_for(self, fill: FillEvent, rkey: str) -> str | None:
+        """Find an open alias alongside exact-account flat history, under the fill lock."""
+        if rkey not in (f"{fill.account_id}:{fill.strategy_id}:{fill.symbol}", f"{fill.account_id}:{fill.symbol}"):
+            return None
+        rdata = self._recovery_positions[rkey]
+        if not isinstance(rdata, dict) or rdata.get("net_qty", 0):
+            return None
+        return self._alias_recovery_key_for(fill)
 
     def _recovery_key_for(self, fill: FillEvent) -> str | None:
         """Key of the recovered lot *fill* would be seeded from. Caller holds ``_fill_lock``."""
         for rkey in (f"{fill.account_id}:{fill.strategy_id}:{fill.symbol}", f"{fill.account_id}:{fill.symbol}"):
             if rkey in self._recovery_positions:
                 return rkey
-        # Fallback: recovery may have been stored with a different account_id
-        # domain (e.g., broker_id "shioaji" vs actual account "F123456").
-        # Search by symbol suffix when exact key misses -- but never take a lot
-        # recorded under ANOTHER strategy: that strategy's quantity would move
-        # to this one and vanish from its own book.
-        suffix = f":{fill.symbol}"
-        for k, rdata in self._recovery_positions.items():
-            if not k.endswith(suffix):
+        return self._alias_recovery_key_for(fill)
+
+    def _alias_recovery_key_for(self, fill: FillEvent) -> str | None:
+        """Find a single open broker alias without taking another account's lot."""
+        alias = self._recovery_broker_alias
+        recovery = self._recovery_positions
+        for rkey in (
+            f"{alias}:{fill.strategy_id}:{fill.symbol}",
+            f"{alias}:{fill.symbol}",
+            f":{fill.strategy_id}:{fill.symbol}",
+            f":{fill.symbol}",
+        ):
+            rdata = recovery.get(rkey)
+            if isinstance(rdata, dict) and rdata.get("net_qty", 0):
+                break
+        else:
+            return None
+
+        candidate = None
+        for rkey, rdata in self._recovery_positions.items():
+            if not isinstance(rdata, dict) or rdata.get("symbol") != fill.symbol or not rdata.get("net_qty", 0):
                 continue
-            owner = str(rdata.get("strategy_id", "") or "") if isinstance(rdata, dict) else ""
+            owner = rdata.get("strategy_id", "")
             if owner and owner != fill.strategy_id:
                 continue
-            return k
+            if candidate is not None:
+                return None
+            candidate = rkey
+        if candidate is None:
+            return None
+        account = self._recovery_positions[candidate].get("account_id")
+        if account == "" or (self._recovery_broker_alias and account == self._recovery_broker_alias):
+            return candidate
         return None
 
     async def on_fill_async(self, fill: FillEvent) -> PositionDelta:
@@ -653,7 +700,7 @@ class PositionStore:
 
         Returns:
             Total unrealized PnL in scaled int x10000.
-            Symbols without a mid_price entry contribute 0.
+            Symbols without a positive mid_price contribute 0.
 
         Takes ``_fill_lock`` for the walk, so a fill applied on the
         ``on_fill_async`` worker cannot change either map mid-iteration and the
@@ -661,16 +708,14 @@ class PositionStore:
         while holding ``_fill_lock``.
         """
         total = 0
-        accounted_keys: set[str] = set()
         with self._fill_lock:
             for key, pos in self.positions.items():
                 if pos.net_qty == 0:
                     continue
-                accounted_keys.add(key)
                 # Extract symbol from key "{account}:{strategy}:{symbol}"
                 symbol = key.rsplit(":", 1)[-1]
                 mid = mid_prices.get(symbol)
-                if mid is None:
+                if mid is None or mid <= 0:
                     continue
                 # Skip positions with unknown cost basis sentinel (-1)
                 if pos.avg_price_scaled < 0:
@@ -680,9 +725,7 @@ class PositionStore:
 
             # Include recovery positions not yet merged into self.positions
             _recovery = getattr(self, "_recovery_positions", None)
-            for rkey, rec in (_recovery or {}).items():
-                if rkey in accounted_keys:
-                    continue
+            for _rkey, rec in (_recovery or {}).items():
                 net_qty = rec["net_qty"]
                 if net_qty == 0:
                     continue
@@ -693,7 +736,7 @@ class PositionStore:
                     continue
                 symbol = rec["symbol"]
                 mid = mid_prices.get(symbol)
-                if mid is None:
+                if mid is None or mid <= 0:
                     continue
                 multiplier = self.metadata.contract_multiplier(symbol)
                 total += (mid - avg_price) * net_qty * multiplier
@@ -708,9 +751,18 @@ class PositionStore:
         # section, so two separate snapshots can lose the entry from
         # both views (positions snap before pop, recovery snap after).
         with self._fill_lock:
-            positions = {k: dataclasses.replace(v) for k, v in self.positions.items()}
-            recovery = {k: dict(v) if isinstance(v, dict) else v for k, v in self._recovery_positions.items()}
+            return self._snapshot_positions_with_recovery_locked()
+
+    def _snapshot_positions_with_recovery_locked(self) -> tuple[dict, dict]:
+        positions = {k: dataclasses.replace(v) for k, v in self.positions.items()}
+        recovery = {k: dict(v) if isinstance(v, dict) else v for k, v in self._recovery_positions.items()}
         return positions, recovery
+
+    def snapshot_checkpoint_state(self) -> tuple[dict, dict, int, int]:
+        """Copy positions and portfolio aggregates at the same fill boundary."""
+        with self._fill_lock:
+            positions, recovery = self._snapshot_positions_with_recovery_locked()
+            return positions, recovery, self._peak_equity_scaled, self._total_realized_pnl_scaled
 
     @property
     def fill_generation(self) -> int:

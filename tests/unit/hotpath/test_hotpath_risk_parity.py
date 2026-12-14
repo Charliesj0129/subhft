@@ -264,8 +264,8 @@ STORM_GUARD_CODES = {hr.R_STORM_HALT, hr.R_STORM_BLOCKED, hr.R_BACKPRESSURE}
 
 
 def python_reduces(case: Case) -> bool:
-    """StormGuard._intent_reduces_position: the order strictly shrinks |net| (net == 0 never reduces)."""
-    if case.net == 0:
+    """A positive quantity reduces the position without crossing zero."""
+    if case.net == 0 or case.qty <= 0 or case.qty > abs(case.net):
         return False
     signed = case.qty if case.side == int(Side.BUY) else -case.qty
     return abs(case.net + signed) < abs(case.net)
@@ -990,6 +990,15 @@ def test_python_releases_stale_daily_loss_hold_on_evaluate_when_latch_is_clear(r
     assert (out.before["sg_daily_loss_hold"], out.after["sg_daily_loss_hold"]) == (True, False)
 
 
+@pytest.mark.parametrize("raw_loss,consistent_loss", [(True, False), (False, True), (False, False)])
+def test_stale_loss_publisher_checks_both_possible_totals(rig, raw_loss, consistent_loss):
+    raw = -rig.thr.hard if raw_loss else 0
+    consistent = -rig.thr.hard if consistent_loss else 0
+    rig.reset_python_state(Case(dl=dl_with_total(raw, stale=True, last_total=consistent)))
+    open_ok, _, _, _ = control_mod.daily_loss_view(rig.dl, GENERIC_WALL)
+    assert open_ok == (0 if raw_loss or consistent_loss else 1)
+
+
 def test_kernel_defers_to_python_when_stormguard_hold_outlives_the_latch(rig):
     out = rig.run(Case(hold=True, dl=dl_with_total(0)))
     assert out.before["sg_daily_loss_hold"] != out.after["sg_daily_loss_hold"], "precondition: Python mutates the hold"
@@ -1030,18 +1039,17 @@ def test_kernel_hands_reducing_order_that_only_a_bypass_would_approve_to_python(
 
 
 def test_kernel_rejects_invalid_reducing_order_under_storm_guard_with_the_storm_reason(rig):
-    """Pinned divergence: both sides reject, only the reason text differs (kernel names StormGuard)."""
+    """Bad prices reach the price validator; bad quantities fail at StormGuard."""
     invalid_price = {"price": 0, "net": 1, "side": 1}
     invalid_qty = {"qty": -1, "net": 1, "side": 0}
     for sg_state, storm_code in ((3, hr.R_STORM_HALT), (2, hr.R_STORM_BLOCKED)):
-        for kw, python_code in ((invalid_price, hr.R_PRICE_ZERO), (invalid_qty, hr.R_QTY_ZERO)):
+        for kw, python_code in ((invalid_price, hr.R_PRICE_ZERO), (invalid_qty, storm_code)):
             case = Case(sg_state=sg_state, **kw)
-            assert python_reduces(case)
+            assert python_reduces(case) is (kw is invalid_price)
             out = rig.check(case)
             assert out.code == storm_code
             assert not out.decision.approved
             assert out.decision.reason_code == hr.REASON_TEXT[python_code]
-            assert hr.REASON_TEXT[storm_code] != out.decision.reason_code
 
 
 def test_publisher_default_back_pressure_source_is_the_stormguard_provider(rig):

@@ -22,6 +22,7 @@ from tests.unit.fubon_mock_helper import (
     make_order_result,
     ok,
 )
+from tests.unit.time_stub import sleepless_time
 
 install_fubon_neo_mock()
 
@@ -468,8 +469,8 @@ class TestBatchPlaceOrders:
     def _order(symbol: str = "TMFK6", price: int = 220000000, qty: int = 1, side: str = "Buy") -> dict[str, Any]:
         return {"symbol": symbol, "price": price, "qty": qty, "side": side}
 
-    @patch("hft_platform.feed_adapter.fubon.order_gateway.time.sleep")
-    def test_batch_all_succeed(self, mock_sleep: MagicMock, gw: FubonOrderGateway, sdk: MagicMock) -> None:
+    @patch("hft_platform.feed_adapter.fubon.order_gateway.time", new_callable=sleepless_time)
+    def test_batch_all_succeed(self, stub_time: SimpleNamespace, gw: FubonOrderGateway, sdk: MagicMock) -> None:
         placed = [make_order_result(order_no=f"l000{i}") for i in range(3)]
         sdk.futopt.place_order.side_effect = [ok(p) for p in placed]
 
@@ -478,9 +479,9 @@ class TestBatchPlaceOrders:
         assert results == placed
         assert sdk.futopt.place_order.call_count == 3
 
-    @patch("hft_platform.feed_adapter.fubon.order_gateway.time.sleep")
+    @patch("hft_platform.feed_adapter.fubon.order_gateway.time", new_callable=sleepless_time)
     def test_batch_partial_failure_isolates_the_failed_order(
-        self, mock_sleep: MagicMock, gw: FubonOrderGateway, sdk: MagicMock
+        self, stub_time: SimpleNamespace, gw: FubonOrderGateway, sdk: MagicMock
     ) -> None:
         first = make_order_result(order_no="l0001")
         third = make_order_result(order_no="l0003")
@@ -495,9 +496,9 @@ class TestBatchPlaceOrders:
 
         sdk.futopt.place_order.assert_not_called()
 
-    @patch("hft_platform.feed_adapter.fubon.order_gateway.time.sleep")
+    @patch("hft_platform.feed_adapter.fubon.order_gateway.time", new_callable=sleepless_time)
     def test_batch_single_order_does_not_sleep(
-        self, mock_sleep: MagicMock, gw: FubonOrderGateway, sdk: MagicMock
+        self, stub_time: SimpleNamespace, gw: FubonOrderGateway, sdk: MagicMock
     ) -> None:
         single = make_order_result(order_no="l0001")
         sdk.futopt.place_order.return_value = ok(single)
@@ -505,22 +506,22 @@ class TestBatchPlaceOrders:
         results = gw.batch_place_orders([self._order()])
 
         assert results == [single]
-        mock_sleep.assert_not_called()
+        stub_time.sleep.assert_not_called()
 
-    @patch("hft_platform.feed_adapter.fubon.order_gateway.time.sleep")
+    @patch("hft_platform.feed_adapter.fubon.order_gateway.time", new_callable=sleepless_time)
     def test_batch_rate_limit_delay_between_orders(
-        self, mock_sleep: MagicMock, gw: FubonOrderGateway, sdk: MagicMock
+        self, stub_time: SimpleNamespace, gw: FubonOrderGateway, sdk: MagicMock
     ) -> None:
         sdk.futopt.place_order.return_value = ok(make_order_result())
 
         gw.batch_place_orders([self._order() for _ in range(3)])
 
-        assert mock_sleep.call_count == 2
-        mock_sleep.assert_called_with(0.067)
+        assert stub_time.sleep.call_count == 2
+        stub_time.sleep.assert_called_with(0.067)
 
-    @patch("hft_platform.feed_adapter.fubon.order_gateway.time.sleep")
+    @patch("hft_platform.feed_adapter.fubon.order_gateway.time", new_callable=sleepless_time)
     def test_batch_forwards_market_type_and_user_def(
-        self, mock_sleep: MagicMock, gw: FubonOrderGateway, sdk: MagicMock
+        self, stub_time: SimpleNamespace, gw: FubonOrderGateway, sdk: MagicMock
     ) -> None:
         sdk.futopt.place_order.return_value = ok(make_order_result())
 

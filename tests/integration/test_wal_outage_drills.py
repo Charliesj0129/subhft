@@ -1,6 +1,7 @@
 """CE3-07: WAL outage drills — 4 scenarios testing resilience."""
 
 import asyncio
+import json
 import os
 import tempfile
 import time
@@ -10,14 +11,15 @@ import pytest
 
 from hft_platform.recorder.disk_monitor import DiskPressureLevel, DiskPressureMonitor
 from hft_platform.recorder.shard_claim import FileClaimRegistry
-from hft_platform.recorder.wal import WALBatchWriter
+from hft_platform.recorder.wal import WAL_BUFFERED, WALBatchWriter
 from hft_platform.recorder.wal_first import WALFirstWriter
 
 # ── Drill 1: CH down — events go to WAL, 0 CH calls ─────────────────────────
 
 
 @pytest.mark.asyncio
-async def test_drill_ch_down_wal_first():
+@pytest.mark.parametrize("batch_max_rows", [100, 5000])
+async def test_drill_ch_down_wal_first(monkeypatch, batch_max_rows):
     """Drill 1: CH unavailable; all 100 events land in WAL files; zero CH calls."""
     with tempfile.TemporaryDirectory() as tmpdir:
         disk_monitor = MagicMock(spec=DiskPressureMonitor)
@@ -25,7 +27,9 @@ async def test_drill_ch_down_wal_first():
         disk_monitor.get_topic_policy.return_value = "write"
 
         # Use real WALBatchWriter to create actual files
+        monkeypatch.setattr(WALBatchWriter, "_flush_timer_loop", lambda self: None)
         wal_batch = WALBatchWriter(wal_dir=tmpdir)
+        wal_batch._batch_max_rows = batch_max_rows
         writer = WALFirstWriter(wal_batch, disk_monitor)
 
         rows = [{"symbol": "TSE:2330", "price_scaled": 1_000_000}] * 100
@@ -33,17 +37,25 @@ async def test_drill_ch_down_wal_first():
         # Write as wal_first — should not call CH
         ch_mock = MagicMock()
         ch_mock.insert = MagicMock(side_effect=AssertionError("CH should NOT be called"))
-        with patch("clickhouse_connect.get_client", return_value=ch_mock):
-            result = await writer.write("market_data", rows)
+        try:
+            with patch("clickhouse_connect.get_client", return_value=ch_mock):
+                result = await writer.write("market_data", rows)
 
-        assert result is True
-        # Force flush so file is written
-        await wal_batch.flush()
-        wal_batch.stop()
+            assert result is (True if batch_max_rows == len(rows) else WAL_BUFFERED)
+            if result is WAL_BUFFERED:
+                assert not any(f.endswith(".jsonl") for f in os.listdir(tmpdir))
+            assert await writer.flush() is True
+        finally:
+            wal_batch.stop()
 
         # Verify WAL files exist
         wal_files = [f for f in os.listdir(tmpdir) if f.endswith(".jsonl")]
         assert len(wal_files) > 0
+        recorded_rows = []
+        for filename in wal_files:
+            with open(os.path.join(tmpdir, filename)) as wal_file:
+                recorded_rows.extend(row for line in wal_file if "__wal_table__" not in (row := json.loads(line)))
+        assert recorded_rows == rows
 
         # Verify CH insert was never called
         ch_mock.insert.assert_not_called()
@@ -53,25 +65,30 @@ async def test_drill_ch_down_wal_first():
 
 
 @pytest.mark.asyncio
-async def test_drill_slow_ch_wal_first():
+async def test_drill_slow_ch_wal_first(monkeypatch):
     """Drill 2: CH has 5s delay; wal_first writer returns immediately (non-blocking)."""
     with tempfile.TemporaryDirectory() as tmpdir:
         disk_monitor = MagicMock(spec=DiskPressureMonitor)
         disk_monitor.get_level.return_value = DiskPressureLevel.OK
         disk_monitor.get_topic_policy.return_value = "write"
 
+        monkeypatch.setattr(WALBatchWriter, "_flush_timer_loop", lambda self: None)
         wal_batch = WALBatchWriter(wal_dir=tmpdir)
+        wal_batch._batch_max_rows = 5000
         writer = WALFirstWriter(wal_batch, disk_monitor)
 
         rows = [{"symbol": "TSE:2330"}]
 
-        t0 = time.monotonic()
-        result = await asyncio.wait_for(writer.write("market_data", rows), timeout=1.0)
-        elapsed = time.monotonic() - t0
+        try:
+            t0 = time.monotonic()
+            result = await asyncio.wait_for(writer.write("market_data", rows), timeout=1.0)
+            elapsed = time.monotonic() - t0
 
-        assert result is True
-        assert elapsed < 1.0, f"write() blocked for {elapsed:.2f}s — should be instant"
-        wal_batch.stop()
+            assert result is WAL_BUFFERED
+            assert elapsed < 1.0, f"write() blocked for {elapsed:.2f}s — should be instant"
+            assert await writer.flush() is True
+        finally:
+            wal_batch.stop()
 
 
 # ── Drill 3: Disk pressure drop policy ───────────────────────────────────────

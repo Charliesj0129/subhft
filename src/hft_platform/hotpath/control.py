@@ -103,7 +103,7 @@ def daily_loss_view(dl: DailyLossLimitValidator, now_ns: int) -> tuple[int, int,
     if dl._unrealized_stale:
         grace_end = int(dl._last_consistent_ts_ns) + int(dl._STALE_GRACE_NS)
         if now_ns <= grace_end:
-            total = int(dl._last_consistent_total_pnl)
+            total = min(total, int(dl._last_consistent_total_pnl))
             valid_until = min(valid_until, grace_end + 1)
     if total >= 0:
         return 1, valid_until, boundary, next_boundary

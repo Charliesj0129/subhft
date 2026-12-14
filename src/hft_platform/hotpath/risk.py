@@ -19,7 +19,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from hft_platform.hotpath.layout import SIDE_BUY
+from hft_platform.hotpath.layout import SIDE_BUY, SIDE_SELL
 
 K_SG_STATE = 0
 K_HALT_EXEMPT = 1
@@ -76,6 +76,7 @@ R_EXPIRY = 10
 R_HALT_POST_APPROVE = 11
 R_DISABLED = 12
 R_CMD_RING_FULL = 13
+R_INVALID_SIDE = 14
 SLOW_FIRST = 20
 S_UNRESOLVED = 20
 S_EXEMPT = 21
@@ -98,11 +99,13 @@ REASON_TEXT = {
     R_HALT_POST_APPROVE: "HALT_BLOCKED_POST_APPROVE",
     R_DISABLED: "HOTPATH_TRADING_DISABLED",
     R_CMD_RING_FULL: "HOTPATH_COMMAND_RING_FULL",
+    R_INVALID_SIDE: "INVALID_SIDE",
 }
 
 DAY_NS = 86_400_000_000_000
 RESET_OFFSET_NS = 75_600_000_000_000
 INT64_MAX = 9_223_372_036_854_775_807
+INT64_MIN = -9_223_372_036_854_775_808
 
 
 def new_control(n_symbols: int) -> tuple[np.ndarray, np.ndarray]:
@@ -111,17 +114,42 @@ def new_control(n_symbols: int) -> tuple[np.ndarray, np.ndarray]:
     return ctl, rk
 
 
+@njit(cache=True, nogil=True)
+def worst_fill_position(net, pending_buys, pending_sells):
+    """Largest absolute position over all independently filling pending orders.
+
+    Return a slow-path code when the nonnegative totals or either extreme
+    cannot be represented safely as int64. This is not wired to RiskEngine.
+    """
+    if pending_buys < 0 or pending_sells < 0:
+        return S_OVERFLOW, 0
+    if net > INT64_MAX - pending_buys or net <= INT64_MIN + pending_sells:
+        return S_OVERFLOW, 0
+    return R_OK, max(abs(net + pending_buys), abs(net - pending_sells))
+
+
 @njit(cache=True, nogil=True, inline="always")
 def reduces(side, qty, net):
-    if net == 0:
+    if qty <= 0 or net == 0:
         return False
-    signed = qty if side == SIDE_BUY else -qty
-    return abs(net + signed) < abs(net)
+    if net > 0:
+        if side == SIDE_BUY:
+            return False
+        magnitude = net
+    else:
+        if side != SIDE_BUY:
+            return False
+        if net == INT64_MIN:
+            return True
+        magnitude = -net
+    return qty <= magnitude or qty - magnitude < magnitude
 
 
 @njit(cache=True, nogil=True, inline="always")
 def check_storm_guard(ctl, exempt, now_mono):
     state = ctl[K_SG_STATE]
+    if state < SG_NORMAL or state > SG_HALT:
+        return R_STORM_HALT
     if state == SG_HALT or state == SG_STORM:
         if exempt:
             return S_EXEMPT
@@ -137,7 +165,7 @@ def check_storm_guard(ctl, exempt, now_mono):
 @njit(cache=True, nogil=True, inline="always")
 def check_notional(r, price, qty):
     mult = r[RK_MULT]
-    if price * mult > INT64_MAX // qty:
+    if mult <= 0 or price > INT64_MAX // mult or price * mult > INT64_MAX // qty:
         return S_OVERFLOW, 0, 0
     notional = price * qty * mult
     if notional > r[RK_MAX_NOTIONAL]:
@@ -171,7 +199,15 @@ def check_opening(ctl, r, side, price, qty, now_wall, now_mono):
     code, aux0, aux1 = check_notional(r, price, qty)
     if code != R_OK:
         return code, aux0, aux1
-    resulting = r[RK_NET] + (qty if side == SIDE_BUY else -qty)
+    net = r[RK_NET]
+    if side == SIDE_BUY:
+        if net > INT64_MAX - qty:
+            return S_OVERFLOW, 0, 0
+        resulting = net + qty
+    else:
+        if net <= INT64_MIN + qty:
+            return S_OVERFLOW, 0, 0
+        resulting = net - qty
     if abs(resulting) > ctl[K_MAX_LOTS]:
         return R_POSITION_LIMIT, resulting, ctl[K_MAX_LOTS]
     code = check_daily_loss(ctl, now_wall)
@@ -188,11 +224,14 @@ def risk_check_new(ctl, rk, s, side, price, qty, now_wall, now_mono):
         return R_DISABLED, 0, 0
     if ctl[K_DL_ESCALATE] != 0:
         return S_DAILY_LOSS, 0, 0
-    if now_mono - ctl[K_PUBLISH_MONO] > ctl[K_PUBLISH_MAX_AGE]:
+    published = ctl[K_PUBLISH_MONO]
+    if published < 0 or now_mono < published or now_mono - published > ctl[K_PUBLISH_MAX_AGE]:
         return S_STALE_CONTROL, 0, 0
     r = rk[s]
     if r[RK_VALID] == 0:
         return S_UNRESOLVED, 0, 0
+    if side != SIDE_BUY and side != SIDE_SELL:
+        return R_INVALID_SIDE, 0, 0
     code, aux0, aux1 = check_opening(ctl, r, side, price, qty, now_wall, now_mono)
     if code != R_OK and code < SLOW_FIRST and price > 0 and qty > 0 and reduces(side, qty, r[RK_NET]):
         return S_REDUCE_BYPASS, 0, 0
