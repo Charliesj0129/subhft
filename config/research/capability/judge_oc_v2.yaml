@@ -113,7 +113,7 @@ families:
                        truth: {positive_edge: false, visible: false}}
   regime_mid:         {edge_pts: 15.0, trip_sd_pts: 65.0,  trips_per_day: 5, regime: {mean_duration_days: 120, multipliers: [1.0, -1.0]},
                        truth: {positive_edge: false, visible: false}}
-  # Mean multiplier over 250 days: 1 - 2.2 * 0.498 = -0.096. Zero crossing on day 114.
+  # Mean multiplier over 250 days: 1 - 2.2 * 0.498 = -0.096. Loss onset (first day with decay_d <= 0): day 115.
   decay:              {edge_pts: 20.0, trip_sd_pts: 65.0,  trips_per_day: 5, decay: {to: -1.2, over_days: 250},
                        truth: {positive_edge: false, visible: false}}
   #
