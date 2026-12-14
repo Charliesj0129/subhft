@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -97,11 +98,25 @@ def run_gate_a(
     *,
     config: ValidationConfig | None = None,
     root: Path | None = None,
+    lane_source_fields: Iterable[str] | None = None,
 ) -> GateReport:
     """Delegate to _gate_a.run_gate_a which includes full data governance checks."""
     from hft_platform.alpha._gate_a import run_gate_a as _run_gate_a  # noqa: PLC0415
 
-    return _run_gate_a(manifest, data_paths, config=config, root=root)
+    return _run_gate_a(manifest, data_paths, config=config, root=root, lane_source_fields=lane_source_fields)
+
+
+def _lane_source_fields(manifest: Any, gate_c_runtime: GateCRuntime | None) -> tuple[str, ...] | None:
+    """The fields the alpha's lane reads from its own data source, when the lane declares them (ADR-011).
+
+    The maker lane reads ClickHouse through the governed reader and never opens the ``--data``
+    files, so Gate A judges the manifest against what that reader hands a strategy. None: judge
+    the files (the taker lane, a maker runtime that declares nothing, or no runtime at all).
+    """
+    if gate_c_runtime is None or getattr(manifest, "strategy_type", "taker") != "maker":
+        return None
+    fields = tuple(getattr(gate_c_runtime.load_maker_runtime(), "strategy_fields", ()) or ())
+    return fields or None
 
 
 # ---------------------------------------------------------------------------
@@ -157,7 +172,13 @@ def run_alpha_validation(config: ValidationConfig, *, gate_c_runtime: GateCRunti
         known = ", ".join(sorted(loaded))
         raise ValueError(f"Unknown alpha_id '{config.alpha_id}'. Known: {known}")
 
-    gate_a = run_gate_a(alpha.manifest, resolved_data_paths, config=config, root=root)
+    gate_a = run_gate_a(
+        alpha.manifest,
+        resolved_data_paths,
+        config=config,
+        root=root,
+        lane_source_fields=_lane_source_fields(alpha.manifest, gate_c_runtime),
+    )
     _write_json(validation_dir / "feasibility_report.json", asdict(gate_a))
 
     gate_b = run_gate_b(
