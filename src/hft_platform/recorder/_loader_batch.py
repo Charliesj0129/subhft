@@ -16,6 +16,7 @@ from hft_platform.recorder._loader_common import (
     logger,
     timebase,
 )
+from hft_platform.recorder._loader_replay import dedup_token, fallback_timestamp_ns, replay_content_hash
 
 _EPOCH = date(1970, 1, 1)
 
@@ -75,7 +76,7 @@ def format_market_data(
             or r.get("ts")
             or r.get("timestamp")
             or meta.get("local_ts")
-            or timebase.now_ns()
+            or fallback_timestamp_ns()
         )
 
         price_scaled = r.get("price_scaled")
@@ -126,7 +127,7 @@ def format_market_data(
 
         # Timestamp validation
         if ts:
-            if _TS_MAX_FUTURE_NS:
+            if _TS_MAX_FUTURE_NS and replay_content_hash.get() is None:
                 now_ns = timebase.now_ns()
                 if ts - now_ns > _TS_MAX_FUTURE_NS:
                     logger.warning(
@@ -208,7 +209,7 @@ def format_orders(
             price_float = r.get("price")
             price = _to_scaled(price_float) if price_float is not None else 0
 
-        ingest_ts = int(r.get("ingest_ts") or r.get("recv_ts") or timebase.now_ns())
+        ingest_ts = int(r.get("ingest_ts") or r.get("recv_ts") or fallback_timestamp_ns())
 
         row_data = [
             str(r.get("order_id", "")),
@@ -258,7 +259,7 @@ def format_trades(
             price = _to_scaled(price_float) if price_float is not None else 0
 
         exch_ts = int(r.get("exch_ts") or r.get("ts") or r.get("timestamp") or 0)
-        ingest_ts = int(r.get("ingest_ts") or r.get("recv_ts") or timebase.now_ns())
+        ingest_ts = int(r.get("ingest_ts") or r.get("recv_ts") or fallback_timestamp_ns())
 
         row_data = [
             str(r.get("trade_id", r.get("fill_id", ""))),
@@ -313,7 +314,7 @@ def format_fills(
             price = _to_scaled(price_float) if price_float is not None else 0
 
         ts_exchange = int(r.get("ts_exchange") or r.get("match_ts") or r.get("exch_ts") or r.get("ts") or 0)
-        ts_local = int(r.get("ts_local") or r.get("ingest_ts") or r.get("recv_ts") or timebase.now_ns())
+        ts_local = int(r.get("ts_local") or r.get("ingest_ts") or r.get("recv_ts") or fallback_timestamp_ns())
 
         row_data = [
             ts_exchange,
@@ -358,7 +359,7 @@ def format_risk_log(
     """Return ``(cols, data)`` for the ``hft.risk_log`` table."""
     data: list[list] = []
     for r in rows:
-        ts = int(r.get("ts") or r.get("timestamp") or r.get("ingest_ts") or timebase.now_ns())
+        ts = int(r.get("ts") or r.get("timestamp") or r.get("ingest_ts") or fallback_timestamp_ns())
         context = r.get("context", {})
         if isinstance(context, dict):
             context = _dumps(context)
@@ -470,7 +471,7 @@ def format_pnl_snapshots(
     """Return ``(cols, data)`` for the ``hft.pnl_snapshots`` table."""
     data: list[list] = []
     for r in rows:
-        ts = int(r.get("snapshot_ts") or r.get("ts") or r.get("timestamp") or timebase.now_ns())
+        ts = int(r.get("snapshot_ts") or r.get("ts") or r.get("timestamp") or fallback_timestamp_ns())
 
         row_data = [
             ts,
@@ -510,7 +511,7 @@ def format_latency_spans(
     """Return ``(cols, data)`` for the ``hft.latency_spans`` table."""
     data: list[list] = []
     for r in rows:
-        ts = int(r.get("ingest_ts") or r.get("ts") or r.get("timestamp") or timebase.now_ns())
+        ts = int(r.get("ingest_ts") or r.get("ts") or r.get("timestamp") or fallback_timestamp_ns())
 
         row_data = [
             ts,
@@ -555,5 +556,15 @@ def insert_batch_for_table(svc: Any, table: str, rows: list[dict[str, Any]]) -> 
         return False
 
     full_table_name, formatter = entry
-    cols, data = formatter(rows)
+    content_hash = replay_content_hash.get()
+    try:
+        cols, data = formatter(rows)
+    except ValueError:
+        if content_hash is None:
+            raise
+        logger.exception("Invalid replay rows; retaining source", table=table)
+        return False
+    if content_hash is not None:
+        token = dedup_token(full_table_name, content_hash)
+        return svc._insert_with_retry(full_table_name, cols, data, table, len(rows), dedup_token=token)
     return svc._insert_with_retry(full_table_name, cols, data, table, len(rows))
