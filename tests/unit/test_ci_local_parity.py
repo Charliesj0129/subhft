@@ -323,6 +323,14 @@ def test_real_makefile_without_a_ci_target_in_pr_ready_is_rejected(tmp_path, cap
     text = (ROOT / "Makefile").read_text()
     edited = re.sub(rf"^(pr-ready:[^\n]*?) {re.escape(dropped)}\b", r"\1", text, count=1, flags=re.MULTILINE)
     assert edited != text
+    if dropped == "coverage-domain":
+        # pr-ready also reaches the domain gate through ci. Prove that path
+        # still works, then remove it too for the missing-target check.
+        (tmp_path / "Makefile").write_text(edited)
+        assert parity.main(_real_argv(tmp_path / "Makefile")) == 0
+        indirect = "\t$(MAKE) coverage-domain\n"
+        assert edited.count(indirect) == 1
+        edited = edited.replace(indirect, "")
     (tmp_path / "Makefile").write_text(edited)
     assert parity.main(_real_argv(tmp_path / "Makefile")) == 1
     assert f"CI runs make {expected} " in capsys.readouterr().out
