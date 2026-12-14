@@ -397,6 +397,12 @@ Shadow deployment note:
 
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
+| `HFT_AUTO_RECOVERY_ENABLED` | `1` | 啟動時由復原協調器維持 HALT，待委託和部位核對完成才解除啟動限制 | `0`、`false`、`no` 或 `off` 改走人工解除流程，見[重啟復原](../runbooks/halt-recovery.md) |
+| `HFT_AUTO_RECOVERY_QUIESCENCE_MS` | `2000` | 兩次一致且無未結委託的快照至少須相隔的毫秒數 | 下限 100 ms |
+| `HFT_AUTO_RECOVERY_POLL_MS` | `1000` | 復原期間查詢快照的間隔（毫秒） | 下限 10 ms，上限為快照靜止窗口 |
+| `HFT_AUTO_RECOVERY_MAX_WAIT_MS` | `30000` | 單次復原等待快照穩定的時限（毫秒） | 至少 1000 ms，且不得小於快照靜止窗口的兩倍 |
+| `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS` | `60000` | 復原失敗後的重試間隔上限（毫秒） | 從 1000 ms 起逐次加倍，設定下限 1000 ms |
+| `HFT_AUTO_RECOVERY_QUERY_TIMEOUT_MS` | `15000` | 復原時單次查詢的逾時上限（毫秒） | 下限 1000 ms |
 | `HFT_STARTUP_RECON_ENABLED` | `1` | `1` = 啟動時與 broker 對帳，差異超過閾值則拒啟 | 維持 `1`；停用僅限 sim |
 | `HFT_STARTUP_RECON_QTY_THRESHOLD` | `10` | 股票部位差異容忍上限（股） | 高頻策略可調低 |
 | `HFT_STARTUP_RECON_FUTURES_QTY_THRESHOLD` | `2` | 期貨部位差異容忍上限（口） | 1 口策略可調至 `1` |
