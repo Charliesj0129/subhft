@@ -41,6 +41,7 @@ make lint          # ruff check src/ tests/
 make typecheck     # mypy
 make test          # pytest (unit tests)
 make ci            # all of the above
+make pr-ready      # ci plus every other make target CI runs on a pull request (SKIPPED lines name what cannot run here)
 ```
 
 ### Commit Messages
