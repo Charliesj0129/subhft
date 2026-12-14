@@ -56,8 +56,25 @@ def repo(tmp_path: Path) -> Path:
         (root / package / "README.md").write_text("# notes kept with the package\n", encoding="utf-8")
     (root / "research" / "alphas" / "helper_dir").mkdir()  # a directory that is not an alpha package
     (root / "research" / "alphas" / "helper_dir" / "util.py").write_text("X = 1\n", encoding="utf-8")
-    for path in ("pyproject.toml", ".gitignore", "research/tool.py", "docs/research/xy.md"):
+    for directory in ("tests", ".agent", "docker/build", "outputs/team_artifacts", "notes/real"):
+        (root / directory).mkdir(parents=True)
+    for path in (
+        "pyproject.toml",
+        ".gitignore",
+        "research/tool.py",
+        "docs/research/xy.md",
+        "README.md",
+        "tests/AGENTS.md",
+        ".agent/CHANGELOG.md",
+        "docker/build/requirements.txt",
+        "outputs/team_artifacts/economics.md",
+        "research/knowledge_note.md",
+        "notes/real/idea.md",
+        "docs/research/settings.toml",
+    ):
         (root / path).write_text("content\n", encoding="utf-8")
+    # A package directory that is a link to somewhere outside the packages.
+    (root / "research" / "alphas" / "b2").symlink_to(root / "notes" / "real")
     subprocess.run(["git", "init", "-q", str(root)], check=True)  # noqa: S603, S607 -- test fixture
     subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)  # noqa: S603, S607 -- test fixture
     (root / _UNTRACKED).write_text("written after the add\n", encoding="utf-8")
@@ -154,13 +171,20 @@ def test_doc_resolves_to_a_tracked_file_and_records_its_content_hash(repo: Path)
         (f"doc:{_EMPTY}", "empty"),
         (f"doc:{_UNTRACKED}", "not tracked"),
         ("doc:docs/research", "not a document"),  # a directory
-        ("doc:pyproject.toml", "not a document"),
-        ("doc:.gitignore", "not a document"),
+        ("doc:pyproject.toml", "research documents live under"),
+        ("doc:.gitignore", "research documents live under"),
+        ("doc:docs/research/settings.toml", "not a document"),
         ("doc:research/tool.py", "not a document"),
         (f"doc:research/alphas/{_ALPHA_ID}/README.md", "alpha package"),  # the alpha's own files
         (f"doc:research/alphas/{_ALPHA_ID}/manifest.yaml", "alpha package"),
         ("doc:research/alphas/c_parent/README.md", "alpha package"),  # another alpha is cited as alpha:
         ("doc:research/archive/batch1/c_old/README.md", "alpha package"),
+        ("doc:research/alphas/b2/idea.md", "alpha package"),  # the package directory is a link elsewhere
+        ("doc:README.md", "research documents live under"),
+        ("doc:tests/AGENTS.md", "research documents live under"),
+        ("doc:.agent/CHANGELOG.md", "research documents live under"),
+        ("doc:docker/build/requirements.txt", "research documents live under"),
+        ("doc:notes/real/idea.md", "research documents live under"),
         ("doc:", "path inside the repository"),
         ("doc:../outside.md", "leaves the repository"),
     ],
@@ -172,6 +196,12 @@ def test_doc_that_is_not_a_tracked_non_empty_file_in_the_repository_is_unresolve
     (source,) = _resolve(repo, ref)
     assert not source.resolved
     assert reason in source.reason
+
+
+@pytest.mark.parametrize("path", [_DOC, "outputs/team_artifacts/economics.md", "research/knowledge_note.md"])
+def test_doc_resolves_under_each_tree_that_holds_research_material(repo: Path, path: str) -> None:
+    (source,) = _resolve(repo, f"doc:{path}")
+    assert (source.resolved, source.target) == (True, path)
 
 
 def test_doc_cited_by_an_absolute_path_is_unresolved_even_when_the_file_is_the_tracked_one(repo: Path) -> None:

@@ -37,7 +37,7 @@ now holds typed references (`src/hft_platform/alpha/_gate_a_sources.py`):
 | Reference | Resolves when |
 |---|---|
 | `paper:<x>` or a bare `<x>` | `<x>` is a key or `arxiv_id` of the paper index (unchanged rule) |
-| `doc:<path>` | a non-empty document (`.md`, `.rst`, `.txt`, `.pdf`, `.ipynb`) inside the repository that git tracks and that is not part of an alpha package; its sha256 is written into the Gate A report |
+| `doc:<path>` | a non-empty document (`.md`, `.rst`, `.txt`, `.pdf`, `.ipynb`) under `docs/`, `research/` or `outputs/` that git tracks and that is not part of an alpha package; its sha256 is written into the Gate A report |
 | `alpha:<alpha_id>` | another alpha package (a directory holding `impl.py` or `manifest.yaml`) under `research/alphas` or `research/archive/<batch>/`; not the alpha itself |
 
 - Every reference must resolve. One unresolved reference fails Gate A, as
@@ -47,8 +47,11 @@ now holds typed references (`src/hft_platform/alpha/_gate_a_sources.py`):
   from, so lineage alone fails (`no_primary_source`), under either flag.
 - An alpha's own files are not its source, and code, configuration and data
   files are not documents: `doc:` refuses anything inside an alpha package
-  and anything that is not written material. Another alpha is cited as
-  `alpha:`.
+  (as the path is written and as it resolves), anything outside the trees
+  where research material lives (`DOC_ROOTS`: `docs/`, `research/`,
+  `outputs/`; agent rules, test notes and build files are not research
+  sources), and anything whose suffix is not written material. Another alpha
+  is cited as `alpha:`.
 - A reference that names nothing (`paper:`) does not resolve.
 - `require_paper_index_link` (the index row must list the alpha) applies to
   papers only; a document is cited by the manifest itself.
@@ -110,8 +113,10 @@ strategy is handed, and a complexity string the check accepts.
 ## Known limits
 - Gate A checks that a document exists, is tracked, is written material and
   is not empty. It cannot check that the document is about the alpha or that
-  what it says is true: `doc:README.md` passes the mechanical check. That
-  judgement stays with the reviewer, who now has the path and the hash.
+  what it says is true: any tracked note under `docs/` passes the mechanical
+  check, and so would a `.txt` there that is really a configuration file.
+  That judgement stays with the reviewer, who now has the path and the hash.
+  A source kept in another tree needs `DOC_ROOTS` extended, a visible change.
 - The run stamp still hashes the `--data` files a maker run was given
   although the lane does not read them, so a rerun needs the same files.
 - A broken research import now raises while Gate A asks the lane for its
