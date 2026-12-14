@@ -479,4 +479,4 @@ tests:
               instance: "wal-loader:9090"
             exp_annotations:
               summary: "Corrupt WAL files detected"
-              description: "1 corrupt WAL file(s) quarantined in the last hour."
+              description: "1 corrupt WAL file(s) quarantined since this loader started; inspect the quarantine before restarting it."
