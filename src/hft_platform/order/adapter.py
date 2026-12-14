@@ -2303,7 +2303,7 @@ class OrderAdapter:
         # _rejection_sink.put_nowait; we intentionally release the lock
         # before that to avoid holding the phantom lock across queue I/O.
         expired: list[tuple[str, OrderIntent]] = []
-        unverified: list[tuple[str, _PhantomEntry]] = []
+        unverified: list[tuple[str, str, _PhantomClaim]] = []
         with self._phantom_lock:
             records_dict = self._get_phantom_records()
             for pkey, record in due:
@@ -2319,15 +2319,12 @@ class OrderAdapter:
                     # Its claimed fill already freed the slot; no Trade came to
                     # confirm the claim. No second release, and it cannot claim
                     # another fill; the claim waits for a late Trade (below).
-                    unverified.append((pkey, record))
+                    unverified.append((pkey, record.symbol, record.claim))
                     continue
                 expired.append((pkey, record.intent))
                 placed = record.side if record.side != -1 else _phantom_side(record.intent.side)
                 self._get_expired_phantoms().append((now_mono, pkey, record.symbol, placed))
-        for pkey, record in unverified:
-            claim = record.claim
-            if claim is None:
-                continue
+        for pkey, symbol, claim in unverified:
             # Still unsettled: a Trade that comes back after the TTL is judged
             # against it (``_bind_late_trade``) -- confirmed, no cancel; refuted,
             # cancelled and marked finished. Counted ``unverified`` only if no
@@ -2336,7 +2333,7 @@ class OrderAdapter:
             logger.warning(
                 "phantom_claim_kept_after_ttl",
                 phantom_key=pkey,
-                symbol=record.symbol,
+                symbol=symbol,
                 claimed_ordno=claim.ordno,
                 ttl_s=ttl_s,
             )

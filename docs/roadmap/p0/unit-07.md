@@ -35,8 +35,8 @@ complete pending-order lifecycle to the position limit validator.
 |---|---:|---|---|---|---|---|
 | Risk Evaluation P50 | ≤100 ns | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 70.73 ns, 1,000,000 samples | MET | NEEDS_PROD | Unwired `risk_check_new`; 86.62 ns in the 2026-12-04 reruns. |
 | Risk Evaluation P99 | ≤1 μs | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 77.59 ns, 1,000,000 samples | MET | NEEDS_PROD | Same measurement. |
-| Risk Evaluation P99.99 | ≤5 μs | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 7.60 us, 9.81 us, 9.02 us (three reruns, 2026-12-04) | NOT_MET | NEEDS_PROD | One run on 2026-12-01 passed at 2612.06 ns; every 2026-12-04 rerun failed and exited 1. No CPU isolation. |
-| 模擬風控決策吞吐量 | ≥10M/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 9.08M, 8.99M, 9.20M per second (three reruns, 2026-12-04) | NOT_MET | NEEDS_PROD | Includes timing and sample writes; not complete service throughput. |
+| Risk Evaluation P99.99 | ≤5 μs | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 11.152, 11.277, 20.926 μs (three 2026-12-14 runs) | NOT_MET | NEEDS_PROD | Unisolated host with concurrent checks. All three runs exceeded 5 μs. |
+| 模擬風控決策吞吐量 | ≥10M/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 4,173,487, 3,367,125 and 3,799,742 decisions/s (2026-12-14) | NOT_MET | NEEDS_PROD | Timed kernel including sample writes on a shared host. All three missed the floor. |
 | 違規訂單漏放 | 0 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 0 leaks among 999,685,641 illegal grid cases | MET | NOT_MET | Oracle and kernel agree on all 1,000,000,000 cases. Grid excludes other rules, lifecycle and integrations; zero production leaks unproven. |
 | 合法訂單誤判率 | ≤0.0001% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 0/314,359 legal grid cases, 0% | MET | NOT_MET | The enumerated grid is not a representative legal-order population. |
 | Risk Rule Combination Tests | 10^9 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 1,000,000,000 cases; 0 mismatches; 41.554 s | MET | NEEDS_PROD | Full count executed against an independent oracle for the enumerated grid only; not proof of all production rule combinations. |
@@ -295,3 +295,20 @@ they change (`tests/unit/hotpath/test_hotpath_config_and_exemption_sink.py`).
 Remaining limits: only one sink per StormGuard and per RiskEngine (a second publisher replaces the
 first); a grant still reaches the kernel on the next publish cycle (late in the fail-closed direction);
 `risk_check_new` (the pre-P5 decision, used by the shadow scripts) does not read the two new words.
+
+## Local kernel reruns on 2026-12-14
+
+Each run used the table command with one million timed decisions and the
+full billion-case grid. All three exited 1. Each grid had 314,359 approvals,
+999,685,641 rejections and no mismatches. Concurrent local work shared the
+host, so these results cannot isolate a code regression.
+
+| Run | P50 ns | P99 ns | P99.99 ns | Decisions/s | Grid seconds |
+|---|---:|---:|---:|---:|---:|
+| 1 | 76.34 | 91.74 | 11,152.42 | 4,173,487 | 112.797 |
+| 2 | 76.34 | 88.39 | 11,276.95 | 3,367,125 | 135.098 |
+| 3 | 92.41 | 99.78 | 20,925.68 | 3,799,742 | 152.317 |
+
+After these runs the probe was tightened to require the unrounded
+10,000,000 decisions/s floor in addition to the three latency ceilings,
+checksum and grid parity. The timed loop and oracle are unchanged.

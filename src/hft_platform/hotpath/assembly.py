@@ -59,6 +59,7 @@ import structlog
 import yaml
 
 from hft_platform.core import timebase
+from hft_platform.ipc import SHM_ROOT
 
 logger = structlog.get_logger(__name__)
 
@@ -69,7 +70,7 @@ MODES = (MODE_OFF, MODE_SHADOW, MODE_ENFORCE)
 ENV_MODE = "HFT_HOTPATH_MODE"
 DEFAULT_CONFIG_PATH = "config/live/hotpath.yaml"
 DEFAULT_STRATEGIES_PATH = "config/live/strategies.yaml"
-DEFAULT_RING_DIR = "/dev/shm/hft_hotpath"
+DEFAULT_RING_DIR = os.fspath(SHM_ROOT / "hft_hotpath")
 DEFAULT_SEGMENT_DIR = ".state/hotpath_journal"
 LIVE_LOOP_ID = "r47_tmf_v1"
 R47_STRATEGY_ID = "R47_MAKER_TMF"
