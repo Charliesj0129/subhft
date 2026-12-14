@@ -162,7 +162,8 @@ the number of targets met.** What it changed on this set:
   from day 60 to day 100; judge calls per project 3.13 -> 4.54.
 
 What it did not change: P-F. The KILL side is the sequential KILL of verdict rules v2 in both
-columns (the same 2152 projects' worth of KILLs, 848 open). 71.7% is below the dev set's 82.6%.
+columns, with identical counts (2152 KILL, 848 open; whether they are the same projects is
+not visible in the public aggregate). 71.7% is below the dev set's 82.6%.
 
 The builder's predictions, recorded before any sealed v2 result existed, against the result:
 
@@ -181,8 +182,8 @@ Reading: the dev set overstated both the problem the protocol addresses (repeate
 selection passing visible no-edge projects: 2.2% and 59% on dev, 0% and 0.3% here) and the
 protocol's reach on pathological cases. The claim the sealed set supports is narrow: the
 protocol roughly halves PASSes on an independent author's pathological projects and lowers
-sub-bar PASSes by about 40%, for 40 more days to a PASS and no measurable loss of real
-PASSes. It does not support "the judge now meets its error bounds".
+sub-bar PASSes by about 40%, for 40 more days to a PASS and 19 fewer real PASSes in 3000.
+It does not support "the judge now meets its error bounds".
 
 Not known to the builder: why 585 pathological projects still pass (the three families'
 constructions are private), and whether P-F's 848 open projects are slow KILLs or never
