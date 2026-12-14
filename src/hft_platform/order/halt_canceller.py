@@ -6,7 +6,6 @@ import asyncio
 from typing import Any, Dict
 
 import structlog
-from prometheus_client import Counter
 
 from hft_platform.contracts.strategy import (
     IntentType,
@@ -16,13 +15,9 @@ from hft_platform.contracts.strategy import (
     StormGuardState,
 )
 from hft_platform.core import timebase
+from hft_platform.observability.metrics import MetricsRegistry
 
 logger = structlog.get_logger(__name__)
-
-halt_cancel_orders_total = Counter(
-    "halt_cancel_orders_total",
-    "Total CANCEL commands enqueued due to HALT state",
-)
 
 _BATCH_SIZE = 20
 _BATCH_DELAY_S = 0.005  # 5ms between batches
@@ -35,7 +30,8 @@ async def _enqueue_cancel(order_queue: Any, command: OrderCommand) -> None:
     command.created_ns = now_ns
     command.deadline_ns = now_ns + 5_000_000_000
     command.intent.timestamp_ns = now_ns
-    halt_cancel_orders_total.inc()
+    if (metrics := MetricsRegistry.get()) is not None:
+        metrics.halt_cancel_orders_total.inc()
 
 
 async def cancel_all_live_orders(order_adapter: Any, storm_guard: Any) -> int:

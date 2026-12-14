@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 
-from hook_common import read_event, warn
+from hook_common import event_cwd, project_root, read_event, warn
 
 MARKER = ".agent/runtime/commit-allowlist.json"
 
@@ -17,16 +17,19 @@ MARKER = ".agent/runtime/commit-allowlist.json"
 def main() -> None:
     e = read_event()
     cmd = (e.get("tool_input") or {}).get("command") or ""
-    if not re.search(r"\bgit\b.*\bcommit\b", cmd) or not os.path.exists(MARKER):
+    root = project_root(event_cwd(e))
+    marker = os.path.join(root, MARKER)
+    if not re.search(r"\bgit\b.*\bcommit\b", cmd) or not os.path.exists(marker):
         sys.exit(0)
     try:
-        with open(MARKER) as f:
+        with open(marker) as f:
             allowed = set(json.load(f).get("allowed", []))
         out = subprocess.run(
             ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"],
             capture_output=True,
             text=True,
             timeout=10,
+            cwd=root,
         )
         files = out.stdout.split()
     except Exception:

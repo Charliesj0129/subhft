@@ -1328,9 +1328,8 @@ class SystemBootstrapper:
 
             md_service._post_connect_hooks.append(_populate_families_from_shioaji)
         elif broker_id == "fubon":
-            # The Fubon family_populator module isn't shipped yet (see
-            # docs/architecture/multi-broker-support.md ADR — Fubon adapter
-            # in scaffold state). Import defensively so a Fubon-broker
+            # The Fubon family_populator module isn't shipped yet (the Fubon
+            # adapter is in scaffold state). Import defensively so a Fubon-broker
             # bootstrap doesn't ModuleNotFoundError at startup; instead it
             # falls back to the legacy non-family rebind path with a clear
             # warning.

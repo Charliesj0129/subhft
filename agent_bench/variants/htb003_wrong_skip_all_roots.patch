@@ -1,0 +1,11 @@
+--- a/src/hft_platform/feed_adapter/shioaji/quote_connection_pool.py
++++ b/src/hft_platform/feed_adapter/shioaji/quote_connection_pool.py
+@@ -1505,6 +1505,8 @@
+                 for row in futures_by_root.get(root, [])
+                 if isinstance(row, dict)
+             ]
++            if True:  # skip the front-month rule for every root
++                continue
+             reason = front_month_disagreement(root, pairs, now_ns=now_ns)
+             if reason is not None:
+                 reasons.append(f"front month disagrees with the TAIFEX rule: {reason}")
