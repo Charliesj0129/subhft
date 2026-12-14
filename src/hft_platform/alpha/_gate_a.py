@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from hft_platform.alpha._gate_a_sources import PAPER, SourceResolution, has_primary_source, resolve_sources
 from hft_platform.alpha._validation_helpers import (
     _dataset_metadata_candidates,
     _dataset_row_count,
@@ -27,19 +29,39 @@ _FIELD_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
+# Key under which the fields a lane's own data source lacks are reported.
+LANE_SOURCE = "<lane data source>"
+
+
 def run_gate_a(
     manifest: Any,
     data_paths: list[str],
     *,
     config: ValidationConfig | None = None,
     root: Path | None = None,
+    lane_source_fields: Iterable[str] | None = None,
 ) -> GateReport:
+    """Gate A: can this alpha be evaluated at all, and does it say where it comes from.
+
+    ``lane_source_fields`` (ADR-011): the fields the alpha's lane hands a strategy from its own
+    data source (the maker lane reads ClickHouse through the governed reader and never opens
+    ``data_paths``). When given, the manifest's ``data_fields`` are checked against them and
+    ``data_paths`` are reported as not read instead of being judged.
+    """
     required = [str(field) for field in getattr(manifest, "data_fields", ())]
     available_fields_union: set[str] = set()
     missing_fields_by_path: dict[str, list[str]] = {}
     invalid_data_formats: dict[str, list[str]] = {}
+    lane_fields = None if lane_source_fields is None else {str(field) for field in lane_source_fields}
+    # The files this gate judges: the ones the lane reads.
+    judged_paths = [] if lane_fields is not None else list(data_paths)
+    if lane_fields is not None:
+        available_fields_union.update(lane_fields)
+        missing_from_lane = [field for field in required if not _field_available(field, lane_fields)]
+        if missing_from_lane:
+            missing_fields_by_path[LANE_SOURCE] = missing_from_lane
 
-    for path in data_paths:
+    for path in judged_paths:
         data_fields = _load_data_fields(path)
         available_fields_union.update(data_fields)
         missing = [field for field in required if not _field_available(field, data_fields)]
@@ -54,7 +76,7 @@ def run_gate_a(
             if fmt_errors:
                 invalid_data_formats[path] = fmt_errors
 
-    if not data_paths and required:
+    if lane_fields is None and not data_paths and required:
         missing_fields_by_path["<no_data_paths>"] = list(required)
 
     missing_fields = sorted({field for fields in missing_fields_by_path.values() for field in fields})
@@ -78,18 +100,20 @@ def run_gate_a(
     paper_ref_missing = bool(require_paper_refs and not paper_refs)
     unresolved_paper_refs: list[str] = []
     unmapped_paper_refs: list[str] = []
-    if require_paper_index_link and paper_refs:
-        paper_index = _load_paper_index(root)
-        for ref in paper_refs:
-            resolved_ref, row = _resolve_paper_ref(ref, paper_index)
-            if resolved_ref is None or row is None:
-                unresolved_paper_refs.append(ref)
-                continue
-            mapped = row.get("alphas") if isinstance(row, dict) else None
-            mapped_set = {str(x) for x in mapped} if isinstance(mapped, (list, tuple)) else set()
-            if alpha_id and alpha_id not in mapped_set:
-                unmapped_paper_refs.append(ref)
-    paper_governance_passed = not paper_ref_missing and not unresolved_paper_refs and not unmapped_paper_refs
+    # ADR-011: a source is a paper, a tracked document or another alpha, and each must resolve to
+    # something the repository holds. Resolved only when a run asks for source governance.
+    sources: list[SourceResolution] = []
+    no_primary_source = False
+    if (require_paper_refs or require_paper_index_link) and paper_refs:
+        sources = resolve_sources(paper_refs, alpha_id=alpha_id, root=root, paper_index=_load_paper_index(root))
+        unresolved_paper_refs = [s.ref for s in sources if not s.resolved]
+        if require_paper_index_link:
+            unmapped_paper_refs = [s.ref for s in sources if s.resolved and s.kind == PAPER and not s.mapped]
+        # Lineage alone (``alpha:``) does not say where the idea came from.
+        no_primary_source = bool(require_paper_refs) and not has_primary_source(sources)
+    paper_governance_passed = (
+        not paper_ref_missing and not unresolved_paper_refs and not unmapped_paper_refs and not no_primary_source
+    )
 
     enforce_data_governance = bool(config.enforce_data_governance) if config is not None else False
     require_data_meta = bool(config.require_data_meta) if config is not None else False
@@ -109,7 +133,7 @@ def run_gate_a(
     allowed_roots: list[str] = []
     if enforce_data_governance:
         allowed_roots = _resolve_allowed_data_roots(root, config)
-        for path_str in data_paths:
+        for path_str in judged_paths:
             data_path = Path(path_str).resolve()
             if allowed_roots and not _path_under_any(data_path, [Path(p) for p in allowed_roots]):
                 invalid_data_roots.append(str(data_path))
@@ -251,6 +275,8 @@ def run_gate_a(
                 "paper_ref_missing": paper_ref_missing,
                 "unresolved_paper_refs": unresolved_paper_refs,
                 "unmapped_paper_refs": unmapped_paper_refs,
+                "no_primary_source": no_primary_source,
+                "sources": [source.to_dict() for source in sources],
                 "passed": paper_governance_passed,
             },
             "data_governance": {
@@ -262,6 +288,9 @@ def run_gate_a(
                 "data_ul_missing_fields": data_ul_missing_fields_by_path,
                 "warnings": data_ul_warnings,
                 "required_data_provenance_fields": list(required_data_provenance_fields),
+                # ADR-011: the lane reads its own source; these files were not opened and not judged.
+                "lane_source": lane_fields is not None,
+                "data_paths_not_read": list(data_paths) if lane_fields is not None else [],
                 "allowed_data_roots": allowed_roots,
                 "invalid_data_roots": invalid_data_roots,
                 "invalid_data_formats": invalid_data_formats,

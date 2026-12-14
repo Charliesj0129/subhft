@@ -27,9 +27,10 @@ from hft_platform.alpha._validation_helpers import (
     _resolve_first_data_meta_path,
 )
 from hft_platform.alpha._validation_types import GateReport, ValidationConfig
-from hft_platform.alpha.evidence import canonical_sha256
+from hft_platform.alpha.evidence import RunMode, canonical_sha256
 from hft_platform.alpha.gate_c_runtime import GateCRuntime, GateCRuntimeMissingError
 from hft_platform.alpha.outcomes import Outcome, Verdict, VerdictResult, check_entry, derive_verdict
+from hft_platform.alpha.provenance import data_reads_record
 from hft_platform.alpha.stats import benjamini_hochberg
 
 logger = structlog.get_logger("alpha.gate_c")
@@ -603,6 +604,13 @@ def _invalid_run_report(
     return report, "", "", "", ""
 
 
+def _must_record_reads(config: ValidationConfig) -> bool:
+    """A governed run, or one that enforces data governance, must be able to say what it read."""
+    return bool(getattr(config, "enforce_data_governance", False)) or (
+        RunMode(getattr(config, "run_mode", RunMode.EXPLORATORY.value)) is RunMode.GOVERNED
+    )
+
+
 def _maker_error_report(check_name: str, error: str, **extra: Any) -> tuple[GateReport, str, str, str, str]:
     return _invalid_run_report("maker", check_name, error, **extra)
 
@@ -864,6 +872,17 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
                 dates=run_days,
                 pipeline_mode="strict",
             )
+        # ADR-011: where data governance is enforced, the maker lane's data is reproducible only if
+        # every window it read is recorded with a hash of its rows.
+        if _must_record_reads(config):
+            reads = data_reads_record(getattr(ck_source, "reads", None) or ())
+            if reads["rows_hashed"] is not True:
+                return _maker_error_report(
+                    "gate_c.data_reproducible",
+                    "data_reads_not_hashed",
+                    instrument=instrument,
+                    n_reads=reads["n_reads"],
+                )
         roll = _roll_details(schedule)
         engine_settings = _maker_engine_settings(
             instrument=instrument,
