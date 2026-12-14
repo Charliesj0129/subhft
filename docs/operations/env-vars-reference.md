@@ -193,6 +193,14 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 
 **Runbook 參考**: [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md), [Section 13 — WAL 磁碟滿](../runbooks.md#13-wal-磁碟滿diskpressurelevel--3)
 
+### 6.7 ClickHouse system log 容量取樣
+
+| 變數 | 預設值 | 用途 | 調整建議 |
+|---|---|---|---|
+| `HFT_CH_PARTS_SAMPLE_INTERVAL_S` | `300` | 兩次 `system.parts` 取樣的最短間隔（秒）。取樣由 ClickHouse heartbeat 執行緒（`clickhouse-heartbeat`）在 `SELECT 1` 成功後執行，把 `system.trace_log` / `text_log` / `part_log` / `query_log` 的 active parts 磁碟位元組寫入 `clickhouse_table_parts_bytes{database,table}`（沒有 row 的表記 0），供 `ClickHouseSystemLogSizeCritical` 使用。取樣失敗只記一筆 warning 並保留上次的值，不影響連線健康判斷、不觸發重連 | `0` = 每次 heartbeat 都取樣；調大可減少 `system.parts` 查詢（查詢期間持有 heartbeat 鎖，會與 insert 互斥） |
+
+**Runbook 參考**: [disk-crisis-sop](../runbooks/disk-crisis-sop.md)
+
 ---
 
 ## 7. 行情（Quote）適配器

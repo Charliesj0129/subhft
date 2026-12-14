@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from hft_platform.recorder.wal import WALBatchWriter
+from tests.unit.time_stub import sleepless_time
+from tests.unit.wal_timer_guard import guard_wal_timer_threads
+
+
+@pytest.fixture(autouse=True)
+def _wal_timer_threads_end_with_the_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    yield from guard_wal_timer_threads(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -146,7 +154,7 @@ def _run_timer_flush_once(writer: WALBatchWriter) -> None:
         return original_write(*args)
 
     with patch.object(writer, "_write_batch_sync", side_effect=write_once):
-        with patch("hft_platform.recorder.wal.time.sleep", return_value=None):
+        with patch("hft_platform.recorder.wal.time", sleepless_time(return_value=None)):
             writer._flush_timer_loop()
 
 

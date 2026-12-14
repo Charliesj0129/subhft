@@ -35,6 +35,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hft_platform.feed_adapter import shioaji_client as mod
+from tests.unit.time_stub import sleepless_time
 
 
 def _bare_client() -> mod.ShioajiClient:
@@ -223,7 +224,9 @@ class TestResubscribeSettleDelay:
         with (
             patch.object(SubscriptionManager, "_unsubscribe_symbol", autospec=True, side_effect=_record_unsub),
             patch.object(SubscriptionManager, "_subscribe_symbol", autospec=True, side_effect=_record_sub),
-            patch("hft_platform.feed_adapter.shioaji.subscription_manager.time.sleep", side_effect=_record_sleep),
+            patch(
+                "hft_platform.feed_adapter.shioaji.subscription_manager.time", sleepless_time(side_effect=_record_sleep)
+            ),
         ):
             sub_mgr._resubscribe_all()
 
@@ -245,8 +248,8 @@ class TestResubscribeSettleDelay:
             patch.object(SubscriptionManager, "_unsubscribe_symbol", autospec=True),
             patch.object(SubscriptionManager, "_subscribe_symbol", autospec=True, return_value=True),
             patch(
-                "hft_platform.feed_adapter.shioaji.subscription_manager.time.sleep",
-                side_effect=lambda s: sleeps.append(s),
+                "hft_platform.feed_adapter.shioaji.subscription_manager.time",
+                sleepless_time(side_effect=lambda s: sleeps.append(s)),
             ),
         ):
             sub_mgr._resubscribe_all()
@@ -266,8 +269,8 @@ class TestResubscribeSettleDelay:
             patch.object(SubscriptionManager, "_unsubscribe_symbol", autospec=True),
             patch.object(SubscriptionManager, "_subscribe_symbol", autospec=True, return_value=True),
             patch(
-                "hft_platform.feed_adapter.shioaji.subscription_manager.time.sleep",
-                side_effect=lambda s: sleeps.append(s),
+                "hft_platform.feed_adapter.shioaji.subscription_manager.time",
+                sleepless_time(side_effect=lambda s: sleeps.append(s)),
             ),
         ):
             sub_mgr._resubscribe_all()

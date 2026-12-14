@@ -18,6 +18,7 @@ from hft_platform.feed_adapter.shioaji import client as _shioaji_inner_client
 from hft_platform.feed_adapter.shioaji_client import ShioajiClient
 from hft_platform.observability.metrics import MetricsRegistry
 from tests.unit.shioaji_contracts_helper import mark_contracts_loaded
+from tests.unit.time_stub import sleepless_time
 
 
 class TestShioajiClientFull(unittest.TestCase):
@@ -135,7 +136,7 @@ class TestShioajiClientFull(unittest.TestCase):
             return True
 
         with patch.object(self.client, "_register_callbacks", side_effect=fake_register):
-            with patch("time.sleep", return_value=None):
+            with patch("hft_platform.feed_adapter.shioaji.quote_runtime.time", sleepless_time(return_value=None)):
                 self.client._start_callback_retry(cb)
                 self.client._callbacks_retry_thread.join(timeout=1)
 
@@ -761,7 +762,7 @@ class TestShioajiClientFull(unittest.TestCase):
             if iteration["n"] >= 2:
                 self.client._sub_retry_running = False
 
-        with patch("hft_platform.feed_adapter.shioaji.quote_runtime.time.sleep", side_effect=fake_sleep):
+        with patch("hft_platform.feed_adapter.shioaji.quote_runtime.time", sleepless_time(side_effect=fake_sleep)):
             self.client._start_sub_retry_thread(cb)
             self.client._sub_retry_thread.join(timeout=2)
 
@@ -785,7 +786,7 @@ class TestShioajiClientFull(unittest.TestCase):
             if iteration["n"] >= 2:
                 self.client._sub_retry_running = False
 
-        with patch("hft_platform.feed_adapter.shioaji.quote_runtime.time.sleep", side_effect=fake_sleep):
+        with patch("hft_platform.feed_adapter.shioaji.quote_runtime.time", sleepless_time(side_effect=fake_sleep)):
             with patch.object(self.client, "_ensure_callbacks"):  # prevent it from setting the flag
                 self.client._start_sub_retry_thread(cb)
                 self.client._sub_retry_thread.join(timeout=2)
