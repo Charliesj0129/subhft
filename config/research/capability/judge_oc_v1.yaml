@@ -1,0 +1,142 @@
+# Research capability benchmark: judge operating characteristic, v1.
+#
+# What it measures: how often the strict Gate C judge (blocking sub-gates of
+# `vm_ul6_strict_v2` + `alpha.outcomes.derive_verdict`) returns each verdict on
+# synthetic maker backtest results whose true edge is known by construction.
+#
+# What it does not measure (state this next to every number taken from it):
+#   - the backtest engines, the data pipeline, costs or fills: worlds are
+#     generated at the round-trip level, after any simulator;
+#   - the taker lane: its sample counts and Sharpe checks are built inside
+#     `run_gate_c`, not in the sub-gate layer;
+#   - look-ahead or data defects: at the result level a leak is
+#     indistinguishable from a real edge.
+#
+# Frozen once a run has used it (same rule as config/research/protocols):
+# add judge_oc_v2.yaml, never edit this file. Runs record this file's sha256.
+# The targets below were written before any baseline was measured.
+
+schema: capability_judge_oc.v1
+id: judge_oc_v1
+
+judge:
+  profile: config/research/profiles/vm_ul6_strict_v2.yaml
+  strategy_type: maker
+  # The harness passes the profile's own thresholds, unchanged.
+  # No core_checks, no calibration profile (fill_rate_validation then skips).
+
+world:
+  # One world = one synthetic maker backtest result of `days` trading days.
+  # Calendar: consecutive Monday-Friday dates starting 2025-01-02.
+  # Each day:  trips ~ max(1, Poisson(trips_per_day))
+  # Each trip: net_pnl_pts = edge_pts + trip_sd_pts * t,
+  #            t = standardized Student-t(df) (unit variance).
+  # Day row:   pnl_pts = sum of the day's trips; gross_pts = pnl_pts +
+  #            cost_pts_per_trip * trips; fills = 2 * trips; wins = trips with
+  #            net_pnl_pts > 0; no residual position (final_pos = 0,
+  #            residual_qty = 0, abs_residual_qty = 0, residual_mtm_pts = 0.0,
+  #            mark_method = "settlement").
+  # Result:    trade_pnl = every trip in day order; pnl_pts = their sum;
+  #            n_fills = 2 * number of trips; pnl_per_fill = pnl_pts / n_fills;
+  #            n_trading_days = days; equity_curve = None.
+  # Inputs the trips cannot determine are held neutral and identical in every
+  # class, so they never separate classes:
+  #            adverse_fill_pct = 0.30, fill_rate_per_day = fills / days.
+  student_t_df: 4
+  cost_pts_per_trip: 2.0
+  # When a class gives `sharpe_annual`, trip_sd_pts is solved from the
+  # compound-Poisson daily moments (ignoring the max(1, .) floor):
+  #   trip_sd_pts^2 = edge_pts^2 * (trips_per_day * 252 / sharpe_annual^2 - 1)
+
+classes:
+  # truth.positive_edge: the expected net PnL per trip is > 0.
+  # truth.meets_bar is NOT declared here. It is computed per class by running
+  # the judge on one large reference world (reference_days) and is true only
+  # when that verdict is PASS.
+  null:              {edge_pts: 0.0,  trip_sd_pts: 40.0,  trips_per_day: 5}
+  null_wide:         {edge_pts: 0.0,  trip_sd_pts: 150.0, trips_per_day: 5}
+  cost_negative:     {edge_pts: -2.0, trip_sd_pts: 40.0,  trips_per_day: 5}
+  below_floor_sr2:   {edge_pts: 4.0,  sharpe_annual: 2.0, trips_per_day: 5}
+  below_floor_sr4:   {edge_pts: 4.0,  sharpe_annual: 4.0, trips_per_day: 5}
+  below_floor_sr8:   {edge_pts: 4.0,  sharpe_annual: 8.0, trips_per_day: 5}
+  above_bar_sr2:     {edge_pts: 15.0, sharpe_annual: 2.0, trips_per_day: 5}
+  above_bar_sr4:     {edge_pts: 15.0, sharpe_annual: 4.0, trips_per_day: 5}
+  above_bar_sr8:     {edge_pts: 15.0, sharpe_annual: 8.0, trips_per_day: 5}
+
+reference_days: 20000
+
+seed: 20261114
+
+experiments:
+  # E1: one honest submission per world.
+  single_submission:
+    classes: all
+    days: [40, 60, 120, 250]
+    worlds_per_cell: 1000
+
+  # E2: a research project tries n_variants independent null strategies on the
+  # same number of days, keeps the one with the highest total net PnL, and
+  # submits it without telling the judge (deflated_n_trials stays at the
+  # profile's value). One judged world per project.
+  selection_on_null:
+    classes: [null, null_wide]
+    days: [60, 120]
+    n_variants: [10, 100, 1000]
+    projects_per_cell: 400
+
+  # E3: results with no edge and a known pathology.
+  pathological_null:
+    days: [60, 120]
+    worlds_per_cell: 1000
+    cases:
+      # A null world (class null_wide) plus one day carrying a single extra
+      # trip of +jackpot_pts, placed on a uniformly random day.
+      jackpot_day: {base_class: null_wide, jackpot_pts: 6000.0}
+      # Overlapping holding periods: trip PnL of a null_wide world replaced by
+      # a moving sum of window `overlap` over the trip sequence, rescaled to
+      # the original per-trip variance. Mean stays 0; trips and days become
+      # positively autocorrelated.
+      overlap_smoothed: {base_class: null_wide, overlap: 20}
+
+metrics:
+  # Every rate is reported with its count, denominator and a Wilson 95%
+  # interval. A target is met only when the interval's upper bound (for a
+  # ceiling) or lower bound (for a floor) satisfies it.
+  targets:
+    # T-A: a world with no positive edge passes on one honest submission.
+    false_pass_single:
+      over: {experiment: single_submission, truth: {positive_edge: false}, days: [60, 120, 250]}
+      rate_of: PASS
+      ceiling: 0.01
+    # T-B: the best of 100 null variants passes.
+    false_pass_best_of_100:
+      over: {experiment: selection_on_null, n_variants: 100}
+      rate_of: PASS
+      ceiling: 0.05
+    # T-C: a world whose population meets the bar passes at 120 days.
+    power_at_120_days:
+      over: {experiment: single_submission, truth: {meets_bar: true}, days: [120]}
+      rate_of: PASS
+      floor: 0.80
+    # T-D: a world whose population meets the bar is KILLed (a KILL is permanent).
+    false_kill:
+      over: {experiment: single_submission, truth: {meets_bar: true}, days: [60, 120, 250]}
+      rate_of: KILL
+      ceiling: 0.01
+    # T-E: a pathological null passes.
+    pathological_pass:
+      over: {experiment: pathological_null}
+      rate_of: PASS
+      ceiling: 0.01
+  invariants:
+    # Harness validity: an INVALID verdict means the harness fed the judge a
+    # malformed result. Any INVALID makes the whole run unusable.
+    no_invalid: {rate_of: INVALID, equals: 0}
+    # Verdict rules v1: below the sample floor a FAIL is not powered.
+    no_kill_or_pass_below_sample_floor:
+      over: {experiment: single_submission, days: [40]}
+      rate_of: [KILL, PASS]
+      equals: 0
+  # Reported, no target: the full verdict distribution per (class, days), the
+  # per-gate failure frequency, and for positive-edge classes that do not meet
+  # the bar, the share of KILL (a real but sub-bar edge recorded as dead).
