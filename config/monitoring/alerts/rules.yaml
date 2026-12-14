@@ -1048,7 +1048,7 @@ groups:
 
   - alert: ClickHouseSystemLogSizeCritical
     expr: |
-      sum by (table) (
+      max by (table) (
         clickhouse_table_parts_bytes{database="system", table=~"trace_log|text_log|part_log|query_log"}
       ) > 10 * 1024 * 1024 * 1024
     for: 10m
@@ -1220,7 +1220,7 @@ groups:
 
   # Fill data loss
   - alert: ExecFillDataLossDetected
-    expr: increase(exec_fill_data_loss[5m]) > 0
+    expr: increase(exec_fill_data_loss_total[5m]) > 0
     for: 0s
     labels:
         severity: critical

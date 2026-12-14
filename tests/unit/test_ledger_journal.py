@@ -382,3 +382,79 @@ def test_replay_with_checkpoint_skips_covered_records(tmp_path: Path) -> None:
 
 def _threads() -> list[Any]:
     return threading.enumerate()
+
+
+def test_invalid_frame_identity_and_short_journal(tmp_path):
+    frame = ledger_journal.encode_frame(1, b'{"seq":2}')
+    with pytest.raises(JournalCorruptError, match="does not match"):
+        ledger_journal.scan_bytes(frame)
+    assert not ledger_journal._later_valid_header(b"!" + ledger_journal._MAGIC_BYTES, 0)
+    path = tmp_path / "short"
+    path.touch()
+    book = PendingExposureLedger()
+    book.set_strategy_position("s", "X", 0)
+    with pytest.raises(JournalCorruptError, match="before the checkpoint"):
+        replay_ledger(path, snapshot=book.snapshot())
+
+
+@pytest.mark.asyncio
+async def test_journal_lifecycle_and_failure_without_metrics(tmp_path, monkeypatch):
+    monkeypatch.setattr(ledger_journal, "get_metrics", lambda: None)
+    journal = LedgerJournal(tmp_path / "log")
+    with pytest.raises(ledger_journal.JournalError, match="not started"):
+        await journal.wait_durable(1)
+    journal.start()
+    try:
+        with pytest.raises(ledger_journal.JournalError, match="already started"):
+            journal.start()
+        journal._publish(0)
+        journal._fail("first", None)
+        journal._fail("second", None)
+        with pytest.raises(JournalFailedError, match="first"):
+            await journal.wait_durable(1)
+    finally:
+        assert journal.close()
+    closed = LedgerJournal(tmp_path / "closed")
+    assert closed.close()
+    with pytest.raises(ledger_journal.JournalError, match="closed"):
+        closed.start()
+
+
+@pytest.mark.asyncio
+async def test_join_timeout_keeps_writer_fd_open(tmp_path):
+    entered = threading.Event()
+    release = threading.Event()
+
+    def block_batch(count, elapsed):
+        entered.set()
+        release.wait(5)
+
+    journal = LedgerJournal(tmp_path / "timeout", on_batch=block_batch)
+    journal.start()
+    try:
+        journal.append({"seq": 1})
+        assert await asyncio.to_thread(entered.wait, 3)
+        assert not journal.close(timeout_s=0)
+        assert os.fstat(journal._fd).st_size > 0
+    finally:
+        release.set()
+        assert journal.close()
+
+
+def test_spurious_wakeup_and_shutdown_drain_without_event_loop(tmp_path, monkeypatch):
+    path = tmp_path / "log"
+    journal = LedgerJournal(path)
+
+    def wake():
+        journal.append({"seq": 1})
+        journal._stopping = True
+
+    try:
+        journal._wake.set()
+        # Drive both wakes synchronously so the first one observes an empty buffer.
+        events = iter([lambda: None, wake])
+        monkeypatch.setattr(journal._wake, "wait", lambda: next(events)())
+        journal._drain()
+        assert read_journal(path).last_seq == 1
+    finally:
+        journal.close()

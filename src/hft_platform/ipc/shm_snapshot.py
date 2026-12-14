@@ -17,12 +17,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 
+from hft_platform.ipc import SHM_ROOT as _SHM_ROOT
+
 if sys.platform == "win32":
     fcntl = None
 else:
     import fcntl
 
-_SHM_ROOT = Path("/dev/shm")  # nosec B108
 _MAGIC = b"HFTSHM01"
 _HEADER = struct.Struct("<8sQQ")
 _VERSION = struct.Struct("<Q")

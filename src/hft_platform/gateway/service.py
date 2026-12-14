@@ -292,6 +292,19 @@ class GatewayService:
                 self._record_latency(t0)
                 return
 
+        # Strategy producers can omit keys. Recovery uncertainty still applies.
+        if (
+            not key
+            and getattr(self._dedup, "recovery_incomplete", False) is True
+            and intent_type_value not in (int(IntentType.CANCEL), int(IntentType.FORCE_FLAT))
+        ):
+            self._rejected += 1
+            self._emit_reject("DEDUP_CAPACITY")
+            self._emit_trace("gateway_reject", getattr(intent, "trace_id", ""), {"reason": "DEDUP_CAPACITY"})
+            self._feed_back_capacity_refusal(intent, order_key_for(intent))
+            self._record_latency(t0)
+            return
+
         # Step 1: Dedup check
         if key:
             protected_check = getattr(type(self._dedup), "check_or_reserve_protected", None)
@@ -574,7 +587,7 @@ class GatewayService:
                 if intent_type_value == int(IntentType.NEW):
                     self._send_rejection_feedback(intent, "command_build_failed")
                 raise
-            if self._admission is not None and not self._admit_command(
+            if not self._admit_command(
                 cmd,
                 intent,
                 key,

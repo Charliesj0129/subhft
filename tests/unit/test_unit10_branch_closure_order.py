@@ -151,3 +151,89 @@ def test_phantom_entry_claim_cannot_change_between_the_two_reads_of_a_release():
     with pytest.raises(AttributeError):
         record.claim = object()
     assert record.claim is None
+
+
+def test_lazy_adapter_state_and_closed_pool_sentinels():
+    import queue
+    from types import SimpleNamespace
+
+    from hft_platform.order import adapter as mod
+    from hft_platform.order import broker_worker as bw
+
+    owner = OrderAdapter.__new__(OrderAdapter)
+    assert mod._unknown_hold_state(owner) == ({}, set())
+    owner._defer_log("info", "queued", {})
+    assert owner._deferred_logs.popleft() == ("info", "queued", {})
+    with patch.object(mod, "BrokerCallPool") as pool:
+        assert owner._get_broker_pool() is owner._get_broker_pool()
+        pool.assert_called_once()
+    core = SimpleNamespace(queue=queue.Queue())
+    core.queue.put(bw._STOP)
+    assert bw._PoolCore._reject_unstarted(core, bw.BrokerPoolClosed()) == 0
+
+
+@pytest.mark.asyncio
+async def test_unknown_requery_handles_retirement_and_deferred_settlement(adapter):
+    from unittest.mock import AsyncMock
+
+    admission = MagicMock()
+    adapter._admission = admission
+    admission.cmd_id_for.return_value = None
+    adapter._admission_refused_for_key("gone")
+    admission.terminal.assert_not_called()
+    admission.unknown_held.side_effect = lambda c: c != 1
+    admission.order_key_of.side_effect = lambda c: None if c == 2 else "pending"
+    adapter._unknown_empty_id_listings = {1: 2}
+    adapter._unknown_escalated = {1, 2}
+    adapter._restart_recovery = MagicMock(armed=True)
+    adapter._settle_escalated_unknowns(admission)
+    assert not adapter._unknown_empty_id_listings and not adapter._unknown_escalated
+    admission.unknown_terminals.return_value = [(2, "gone"), (3, "unsettled")]
+    admission.terminal_when_applied.return_value = False
+    adapter._unknown_requery_task = asyncio.get_running_loop().create_future()
+    adapter._start_unknown_terminal_requery()
+    assert not adapter._unknown_requery_task.done()
+    adapter._unknown_requery_task.cancel()
+    with patch.object(OrderAdapter, "_list_open_orders_once", AsyncMock(return_value=[])):
+        assert await adapter.requery_unknown_terminals() == 0
+    admission.terminal_when_applied.assert_called_once_with(3, 0, broker_gone=True)
+    adapter._restart_recovery.escalate.return_value = False
+    adapter._storm_guard = None
+    adapter._escalate_unknown_hold(3, "pending")
+    assert adapter._unknown_escalated == {3}
+
+
+def test_terminal_eviction_preserves_reused_live_trace(adapter):
+    adapter._recently_terminal_max = 1
+    for key in ("first", "second"):
+        adapter.live_orders[key] = object()
+        adapter._cmd_trace_id_map[key] = "active"
+        adapter._record_recent_terminal(key, "done")
+    assert "first" not in adapter._recently_terminal_orders
+    adapter._recently_terminal_orders["second"] = (-1, "done")
+    assert not adapter._is_recently_terminal("second")
+    assert adapter._cmd_trace_id_map == {"first": "active", "second": "active"}
+
+
+@pytest.mark.asyncio
+async def test_changed_admission_duplicate_and_pool_refusal(adapter):
+    from unittest.mock import AsyncMock
+
+    from hft_platform.order import adapter as mod
+    from hft_platform.order.broker_worker import BrokerPoolClosed
+
+    cmd = _command(_intent("dup"))
+    adapter._admission = MagicMock()
+    adapter._admission.matches_unsent.return_value = False
+    assert not adapter._send_guard(cmd, object())
+    with (
+        patch.object(OrderAdapter, "_order_mode_refusal", return_value=None),
+        patch.object(OrderAdapter, "_refuse_live_duplicate", return_value=True) as duplicate,
+    ):
+        assert not await adapter._dispatch_to_api(cmd)
+        duplicate.assert_called_once()
+    fn = MagicMock()
+    assert await adapter._call_api("place_order", fn, intent=cmd.intent) is mod._ADMISSION_REFUSED
+    with patch.object(OrderAdapter, "_run_blocking_call", AsyncMock(side_effect=BrokerPoolClosed)):
+        assert await adapter._call_api("list_orders", fn) is mod._GUARD_TIMEOUT
+    fn.assert_not_called()

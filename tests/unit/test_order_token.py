@@ -337,3 +337,16 @@ def test_fubon_translation_carries_the_token_as_user_def(state_path):
 
     assert translated["user_def"] == token
     assert encode_user_def(translated["user_def"]) == token
+
+
+def test_no_retry_and_repeated_heartbeat_start(state_path):
+    allocator = OrderTokenAllocator()
+    allocator.join_retry()
+    allocator.boot(str(state_path), lambda: 0)
+    try:
+        allocator._start_heartbeat()
+        thread = allocator._hb_thread
+        allocator._start_heartbeat()
+        assert thread is allocator._hb_thread and thread.is_alive()
+    finally:
+        allocator.close()

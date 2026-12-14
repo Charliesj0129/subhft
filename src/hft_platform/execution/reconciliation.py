@@ -210,6 +210,7 @@ class ReconciliationService:
         #: ``_latch_release_after`` of them; the kill-switch exit acts only on
         #: a recent one (``positions_verified_mono_ns``).
         self._clean_sync_streak: int = 0
+        self._sampled_latch: dict[str, Any] | None = None
         self._verified_mono_ns: int = 0
         self._latch_release_after: int = max(1, int(os.environ.get("HFT_RECON_LATCH_RELEASE_AFTER_CLEAN", "2")))
         self._unverifiable_reduce_only: bool = False
@@ -237,12 +238,18 @@ class ReconciliationService:
 
     def _not_verified(self) -> None:
         self._clean_sync_streak = 0
+        self._sampled_latch = None
         self._verified_mono_ns = 0
 
-    async def _verified(self) -> None:
-        """A trusted sync found the books equal: count it, and end a mismatch latch once due."""
-        self._clean_sync_streak += 1
+    async def _verified(self, sampled_latch: dict[str, Any] | None) -> None:
+        """Only samples collected for the same durable stop can authorize its release."""
         self._verified_mono_ns = time.monotonic_ns()
+        if sampled_latch != self._sampled_latch:
+            self._clean_sync_streak = 0
+            self._sampled_latch = sampled_latch
+        if sampled_latch is None:
+            return
+        self._clean_sync_streak += 1
         if self._clean_sync_streak < self._latch_release_after:
             return
         streak = self._clean_sync_streak
@@ -250,7 +257,7 @@ class ReconciliationService:
             released = await asyncio.to_thread(
                 manual_latches.release_when,
                 manual_latches.RECONCILIATION_MISMATCH,
-                lambda _record: True,
+                lambda record: record == sampled_latch,
                 reason=f"{streak} consecutive trusted reconciliations found no discrepancy",
                 actor="engine:reconciliation",
             )
@@ -472,6 +479,8 @@ class ReconciliationService:
         # never reaches it, "Portfolio Sync Failed") says everything it did.
         t0 = time.monotonic()
         try:
+            # A stop created during the broker query needs its own clean samples.
+            sampled_latch = await asyncio.to_thread(manual_latches.snapshot, manual_latches.RECONCILIATION_MISMATCH)
             # Fence the whole sample. The broker snapshot is fetched BEFORE the
             # local one, so a fill landing between the two reads describes two
             # different moments: it can make the older broker quantity equal the
@@ -885,7 +894,7 @@ class ReconciliationService:
                     # StormGuard can de-escalate from HALT.
                     self.storm_guard.set_reconciliation_hold(False)
                 self._halt_triggered = False
-                await self._verified()
+                await self._verified(sampled_latch)
                 if sync_log_due:
                     logger.info(
                         "Portfolio Sync Complete - No discrepancies",

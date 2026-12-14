@@ -132,7 +132,22 @@ def test_script_names_only_existing_agent_files() -> None:
     assert missing == []
 
 
-CRITICAL_FILES = ("core/settlement.py", "core/write_all.py", "risk/admission_journal.py")
+CRITICAL_FILES = (
+    "core/settlement.py",
+    "core/write_all.py",
+    "risk/admission_journal.py",
+    "risk/kill_switch.py",
+    "risk/manual_latches.py",
+    "risk/latch_record.py",
+    "ops/release_audit.py",
+    "gateway/dedup_snapshot.py",
+    "gateway/dedup.py",
+    "gateway/exposure.py",
+    "execution/normalizer.py",
+    "execution/auto_recovery.py",
+    "execution/fill_validation.py",
+    "observability/metric_write.py",
+)
 
 
 def _full_report(path, rates, prefix=""):
@@ -164,7 +179,9 @@ def test_critical_file_cannot_hide_behind_domain_averages(tmp_path, filename, fa
     import xml.etree.ElementTree as ET
 
     gate = _load_module()
-    path = _full_report(tmp_path / "coverage.xml", {**gate.PACKAGE_FLOORS, "core": 100})
+    path = _full_report(
+        tmp_path / "coverage.xml", {**gate.PACKAGE_FLOORS, "core": 100, "ops": 100, "observability": 100}
+    )
     tree = ET.parse(path)
     module = tree.find(f".//class[@filename='{filename}']")
     line = module.find("./lines/line")
@@ -190,6 +207,8 @@ def test_full_report_must_include_all_ratcheted_packages_at_their_own_floor(tmp_
     }
     path = tmp_path / "coverage.xml"
     rates[prefix + "core"] = 100
+    rates[prefix + "ops"] = 100
+    rates[prefix + "observability"] = 100
     assert gate.main(_full_report(path, rates, prefix), require_all=True) == 0
     del rates[prefix + "risk"]
     assert gate.main(_full_report(path, rates, prefix), require_all=True) == 1

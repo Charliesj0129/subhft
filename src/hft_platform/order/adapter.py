@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import yaml
 from structlog import get_logger
 
+from hft_platform.contracts.execution import require_open_orders
 from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, OrderIntent, Side, StormGuardState
 from hft_platform.core import timebase
 from hft_platform.core.order_ids import OrderIdResolver
@@ -843,7 +844,11 @@ class OrderAdapter:
             return 0
         working: set[str] = set()
         for trade in trades:
-            working |= self._broker_ids_of(trade)
+            identities = self._broker_ids_of(trade)
+            if not identities:
+                # A partially identified response cannot prove any held order gone.
+                return 0
+            working |= identities
         retired = 0
         for cmd_id, broker_id in held:
             if not admission.unknown_held(cmd_id):
@@ -1883,7 +1888,7 @@ class OrderAdapter:
         if lister is None:
             return None
         try:
-            return list(
+            return require_open_orders(
                 await asyncio.wait_for(
                     self._run_blocking_call(lister),
                     timeout=getattr(self, "_phantom_lookup_timeout_s", 15.0),
@@ -2080,32 +2085,16 @@ class OrderAdapter:
             return ids
         id_keys = ("seq_no", "seqno", "ord_no", "ordno", "order_id", "id")
         status_keys = ("id", "seq_no", "seqno", "ord_no", "ordno")
-        if isinstance(trade, dict):
-            holders: list[tuple[Any, tuple[str, ...]]] = [(trade, id_keys)]
-            order = trade.get("order")
-            if isinstance(order, dict):
-                holders.append((order, id_keys))
-            status = trade.get("status")
-            if isinstance(status, dict):
-                holders.append((status, status_keys))
-            for holder, keys in holders:
-                for key in keys:
-                    val = holder.get(key)
-                    if val:
-                        ids.add(str(val))
-            return ids
-        holders = [(trade, id_keys)]
-        order = getattr(trade, "order", None)
-        if order:
-            holders.append((order, id_keys))
-        status = getattr(trade, "status", None)
-        if status:
-            holders.append((status, status_keys))
-        for holder, keys in holders:
-            for attr in keys:
-                val = getattr(holder, attr, None)
-                if val:
-                    ids.add(str(val))
+        for field, keys in (("", id_keys), ("order", id_keys), ("status", status_keys)):
+            holder = trade
+            if field:
+                holder = trade.get(field) if isinstance(trade, dict) else getattr(trade, field, None)
+            if holder is None:
+                continue
+            for key in keys:
+                value = holder.get(key) if isinstance(holder, dict) else getattr(holder, key, None)
+                if (type(value) is int and value > 0) or (isinstance(value, str) and value and value == value.strip()):
+                    ids.add(str(value))
         return ids
 
     def _is_broker_trade(self, trade: Any) -> bool:
@@ -2314,7 +2303,7 @@ class OrderAdapter:
         # _rejection_sink.put_nowait; we intentionally release the lock
         # before that to avoid holding the phantom lock across queue I/O.
         expired: list[tuple[str, OrderIntent]] = []
-        unverified: list[tuple[str, _PhantomEntry]] = []
+        unverified: list[tuple[str, str, _PhantomClaim]] = []
         with self._phantom_lock:
             records_dict = self._get_phantom_records()
             for pkey, record in due:
@@ -2330,15 +2319,12 @@ class OrderAdapter:
                     # Its claimed fill already freed the slot; no Trade came to
                     # confirm the claim. No second release, and it cannot claim
                     # another fill; the claim waits for a late Trade (below).
-                    unverified.append((pkey, record))
+                    unverified.append((pkey, record.symbol, record.claim))
                     continue
                 expired.append((pkey, record.intent))
                 placed = record.side if record.side != -1 else _phantom_side(record.intent.side)
                 self._get_expired_phantoms().append((now_mono, pkey, record.symbol, placed))
-        for pkey, record in unverified:
-            claim = record.claim
-            if claim is None:
-                continue
+        for pkey, symbol, claim in unverified:
             # Still unsettled: a Trade that comes back after the TTL is judged
             # against it (``_bind_late_trade``) -- confirmed, no cancel; refuted,
             # cancelled and marked finished. Counted ``unverified`` only if no
@@ -2347,7 +2333,7 @@ class OrderAdapter:
             logger.warning(
                 "phantom_claim_kept_after_ttl",
                 phantom_key=pkey,
-                symbol=record.symbol,
+                symbol=symbol,
                 claimed_ordno=claim.ordno,
                 ttl_s=ttl_s,
             )

@@ -244,3 +244,17 @@ def test_unit08_probe_exits_one_with_the_ledger_off_because_both_sells_are_appro
         runpy.run_path(str(PROBE), run_name="__main__")
     assert raised.value.code == 1
     assert "approved=2" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fault", ["reject_all", "no_reservation", "failed_mark"])
+def test_unit08_probe_rejects_incomplete_order_lifecycle(monkeypatch, fault):
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "enforce")
+    if fault == "reject_all":
+        monkeypatch.setattr(adm.SharedAdmission, "admit", lambda self, cmd: (False, "blocked"))
+    elif fault == "no_reservation":
+        monkeypatch.setattr(adm.SharedAdmission, "admit", lambda self, cmd: (cmd.cmd_id == 1, "missing"))
+    else:
+        monkeypatch.setattr(adm.SharedAdmission, "mark_sent", lambda self, cmd_id: False)
+    with pytest.raises(SystemExit) as raised:
+        runpy.run_path(str(PROBE), run_name="__main__")
+    assert raised.value.code == 1

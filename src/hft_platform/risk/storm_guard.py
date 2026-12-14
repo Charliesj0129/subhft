@@ -909,7 +909,7 @@ class StormGuard:
                 elif self.state >= StormGuardState.STORM:
                     cooldown_s_for_log = self._storm_cooldown_s
                     cooldown_ok = (now - self._storm_entry_ts) >= self._storm_cooldown_s
-                elif self.state >= StormGuardState.WARM:
+                else:  # Only WARM can de-escalate below STORM.
                     cooldown_s_for_log = self._warm_cooldown_s
                     # If ``_warm_entry_ts`` is 0.0 (never set, e.g. legacy state
                     # restored before P4), treat as immediate cooldown elapsed
@@ -917,9 +917,6 @@ class StormGuard:
                     # forever; new WARM entries always set the timestamp so
                     # this only matters during the upgrade window.
                     cooldown_ok = self._warm_entry_ts == 0.0 or (now - self._warm_entry_ts) >= self._warm_cooldown_s
-                else:
-                    cooldown_s_for_log = 0.0
-                    cooldown_ok = True
 
                 if cooldown_ok:
                     self._de_escalate_count += 1

@@ -528,3 +528,101 @@ def test_enforced_boot_rejects_an_unbound_participant(monkeypatch, missing):
     system.exec_service._admission = shared
     system.gateway_service._admission = shared
     assert _admission_journal(system) is shared.durable_journal
+
+
+def test_missing_engine_controls_never_default_to_allow():
+    engine = MagicMock(validators=[])
+    with pytest.raises(RuntimeError, match="validator unavailable"):
+        adm.engine_limit_provider(engine)("s")
+    engine.storm_guard.state = True
+    with pytest.raises(RuntimeError, match="unknown StormGuard"):
+        adm.engine_reduce_only_provider(engine)("s")
+    with pytest.raises(ValueError, match="capacity"):
+        adm.SharedAdmission(str, int, int, bool, capacity=0)
+
+
+@pytest.mark.parametrize(
+    "field,value,reason",
+    [
+        ("position", True, adm.R_POSITION_UNAVAILABLE),
+        ("halted", None, adm.R_LIMIT_UNAVAILABLE),
+        ("account", "", adm.R_ACCOUNT_UNAVAILABLE),
+    ],
+)
+def test_recheck_provider_failure_preserves_reservation(field, value, reason):
+    import numpy as np
+
+    shared, state = _admission(position=np.int64(0))
+    cmd = _cmd(1, _intent(1, Side.BUY))
+    assert shared.admit(cmd) == (True, adm.OK)
+    state[field] = value
+    assert shared.revalidate(cmd) == (False, reason)
+    assert shared.quantity(1) == 1
+
+
+def test_admission_capacity_and_invalid_inputs():
+    shared, _ = _admission(limit=-1)
+    cmd = _cmd(1, _intent(1, Side.BUY))
+    assert shared.admit(cmd) == (False, adm.R_LIMIT_UNAVAILABLE)
+    shared, _ = _admission(limit=5)
+    shared._capacity = 1
+    invalid = _cmd(2, _intent(2, Side.BUY, intent_type=True))
+    assert shared.admit(invalid) == shared.revalidate(invalid) == (False, adm.R_UNSUPPORTED)
+    assert shared.revalidate(_cmd(3, _intent(3, Side.BUY, intent_type=IntentType.CANCEL))) == (True, adm.OK)
+    assert shared.admit(_cmd(4, _intent(4, Side.BUY, qty=0))) == (False, adm.R_PENDING_LIMIT)
+    assert shared.admit(cmd)[0]
+    assert shared.admit(_cmd(5, _intent(5, Side.BUY))) == (False, adm.R_CAPACITY)
+    key = shared._by_cmd[1]
+    shared._by_cmd[1] = ("different", *key[1:])
+    assert shared.revalidate(cmd) == (False, adm.R_ACCOUNT_CHANGED)
+
+
+@pytest.mark.asyncio
+async def test_authorization_rechecks_controls_after_durability():
+    journal = MagicMock(spec=adm.AdmissionJournal, ready=True, return_value=True)
+    shared, state = _admission(journal=journal)
+    cmd = _cmd(1, _intent(1, Side.BUY))
+    assert not await shared.authorize_send(cmd, lambda: True)
+    assert shared.admit(cmd)[0]
+    journal.confirm = AsyncMock(side_effect=lambda: state.update(position=None))
+    assert not await shared.authorize_send(cmd, lambda: True)
+    journal.confirm.assert_awaited_once()
+
+
+def test_fault_journal_rejection_latches_revalidation():
+    shared, _ = _admission(journal=lambda record: False)
+    assert shared._fault_reason(adm.ExposureError("fault", {"seq": 1})) == adm.R_JOURNAL
+    assert shared.revalidate(_cmd(1, _intent(1, Side.BUY))) == (False, adm.R_JOURNAL)
+
+
+def test_missing_index_cannot_release_unrelated_exposure():
+    shared, _ = _admission()
+    assert shared.admit(_cmd(1, _intent(1, Side.BUY)))[0]
+    shared._by_cmd[2] = None
+    shared._by_cmd[3] = None
+    assert not shared.release_id(2)
+    shared.terminal(3, 0)
+    assert shared.pending_quantities("TXF", "s") == (1, 0)
+
+
+def test_optional_halt_observers_and_idempotent_hold_release():
+    guard = StormGuard()
+    guard.set_state_sink(None)
+    guard.release_boot_recovery_hold()
+    guard.release_boot_recovery_hold()
+    observer = MagicMock(side_effect=RuntimeError)
+    guard.add_halt_exempt_sink(observer)
+    guard.set_halt_exempt_sink(observer)
+    guard._notify_halt_exempt_revoked("s")
+    assert observer.call_count == 2
+
+
+def test_typed_trace_missing_identity_and_malformed_frame():
+    engine = MagicMock()
+    engine.typed_frame_view.return_value.trace_id = ""
+    frame = ("typed_intent_v1", *range(1, 16))
+    traced = RiskEngine._trace_typed_command(engine, frame, 1, 2, 3)
+    assert isinstance(traced[13], str) and traced[13]
+    assert traced[:13] == frame[:13] and traced[14:] == frame[14:]
+    assert RiskEngine._trace_typed_command(engine, (), 2, 3, 4) == ()
+    assert engine._emit_trace.call_args.args[1].trace_id == "invalid-typed-command:4:2"

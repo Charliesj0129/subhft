@@ -34,6 +34,47 @@ def targets(spec: str) -> dict[str, list[tuple[str, str]]]:
     return units
 
 
+def measurement_command(command: str) -> bool:
+    """Recognize the inventory's direct benchmark and pytest invocations as inert text."""
+    if not re.fullmatch(r"[a-zA-Z0-9_./= :+-]+", command):
+        return False
+    args = command.split()
+    while args and re.fullmatch(r"UV_(?:CACHE_DIR|OFFLINE|NO_SYNC)=.+", args[0]):
+        args.pop(0)
+    # A single CPU selection changes placement only. Validate the entire
+    # underlying measurement as usual, without executing either command.
+    if len(args) > 3 and args[:2] == ["taskset", "-c"] and args[2].isdigit():
+        args = args[3:]
+    if args[:2] == ["uv", "run"]:
+        args = args[2:]
+        if args[:1] == ["--no-sync"]:
+            args = args[1:]
+    if not args or any(arg in {"--help", "-h", "--version", "--collect-only", "--co"} for arg in args):
+        return False
+    if args[0] in {"python", "python3", ".venv/bin/python"}:
+        args = args[1:]
+        if args[:1] == ["-u"]:
+            args = args[1:]
+        if args[:2] != ["-m", "pytest"]:
+            return bool(args and re.fullmatch(r"scripts/roadmap/[a-zA-Z0-9_]+[.]py", args[0]))
+        args = args[1:]
+    if args[:1] != ["pytest"]:
+        return False
+    seen_test = False
+    args = args[1:]
+    while args:
+        arg = args.pop(0)
+        if arg in {"-q", "-v", "--no-cov"}:
+            continue
+        if arg == "-n" and args and (args[0].isdigit() or args[0] == "auto"):
+            args.pop(0)
+            continue
+        if not re.fullmatch(r"tests/(?:[a-zA-Z0-9_-]+/)*test_[a-zA-Z0-9_]+[.]py(?:::[a-zA-Z0-9_]+)*", arg):
+            return False
+        seen_test = True
+    return seen_test
+
+
 def check_unit(text: str, expected: list[tuple[str, str]]) -> list[tuple[str, str]]:
     lines = text.splitlines()
     if lines.count(HEADER) != 1:
@@ -56,13 +97,15 @@ def check_unit(text: str, expected: list[tuple[str, str]]) -> list[tuple[str, st
         references = REFERENCE.findall(command)
         commands = re.findall(r"`([^`]+)`", command)
         if "MET" in (local, production) and (
-            not any(REFERENCE.search(cmd) for cmd in commands)
+            not commands
+            or not all(measurement_command(cmd) for cmd in commands)
             or measured.casefold() in {"—", "-", "unmeasured", "not measured", "n/a", "未量測"}
             or notes == "—"
         ):
             raise ValueError(f"{name}: MET requires a command, observation and evidence")
         for path in references:
-            if ".." in Path(path).parts or not (ROOT / path).is_file():
+            candidate = ROOT / path
+            if ".." in Path(path).parts or not candidate.is_file() or not candidate.resolve().is_relative_to(ROOT):
                 raise ValueError(f"{name}: missing command input {path}")
         results.append((local, production))
     if len(results) != len(expected):
@@ -72,7 +115,11 @@ def check_unit(text: str, expected: list[tuple[str, str]]) -> list[tuple[str, st
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument(
+        "--require-complete", action="store_true", help="reject any outstanding local or production row"
+    )
+    args = parser.parse_args()
+    incomplete = False
     local: Counter[str] = Counter()
     production: Counter[str] = Counter()
     try:
@@ -82,7 +129,10 @@ def main() -> int:
                 rows = check_unit(path.read_text(), expected)
             except ValueError as exc:
                 raise ValueError(f"{path.name}: {exc}") from exc
-            for kernel, service in rows:
+            for (metric, _), (kernel, service) in zip(expected, rows, strict=True):
+                if args.require_complete and (kernel != "MET" or service != "MET"):
+                    incomplete = True
+                    sys.stderr.write(f"U{unit} {metric} local={kernel} production={service}\n")
                 local[kernel] += 1
                 production[service] += 1
             sys.stdout.write(
@@ -96,7 +146,7 @@ def main() -> int:
         f"P0 inventory: {local.total()} targets. Recorded statuses only, no measurements rerun.\n"
         f"Local {dict(local)}\nProduction {dict(production)}\n"
     )
-    return 0
+    return int(incomplete)
 
 
 if __name__ == "__main__":

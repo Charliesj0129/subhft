@@ -178,8 +178,13 @@ async def test_other_strategies_continue_when_one_is_broken(make_runner):
 
     # Send more events - fast_one should still receive them
     fast_calls_before = len(fast_strat._calls)
-    for _ in range(5):
-        await runner.process_event(_make_event())
+    # A scheduler pause can outlast the 100 ms recovery window. Keep the runner
+    # one tick before recovery while leaving the event loop's clock alone.
+    last_blocked_ns = runner._timeout_broken_at_ns["slow_one"] + runner._timeout_recover_ns - 1
+    with patch("hft_platform.strategy.runner.time", wraps=time) as clock:
+        clock.monotonic_ns.return_value = last_blocked_ns
+        for _ in range(5):
+            await runner.process_event(_make_event())
 
     assert len(fast_strat._calls) == fast_calls_before + 5
     # slow_one should NOT have received the extra 5

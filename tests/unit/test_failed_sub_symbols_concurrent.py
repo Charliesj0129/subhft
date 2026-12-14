@@ -202,30 +202,24 @@ def test_retry_loop_bounded_pass_does_not_livelock_under_appends() -> None:
     d: deque[int] = deque(range(10))
     visited: list[int] = []
 
+    first_pop = threading.Event()
+    appended = threading.Event()
+
     def append_once_then_stop() -> None:
-        # Quick burst of appends after the drainer started.
-        threading.Event().wait(0.001)
-        for v in range(100, 110):
-            d.append(v)
+        if first_pop.wait(1):
+            d.extend(range(100, 110))
+            appended.set()
 
     t_app = threading.Thread(target=append_once_then_stop, daemon=True)
     t_app.start()
-
     pending = len(d)
-    for _ in range(pending):
-        try:
-            sym = d.popleft()
-        except IndexError:
-            break
-        visited.append(sym)
-        # Simulate work; peer thread is appending during this loop.
-        threading.Event().wait(0.0001)
+    for index in range(pending):
+        visited.append(d.popleft())
+        if index == 0:
+            first_pop.set()
+            assert appended.wait(1)
 
     t_app.join(timeout=1)
-
-    # Bounded by initial ``pending=10``, the drainer must have visited
-    # AT MOST 10 items (it could be fewer if popleft saw an empty deque
-    # mid-pass, though unlikely here).
-    assert len(visited) <= 10, (
-        f"Drainer visited {len(visited)} items but was bounded to 10 at entry. Bounded-pass invariant broken."
-    )
+    assert not t_app.is_alive()
+    assert visited == list(range(10))
+    assert list(d) == list(range(100, 110))
