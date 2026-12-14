@@ -1,0 +1,613 @@
+# promtool unit tests for the safety-latch alerts: the stops that hold HALT or reduce-only
+# (StormGuard, kill switch, durable manual latches, reconciliation trust, fill loss, strategy
+# quarantine, platform reduce-only and the re-arm requirement).
+#
+# Run:  make alert-rules-test   (also the `alert-rules` job of .github/workflows/ci.yml)
+#       which is, for this file:
+#         docker run --rm --entrypoint promtool -v "$PWD:/w:ro" -w /w \
+#           prom/prometheus:v2.55.1 test rules config/monitoring/alerts/safety_latch_test.yaml
+# (v2.55.1 is the version docker-compose.yml runs.)
+#
+# Cost: promtool evaluates every rule of rule_files at every evaluation_interval step up to the
+# largest eval_time of each group, so a group costs (largest eval_time / evaluation_interval) x the
+# rules loaded, whatever its series hold. No group here runs past 8 m: the longest `for:` is
+# StormGuardHaltStuck's 5 m, and FillEvictionDetected needs its 5 m rate() window to roll past the
+# last increase to prove it goes quiet again.
+#
+# Every alert has a positive control (the state it was written for fires with the exact labels and
+# rendered annotations) and a negative one (the neighbouring value, a healthy 0, or a blip shorter
+# than `for:`). Where a rule has a `for:`, a case asserts it quiet at the last evaluation before
+# `for:` has elapsed and firing at the first one after. evaluation_interval is 1 m (production
+# evaluates every 5 s), so StrategyQuarantineUndurable's `for: 30s` is pending at the first
+# evaluation and firing at the next.
+#
+# Reading of the rules, from writing these:
+#   * StrategyQuarantinePersistFailing reads increase() of a labelled counter. The governor creates
+#     the {strategy=...} child on the first failed write, with .inc() (strategy_governor.py,
+#     _log_persist_outcome), and nothing pre-creates it, so that child is born at 1: increase() over
+#     a window holding only 1s is 0, and the first failed write of a strategy cannot fire the alert
+#     (the group "StrategyQuarantinePersistFailing is blind to a counter born at 1" pins it). The
+#     second failure, or a child created at 0, does fire it. StrategyQuarantineUndurable is the
+#     alert that covers that first failure.
+#   * ManualRearmRequired carries scope (platform or strategy) as a label but its annotations do
+#     not name it, so the page text is the same for both.
+
+rule_files:
+  - rules.yaml
+  - slo_recording_rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # ── StormGuardHalt / StormGuardHaltStuck ────────────────────────────────────────
+  - interval: 1m
+    name: StormGuardHalt fires on mode 3 and names the reason the HALT was entered for
+    input_series:
+      - series: 'stormguard_mode{strategy="system"}'
+        values: "3+0x2 0+0x4"
+      - series: 'stormguard_halt_reason{reason="KILL_SWITCH_FILE"}'
+        values: "1+0x2 0+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StormGuardHalt
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              strategy: system
+            exp_annotations:
+              summary: "StormGuard HALT Triggered"
+              description: >-
+                New orders are blocked. Entered for: KILL_SWITCH_FILE. `hft risk status` lists
+                the latches holding it.
+              runbook_url: "docs/runbooks/StormGuardHalt.md"
+      - eval_time: 4m
+        alertname: StormGuardHalt
+        exp_alerts: []
+
+  - interval: 1m
+    name: StormGuardHalt fires when no halt reason series is exported and says so
+    input_series:
+      - series: 'stormguard_mode{strategy="system"}'
+        values: "3+0x3"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StormGuardHalt
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              strategy: system
+            exp_annotations:
+              summary: "StormGuard HALT Triggered"
+              description: >-
+                New orders are blocked. Entered for: unknown (stormguard_halt_reason not
+                exported). `hft risk status` lists the latches holding it.
+              runbook_url: "docs/runbooks/StormGuardHalt.md"
+
+  - interval: 1m
+    name: StormGuardHalt stays quiet below HALT (NORMAL, WARM, STORM)
+    input_series:
+      - series: 'stormguard_mode{strategy="system"}'
+        values: "0 1 2 2 2 2"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StormGuardHalt
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: StormGuardHalt
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: StormGuardHalt
+        exp_alerts: []
+
+  - interval: 1m
+    name: StormGuardHaltStuck is quiet at 4 m of HALT and fires at 5 m
+    input_series:
+      - series: 'stormguard_mode{strategy="system"}'
+        values: "3+0x7"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: StormGuardHaltStuck
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: StormGuardHaltStuck
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              strategy: system
+            exp_annotations:
+              summary: "StormGuard stuck in HALT for >5 minutes"
+              description: >-
+                StormGuard has been in HALT state for over 5 minutes. Manual intervention may be
+                required.
+              runbook_url: "docs/runbooks/StormGuardHalt.md"
+      - eval_time: 6m
+        alertname: StormGuardHaltStuck
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              strategy: system
+            exp_annotations:
+              summary: "StormGuard stuck in HALT for >5 minutes"
+              description: >-
+                StormGuard has been in HALT state for over 5 minutes. Manual intervention may be
+                required.
+              runbook_url: "docs/runbooks/StormGuardHalt.md"
+
+  - interval: 1m
+    name: StormGuardHaltStuck stays quiet when HALT clears before 5 m
+    input_series:
+      - series: 'stormguard_mode{strategy="system"}'
+        values: "3+0x3 0+0x6"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: StormGuardHaltStuck
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: StormGuardHaltStuck
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: StormGuardHaltStuck
+        exp_alerts: []
+
+  # ── KillSwitchActive ────────────────────────────────────────────────────────────────────
+  - interval: 1m
+    name: KillSwitchActive fires while the kill switch is set and clears on resume
+    input_series:
+      - series: 'kill_switch_active'
+        values: "1+0x2 0+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: KillSwitchActive
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Operator kill switch is set"
+              description: >-
+                HALT is held by the kill switch until `hft risk resume`. Resting orders are
+                cancelled; positions close only once a reconciliation confirms them.
+              runbook_url: "docs/runbooks/halt-recovery.md"
+      - eval_time: 4m
+        alertname: KillSwitchActive
+        exp_alerts: []
+
+  - interval: 1m
+    name: KillSwitchActive stays quiet while the kill switch is not set
+    input_series:
+      - series: 'kill_switch_active'
+        values: "0+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: KillSwitchActive
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: KillSwitchActive
+        exp_alerts: []
+
+  # ── KillSwitchFlattenBlocked ────────────────────────────────────────────────────────────
+  - interval: 1m
+    name: KillSwitchFlattenBlocked fires while the kill switch holds positions it will not close
+    input_series:
+      - series: 'kill_switch_flatten_blocked'
+        values: "1+0x2 0+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: KillSwitchFlattenBlocked
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Kill switch is holding positions it will not close"
+              description: >-
+                Either the kill switch was not set by an operator (the startup recovery gate, or
+                an unreadable record; log `kill_switch_flatten_blocked` names the actor) or no
+                reconciliation in the last 15 s confirmed the platform's positions against the
+                broker, so no closing order is sent. Compare `hft risk status` with the broker;
+                `hft ops flatten` closes them once they are right.
+              runbook_url: "docs/runbooks/halt-recovery.md"
+      - eval_time: 4m
+        alertname: KillSwitchFlattenBlocked
+        exp_alerts: []
+
+  - interval: 1m
+    name: KillSwitchFlattenBlocked stays quiet when nothing is blocked
+    input_series:
+      - series: 'kill_switch_flatten_blocked'
+        values: "0+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: KillSwitchFlattenBlocked
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: KillSwitchFlattenBlocked
+        exp_alerts: []
+
+  # ── ManualLatchActive ───────────────────────────────────────────────────────────────────
+  - interval: 1m
+    name: ManualLatchActive fires once per set latch and names it
+    input_series:
+      - series: 'manual_latch_active{latch="daily_loss"}'
+        values: "1+0x4"
+      - series: 'manual_latch_active{latch="reconciliation_mismatch"}'
+        values: "0+0x1 1+0x3"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ManualLatchActive
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              latch: daily_loss
+            exp_annotations:
+              summary: "Durable latch daily_loss is set"
+              description: >-
+                HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch
+                after two clean reconciliations. `hft risk rearm daily_loss` releases it early;
+                a restart does not.
+              runbook_url: "docs/runbooks/halt-recovery.md"
+      - eval_time: 3m
+        alertname: ManualLatchActive
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              latch: daily_loss
+            exp_annotations:
+              summary: "Durable latch daily_loss is set"
+              description: >-
+                HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch
+                after two clean reconciliations. `hft risk rearm daily_loss` releases it early;
+                a restart does not.
+              runbook_url: "docs/runbooks/halt-recovery.md"
+          - exp_labels:
+              severity: critical
+              latch: reconciliation_mismatch
+            exp_annotations:
+              summary: "Durable latch reconciliation_mismatch is set"
+              description: >-
+                HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch
+                after two clean reconciliations. `hft risk rearm reconciliation_mismatch`
+                releases it early; a restart does not.
+              runbook_url: "docs/runbooks/halt-recovery.md"
+
+  - interval: 1m
+    name: ManualLatchActive stays quiet when every latch is released
+    input_series:
+      - series: 'manual_latch_active{latch="daily_loss"}'
+        values: "1+0x1 0+0x4"
+      - series: 'manual_latch_active{latch="reconciliation_mismatch"}'
+        values: "0+0x5"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ManualLatchActive
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ManualLatchActive
+        exp_alerts: []
+
+  # ── ReconciliationDiscrepancyDetected ───────────────────────────────────────────────────
+  - interval: 1m
+    name: ReconciliationDiscrepancyDetected is quiet at the first evaluation and fires after 1 m
+    input_series:
+      - series: 'reconciliation_discrepancy_count'
+        values: "2+0x4"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: ReconciliationDiscrepancyDetected
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: ReconciliationDiscrepancyDetected
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Reconciliation discrepancy detected"
+              description: >-
+                reconciliation_discrepancy_count has been > 0 for more than 1 minute; position
+                state may diverge from broker.
+      - eval_time: 3m
+        alertname: ReconciliationDiscrepancyDetected
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Reconciliation discrepancy detected"
+              description: >-
+                reconciliation_discrepancy_count has been > 0 for more than 1 minute; position
+                state may diverge from broker.
+
+  - interval: 1m
+    name: ReconciliationDiscrepancyDetected stays quiet when a discrepancy clears within 1 m
+    input_series:
+      - series: 'reconciliation_discrepancy_count'
+        values: "2 0+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ReconciliationDiscrepancyDetected
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ReconciliationDiscrepancyDetected
+        exp_alerts: []
+
+  # ── ReconciliationSamplesUntrustworthy ──────────────────────────────────────────────────
+  - interval: 1m
+    name: ReconciliationSamplesUntrustworthy is quiet at the first evaluation and fires after 1 m
+    input_series:
+      - series: 'reconciliation_untrusted_sample_streak'
+        values: "3+0x4"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: ReconciliationSamplesUntrustworthy
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: ReconciliationSamplesUntrustworthy
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Reconciliation cannot take a trustworthy sample"
+              description: >-
+                reconciliation_untrusted_sample_streak has been >= 3 for 1 minute: every cycle
+                is being rejected as a straddled fill or a partial broker snapshot, so positions
+                are not being verified. The platform enters reduce-only with
+                reason=reconciliation_unverifiable. Check the broker account gateway
+                (last_positions_error) before re-arming.
+      - eval_time: 3m
+        alertname: ReconciliationSamplesUntrustworthy
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Reconciliation cannot take a trustworthy sample"
+              description: >-
+                reconciliation_untrusted_sample_streak has been >= 3 for 1 minute: every cycle
+                is being rejected as a straddled fill or a partial broker snapshot, so positions
+                are not being verified. The platform enters reduce-only with
+                reason=reconciliation_unverifiable. Check the broker account gateway
+                (last_positions_error) before re-arming.
+
+  - interval: 1m
+    name: ReconciliationSamplesUntrustworthy stays quiet at a streak of 2, one short of the threshold
+    input_series:
+      - series: 'reconciliation_untrusted_sample_streak'
+        values: "2+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ReconciliationSamplesUntrustworthy
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ReconciliationSamplesUntrustworthy
+        exp_alerts: []
+
+  - interval: 1m
+    name: ReconciliationSamplesUntrustworthy stays quiet when a streak of 3 is reset before 1 m
+    input_series:
+      - series: 'reconciliation_untrusted_sample_streak'
+        values: "3 0+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ReconciliationSamplesUntrustworthy
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ReconciliationSamplesUntrustworthy
+        exp_alerts: []
+
+  # ── FillEvictionDetected ────────────────────────────────────────────────────────────────
+  # rate(...[5m]) > 0: the counter steps 0 -> 1 between its 1 m and 2 m samples, so the 5 m window
+  # holds the step through 6 m and is flat from 7 m. The case checks 8 m, clear of the window edge
+  # (Prometheus 2.x includes the left edge of a range, 3.x does not).
+  - interval: 1m
+    name: FillEvictionDetected fires while the evicted-fills counter rises and goes quiet once it leaves the 5 m window
+    input_series:
+      - series: 'exec_overflow_evicted_total'
+        values: "0+0x1 1+0x8"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: FillEvictionDetected
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Fill events are being evicted (data loss)"
+              description: >-
+                exec_overflow_evicted_total is increasing. Fill events are being silently
+                dropped.
+      - eval_time: 8m
+        alertname: FillEvictionDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: FillEvictionDetected stays quiet when the evicted-fills counter is flat
+    input_series:
+      - series: 'exec_overflow_evicted_total'
+        values: "4+0x6"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FillEvictionDetected
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: FillEvictionDetected
+        exp_alerts: []
+
+  # ── StrategyQuarantineActive ────────────────────────────────────────────────────────────
+  - interval: 1m
+    name: StrategyQuarantineActive fires for the quarantined strategy only
+    input_series:
+      - series: 'strategy_quarantine_active{strategy="R47_MAKER_TMF"}'
+        values: "1+0x4"
+      - series: 'strategy_quarantine_active{strategy="MM_HAWKES"}'
+        values: "0+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StrategyQuarantineActive
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              strategy: R47_MAKER_TMF
+            exp_annotations:
+              summary: "Strategy quarantine is active"
+              description: "A strategy has been quarantined. Manual review required."
+
+  - interval: 1m
+    name: StrategyQuarantineActive stays quiet once the quarantine is re-armed
+    input_series:
+      - series: 'strategy_quarantine_active{strategy="R47_MAKER_TMF"}'
+        values: "1+0x1 0+0x4"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: StrategyQuarantineActive
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: StrategyQuarantineActive
+        exp_alerts: []
+
+  # ── PlatformReduceOnlyActive ────────────────────────────────────────────────────────────
+  - interval: 1m
+    name: PlatformReduceOnlyActive fires while the platform is reduce-only
+    input_series:
+      - series: 'platform_reduce_only_active'
+        values: "1+0x2 0+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PlatformReduceOnlyActive
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Platform is in reduce-only mode"
+              description: "New positions are blocked. Only position reduction is allowed."
+      - eval_time: 4m
+        alertname: PlatformReduceOnlyActive
+        exp_alerts: []
+
+  - interval: 1m
+    name: PlatformReduceOnlyActive stays quiet when the platform is not reduce-only
+    input_series:
+      - series: 'platform_reduce_only_active'
+        values: "0+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PlatformReduceOnlyActive
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: PlatformReduceOnlyActive
+        exp_alerts: []
+
+  # ── ManualRearmRequired ─────────────────────────────────────────────────────────────────
+  # scope is "platform" (platform_degrade.py) or "strategy" (strategy_governor.py, 1 while any strategy
+  # is quarantined).
+  - interval: 1m
+    name: ManualRearmRequired fires for the scope that needs a re-arm only
+    input_series:
+      - series: 'manual_rearm_required{scope="strategy"}'
+        values: "1+0x4"
+      - series: 'manual_rearm_required{scope="platform"}'
+        values: "0+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ManualRearmRequired
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              scope: strategy
+            exp_annotations:
+              summary: "Manual rearm required"
+              description: "Platform requires manual intervention to resume normal operations."
+
+  - interval: 1m
+    name: ManualRearmRequired stays quiet when no scope needs a re-arm
+    input_series:
+      - series: 'manual_rearm_required{scope="strategy"}'
+        values: "1+0x1 0+0x4"
+      - series: 'manual_rearm_required{scope="platform"}'
+        values: "0+0x5"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ManualRearmRequired
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ManualRearmRequired
+        exp_alerts: []
+
+  # ── StrategyQuarantineUndurable ─────────────────────────────────────────────────────────
+  # for: 30s, with evaluation_interval 1 m: pending at 0 m, firing at 1 m.
+  - interval: 1m
+    name: StrategyQuarantineUndurable is pending at the first evaluation and fires at the next
+    input_series:
+      - series: 'strategy_quarantine_undurable{strategy="R47_MAKER_TMF"}'
+        values: "1+0x4"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: StrategyQuarantineUndurable
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: StrategyQuarantineUndurable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              strategy: R47_MAKER_TMF
+            exp_annotations:
+              summary: "Strategy quarantine R47_MAKER_TMF is held in memory only"
+              description: >-
+                The durable record for this quarantine has not been confirmed, so a restart
+                would silently re-arm the strategy. Do NOT restart the engine until this clears.
+                See docs/runbooks/strategy-quarantine.md.
+      - eval_time: 3m
+        alertname: StrategyQuarantineUndurable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              strategy: R47_MAKER_TMF
+            exp_annotations:
+              summary: "Strategy quarantine R47_MAKER_TMF is held in memory only"
+              description: >-
+                The durable record for this quarantine has not been confirmed, so a restart
+                would silently re-arm the strategy. Do NOT restart the engine until this clears.
+                See docs/runbooks/strategy-quarantine.md.
+
+  - interval: 1m
+    name: StrategyQuarantineUndurable stays quiet for a durable quarantine and when the write is confirmed before 30 s
+    input_series:
+      - series: 'strategy_quarantine_undurable{strategy="R47_MAKER_TMF"}'
+        values: "1 0+0x4"
+      - series: 'strategy_quarantine_undurable{strategy="MM_HAWKES"}'
+        values: "0+0x5"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StrategyQuarantineUndurable
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: StrategyQuarantineUndurable
+        exp_alerts: []
+
+  # ── StrategyQuarantinePersistFailing ────────────────────────────────────────────────────
+  - interval: 1m
+    name: StrategyQuarantinePersistFailing fires when a failed-write counter rises inside the window
+    input_series:
+      - series: 'strategy_quarantine_persist_failed_total{strategy="R47_MAKER_TMF"}'
+        values: "0+0x1 1+0x4"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: StrategyQuarantinePersistFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              strategy: R47_MAKER_TMF
+            exp_annotations:
+              summary: "Strategy quarantine durable write failed (R47_MAKER_TMF)"
+              description: >-
+                The quarantine latch could not be written to the runtime state store. The
+                strategy is still latched in memory; a restart releases it.
+
+  # The negative control that documents the first-failure blind spot: the series appears at 1 and
+  # never moves, which is what the first failed write of a strategy looks like to Prometheus.
+  - interval: 1m
+    name: StrategyQuarantinePersistFailing is blind to a counter born at 1
+    input_series:
+      - series: 'strategy_quarantine_persist_failed_total{strategy="R47_MAKER_TMF"}'
+        values: "1+0x5"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: StrategyQuarantinePersistFailing
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: StrategyQuarantinePersistFailing
+        exp_alerts: []

@@ -161,6 +161,9 @@ suppressions-check: ## No new reasonless noqa/type-ignore in src (ratchet: scrip
 commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
 	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
 
+ci-parity-check: ## Every make target CI runs on a pull request is reached by pr-ready, or allowlisted with a reason (scripts/ci_local_parity_allowlist.toml)
+	$(PY) scripts/check_ci_local_parity.py
+
 .PHONY: p0-completion-check
 p0-completion-check: ## Fail if the inventory has outstanding local or production targets
 	$(PY) scripts/check_p0_evidence.py --require-complete
@@ -168,8 +171,8 @@ p0-completion-check: ## Fail if the inventory has outstanding local or productio
 p0-evidence-check: ## Verify P0 targets, status columns and command inputs
 	$(PY) scripts/check_p0_evidence.py
 
-harness-check: agent-docs-check suppressions-check p0-evidence-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
-	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_p0_evidence.py
+harness-check: agent-docs-check suppressions-check p0-evidence-check ci-parity-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
+	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_p0_evidence.py tests/unit/test_ci_local_parity.py
 	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider \
 		tests/unit/test_shared_admission.py tests/unit/test_admission_journal.py tests/unit/test_admission_release_adapter.py \
 		tests/unit/hotpath/test_hotpath_assembly.py::test_full_journal_blocks_arming_on_initial_build_and_roll \
@@ -195,6 +198,11 @@ harness-check: agent-docs-check suppressions-check p0-evidence-check ## Agent ha
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
 	$(PY) scripts/audit_broad_except.py
+
+workspace-gc: ## Plan (or APPLY=1: archive, verify, remove) workspace dirs: make workspace-gc TARGETS="..." ARCHIVE=<dir>
+	@test -n "$(TARGETS)" || { echo "TARGETS=<dirs under ~/hft_worktrees> is required"; exit 2; }
+	@test -n "$(ARCHIVE)" || { echo "ARCHIVE=<existing archive dir> is required"; exit 2; }
+	$(PY) scripts/workspace_gc.py $(TARGETS) --allowed-root $(HOME)/hft_worktrees --allowed-root $(CURDIR)/.runtime/worktrees --archive-root "$(ARCHIVE)" $(if $(APPLY),--apply,)
 
 git-bundle-backup: ## Verified git bundle backup to DEST (existing dir OUTSIDE the repo; required)
 	@test -n "$(DEST)" || { echo "DEST=<existing dir outside the repo> is required"; exit 2; }
@@ -288,7 +296,7 @@ clean-all: clean ## Clean everything
 # CI Simulation
 # ============================================================================
 
-ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check coverage ## Run full CI pipeline locally
+ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check bandit coverage ## Run full CI pipeline locally
 	$(MAKE) coverage-domain
 
 .PHONY: test-unit-ci coverage-branch-gate coverage-domain coverage-markdown test-integration-ci test-clickhouse-writer-smoke
@@ -351,10 +359,12 @@ render-incident-timeline-json: ## Render incident timeline JSON from nightly_tra
 render-incident-timeline-md: ## Render incident timeline markdown from nightly_trace.jsonl
 	PYTHONPATH=src $(PY) scripts/render_incident_timeline.py nightly_trace.jsonl --format md --out diagnostics_timeline.md
 
-security-audit: ## Dependency security scan with pip-audit fallback to pip check
+PIP_AUDIT_IGNORE := PYSEC-2026-4403 PYSEC-2026-4404 PYSEC-2026-4405 PYSEC-2026-4406
+
+security-audit: ## Dependency security scan with pip-audit fallback to pip check (PIP_AUDIT_IGNORE: orjson 3.13.0 advisories with no fixed release, 2026-12-13)
 	@set -e; \
 	if uv run python -c "import pip_audit" >/dev/null 2>&1; then \
-		rc=0; uv run python -m pip_audit --progress-spinner off > audit-output.txt || rc=$$?; \
+		rc=0; uv run python -m pip_audit --progress-spinner off $(foreach id,$(PIP_AUDIT_IGNORE),--ignore-vuln $(id)) > audit-output.txt || rc=$$?; \
 		cat audit-output.txt; exit $$rc; \
 	else \
 		echo "pip-audit unavailable; fallback to pip check" > audit-output.txt; \
@@ -362,8 +372,29 @@ security-audit: ## Dependency security scan with pip-audit fallback to pip check
 		cat audit-output.txt; exit $$rc; \
 	fi
 
+.PHONY: bandit
+bandit: ## Code security scan, the same command as the CI Security Scan job
+	uv run bandit -r src/hft_platform/ -c pyproject.toml -ll -q
+
 latency-audit: ## Validate alpha scorecards declare latency profile + pass Gate D 80% tolerance
 	uv run python -m hft_platform.alpha.latency_audit --strict
+
+.PHONY: ci-parity-check pr-ready pr-ready-skipped pr-ready-alert-rules
+
+pr-ready-skipped: ## Print a loud SKIPPED line for every CI target pr-ready cannot run locally (scripts/ci_local_parity_allowlist.toml)
+	$(PY) scripts/check_ci_local_parity.py --report-skipped
+
+pr-ready-alert-rules: ## alert-rules-test when a Docker daemon is reachable, else a loud SKIPPED line (CI still runs it)
+	@if docker info >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory alert-rules-test; \
+	else \
+		echo "!!! SKIPPED make alert-rules-test -- no reachable Docker daemon here; CI job alert-rules still runs it"; \
+	fi
+
+# make ci plus every other make target .github/workflows/ci.yml runs on a pull request. scripts/check_ci_local_parity.py
+# (ci-parity-check, part of harness-check) fails when CI gains a target this list lacks. Run it serially (no -j): the
+# coverage gates read the data test-unit-ci writes. `make -k pr-ready` keeps going to show every failure CI would show.
+pr-ready: ci-parity-check pr-ready-skipped ci discipline-hft latency-audit arch-gate test-collection-check research-audit-strict env-vars-guard docs-contract-check dead-config-scan dead-metrics-scan research-check security-audit test-unit-ci feature-parity coverage-branch-gate coverage-domain coverage-markdown perf-gate-default benchmark-ci latency-gate-ci test-integration-ci test-clickhouse-writer-smoke pr-ready-alert-rules ## Everything CI runs on a pull request (ci + the targets it lacks); SKIPPED lines name what cannot run here
 
 # ============================================================================
 # Failure Simulation / Drill Targets
@@ -404,10 +435,13 @@ PROMTOOL_IMAGE ?= prom/prometheus:v2.55.1
 # Every rule file config/monitoring/prometheus.yml loads (tests/unit/test_alert_rules_test_yaml.py keeps the two lists equal).
 ALERT_RULE_FILES := config/monitoring/alerts/rules.yaml config/monitoring/alerts/replay_parity_alert.yml config/monitoring/alerts/slo_recording_rules.yaml
 
+# Every promtool unit-test file; one file per area so tests can be added without editing a shared file.
+ALERT_TEST_FILES := $(sort $(wildcard config/monitoring/alerts/*_test.yaml))
+
 .PHONY: alert-rules-test
 alert-rules-test: ## Run promtool check rules and test rules on config/monitoring/alerts in Docker (Prometheus v2.55.1)
 	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) check rules $(ALERT_RULE_FILES)
-	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) test rules config/monitoring/alerts/rules_test.yaml
+	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) test rules $(ALERT_TEST_FILES)
 
 drill-recon-mismatch: ## Run reconciliation mismatch drill (integration test)
 	uv run pytest tests/integration/test_recon_mismatch_drill.py -v --no-cov

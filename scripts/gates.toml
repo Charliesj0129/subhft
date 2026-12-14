@@ -5,6 +5,9 @@
 #   * Exit 0 = pass, 1 = findings, 2 = usage or environment error.
 #   * `make <target>` runs the script; ci = true means .github/workflows/ci.yml
 #     runs `make <target>` (or `make <via>`, a target that has it as a prerequisite). ci = false needs a reason a reviewer can check.
+#   * warn_only = true marks a ci = true gate that cannot fail the build: its script can only exit 0, says "report mode"
+#     or "non-blocking", or its CI step runs with continue-on-error. It needs a reason a reviewer can check (what
+#     finding count keeps it advisory). The contract test rejects any other ci = true gate that looks unable to fail.
 #   * A new scripts/check_*.py, *_guard.py, *_gate.py or *_scan.py fails the test
 #     until it is registered here.
 
@@ -62,14 +65,20 @@ ci = true
 [gate.dead-config-scan]
 script = "scripts/dead_config_scan.py"
 ci = true
+warn_only = true
+reason = "report mode without STRICT=1 and the CI step has continue-on-error; STRICT=1 fails on 17 findings on main (d8126fb1f: 3 dead_config_key, 14 unreferenced_config_file)"
 
 [gate.dead-metrics-scan]
 script = "scripts/dead_metrics_scan.py"
 ci = true
+warn_only = true
+reason = "report mode without STRICT=1 and the CI step has continue-on-error; STRICT=1 fails on 8 findings on main (d8126fb1f: 7 unreferenced_metric, 1 alert_on_unreferenced_metric)"
 
 [gate.docs-contract-check]
 script = "scripts/docs_contract_check.py"
 ci = true
+warn_only = true
+reason = "report mode without STRICT=1 and the CI step has continue-on-error; STRICT=1 fails on 79 findings on main (d8126fb1f: 9 cli_command, 23 metric, 46 path, 1 runbook_url)"
 
 [gate.env-vars-guard]
 script = "scripts/env_var_reference_guard.py"
@@ -96,6 +105,11 @@ reason = "runs on every commit at the pre-commit commit-msg stage; CI sees squas
 [gate.harness-check]
 script = "scripts/check_agent_docs.py"
 ci = true
+
+[gate.ci-parity-check]
+script = "scripts/check_ci_local_parity.py"
+ci = true
+via = "harness-check"
 
 [gate.callback-latency-report]
 script = "scripts/callback_latency_guard.py"
