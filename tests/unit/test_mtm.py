@@ -5,8 +5,9 @@ All prices / PnL values use scaled integers (x10000).
 
 from __future__ import annotations
 
-from hft_platform.execution.mtm import MarkToMarketCalculator, portfolio_unrealized_pnl
+from hft_platform.execution.mtm import MarkToMarketCalculator
 from hft_platform.execution.positions import Position, PositionStore
+from hft_platform.observability.metrics import MetricsRegistry
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -175,7 +176,7 @@ class TestMetricEmission:
 
         assert total == expected
         # Verify the gauge was set (read its internal value)
-        assert portfolio_unrealized_pnl._value.get() == expected
+        assert MetricsRegistry.get().portfolio_unrealized_pnl._value.get() == expected
 
 
 class TestFuturesMultiplier:

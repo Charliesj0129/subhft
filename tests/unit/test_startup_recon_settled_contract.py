@@ -25,7 +25,8 @@ import pytest
 
 from hft_platform.execution import startup_recon
 from hft_platform.execution.positions import PositionStore
-from hft_platform.execution.startup_recon import StartupPositionVerifier, startup_recon_not_comparable
+from hft_platform.execution.startup_recon import StartupPositionVerifier
+from hft_platform.observability.metrics import MetricsRegistry
 
 
 class _EmptyBroker:
@@ -97,7 +98,7 @@ class TestSettledContractUnderSim:
 
         await _recover(verifier, _ckpt(TMFI6=1))
 
-        assert startup_recon_not_comparable._value.get() == 0
+        assert MetricsRegistry.get().startup_recon_not_comparable._value.get() == 0
 
     @pytest.mark.asyncio
     async def test_its_realized_pnl_stays_in_the_portfolio_total(self, monkeypatch) -> None:

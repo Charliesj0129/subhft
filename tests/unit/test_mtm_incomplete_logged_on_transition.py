@@ -33,8 +33,9 @@ import structlog
 import structlog.testing
 
 import hft_platform.services.system as system_module
-from hft_platform.execution.mtm import MarkToMarketCalculator, mtm_unpriced_positions
+from hft_platform.execution.mtm import MarkToMarketCalculator
 from hft_platform.execution.positions import Position, PositionStore
+from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.services.system import HFTSystem
 
 SCALE = 10_000
@@ -65,7 +66,7 @@ def _calc(store: PositionStore, mids: dict[str, int]) -> MarkToMarketCalculator:
 
 
 def _gauge() -> float:
-    return mtm_unpriced_positions._value.get()
+    return MetricsRegistry.get().mtm_unpriced_positions._value.get()
 
 
 # --------------------------------------------------------------------------- #
