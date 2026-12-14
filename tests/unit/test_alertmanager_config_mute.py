@@ -135,6 +135,7 @@ def _rule_names() -> set[str]:
 INFRA_ALERTS = (
     "HFTEngineDown",
     "ScrapeTargetDown",
+    "AlertDeliveryFailing",
     "BackupFailed",
     "BackupStale",
     "BackupNotRunning",
@@ -180,6 +181,25 @@ def test_latched_state_alerts_repeat_every_4h_and_stay_muted_off_hours():
         assert route["repeat_interval"] == "4h"
         assert route["mute_time_intervals"] == ["taipei_off_hours"]
         assert route["continue"] is False
+
+
+def test_quote_pool_login_outage_is_gated_by_the_route_not_by_the_frozen_gauge():
+    """QuotePoolFullyLoggedOut has no trading-hours term; the Alertmanager calendar mute is its gate.
+
+    market_trading_hours_active is written only while the feed is CONNECTED, so it freezes during exactly the outage this
+    alert exists for (2026-12-13: feed down off-hours, gauge stuck at 0, every gated rule silent the next session). If the
+    rule gains that term, or the route loses the mute, the alert is either blind again or pages on Sunday.
+    """
+    rule = next(
+        r
+        for g in yaml.safe_load(RULES_PATH.read_text())["groups"]
+        for r in g["rules"]
+        if r.get("alert") == "QuotePoolFullyLoggedOut"
+    )
+    assert "market_trading_hours_active" not in rule["expr"]
+    idx, route = _first_route("QuotePoolFullyLoggedOut", rule["labels"]["severity"])
+    assert idx == 2, f"must use the generic critical route, got index {idx}"
+    assert route["mute_time_intervals"] == ["taipei_off_hours"]
 
 
 def test_generic_critical_route_still_repeats_every_15m_and_is_muted_after_the_specific_routes():
