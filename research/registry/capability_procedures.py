@@ -169,18 +169,21 @@ def confirmed_pass(days: Sequence[int]) -> Procedure:
             whole = Verdict(view.judge(day).verdict)
             if whole is Verdict.INVALID:
                 return "OPEN"
-            persistence: bool | None = None
-            fresh: Verdict | None = None
+            persistence: dict[str, Any] | None = None
+            fresh: pass_protocol.WindowVerdict | None = None
             window = pass_protocol.persistence_window(state, day)
             if window is not None:
                 rows = view.payload(day, first_day=window[0])["daily_pnl"]
-                persistence = bool(pass_protocol.persistence_test([row["pnl_pts"] for row in rows])["passed"])
+                persistence = pass_protocol.persistence_test(
+                    [row["pnl_pts"] for row in rows], first_day=window[0], last_day=window[1]
+                )
             window = pass_protocol.fresh_window(state, day)
-            if window is not None and whole is Verdict.PASS and persistence:
-                fresh = Verdict(view.judge(day, first_day=window[0]).verdict)
-                if fresh is Verdict.INVALID:
+            if window is not None and whole is Verdict.PASS and persistence is not None and persistence["passed"]:
+                verdict = Verdict(view.judge(day, first_day=window[0]).verdict)
+                if verdict is Verdict.INVALID:
                     return "OPEN"
-            state = pass_protocol.advance(state, day=day, whole=whole, persistence_passed=persistence, fresh=fresh)
+                fresh = pass_protocol.WindowVerdict(window[0], window[1], verdict)
+            state = pass_protocol.advance(state, day=day, whole=whole, persistence=persistence, fresh=fresh)
             if state.certification is pass_protocol.Certification.CONFIRMED:
                 return "PASS"
             if state.certification is pass_protocol.Certification.KILLED:
@@ -193,6 +196,26 @@ def confirmed_pass(days: Sequence[int]) -> Procedure:
 def protocol_procedures(spec: SpecV2) -> dict[str, Procedure]:
     """Procedures under development, scored on the spec's sequential look days; not baselines."""
     return {"confirmed_pass": confirmed_pass(spec.sequential_days)} if spec.sequential_days else {}
+
+
+# Look days of the sealed evaluation contract v2 (docs/research): every 20 trading days from 60, and the horizon.
+SEALED_LOOK_DAYS = (60, 80, 100, 120, 140, 160, 180, 200, 220, 240, 250)
+
+
+def sealed_procedure(name: str) -> Procedure:
+    """Entry point of the sealed evaluation contract v2: the named procedure on ``SEALED_LOOK_DAYS``.
+
+    The returned callable needs only the view the contract describes (``registered_day``,
+    ``judge(last_day, first_day=1)``, ``payload(last_day, first_day=1)``); it does not need this module's
+    ``Project`` or a dev spec.
+    """
+    table = {
+        "confirmed_pass": confirmed_pass(SEALED_LOOK_DAYS),
+        "sequential_looks": sequential_looks(SEALED_LOOK_DAYS),
+    }
+    if name not in table:
+        raise SpecError(f"unknown sealed procedure {name!r}; known: {sorted(table)}")
+    return table[name]
 
 
 def register(name: str) -> Callable[[Procedure], Procedure]:
