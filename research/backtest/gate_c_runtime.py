@@ -7,19 +7,10 @@ from typing import Any
 from hft_platform.alpha.gate_c_runtime import GateCMakerRuntime, GateCRuntime, GateCTakerRuntime
 
 
-def _event_fields(event_type: type) -> tuple[str, ...]:
-    """What a strategy can read off one event: the dataclass fields and the properties."""
-    import dataclasses
-
-    names = [f.name for f in dataclasses.fields(event_type)]
-    names += [name for name, value in vars(event_type).items() if isinstance(value, property)]
-    return tuple(names)
-
-
 def _build_maker_runtime() -> GateCMakerRuntime:
     from research.backtest.cost_models import load_cost_profile
     from research.backtest.fill_models import QueueDepletionFill
-    from research.backtest.maker_engine import ClickHouseSource, LatencyProfile, MakerEngine, TickData
+    from research.backtest.maker_engine import STRATEGY_EVENT_FIELDS, ClickHouseSource, LatencyProfile, MakerEngine
     from research.backtest.rolled_series import schedule_from_source
 
     return GateCMakerRuntime(
@@ -29,7 +20,7 @@ def _build_maker_runtime() -> GateCMakerRuntime:
         latency_profile=LatencyProfile,
         maker_engine=MakerEngine,
         rolled_schedule=schedule_from_source,
-        strategy_fields=_event_fields(TickData),
+        strategy_fields=STRATEGY_EVENT_FIELDS,
     )
 
 

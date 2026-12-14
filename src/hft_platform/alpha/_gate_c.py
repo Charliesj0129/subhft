@@ -955,7 +955,9 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
         latest_signals = getattr(tracker, "latest_signals_by_alpha", None)
         pool_signals = latest_signals() if callable(latest_signals) else {}
         pool_signals = {k: v for k, v in dict(pool_signals).items() if str(k) != str(alpha_id)}
-        data_meta_path = _resolve_first_data_meta_path(resolved_data_paths)
+        # ADR-011: the maker lane never opens the --data files, so their sidecar says nothing about
+        # the data this run read. The scorecard's data level stays unknown rather than borrowed.
+        data_meta_path = None
         # MakerEngine has no OOS split and writes a constant sharpe_oos; record
         # it as not measured instead of as a zero Sharpe.
         scorecard = compute_scorecard(
