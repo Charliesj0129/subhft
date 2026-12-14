@@ -685,3 +685,62 @@ def test_reproduce_of_an_exploratory_run_left_inside_the_evidence_root_is_refuse
     assert lab.runner_calls == []
     assert _snapshot(lab.root) == before
     assert lab.reproductions() == []
+
+
+# --- 11. a governed maker run must be able to say what it read (ADR-011) ------------------------------------------
+
+
+def test_governed_maker_run_whose_source_records_no_hashed_reads_is_invalid(
+    lab: _Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_Source, "reads", property(lambda self: ()))
+
+    result = lab.run()
+
+    details = result.gate_c.details
+    assert result.gate_c.passed is False
+    assert [(c["name"], c["outcome"]) for c in details["gate_c_checks"]] == [("gate_c.data_reproducible", "error")]
+    assert details["error"] == "data_reads_not_hashed"
+    assert details["verdict"]["verdict"] == "INVALID"
+
+
+def test_governed_maker_run_with_a_read_that_carries_no_row_hash_is_invalid(
+    lab: _Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hashed = _Source.reads.fget
+    assert hashed is not None
+
+    def without_one_hash(self: _Source) -> tuple[dict[str, Any], ...]:
+        reads = [dict(read) for read in hashed(self)]
+        reads[-1].pop("rows_sha256")
+        return tuple(reads)
+
+    monkeypatch.setattr(_Source, "reads", property(without_one_hash))
+
+    details = lab.run().gate_c.details
+    assert details["error"] == "data_reads_not_hashed"
+    assert details["n_reads"] == len(_DAYS)
+    assert details["verdict"]["verdict"] == "INVALID"
+
+
+def test_exploratory_maker_run_without_data_governance_does_not_need_recorded_reads(
+    lab: _Lab, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(_Source, "reads", property(lambda self: ()))
+
+    result = lab.run(run_mode="exploratory", experiments_dir=str(tmp_path / "scratch"), profile=None)
+
+    assert result.run_id
+    assert "data_reads_not_hashed" not in str(result.gate_c.details)
+
+
+def test_exploratory_maker_run_that_enforces_data_governance_needs_recorded_reads(
+    lab: _Lab, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(_Source, "reads", property(lambda self: ()))
+
+    result = lab.run(
+        run_mode="exploratory", experiments_dir=str(tmp_path / "scratch"), profile=None, enforce_data_governance=True
+    )
+
+    assert result.gate_c.details["error"] == "data_reads_not_hashed"
