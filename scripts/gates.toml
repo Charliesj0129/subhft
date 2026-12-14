@@ -87,6 +87,11 @@ reason = "runs on every commit at the pre-commit commit-msg stage; CI sees squas
 script = "scripts/check_agent_docs.py"
 ci = true
 
+[gate.ci-parity-check]
+script = "scripts/check_ci_local_parity.py"
+ci = true
+via = "harness-check"
+
 [gate.callback-latency-report]
 script = "scripts/callback_latency_guard.py"
 ci = false
