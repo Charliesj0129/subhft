@@ -423,7 +423,8 @@ class StartupPositionVerifier:
         try:
             from hft_platform.observability.metrics import MetricsRegistry  # noqa: PLC0415
 
-            MetricsRegistry.get().startup_warnings_total.labels(component="checkpoint_identity").inc()
+            if (metrics := MetricsRegistry.get()) is not None:
+                metrics.startup_warnings_total.labels(component="checkpoint_identity").inc()
         except Exception as exc:  # noqa: BLE001 - metrics must never block recovery
             logger.debug("checkpoint_identity_metric_failed", error=str(exc))
         return True

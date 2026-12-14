@@ -520,7 +520,13 @@ def check_wal_accumulation(svc: Any) -> None:
 
 
 def quarantine_corrupt_file(svc: Any, fpath: str, fname: str, reason: str) -> None:
-    """Move corrupt WAL file to quarantine directory."""
+    """Move corrupt WAL file to quarantine directory.
+
+    Counts the file in ``wal_corrupt_files_total`` (WALCorruptionDetected) before the move, so a corrupt file
+    that cannot be moved is still reported.
+    """
+    if svc.metrics is not None:
+        svc.metrics.wal_corrupt_files_total.inc()
     os.makedirs(svc.corrupt_dir, exist_ok=True)
     try:
         dest_path = os.path.join(svc.corrupt_dir, fname)

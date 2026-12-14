@@ -30,6 +30,8 @@ from collections import deque
 
 import pytest
 
+_EVENT_WAIT_S = 5.0
+
 
 def test_failed_sub_symbols_is_deque() -> None:
     """The shioaji client must initialise ``_failed_sub_symbols`` as a
@@ -198,28 +200,53 @@ def test_retry_loop_bounded_pass_does_not_livelock_under_appends() -> None:
 
     Synthetic pattern: drain bounded by initial size, regardless of
     concurrent appends.
+
+    The interleaving is forced with events instead of sleeps: the peer thread
+    waits until the drainer has taken its bound and popped its first item, then
+    appends, and the drainer waits for those appends to land before it pops the
+    rest. Every run therefore has the appends land mid-pass, whatever the
+    scheduler does.
     """
-    d: deque[int] = deque(range(10))
+    seed = list(range(10))
+    peer_values = list(range(100, 110))
+    d: deque[int] = deque(seed)
     visited: list[int] = []
+    pass_in_progress = threading.Event()
+    peer_appended = threading.Event()
+    peer_errors: list[BaseException] = []
 
-    first_pop = threading.Event()
-    appended = threading.Event()
+    def append_mid_pass() -> None:
+        try:
+            if not pass_in_progress.wait(_EVENT_WAIT_S):
+                raise TimeoutError("drainer never started its pass")
+            for v in peer_values:
+                d.append(v)
+        except BaseException as exc:
+            peer_errors.append(exc)
+        finally:
+            peer_appended.set()
 
-    def append_once_then_stop() -> None:
-        if first_pop.wait(1):
-            d.extend(range(100, 110))
-            appended.set()
-
-    t_app = threading.Thread(target=append_once_then_stop, daemon=True)
+    t_app = threading.Thread(target=append_mid_pass, daemon=True)
     t_app.start()
-    pending = len(d)
-    for index in range(pending):
-        visited.append(d.popleft())
-        if index == 0:
-            first_pop.set()
-            assert appended.wait(1)
 
-    t_app.join(timeout=1)
-    assert not t_app.is_alive()
-    assert visited == list(range(10))
-    assert list(d) == list(range(100, 110))
+    pending = len(d)
+    for popped in range(pending):
+        visited.append(d.popleft())
+        if popped == 0:
+            pass_in_progress.set()
+            assert peer_appended.wait(_EVENT_WAIT_S), "peer appends never landed mid-pass"
+
+    t_app.join(timeout=_EVENT_WAIT_S)
+
+    assert not t_app.is_alive(), "peer thread did not finish"
+    assert peer_errors == [], f"peer append raised: {peer_errors!r}"
+    assert visited == seed, (
+        f"Drainer visited {visited} but was bounded to the {pending} items present at entry. "
+        "Bounded-pass invariant broken."
+    )
+    assert list(d) == peer_values, "appends that landed mid-pass must be left for the next pass"
+
+    next_pass = [d.popleft() for _ in range(len(d))]
+
+    assert next_pass == peer_values
+    assert not d

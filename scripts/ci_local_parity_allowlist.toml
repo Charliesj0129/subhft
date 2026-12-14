@@ -1,0 +1,11 @@
+# CI make targets that `make pr-ready` does not run, one [skip.<target>] table each.
+#
+# Contract (enforced by scripts/check_ci_local_parity.py, run by `make ci-parity-check` inside `make harness-check`):
+#   * Every make target .github/workflows/ci.yml runs on a pull request is reached by `make pr-ready`, or is listed here.
+#   * An entry needs a reason (at least 20 characters) saying why CI can run the target and a local run cannot.
+#     "slow" is not a reason; a target that merely takes long belongs in pr-ready.
+#   * An entry for a target CI no longer runs, or that pr-ready now reaches, fails the gate: the list only shrinks.
+#   * `make pr-ready` prints one SKIPPED line per entry, so a green pr-ready never silently stands for these.
+
+[skip.benchmark-darwin-gate]
+reason = "Compares benchmark.json with a baseline measured on GitHub-hosted runners (branch ci-benchmark-baseline, seeded by tests/benchmark/.benchmark_baseline.json). A local run on unmodified origin/main failed it (+80.7% raw, +17.3% normalized), so a local verdict is hardware noise. make benchmark-ci, which produces benchmark.json, still runs in pr-ready."
