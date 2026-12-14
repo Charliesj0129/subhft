@@ -53,7 +53,10 @@ class _DaySource:
         return list(self._pnl)
 
     def load_day(self, symbol: str, date: str) -> list[Any]:
-        return [self._pnl[date]]
+        value = self._pnl[date]
+        if isinstance(value, list):  # a day run more than once: one value per run
+            return [value.pop(0)]
+        return [value]
 
 
 class _DayPnlEngine(MakerEngine):
@@ -173,6 +176,21 @@ def test_engine_drawdown_reads_the_days_in_date_order_as_the_sub_gate_does() -> 
     assert result.max_drawdown == pytest.approx(30.0 / 120.0)
     sub_gate = MaxDrawdownGate().evaluate(result, None, {"max_drawdown_pct": 15.0})
     assert sub_gate.metrics["max_dd_pct"] == pytest.approx(100.0 * result.max_drawdown)
+
+
+def test_engine_drawdown_adds_the_rows_of_one_date_as_the_sub_gate_does() -> None:
+    """A day run twice gives two rows for one date; read row by row, +100, -50, +50 falls by half."""
+    source = _DaySource({"2026-01-01": 100.0, "2026-01-02": [-50.0, 50.0]})  # type: ignore[dict-item]
+    engine = _DayPnlEngine(fill_model=_NoFillModel(), cost_model=_ZeroCost(), ck_source=source)  # type: ignore[arg-type]
+    result = engine.run(
+        strategy=object(),  # type: ignore[arg-type]
+        instrument="TEST",
+        dates=["2026-01-01", "2026-01-02", "2026-01-02"],
+        pipeline_mode="strict",
+    )
+    assert [row["pnl_pts"] for row in result.daily_pnl] == [100.0, -50.0, 50.0]
+    assert result.max_drawdown == 0.0
+    assert MaxDrawdownGate().evaluate(result, None, {"max_drawdown_pct": 15.0}).metrics["max_dd_pct"] == 0.0
 
 
 # --- Gate C's core check -------------------------------------------------------------------------

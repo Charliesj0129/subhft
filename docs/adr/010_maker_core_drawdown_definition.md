@@ -46,9 +46,11 @@ that sum). The sub-gate, `MakerEngine.max_drawdown` and therefore
 
 - Never above zero: `inf`. There is no peak to take a share of. The core
   check reports this as a FAIL with `unbounded: true`, not as a missing value.
-- No days: 0.0 (the run fails `gate_c.has_fills`).
+- No days: 0.0 (`gate_c.has_fills` reports an insufficient sample, so the
+  run cannot pass).
 - Otherwise the share, compared with `max_drawdown_pct / 100` as before. The
-  engine reads its daily rows in date order, as the sub-gate does.
+  engine reads its daily rows as the sub-gate does: one value per date, in
+  date order.
 
 The two checks differ in one case. For a run that was never above zero and did
 not fall further after its first day (`-100, +1, +1`), the sub-gate reports
@@ -59,7 +61,8 @@ number with a ceiling (`paper_trade_batch`: `abs(drawdown) > max`), and a
 not-a-number passes every such comparison.
 
 The sub-gate's results do not change (same arithmetic, moved into the shared
-function; 60,030 generated series compared by the reviewer, 0 differences).
+function; the reviewer compared 60,030 inputs, 20,010 series in three row
+shapes each, and found 0 differences).
 The engine's number changes for every run. The taker lane is not touched.
 
 ## Consequences
