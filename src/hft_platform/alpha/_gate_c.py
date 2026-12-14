@@ -186,7 +186,6 @@ def _invoke_sub_gates_with_verdict(  # noqa: C901 - branchy dispatch; refactor t
                 "details": sub.details,
             }
             if sub.outcome is Outcome.FAIL:
-                # Verdict rules v2: say whether this FAIL is evidence enough to kill.
                 evidence = assess_fail(sub.name, result, eval_thresholds, sub.metrics)
                 if evidence is not None:
                     entry["powered"] = bool(evidence["powered"])

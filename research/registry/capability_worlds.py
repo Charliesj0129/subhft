@@ -25,8 +25,7 @@ SCHEMA = "capability_judge_oc.v1"
 EXPERIMENTS = ("single_submission", "selection_on_null", "pathological_null")
 CALENDAR_START = date(2025, 1, 2)
 TRADING_DAYS_PER_YEAR = 252.0
-# Held neutral and identical in every class (spec world: comment).
-ADVERSE_FILL_PCT = 0.30
+NEUTRAL_ADVERSE_FILL_PCT = 0.30
 
 
 class SpecError(ValueError):
@@ -209,7 +208,10 @@ def calendar(days: int) -> tuple[str, ...]:
 
 
 def build_payload(trips: Trips, days: int, cost_pts_per_trip: float, label: str) -> dict[str, Any]:
-    """The result dict the judge reads; every field derives from the trips (spec world: comment)."""
+    """The result dict the judge reads; every field derives from the trips.
+
+    ``run_id`` is empty so the judge's optional audit writer skips the run.
+    """
     counts, pnl = trips.counts, trips.pnl
     starts = np.concatenate(([0], np.cumsum(counts)[:-1]))
     day_pnl = np.add.reduceat(pnl, starts).tolist()
@@ -232,7 +234,7 @@ def build_payload(trips: Trips, days: int, cost_pts_per_trip: float, label: str)
     ]
     total, n_fills = float(pnl.sum()), 2 * int(counts.sum())
     return {
-        "run_id": "",  # empty: the judge's optional audit writer skips runs without an id
+        "run_id": "",
         "config_hash": "",
         "instrument": "SYNTHETIC",
         "strategy_name": label,
@@ -246,7 +248,7 @@ def build_payload(trips: Trips, days: int, cost_pts_per_trip: float, label: str)
         "n_trading_days": days,
         "equity_curve": None,
         "pnl_per_fill": total / n_fills,
-        "adverse_fill_pct": ADVERSE_FILL_PCT,
+        "adverse_fill_pct": NEUTRAL_ADVERSE_FILL_PCT,
         "fill_rate_per_day": n_fills / days,
         "daily_pnl": rows,
         "trade_pnl": pnl.tolist(),

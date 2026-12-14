@@ -51,8 +51,8 @@ from research.registry.capability_worlds import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_WORKERS = 8
-CHUNK = 50  # worlds per task (E1/E3); E2 uses E2_CHUNK projects, each costing n_variants draws
-E2_CHUNK = 5
+WORLDS_PER_TASK = 50
+E2_PROJECTS_PER_TASK = 5
 SCALED_REFERENCE_CAP = 2000
 WILSON_Z = 1.959963984540054
 VERDICTS = tuple(v.value for v in Verdict)
@@ -78,9 +78,6 @@ _TRUTH_KEYS = {"positive_edge", "meets_bar"}
 _STATE: dict[str, Any] = {}
 
 
-# --------------------------------------------------------------------------- statistics
-
-
 def wilson_interval(k: int, n: int, z: float = WILSON_Z) -> tuple[float, float]:
     """Wilson score interval for k successes in n trials; (0, 1) when n == 0."""
     if n <= 0:
@@ -96,16 +93,17 @@ def _scaled(n: int, scale: float) -> int:
     return max(1, round(int(n) * scale))
 
 
-# --------------------------------------------------------------------------- worker side
-
-
 def _profile_path(spec: Spec) -> Path:
     p = Path(spec.profile)
     return p if p.is_absolute() else REPO_ROOT / p
 
 
 def _init_worker(spec_path: str, spec_sha: str, silence_logs: bool) -> None:
-    if silence_logs:  # per-call structlog noise; worker processes only
+    """Load the spec in one pool worker.
+
+    ``silence_logs`` mutes the per-call structlog noise, in worker processes only.
+    """
+    if silence_logs:
         structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
     spec = load_spec(spec_path)
     if spec.sha256 != spec_sha:
@@ -172,6 +170,10 @@ def select_winner(totals: np.ndarray, n_variants: int) -> int:
 
 
 def _run_task(task: tuple[Any, ...]) -> list[dict[str, Any]]:
+    """The rows of one task.
+
+    Its first item names the kind (``ref``, ``e1``, ``e3``); any other kind is an ``e2`` task.
+    """
     spec: Spec = _STATE["spec"]
     kind = task[0]
     if kind == "ref":
@@ -193,7 +195,7 @@ def _run_task(task: tuple[Any, ...]) -> list[dict[str, Any]]:
     if kind == "e3":
         _, case, days, i0, i1 = task
         return [_row("pathological_null", case, days, i, None, case_trips(spec, case, days, i)) for i in range(i0, i1)]
-    _, name, days, p0, p1, n_list = task  # e2
+    _, name, days, p0, p1, n_list = task
     cls, rows = spec.classes[name], []
     for project in range(p0, p1):
         totals = variant_totals(spec, cls, days, project, max(n_list))
@@ -218,7 +220,8 @@ def build_tasks(spec: Spec, scale: float) -> list[tuple[Any, ...]]:
         for name in names:
             for days in e1["days"]:
                 tasks += [
-                    ("e1", name, int(days), a, b) for a, b in chunks(_scaled(e1["worlds_per_cell"], scale), CHUNK)
+                    ("e1", name, int(days), a, b)
+                    for a, b in chunks(_scaled(e1["worlds_per_cell"], scale), WORLDS_PER_TASK)
                 ]
     if "selection_on_null" in ex:
         e2 = ex["selection_on_null"]
@@ -227,19 +230,17 @@ def build_tasks(spec: Spec, scale: float) -> list[tuple[Any, ...]]:
             for days in e2["days"]:
                 tasks += [
                     ("e2", name, int(days), a, b, n_list)
-                    for a, b in chunks(_scaled(e2["projects_per_cell"], scale), E2_CHUNK)
+                    for a, b in chunks(_scaled(e2["projects_per_cell"], scale), E2_PROJECTS_PER_TASK)
                 ]
     if "pathological_null" in ex:
         e3 = ex["pathological_null"]
         for case in e3["cases"]:
             for days in e3["days"]:
                 tasks += [
-                    ("e3", case, int(days), a, b) for a, b in chunks(_scaled(e3["worlds_per_cell"], scale), CHUNK)
+                    ("e3", case, int(days), a, b)
+                    for a, b in chunks(_scaled(e3["worlds_per_cell"], scale), WORLDS_PER_TASK)
                 ]
     return tasks
-
-
-# --------------------------------------------------------------------------- aggregation
 
 
 def _validate_rule(name: str, rule: dict[str, Any]) -> None:
@@ -391,9 +392,6 @@ def summarize(spec: Spec, rows: list[dict[str, Any]], *, scale: float, profile_s
         "targets": {n: evaluate_rule(r, rows, truth) for n, r in (metrics.get("targets") or {}).items()},
         "invariants": {n: evaluate_rule(r, rows, truth) for n, r in (metrics.get("invariants") or {}).items()},
     }
-
-
-# --------------------------------------------------------------------------- output
 
 
 def _sort_key(r: dict[str, Any]) -> tuple[Any, ...]:
