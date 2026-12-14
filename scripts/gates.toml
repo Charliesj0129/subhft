@@ -8,6 +8,9 @@
 #   * warn_only = true marks a ci = true gate that cannot fail the build: its script can only exit 0, says "report mode"
 #     or "non-blocking", or its CI step runs with continue-on-error. It needs a reason a reviewer can check (what
 #     finding count keeps it advisory). The contract test rejects any other ci = true gate that looks unable to fail.
+#   * tests = ["tests/unit/test_x.py", ...] lists the files that prove the gate rejects and accepts. `make harness-check`
+#     runs the union of every gate's tests plus the core list in scripts/harness_tests.py, so a gate's tests are added here
+#     and never to the Makefile recipe. A gate with via = "harness-check" must list at least one.
 #   * A new scripts/check_*.py, *_guard.py, *_gate.py or *_scan.py fails the test
 #     until it is registered here.
 
@@ -15,11 +18,13 @@
 script = "scripts/check_agent_docs.py"
 ci = true
 via = "harness-check"
+tests = ["tests/unit/test_check_agent_docs_absent_text.py"]
 
 [gate.workflow-pipefail-check]
 script = "scripts/check_workflow_pipefail.py"
 ci = true
 via = "harness-check"
+tests = ["tests/unit/test_check_workflow_pipefail.py"]
 
 [gate.arch-gate]
 script = "scripts/arch_conformance_gate.py"
@@ -91,15 +96,18 @@ ci = true
 script = "scripts/check_suppressions.py"
 ci = true
 via = "harness-check"
+tests = ["tests/unit/test_suppressions_and_commit_msg.py"]
 
 [gate.comment-ratchet-check]
 script = "scripts/check_comment_ratchet.py"
 ci = true
 via = "harness-check"
+tests = ["tests/unit/test_comment_ratchet.py", "tests/unit/test_comment_feedback_hook.py"]
 
 [gate.ratchet-baselines-check]
 script = "scripts/check_ratchet_baselines.py"
 ci = true
+tests = ["tests/unit/test_ratchet_baselines.py"]
 
 [gate.commit-msg-check]
 script = "scripts/check_commit_msg.py"
@@ -114,6 +122,7 @@ ci = true
 script = "scripts/check_ci_local_parity.py"
 ci = true
 via = "harness-check"
+tests = ["tests/unit/test_ci_local_parity.py"]
 
 [gate.callback-latency-report]
 script = "scripts/callback_latency_guard.py"

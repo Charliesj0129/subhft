@@ -12,15 +12,31 @@ v1 adds the run mode, the verdict-rules version, engine versions, the
 pre-registered protocol's sha256 and the calibration state. ``None`` in any of
 them means "not recorded", never "not needed". Refusing a governed run on a
 dirty tree is ``alpha.evidence``'s job; the stamp only records.
+
+A stamp identifies a run; it is not enough to run it again. Three optional
+parts carry what a rerun and its comparison need (``None`` = not recorded,
+so the run cannot be reproduced mechanically):
+
+``invocation``
+    the resolved validation config (``config_record``), the command line and
+    the engine settings the run actually used;
+``data_reads``
+    every window a run read from a database instead of a file, with a sha256
+    of the rows the engine was given (``data_reads_record``);
+``lock_sha256``
+    sha256 of the checkout's ``uv.lock``: the library set the lockfile asks
+    for, not a proof of what is installed.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
+import json
 import platform
 import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -35,7 +51,8 @@ logger = get_logger("alpha.provenance")
 RUN_STAMP_SCHEMA = "run_stamp.v1"
 
 # Distributions whose version changes a backtest's numbers.
-_ENGINE_DISTRIBUTIONS = ("hftbacktest", "numpy", "numba")
+_ENGINE_DISTRIBUTIONS = ("hftbacktest", "numpy", "numba", "scipy", "pandas", "clickhouse-connect")
+_LOCK_FILE = "uv.lock"
 
 _GIT_TIMEOUT_S = 5.0
 _HASH_CHUNK = 1 << 20
@@ -136,6 +153,103 @@ def _engine_versions() -> dict[str, str | None]:
     return versions
 
 
+def canonical_sha256(payload: Any) -> str:
+    """sha256 of ``payload`` as sorted, compact JSON."""
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _lock_sha256(root: Path | None) -> str | None:
+    """sha256 of the checkout's ``uv.lock``; ``None`` when there is none to read."""
+    if root is None:
+        return None
+    try:
+        return file_sha256(root / _LOCK_FILE)
+    except OSError:
+        return None
+
+
+def config_record(config: Any) -> dict[str, Any]:
+    """A validation config as plain JSON values, enough to build the same config again.
+
+    Every dataclass field is kept by name. ``profile`` (an object) becomes its
+    name and a sha256 of its loaded content, so a rerun can load the profile
+    by name and prove it is the same one; a profile that is not a dataclass
+    has no stable content to hash and gets ``sha256: None`` (not recorded).
+    Values JSON cannot hold (a ``Path``) are written as their ``str``.
+    """
+    record: dict[str, Any] = {}
+    for field in dataclasses.fields(config):
+        if field.name != "profile":
+            record[field.name] = getattr(config, field.name)
+    record = json.loads(json.dumps(record, default=str))
+    profile = getattr(config, "profile", None)
+    if profile is None:
+        record["profile"] = None
+    else:
+        is_instance = dataclasses.is_dataclass(profile) and not isinstance(profile, type)
+        digest = canonical_sha256(dataclasses.asdict(profile)) if is_instance else None
+        record["profile"] = {"name": getattr(profile, "name", None), "sha256": digest}
+    return record
+
+
+def _portable_argv(root: Path | None) -> list[str]:
+    """The command line with the checkout and the home directory replaced by ``<repo>`` and ``~``."""
+    swaps = [(str(root), "<repo>")] if root is not None else []
+    swaps.append((str(Path.home()), "~"))
+    out: list[str] = []
+    for arg in sys.argv:
+        text = str(arg)
+        for prefix, token in swaps:
+            text = text.replace(prefix, token)
+        out.append(text)
+    return out
+
+
+def invocation_record(config: Any, *, engine: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """What a rerun needs: the resolved config, the command line and the engine settings used.
+
+    ``config`` keeps the paths the run was given (a rerun needs them); ``argv`` is informational.
+    """
+    try:
+        root: Path | None = repo_root()
+    except RepoRootNotFoundError:
+        root = None
+    return {
+        "argv": _portable_argv(root),
+        "config": config_record(config),
+        "engine": dict(engine) if engine is not None else None,
+    }
+
+
+def data_reads_record(reads: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """The database windows a run read, in read order, and one sha256 over all of them.
+
+    Each read is the reader's own provenance mapping and should carry
+    ``rows_sha256`` (content of the rows handed to the engine). Two digests:
+
+    ``content_sha256``
+        over ``(symbol, start_ns, end_ns, rows_sha256)`` of every read: which
+        windows were read and what was in them. This is the data identity.
+        ``None`` unless every read carries ``rows_sha256`` (``rows_hashed``).
+    ``sha256``
+        over the whole provenance of every read. It also covers statistics
+        that describe more than the window (dedup counts over the context
+        days), so it can differ between two runs that were given the same rows.
+    """
+    listed = [dict(read) for read in reads]
+    hashed = bool(listed) and all(read.get("rows_sha256") for read in listed)
+    content = [[r.get("symbol"), r.get("start_ns"), r.get("end_ns"), r.get("rows_sha256")] for r in listed]
+    return {
+        "n_reads": len(listed),
+        "rows_out": sum(int(read.get("rows_out") or 0) for read in listed),
+        "rows_hashed": hashed,
+        "content_sha256": canonical_sha256(content) if hashed else None,
+        "sha256": canonical_sha256(listed),
+        "reads": listed,
+    }
+
+
 def build_run_stamp(
     *,
     data_paths: Iterable[str],
@@ -144,11 +258,16 @@ def build_run_stamp(
     mode: str = "exploratory",
     protocol_sha256: str | None = None,
     calibration: str | None = None,
+    invocation: Mapping[str, Any] | None = None,
+    data_reads: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The RunStamp v1 mapping written into a run's ``meta.json``.
 
     ``data_paths`` should include derived inputs the engine reads (e.g. the
     converted ``hftbt.npz``), not only the files the caller was given.
+    ``invocation`` (``invocation_record``) and ``data_reads``
+    (``data_reads_record``) are what a rerun needs; ``None`` means the run did
+    not record them.
     """
     try:
         root: Path | None = repo_root()
@@ -171,4 +290,7 @@ def build_run_stamp(
         "engine_versions": _engine_versions(),
         "protocol_sha256": protocol_sha256,
         "calibration": calibration,
+        "lock_sha256": _lock_sha256(root),
+        "invocation": dict(invocation) if invocation is not None else None,
+        "data_reads": dict(data_reads) if data_reads is not None else None,
     }

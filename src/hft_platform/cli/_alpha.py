@@ -450,7 +450,7 @@ def cmd_alpha_experiments_list(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     tracker = ExperimentTracker(base_dir=args.base_dir)
-    rows = [run.to_dict() for run in tracker.list_runs(alpha_id=args.alpha_id)]
+    rows = [run.to_dict() for run in tracker.list_runs(alpha_id=args.alpha_id, include_reruns=True)]
     payload = {"runs": rows, "count": len(rows)}
     if args.out:
         out_path = Path(args.out)
