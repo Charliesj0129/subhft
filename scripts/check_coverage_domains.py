@@ -74,6 +74,12 @@ CRITICAL_FILES = frozenset(
         "risk/manual_latches.py",
         "risk/latch_record.py",
         "ops/release_audit.py",
+        "gateway/dedup_snapshot.py",
+        "gateway/dedup.py",
+        "gateway/exposure.py",
+        "execution/normalizer.py",
+        "execution/fill_validation.py",
+        "observability/metric_write.py",
     }
 )
 

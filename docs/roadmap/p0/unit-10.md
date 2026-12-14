@@ -10,8 +10,8 @@ local commands run; a dash means no local measurement was possible or made.
 
 | Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
 |---|---|---|---|---|---|---|
-| 全域 Test Coverage | ≥98% | `make ci PYTEST_XDIST_AUTO_NUM_WORKERS=8` | 2026-12-14 unit suite covered 59,994/66,125 lines and 18,174/21,400 branches, 89.31% combined | NOT_MET | NOT_MET | 22,446 passed, 20 skipped, 10 xfailed, 352 warnings. All 40 package floors passed. |
-| 資金安全關鍵 Branch Coverage | 100% | `make ci PYTEST_XDIST_AUTO_NUM_WORKERS=8` then sum the covered and total branch counts from `condition-coverage` in `coverage.xml` | 2026-12-14 covered 4,976/5,150 branches (96.62%) | NOT_MET | NOT_MET | execution 1,258/1,278, gateway 504/510, order 1,523/1,594, risk 1,691/1,768. The per-file gate also requires full line and branch coverage for the kill switch, manual latches, latch decoder and release audit. |
+| 全域 Test Coverage | ≥98% | `make ci PYTEST_XDIST_AUTO_NUM_WORKERS=8` | 2026-12-14 unit suite covered 60,225/66,336 lines and 18,244/21,456 branches, 89.38% combined | NOT_MET | NOT_MET | 22,641 passed, 20 skipped, 10 xfailed, 254 warnings. All 40 package floors passed. |
+| 資金安全關鍵 Branch Coverage | 100% | `make ci PYTEST_XDIST_AUTO_NUM_WORKERS=8` then sum the covered and total branch counts from `condition-coverage` in `coverage.xml` | 2026-12-14 covered 5,030/5,190 branches (96.92%) | NOT_MET | NOT_MET | execution 1,292/1,304, gateway 532/532, order 1,515/1,586, risk 1,691/1,768. See the per-file gate below. |
 | Mutation Testing Score | ≥98% | `UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_boundary_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_arithmetic_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_reduction_mutation_probe.py` | Bounded negation: 30/30 killed; boundary: 16/16; arithmetic: 15/15; reduction: 6/6. Each had 0 survived, 0 timeout and 0 error. | NOT_MET | NOT_MET | Only selected operators in six validators' `check` methods and `RiskValidator.reduces_position`; no whole-project mutant inventory or score. Baselines run first, and setup/teardown failures, skips and timeouts are not counted as kills. The negation probe does not include the boundary test file. |
 | 安全關鍵可殺死 Mutants 通過率 | 100% | `UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_boundary_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_arithmetic_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_reduction_mutation_probe.py` | These bounded probes killed 30/30 negation, 16/16 boundary, 15/15 arithmetic and 6/6 reduction mutants; six boundary mutants survived before the added tests. | NOT_MET | NOT_MET | These 67 mutations are not the complete safety-critical inventory; equivalence and killability outside this subset remain unclassified. |
 | Flaky Test Rate | ≤0.001% | Historical integration subset; CI changes are deferred | 20/20 historical runs passed; not revalidated in this branch. | NOT_MET | NEEDS_GITHUB | The subset does not measure the global rate. |
@@ -150,3 +150,24 @@ reports. The 98% global and 100% safety targets remain open.
 
 The edits to `.github/workflows/ci.yml` and `.github/workflows/deploy.yml`, with their two tests, are
 not part of this branch. They will be proposed in a separate CI pull request.
+
+## Required checks and completion criteria
+
+The harness uses `scripts.required_tests` for its mandatory pytest selections.
+A skip at collection or runtime, deselection, XFAIL or XPASS fails the selection.
+An ordinary failure keeps pytest's nonzero exit status. The full unit suite
+reports its other skips and expected failures separately. The risk-to-execution
+integration case now supplies the actual position store, waits for the order
+mapping, and confirms replay cannot add a second position delta to the book.
+
+`make p0-evidence-check` validates the pinned specification, tables and command
+references. `make p0-completion-check` additionally refuses any row for which
+either scope lacks MET. Both inspect recorded evidence only. Measurements and
+external verification are still required. The completion target is intentionally
+separate from the per-change checks so outstanding production work stays visible.
+
+The individual coverage gate requires all lines and branches for the gateway
+deduplication store, snapshot writer, exposure store, execution normalizer,
+fill validation and shared metric writer in addition to the earlier protected
+files. Missing instrumentation and missing files fail even when a package
+exceeds its floor. Strict mypy also runs on the three new runtime modules.

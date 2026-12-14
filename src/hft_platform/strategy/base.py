@@ -6,7 +6,7 @@ from typing import Any, Callable, Dict, List, Optional, Union
 from structlog import get_logger
 
 # Fill/Order Events might be imported from contracts or events
-from hft_platform.contracts.execution import FillEvent, OrderEvent, OrderStatus
+from hft_platform.contracts.execution import FillEvent, OrderEvent, is_order_terminal
 from hft_platform.contracts.ref import ContractFamily
 from hft_platform.contracts.strategy import TIF, IntentType, OrderIntent, RiskFeedback, Side
 from hft_platform.core.timebase import now_ns as _now_ns
@@ -311,11 +311,8 @@ class BaseStrategy(ABC):
                 self._unbound_dispatch_skipped += 1
                 return []
 
-        if isinstance(event, FillEvent) or (
-            isinstance(event, OrderEvent)
-            and event.status in (OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.FAILED)
-        ):
-            self._clear_cancel_inflight_target(getattr(event, "order_id", ""))
+        if isinstance(event, (OrderEvent, FillEvent)) and self._consume_execution_feedback(event):
+            return []
 
         if isinstance(event, TickEvent):
             self.on_tick(event)
@@ -355,6 +352,15 @@ class BaseStrategy(ABC):
             symbol=symbol, side=Side.BUY, price=0, qty=0, intent_type=IntentType.CANCEL, target_order_id=target_order_id
         )
         self._generated_intents.append(intent)
+
+    def _consume_execution_feedback(self, event: OrderEvent | FillEvent) -> bool:
+        """A failed change request cannot terminate the underlying order."""
+        if isinstance(event, FillEvent) or is_order_terminal(event):
+            self._clear_cancel_inflight_target(event.order_id)
+            return False
+        if event.rejected_operation == "CANCEL":
+            self._clear_cancel_inflight_target(event.order_id)
+        return bool(event.rejected_operation)
 
     def _clear_cancel_inflight_target(self, order_id: str) -> None:
         if not order_id:

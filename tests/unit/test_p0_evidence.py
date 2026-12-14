@@ -97,3 +97,26 @@ def test_evidence_rejects_a_link_to_inputs_outside_the_checkout(tmp_path, monkey
     monkeypatch.setattr(gate, "ROOT", root)
     with pytest.raises(ValueError):
         gate.check_unit(TABLE, TARGETS)
+
+
+@pytest.mark.parametrize(
+    "local,production,expected",
+    [
+        ("MET", "MET", 0),
+        ("NOT_MET", "MET", 1),
+        ("MET", "NEEDS_PROD", 1),
+        ("NEEDS_BROKER", "MET", 1),
+        ("MET", "NEEDS_GITHUB", 1),
+    ],
+)
+def test_completion_requires_both_scopes_for_every_metric(tmp_path, monkeypatch, capsys, local, production, expected):
+    (tmp_path / "metrics-spec-t3.md").write_text("synthetic")
+    unit = tmp_path / "p0"
+    unit.mkdir()
+    row = TABLE.splitlines()[2].replace("NEEDS_PROD", production).replace("| MET |", f"| {local} |", 1)
+    (unit / "unit-01.md").write_text("\n".join([*TABLE.splitlines()[:2], row]))
+    monkeypatch.setattr(gate, "ROADMAP", tmp_path)
+    monkeypatch.setattr(gate, "targets", lambda _: {"01": TARGETS[:1]})
+    monkeypatch.setattr("sys.argv", ["check_p0_evidence", "--require-complete"])
+    assert gate.main() == expected
+    assert ("Count" in capsys.readouterr().err) is bool(expected)

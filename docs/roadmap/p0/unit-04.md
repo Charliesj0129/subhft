@@ -25,7 +25,7 @@ network evidence was assumed.
 
 | Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| 成交永久遺失 | 0 | Not verified for the current implementation | Prior integration results included the removed fill-uncertainty mechanism. | NOT_MET | NOT_MET | Shutdown reports undrained callbacks; position application and checkpoint persistence are not atomic. |
+| 成交永久遺失 | 0 | `.venv/bin/python -m pytest -p scripts.required_tests --no-cov -q tests/integration/test_execution_restart_recovery.py tests/integration/test_gateway_multi_runner.py tests/integration/test_order_risk_halt_pipeline.py tests/integration/test_risk_order_execution_pipeline.py` | 18 integration cases with synthetic input and broker doubles. The order-to-fill path now checks the strategy position before and after replay. | NOT_MET | NOT_MET | Shutdown reports undrained callbacks; position application and checkpoint persistence are not atomic. |
 | 重複成交入帳 | 0 | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run pytest -q --no-cov tests/unit/test_roadmap_unit04_timestamp_identity.py` | 10 passed; focused identity and migration cases | NOT_MET | NOT_MET | Integer-nanosecond rounding was fixed, with v4 keys and conservative old-key guards. Bounded dedup, ambiguous broker identities and non-atomic position/checkpoint recovery remain. |
 | Fill Identity 正確率 | 100% | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run pytest -q --no-cov tests/unit/test_roadmap_unit04_overflow.py tests/unit/test_roadmap_unit04_dlq_corrupt_recovery.py tests/unit/test_roadmap_unit04_synthetic_identity.py` | 12 passed; focused cases only | NOT_MET | NOT_MET | Synthetic ID and event now share the same timestamp; missing timestamps still cannot establish stable replay identity. Integer microseconds can round by tens of nanoseconds; changing that requires safe v4 replay migration. Indistinguishable deals can collide. |
 | Callback Normalization P99 | ≤1 μs | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python scripts/roadmap/unit04_normalize_nogil.py --samples 1000000`; `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python scripts/roadmap/unit04_normalize_shadow.py --samples 1000000` | Each 1,000,000 samples, 0 field mismatches. Decoded integer kernel P50/P99/P99.99: nogil 0.031/0.037/0.095 μs, Python call 0.404/1.350/22.804 μs; full Python 10.596/24.917/204.163 μs | NOT_MET | NOT_MET | The measured kernel covers only pre-decoded price, quantity, side and integer-nanosecond timestamp; excludes parsing, IDs, account/strategy resolution, fees and event construction. Its Python-call P99 also missed the target. |
@@ -113,3 +113,17 @@ not establish successful persistence or automatic replay.
 
 Reproduce the microsecond precision result with
 `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python -c 'from hft_platform.execution.normalizer import ExecutionNormalizer; print(ExecutionNormalizer()._normalize_ts_ns(1700000000000001))'`.
+
+## Execution boundaries
+
+Order and fill quantities use the same unsigned whole-lot parser bounded by
+signed 64-bit storage. Fill quantities must be positive. Restored retry rows
+also pass fill validation. Invalid records remain available for reconciliation
+and cannot enter the retry queue.
+
+The harness checks that collector failures cannot interrupt normal routing,
+position application or WAL fallback. Each protected scope permits one
+synchronous metric write. During startup gap recovery a reporting failure
+after an uncertain application still propagates and the remaining tail is
+requeued. Local fault injection does not establish the permanent loss,
+deduplication or recovery targets across broker sessions.

@@ -575,3 +575,24 @@ one attempt is allowed after durable confirmation. `make harness-check`
 exercises an uncalled cancellation, writer failure, post-wait gate changes
 and release on applied fills. These tests use a broker double and cannot
 attest to broker-side idempotence or recovery after restart.
+
+## Gateway restart and order ownership
+
+Gateway bootstrap claims a session under the snapshot lock before dispatch.
+Clean shutdown publishes the JSONL snapshot and its SHA-256 manifest. A stale
+writer cannot replace the current session. A crash, torn file, missing member
+of the pair, disabled persistence or unverified legacy snapshot holds new
+risk, including intents without keys. The capacity hold still permits cancels
+and force-flat requests through the remaining controls.
+
+For upgrades, preserve both files and reconcile legacy or interrupted sessions
+against authoritative orders before authorizing a new session. Offline legacy
+reads remain available. There is no automatic release or migration. Simultaneous
+loss of both files is indistinguishable from a fresh installation. The manifest
+does not authenticate a writer or detect a rollback of both files together.
+
+Rejected cancel and amend operations keep the original reservation in both
+normal routing and shutdown. A later confirmed cancellation releases it once.
+The harness exercises a child process exiting before shutdown, checksum and
+write failures, competing writers and rejected operations. These cases cannot
+establish the complete broker population or the zero-defect targets.

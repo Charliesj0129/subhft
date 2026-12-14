@@ -128,7 +128,12 @@ def _build_with_mocks(
     """Build a ServiceRegistry with all external deps mocked."""
     bootstrapper = SystemBootstrapper(settings if settings is not None else {})
     with patch.object(bootstrapper, "_check_session_ownership", return_value=False):
-        return bootstrapper.build()
+        registry = bootstrapper.build()
+    # This helper never starts the engine loop that normally owns these coroutines.
+    for task in registry.deferred_tasks or ():
+        if asyncio.iscoroutine(task):
+            task.close()
+    return registry
 
 
 # ===================================================================
@@ -1495,7 +1500,7 @@ class TestGatewayServiceWiring:
         assert registry.intent_channel is not None
         mock_channel_cls.assert_called_once()
         mock_gw_cls.assert_called_once()
-        mock_dedup_cls.return_value.load.assert_called_once()
+        mock_dedup_cls.return_value.load.assert_called_once_with(start_session=True)
         # Verify rejection sink was wired to gateway service
         mock_gw_cls.return_value.set_rejection_sink.assert_called_once()
 
