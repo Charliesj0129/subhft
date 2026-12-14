@@ -7,6 +7,7 @@ include timer overhead and use the existing non-serialized rdtsc intrinsic.
 from __future__ import annotations
 
 import argparse
+import sys
 import time
 
 import numpy as np
@@ -73,6 +74,10 @@ def combinations(ctl, rk, count):
     return mismatches, approved, rejected
 
 
+def thresholds_met(p50, p99, p9999, decisions_per_s):
+    return p50 <= 100 and p99 <= 1_000 and p9999 <= 5_000 and decisions_per_s >= 10_000_000
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--samples", type=int, default=1_000_000)
@@ -114,18 +119,21 @@ def main():
     checksum = latency(ctl, rk, samples)
     duration = time.perf_counter_ns() - start
     p50, p99, p9999 = np.percentile(samples / cycles_per_ns, [50, 99, 99.99])
-    print(f"latency samples={args.samples} p50_ns={p50:.2f} p99_ns={p99:.2f} p99_99_ns={p9999:.2f}")
-    print(f"timer=nonserialized_rdtsc tsc_cycles_per_ns={cycles_per_ns:.5f} checksum={checksum}")
-    print(f"instrumented_decisions_per_s={args.samples * 1e9 / duration:.0f}")
+    sys.stdout.write(f"latency samples={args.samples} p50_ns={p50:.2f} p99_ns={p99:.2f} p99_99_ns={p9999:.2f}\n")
+    sys.stdout.write(f"timer=nonserialized_rdtsc tsc_cycles_per_ns={cycles_per_ns:.5f} checksum={checksum}\n")
+    decisions_per_s = args.samples * 1e9 / duration
+    sys.stdout.write(f"instrumented_decisions_per_s={decisions_per_s:.0f}\n")
     start = time.perf_counter_ns()
     mismatches, approved, rejected = combinations(ctl, rk, args.cases)
     duration = time.perf_counter_ns() - start
     rate = args.cases * 1e9 / duration
-    print(f"grid_cases={args.cases} approved={approved} rejected={rejected} mismatches={mismatches}")
-    print(f"grid_elapsed_s={duration / 1e9:.3f} grid_cases_per_s={rate:.0f} projected_1e9_s={1e9 / rate:.3f}")
-    latency_ok = p50 <= 100 and p99 <= 1_000 and p9999 <= 5_000
-    print(f"diagnostic_latency_thresholds_pass={latency_ok}")
-    if checksum or mismatches or not latency_ok:
+    sys.stdout.write(f"grid_cases={args.cases} approved={approved} rejected={rejected} mismatches={mismatches}\n")
+    sys.stdout.write(
+        f"grid_elapsed_s={duration / 1e9:.3f} grid_cases_per_s={rate:.0f} projected_1e9_s={1e9 / rate:.3f}\n"
+    )
+    passed = thresholds_met(p50, p99, p9999, decisions_per_s)
+    sys.stdout.write(f"diagnostic_latency_and_throughput_pass={passed}\n")
+    if checksum or mismatches or not passed:
         raise SystemExit(1)
 
 

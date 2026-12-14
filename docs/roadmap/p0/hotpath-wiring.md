@@ -29,9 +29,10 @@ Tests: `tests/unit/hotpath/test_hotpath_assembly.py`.
   `hotpath_shadow_fallback_off` and counted on `startup_warnings_total{component="hotpath"}`.
 - `enforce` refuses boot (`HotpathBootRefused`) unless `HFT_PENDING_LEDGER=enforce`,
   `HFT_ORDER_MODE=live`, `loop_id: r47_tmf_v1` and the registered strategies are exactly
-  `[R47_MAKER_TMF]`; an unsupported R47 configuration also refuses boot. In this packet the
-  enforce dispatcher (`RefusingDispatcher`) refuses every NEW with `DispatchNotSent`; broker
-  dispatch, `RiskPublisher` and `arm_trading` are later packets, and nothing here arms the kernel.
+  `[R47_MAKER_TMF]`; an unsupported R47 configuration also refuses boot.
+  With an adapter bound, the consumer schedules NEW on the engine loop.
+  Without an adapter, `RefusingDispatcher` rejects NEW.
+  The direct consumer-thread dispatcher remains a mock-only path.
 
 ## Lifecycle
 
@@ -182,21 +183,26 @@ the same self-pipe permission error. This is evidence of an environment wakeup f
 production stop-path defect. No shutdown source or original test was changed, and that test remains
 blocked here. Full-suite and release verification remain separate from this focused investigation.
 
-## Not in these packets
-- `RiskPublisher` is not constructed. `StormGuard.set_state_sink`, `set_halt_exempt_sink` and
-  `RiskEngine.set_config_state_sink` each replace a single sink, and
-  `RiskPublisher.apply_kernel_requests` writes daily-loss state into the production validator, so it
-  waits for its own packet. Without it the kernel is never armed and its control state is stale, so
-  the kernel risk check rejects every NEW.
-- Journal recovery of an earlier epoch's ring (validated older engine-owned rings are cleaned), the lockstep comparison with `strategies/r47_maker.py`,
-  and SDK dispatch from the consumer thread.
+## Runtime bindings and remaining limits
 
-## P6 dispatch seam: partial, enforce remains refused
+`RiskPublisher` mirrors risk state. The lockstep comparator can disarm an
+engine on a mismatch. See [pipeline chains](../../architecture/pipeline-chains.md)
+for the recovery sequence. On initial build and every roll the journal binds
+its full flag to the current engine. Journal exhaustion and ingress faults
+block arming, kernel NEW emission and queued NEW admission on the event loop.
+These checks do not revoke an order already accepted by the adapter.
 
-`order/kernel_dispatch.py` adds a finite `PreparedKernelSend` and a
-`DirectDispatcher` for mock-only integration checks. No production assembly uses
-this dispatcher. `RefusingDispatcher` remains the enforce dispatcher and no code
-here arms the kernel.
+`_dispatch_on_loop` checks the arm generation before calling
+`SharedAdmission.admit` and handing the command to the Python order adapter.
+The adapter waits for the separate Python admission journal before its first
+attempt. Recovery of a previous kernel ring and a kernel-owned reservation
+ledger are still outstanding.
+
+## P6 direct dispatch remains separate
+
+`order/kernel_dispatch.py` provides `PreparedKernelSend` and
+`DirectDispatcher` for mock-only integration checks. The runtime path above
+uses the event loop.
 
 ```text
 loop: prepare_kernel_send -> execute_with_outcome(prepare_only=True)
@@ -255,7 +261,7 @@ The current `HotPathEngine` never constructs or reserves the standalone
 `hotpath/ledger.py` ledger. `kernel.apply_feedback` has no ledger owner or
 `FBK_MARK_SENT` consumer. The journal is not an admission bridge. Adding a
 feedback constant without a reservation and confirmed application would give a
-false send-safety guarantee. Therefore P6 cannot safely wire enforce dispatch
+false send-safety guarantee. Therefore P6 cannot safely wire direct consumer dispatch
 on this baseline. It also lacks a runtime owner that invalidates consumer
 permits atomically with every gate mutation. Expiry alone does not close that
 race; the direct seam requires authoritative validation and is not enabled by
@@ -270,7 +276,7 @@ P4 must supply the actual `ratelimit -> ledger_admit -> journal ADMIT` owner,
 the kernel-ledger bridge, confirmed mark-sent feedback and live mirror
 publication/invalidation. P6 does not implement those P4 jobs. Template
 construction and admission/dispatch atomicity also need validation before
-changing `RefusingDispatcher` or claiming complete P6 delivery. Local ledger
+selecting the direct dispatcher or claiming complete P6 delivery. Local ledger
 and journal arrays alone are insufficient admission authority.
 
 Focused regressions: `tests/unit/order/test_kernel_dispatch.py` covers shadow

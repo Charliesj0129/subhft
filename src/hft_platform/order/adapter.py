@@ -5,7 +5,7 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime as _datetime
 from datetime import timezone as _timezone
 from functools import partial, wraps
@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import yaml
 from structlog import get_logger
 
+from hft_platform.contracts.execution import require_open_orders
 from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, OrderIntent, Side, StormGuardState
 from hft_platform.core import timebase
 from hft_platform.core.order_ids import OrderIdResolver
@@ -49,6 +50,7 @@ _EXPIRED_PHANTOM_MAX = 64
 _EXPIRED_PHANTOM_RETENTION_S = 4 * 3600.0
 _TERMINAL_BEFORE_REGISTERED = object()
 _GUARD_TIMEOUT = object()
+_ADMISSION_REFUSED = object()
 # ``_call_api`` result for a ``cancel_order`` whose wrapper timed out. Distinct from
 # ``None`` (a failure that is known to have failed): the first attempt may still be
 # running in the SDK thread, so the cancel may well have landed.
@@ -842,7 +844,11 @@ class OrderAdapter:
             return 0
         working: set[str] = set()
         for trade in trades:
-            working |= self._broker_ids_of(trade)
+            identities = self._broker_ids_of(trade)
+            if not identities:
+                # A partially identified response cannot prove any held order gone.
+                return 0
+            working |= identities
         retired = 0
         for cmd_id, broker_id in held:
             if not admission.unknown_held(cmd_id):
@@ -990,7 +996,7 @@ class OrderAdapter:
             self.metrics.order_halt_post_dispatch_cancel_total.inc()
         except Exception:  # noqa: BLE001 — metric must never block
             pass
-        if trade is None or trade is _GUARD_TIMEOUT:
+        if trade is None or trade is _GUARD_TIMEOUT or trade is _ADMISSION_REFUSED:
             # The broker call did not produce a trade object — nothing
             # to cancel locally. The caller has already DLQ'd the intent.
             logger.warning(
@@ -1882,7 +1888,7 @@ class OrderAdapter:
         if lister is None:
             return None
         try:
-            return list(
+            return require_open_orders(
                 await asyncio.wait_for(
                     self._run_blocking_call(lister),
                     timeout=getattr(self, "_phantom_lookup_timeout_s", 15.0),
@@ -2079,32 +2085,16 @@ class OrderAdapter:
             return ids
         id_keys = ("seq_no", "seqno", "ord_no", "ordno", "order_id", "id")
         status_keys = ("id", "seq_no", "seqno", "ord_no", "ordno")
-        if isinstance(trade, dict):
-            holders: list[tuple[Any, tuple[str, ...]]] = [(trade, id_keys)]
-            order = trade.get("order")
-            if isinstance(order, dict):
-                holders.append((order, id_keys))
-            status = trade.get("status")
-            if isinstance(status, dict):
-                holders.append((status, status_keys))
-            for holder, keys in holders:
-                for key in keys:
-                    val = holder.get(key)
-                    if val:
-                        ids.add(str(val))
-            return ids
-        holders = [(trade, id_keys)]
-        order = getattr(trade, "order", None)
-        if order:
-            holders.append((order, id_keys))
-        status = getattr(trade, "status", None)
-        if status:
-            holders.append((status, status_keys))
-        for holder, keys in holders:
-            for attr in keys:
-                val = getattr(holder, attr, None)
-                if val:
-                    ids.add(str(val))
+        for field, keys in (("", id_keys), ("order", id_keys), ("status", status_keys)):
+            holder = trade
+            if field:
+                holder = trade.get(field) if isinstance(trade, dict) else getattr(trade, field, None)
+            if holder is None:
+                continue
+            for key in keys:
+                value = holder.get(key) if isinstance(holder, dict) else getattr(holder, key, None)
+                if (type(value) is int and value > 0) or (isinstance(value, str) and value and value == value.strip()):
+                    ids.add(str(value))
         return ids
 
     def _is_broker_trade(self, trade: Any) -> bool:
@@ -2313,7 +2303,7 @@ class OrderAdapter:
         # _rejection_sink.put_nowait; we intentionally release the lock
         # before that to avoid holding the phantom lock across queue I/O.
         expired: list[tuple[str, OrderIntent]] = []
-        unverified: list[tuple[str, _PhantomEntry]] = []
+        unverified: list[tuple[str, str, _PhantomClaim]] = []
         with self._phantom_lock:
             records_dict = self._get_phantom_records()
             for pkey, record in due:
@@ -2329,15 +2319,12 @@ class OrderAdapter:
                     # Its claimed fill already freed the slot; no Trade came to
                     # confirm the claim. No second release, and it cannot claim
                     # another fill; the claim waits for a late Trade (below).
-                    unverified.append((pkey, record))
+                    unverified.append((pkey, record.symbol, record.claim))
                     continue
                 expired.append((pkey, record.intent))
                 placed = record.side if record.side != -1 else _phantom_side(record.intent.side)
                 self._get_expired_phantoms().append((now_mono, pkey, record.symbol, placed))
-        for pkey, record in unverified:
-            claim = record.claim
-            if claim is None:
-                continue
+        for pkey, symbol, claim in unverified:
             # Still unsettled: a Trade that comes back after the TTL is judged
             # against it (``_bind_late_trade``) -- confirmed, no cancel; refuted,
             # cancelled and marked finished. Counted ``unverified`` only if no
@@ -2346,7 +2333,7 @@ class OrderAdapter:
             logger.warning(
                 "phantom_claim_kept_after_ttl",
                 phantom_key=pkey,
-                symbol=record.symbol,
+                symbol=symbol,
                 claimed_ordno=claim.ordno,
                 ttl_s=ttl_s,
             )
@@ -3898,6 +3885,8 @@ class OrderAdapter:
             ts, _ = self._recently_terminal_orders[oldest_key]
             if ts < cutoff or len(self._recently_terminal_orders) > self._recently_terminal_max:
                 self._recently_terminal_orders.popitem(last=False)
+                if oldest_key not in self.live_orders:
+                    self._cmd_trace_id_map.pop(oldest_key, None)
             else:
                 break
 
@@ -3909,6 +3898,8 @@ class OrderAdapter:
         ts, _ = entry
         if time.monotonic() - ts > self._recently_terminal_ttl_s:
             self._recently_terminal_orders.pop(order_key, None)
+            if order_key not in self.live_orders:
+                self._cmd_trace_id_map.pop(order_key, None)
             return False
         return True
 
@@ -4134,7 +4125,6 @@ class OrderAdapter:
             self._record_recent_terminal(order_key, reason="filled")
             self._cmd_created_ns_map.pop(order_key, None)
             self._cmd_tca_map.pop(order_key, None)
-            self._cmd_trace_id_map.pop(order_key, None)
         self._remove_pending_fill(order_key)
         try:
             self.metrics.live_order_completed_by_fill_total.inc()
@@ -4160,8 +4150,6 @@ class OrderAdapter:
                 self._cmd_created_ns_map.pop(order_key, None)
                 # Clean up TCA price tracking entry
                 self._cmd_tca_map.pop(order_key, None)
-                # L8: clean up trace_id map alongside TCA map
-                self._cmd_trace_id_map.pop(order_key, None)
                 self._remove_pending_fill(order_key)
                 # L8: emit canonical explanation. The lifecycle_status here is
                 # coarse — finer-grained classification (filled vs partial vs
@@ -4567,6 +4555,7 @@ class OrderAdapter:
                     )
                 return False
             if existing is not None:
+                self._emit_trace("order_reject", intent, {"reason": "duplicate_idempotency_key"})
                 logger.warning(
                     "duplicate_idempotency_key",
                     key=intent.idempotency_key,
@@ -5114,6 +5103,7 @@ class OrderAdapter:
         AMEND can, and releasing on an AMEND rejection would decrement a slot
         that this intent never took.
         """
+        self._emit_trace("order_reject", intent, {"reason": reason_code})
         self._record_local_reject(intent, reason, error_message, halt_exempt_blocked)
         if intent.intent_type == IntentType.NEW:
             self._send_dispatch_rejection(intent, reason_code, phantom_pending=False)
@@ -5372,6 +5362,19 @@ class OrderAdapter:
             return max(ref_price + scale, int(ref_price * 1.07))
         return max(scale, int(ref_price * 0.93))
 
+    def _send_guard(self, cmd: OrderCommand, owner: Any) -> bool:
+        """Refresh volatile NEW gates after API capacity and journal durability waits."""
+        if self._admission is not owner:
+            return False
+        if self._order_mode_refusal(cmd.intent) or (cmd.deadline_ns and time.monotonic_ns() > cmd.deadline_ns):
+            return False
+        state = StormGuardState.NORMAL if self._storm_guard is None else getattr(self._storm_guard, "state", None)
+        if type(state) not in (int, StormGuardState) or state not in (0, 1, 2, 3):
+            return False
+        if StormGuardState.HALT in (cmd.storm_guard_state, state):
+            return self._is_strategy_halt_exempt(cmd.intent.strategy_id) or self._intent_reduces_position(cmd.intent)
+        return True
+
     async def _dispatch_to_api(self, cmd: OrderCommand) -> bool:
         intent = cmd.intent
         # Re-checked at the broker boundary: the HALT drain dispatches queued
@@ -5384,6 +5387,13 @@ class OrderAdapter:
                 f"HFT_ORDER_MODE={getattr(self, '_order_mode', 'sim')} forbids this order",
                 order_mode_reason,
             )
+            return False
+        admission = getattr(self, "_admission", None)
+        if intent.intent_type == IntentType.NEW and admission is not None and not admission.matches_unsent(cmd):
+            if not self._refuse_live_duplicate(intent):
+                await self._reject_before_dispatch(
+                    intent, RejectionReason.VALIDATION_ERROR, "Missing NEW reservation", "admission_mismatch"
+                )
             return False
         cancel_target_key = ""
         self._emit_trace(
@@ -5598,10 +5608,20 @@ class OrderAdapter:
                 # post-dispatch check is safe because there is no HALT source.
                 ticket_id = self._begin_dispatch_ticket(intent)
                 trade: Any = None
-                admission = getattr(self, "_admission", None)
-                send_hooks: dict[str, Any] = (
-                    {} if admission is None else {"before_send": partial(admission.mark_sent, int(cmd.cmd_id))}
-                )
+                send_hooks: dict[str, Any] = {}
+                if admission is not None:
+
+                    async def authorize_new() -> bool:
+                        try:
+                            return await admission.authorize_send(cmd, partial(self._send_guard, cmd, admission))
+                        except asyncio.CancelledError:
+                            # This await precedes SDK entry. A cancellation after it
+                            # returns is ambiguous and must keep its reservation.
+                            self.reject_kernel_unsent(cmd)
+                            self._resolve_gateway_reservation(cmd, "admission_cancelled")
+                            raise
+
+                    send_hooks["before_send"] = authorize_new
                 try:
                     trade = await self._call_api(
                         "place_order",
@@ -5629,6 +5649,16 @@ class OrderAdapter:
                     # exception → _end_dispatch_ticket skips the defensive
                     # cancel branch (no broker artefact to cancel).
                     await self._end_dispatch_ticket(ticket_id, intent, trade, cmd.cmd_id)
+                if trade is _ADMISSION_REFUSED:
+                    self.reject_kernel_unsent(cmd)
+                    self._resolve_gateway_reservation(cmd, "admission_not_confirmed")
+                    await self._reject_before_dispatch(
+                        intent,
+                        RejectionReason.VALIDATION_ERROR,
+                        "Unconfirmed NEW reservation",
+                        "admission_not_confirmed",
+                    )
+                    return False
                 if trade is None or trade is _GUARD_TIMEOUT:
                     _is_timeout = trade is _GUARD_TIMEOUT
                     _fail_reason = "api_timeout" if _is_timeout else "api_failure"
@@ -6724,7 +6754,7 @@ class OrderAdapter:
         *args: Any,
         intent: OrderIntent | None = None,
         max_retries: int = 2,
-        before_send: Callable[[], None] | None = None,
+        before_send: Callable[[], Awaitable[bool]] | None = None,
         **kwargs: Any,
     ) -> Any | None:
         try:
@@ -6740,7 +6770,15 @@ class OrderAdapter:
 
         try:
             if before_send is not None:
-                before_send()
+                if await before_send() is not True:
+                    return _ADMISSION_REFUSED
+                max_retries = 0
+            elif (
+                op == "place_order"
+                and getattr(self, "_admission", None) is not None
+                and (intent is None or intent.intent_type != IntentType.FORCE_FLAT)
+            ):
+                return _ADMISSION_REFUSED
             for attempt in range(max_retries + 1):
                 # For mutating operations, wrap the broker call with a
                 # cancellation guard so a timed-out thread cannot actually
@@ -6956,17 +6994,20 @@ class OrderAdapter:
 
     def _emit_trace(self, stage: str, intent: OrderIntent, payload: dict[str, Any]) -> None:
         sampler = getattr(self, "_trace_sampler", None)
-        if sampler is None:
+        if sampler is None or not getattr(sampler, "enabled", True):
             return
         try:
+            from hft_platform.diagnostics.trace import ensure_trace_id
+
             # L5: every adapter trace is order-bearing (takes OrderIntent),
             # so bypass sample_every — incomplete chains break replay/explain.
             sampler.emit_always(
                 stage=stage,
-                trace_id=str(getattr(intent, "trace_id", "") or ""),
+                trace_id=ensure_trace_id(intent),
                 payload={
                     "strategy_id": intent.strategy_id,
                     "symbol": intent.symbol,
+                    "source_ts_ns": getattr(intent, "source_ts_ns", 0),
                     "intent_type": int(intent.intent_type),
                     **payload,
                 },

@@ -20,8 +20,8 @@ _CI_TIMEOUT = float(os.environ.get("CI_TIMEOUT_SCALE", "5.0"))
 async def _wait_for(predicate, timeout=None, step=0.01):
     if timeout is None:
         timeout = _CI_TIMEOUT
-    start = time.time()
-    while time.time() - start < timeout:
+    start = time.monotonic()
+    while time.monotonic() - start < timeout:
         if predicate():
             return
         await asyncio.sleep(step)
@@ -42,8 +42,9 @@ async def _collect(bus, count, timeout=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(reason="Timeout on CI runners — tight async waits exceed CI speed (pre-existing)")
 async def test_risk_to_execution_pipeline(tmp_path, monkeypatch):
+    monkeypatch.setenv("HFT_ORDER_ID_MAP_PERSIST_PATH", str(tmp_path / "orders.jsonl"))
+    monkeypatch.setenv("HFT_FILL_DEDUP_PERSIST_PATH", str(tmp_path / "fills.jsonl"))
     symbols_cfg = tmp_path / "symbols.yaml"
     symbols_cfg.write_text("symbols:\n  - code: 'AAA'\n    exchange: 'TSE'\n    price_scale: 10000\n")
     monkeypatch.setenv("SYMBOLS_CONFIG", str(symbols_cfg))
@@ -90,8 +91,8 @@ async def test_risk_to_execution_pipeline(tmp_path, monkeypatch):
     from hft_platform.feed_adapter.shioaji.order_codec import ShioajiOrderCodec
 
     order_adapter = OrderAdapter(str(adapter_cfg), order_q, client, order_id_map, broker_codec=ShioajiOrderCodec())
-    risk_engine = RiskEngine(str(risk_cfg), intent_q, order_q)
     pos_store = PositionStore()
+    risk_engine = RiskEngine(str(risk_cfg), intent_q, order_q, position_provider=pos_store)
     exec_service = ExecutionService(bus, raw_exec_q, order_id_map, pos_store, order_adapter)
 
     tasks = [
@@ -115,7 +116,8 @@ async def test_risk_to_execution_pipeline(tmp_path, monkeypatch):
         await intent_q.put(intent)
         await asyncio.wait_for(intent_q.join(), timeout=_CI_TIMEOUT)
 
-        await _wait_for(lambda: client.place_order.called, timeout=_CI_TIMEOUT)
+        await _wait_for(lambda: "O1" in order_id_map, timeout=_CI_TIMEOUT)
+        client.place_order.assert_called_once()
         assert order_id_map["O1"] == "strat:1"
 
         raw_order = RawExecEvent(
@@ -132,6 +134,7 @@ async def test_risk_to_execution_pipeline(tmp_path, monkeypatch):
             "deal",
             {
                 "seq_no": "F1",
+                "account_id": "synthetic",
                 "ord_no": "O1",
                 "code": "AAA",
                 "action": "Buy",
@@ -154,6 +157,10 @@ async def test_risk_to_execution_pipeline(tmp_path, monkeypatch):
         assert order_events[0].status == OrderStatus.FILLED
         assert fill_events[0].strategy_id == "strat"
         assert deltas[0].net_qty == 2
+        assert pos_store.net_qty_for_symbol("AAA", "strat") == 2
+        await raw_exec_q.put(raw_fill)
+        await asyncio.wait_for(raw_exec_q.join(), timeout=_CI_TIMEOUT)
+        assert pos_store.net_qty_for_symbol("AAA", "strat") == 2
 
         await _wait_for(lambda: not order_adapter.live_orders, timeout=_CI_TIMEOUT)
     finally:

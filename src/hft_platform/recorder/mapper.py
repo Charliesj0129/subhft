@@ -173,6 +173,11 @@ def map_event_to_record(
         latency_us = 0
         if event.broker_ts_ns and event.ingest_ts_ns:
             latency_us = max(0, int((event.ingest_ts_ns - event.broker_ts_ns) / 1000))
+        status = str(event.status.name if hasattr(event.status, "name") else event.status)
+        if event.rejected_operation == "UNRESOLVED":
+            status = "UNRESOLVED_REJECTION"
+        elif event.rejected_operation:
+            status = "CANCEL_REJECTED" if event.rejected_operation == "CANCEL" else "CHANGE_REJECTED"
         order_record: Dict[str, Any] = {
             "order_id": event.order_id,
             "client_order_id": event.client_order_id,
@@ -181,7 +186,7 @@ def map_event_to_record(
             "side": str(event.side.name if hasattr(event.side, "name") else event.side),
             "price_scaled": _to_ch_price_scaled(symbol, event.price, metadata, price_codec),
             "qty": int(event.submitted_qty),
-            "status": str(event.status.name if hasattr(event.status, "name") else event.status),
+            "status": status,
             "ingest_ts": int(event.ingest_ts_ns),
             "latency_us": latency_us,
             "instrument_type": _instrument_fields(symbol, metadata).get("instrument_type", ""),

@@ -25,15 +25,19 @@ feature-parity: ## Run cross-path feature parity gate (Python/hftbacktest)
 # Testing
 # ============================================================================
 
+# pytest-cov combines every worker shard in a checkout. Hold the directory
+# lock across the entire run so another Make target cannot erase or mix them.
+COVERAGE_PYTEST := flock --nonblock --verbose . uv run pytest
+
 # Sharded across cores (see test-unit-ci for why). -q rather than -v: with
 # workers interleaving output, per-test lines arrive out of order and are more
 # noise than signal — use `make test-file` / `make test-node` when you want to
 # watch an individual test.
 test: ## Run unit tests
-	uv run pytest tests/unit -q --tb=short -n auto --dist worksteal
+	$(COVERAGE_PYTEST) tests/unit -q --tb=short -n auto --dist worksteal
 
 test-all: ## Run all tests (unit + integration)
-	uv run pytest tests/ -q --tb=short -n auto --dist worksteal
+	$(COVERAGE_PYTEST) tests/ -q --tb=short -n auto --dist worksteal
 
 test-integration: ## Run integration tests only
 	uv run pytest tests/integration -v --tb=short -m "not slow" --no-cov
@@ -45,13 +49,13 @@ verify-ce3: ## Verify CE3 hardening (scale-out + replay contract + outage drills
 		tests/integration/test_wal_outage_drills.py -q
 
 test-collect: ## Verify all tests can be collected (no import errors)
-	uv run pytest tests/unit --collect-only -q
+	$(COVERAGE_PYTEST) tests/unit --collect-only -q
 
 coverage: ## Run tests with coverage (70% minimum)
-	uv run pytest tests/unit --cov-fail-under=70 -q -n auto --dist worksteal
+	$(COVERAGE_PYTEST) tests/unit --cov-fail-under=70 --cov-report=xml -q -n auto --dist worksteal
 
 coverage-html: ## Generate HTML coverage report
-	uv run pytest tests/unit --cov-report=html:htmlcov
+	$(COVERAGE_PYTEST) tests/unit --cov-report=html:htmlcov
 	@echo "Coverage report: htmlcov/index.html"
 
 # ============================================================================
@@ -122,9 +126,11 @@ format-check: ## Check code formatting without changes
 
 typecheck: ## Run mypy type checker
 	uv run mypy
+	uv run mypy --strict src/hft_platform/observability/metric_write.py src/hft_platform/gateway/dedup_snapshot.py src/hft_platform/execution/fill_validation.py
 
 discipline: ## Run AST-based discipline enforcement (HFT-* rules in scripts/check_discipline.py)
 	uv run python scripts/check_discipline.py --ci
+	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_discipline_module_metrics.py
 
 discipline-strict: ## Run discipline enforcement in strict mode (warnings block too)
 	uv run python scripts/check_discipline.py --ci --strict
@@ -145,6 +151,7 @@ git-postcheck: ## Verify git state after merge/rebase (no conflict markers)
 git-session-check: ## Full git hygiene check (worktrees, branches, stash, conflicts)
 	bash scripts/check_git_preconditions.sh --full
 
+.PHONY: harness-check agent-docs-check suppressions-check p0-evidence-check
 agent-docs-check: ## Verify agent governing docs match the tree (paths, skill index, memory table)
 	$(PY) scripts/check_agent_docs.py
 
@@ -154,11 +161,48 @@ suppressions-check: ## No new reasonless noqa/type-ignore in src (ratchet: scrip
 commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
 	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
 
-harness-check: agent-docs-check suppressions-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
-	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py
+ci-parity-check: ## Every make target CI runs on a pull request is reached by pr-ready, or allowlisted with a reason (scripts/ci_local_parity_allowlist.toml)
+	$(PY) scripts/check_ci_local_parity.py
+
+.PHONY: p0-completion-check
+p0-completion-check: ## Fail if the inventory has outstanding local or production targets
+	$(PY) scripts/check_p0_evidence.py --require-complete
+
+p0-evidence-check: ## Verify P0 targets, status columns and command inputs
+	$(PY) scripts/check_p0_evidence.py
+
+harness-check: agent-docs-check suppressions-check p0-evidence-check ci-parity-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
+	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_p0_evidence.py tests/unit/test_ci_local_parity.py
+	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider \
+		tests/unit/test_shared_admission.py tests/unit/test_admission_journal.py tests/unit/test_admission_release_adapter.py \
+		tests/unit/hotpath/test_hotpath_assembly.py::test_full_journal_blocks_arming_on_initial_build_and_roll \
+		tests/unit/hotpath/test_hotpath_journal.py::test_segment_header_survives_partial_writes_or_refuses_no_progress \
+		tests/unit/hotpath/test_hotpath_journal.py::test_full_flag_clears_only_after_breaker_transition_is_published \
+		tests/unit/test_check_coverage_domains.py tests/unit/test_coverage_writer_lock.py tests/unit/test_roadmap_07_default_assembly.py \
+		tests/unit/test_required_tests.py tests/unit/test_unit01_causal_trace.py \
+		tests/unit/test_unit03_snapshot_integrity.py tests/unit/test_unit03_corrupt_dedup_snapshot.py \
+		tests/unit/test_bootstrap_coverage.py::TestGatewayServiceWiring::test_gateway_enabled_creates_gateway_service \
+		tests/unit/test_cancel_before_deal.py tests/unit/test_auto_recovery.py tests/unit/test_p0_third_review_fixes.py tests/unit/test_p0_fourth_review_fixes.py \
+		tests/unit/test_unit04_execution_boundaries.py tests/unit/test_unit04_metric_scope.py \
+		tests/unit/test_admission_release_hooks.py tests/unit/test_reconciliation_latch_ends_when_books_agree.py \
+		tests/unit/test_unit08_latch_integrity.py tests/unit/test_unit08_kill_switch_release.py tests/unit/test_unit08_manual_latch_generation.py \
+		tests/unit/test_unit08_latch_unreadable.py tests/unit/test_unit08_unreadable_release.py \
+		tests/unit/test_unit08_manual_latch_race.py tests/unit/test_unit08_kill_switch_generation.py \
+		tests/unit/test_unit09_directory_sync_coalescing.py tests/unit/test_unit09_recorder_single_copy.py \
+		tests/unit/test_unit10_branch_closure_execution.py tests/unit/test_unit10_branch_closure_order.py \
+		tests/unit/test_unit10_branch_closure_risk.py
+	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider \
+		tests/integration/test_execution_restart_recovery.py tests/integration/test_gateway_multi_runner.py \
+		tests/integration/test_order_risk_halt_pipeline.py tests/integration/test_risk_order_execution_pipeline.py
+	$(PY) scripts/roadmap/unit01_causal_probe.py
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
 	$(PY) scripts/audit_broad_except.py
+
+workspace-gc: ## Plan (or APPLY=1: archive, verify, remove) workspace dirs: make workspace-gc TARGETS="..." ARCHIVE=<dir>
+	@test -n "$(TARGETS)" || { echo "TARGETS=<dirs under ~/hft_worktrees> is required"; exit 2; }
+	@test -n "$(ARCHIVE)" || { echo "ARCHIVE=<existing archive dir> is required"; exit 2; }
+	$(PY) scripts/workspace_gc.py $(TARGETS) --allowed-root $(HOME)/hft_worktrees --allowed-root $(CURDIR)/.runtime/worktrees --archive-root "$(ARCHIVE)" $(if $(APPLY),--apply,)
 
 git-bundle-backup: ## Verified git bundle backup to DEST (existing dir OUTSIDE the repo; required)
 	@test -n "$(DEST)" || { echo "DEST=<existing dir outside the repo> is required"; exit 2; }
@@ -252,7 +296,8 @@ clean-all: clean ## Clean everything
 # CI Simulation
 # ============================================================================
 
-ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check coverage ## Run full CI pipeline locally
+ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check bandit coverage ## Run full CI pipeline locally
+	$(MAKE) coverage-domain
 
 .PHONY: test-unit-ci coverage-branch-gate coverage-domain coverage-markdown test-integration-ci test-clickhouse-writer-smoke
 .PHONY: perf-gate-default perf-gate-recorder-io perf-gate-risk-heavy
@@ -268,13 +313,13 @@ ci: format-check lint typecheck discipline float-gate dependency-boundary test-h
 # pytest-cov combines the per-worker data files itself, so the branch and
 # domain coverage gates below are unaffected.
 test-unit-ci: ## Run unit tests in CI mode and emit coverage.xml
-	uv run pytest tests/unit -q -n auto --dist worksteal --cov=src/hft_platform --cov-report=term-missing --cov-report=xml --timeout=10 -p no:hypothesis -p no:faulthandler
+	$(COVERAGE_PYTEST) tests/unit -q -n auto --dist worksteal --cov=src/hft_platform --cov-report=term-missing --cov-report=xml --timeout=10 -p no:hypothesis -p no:faulthandler
 
 coverage-branch-gate: ## Enforce minimum coverage threshold from latest unit-test run
 	uv run coverage report --fail-under=70
 
 coverage-domain: ## Enforce per-package coverage floors (risk/order/execution/gateway/recorder/alpha)
-	uv run python scripts/check_coverage_domains.py coverage.xml
+	uv run python scripts/check_coverage_domains.py --require-all coverage.xml
 
 coverage-markdown: ## Print coverage summary in markdown-friendly text
 	uv run coverage report
@@ -314,10 +359,12 @@ render-incident-timeline-json: ## Render incident timeline JSON from nightly_tra
 render-incident-timeline-md: ## Render incident timeline markdown from nightly_trace.jsonl
 	PYTHONPATH=src $(PY) scripts/render_incident_timeline.py nightly_trace.jsonl --format md --out diagnostics_timeline.md
 
-security-audit: ## Dependency security scan with pip-audit fallback to pip check
+PIP_AUDIT_IGNORE := PYSEC-2026-4403 PYSEC-2026-4404 PYSEC-2026-4405 PYSEC-2026-4406
+
+security-audit: ## Dependency security scan with pip-audit fallback to pip check (PIP_AUDIT_IGNORE: orjson 3.13.0 advisories with no fixed release, 2026-12-13)
 	@set -e; \
 	if uv run python -c "import pip_audit" >/dev/null 2>&1; then \
-		rc=0; uv run python -m pip_audit --progress-spinner off > audit-output.txt || rc=$$?; \
+		rc=0; uv run python -m pip_audit --progress-spinner off $(foreach id,$(PIP_AUDIT_IGNORE),--ignore-vuln $(id)) > audit-output.txt || rc=$$?; \
 		cat audit-output.txt; exit $$rc; \
 	else \
 		echo "pip-audit unavailable; fallback to pip check" > audit-output.txt; \
@@ -325,8 +372,29 @@ security-audit: ## Dependency security scan with pip-audit fallback to pip check
 		cat audit-output.txt; exit $$rc; \
 	fi
 
+.PHONY: bandit
+bandit: ## Code security scan, the same command as the CI Security Scan job
+	uv run bandit -r src/hft_platform/ -c pyproject.toml -ll -q
+
 latency-audit: ## Validate alpha scorecards declare latency profile + pass Gate D 80% tolerance
 	uv run python -m hft_platform.alpha.latency_audit --strict
+
+.PHONY: ci-parity-check pr-ready pr-ready-skipped pr-ready-alert-rules
+
+pr-ready-skipped: ## Print a loud SKIPPED line for every CI target pr-ready cannot run locally (scripts/ci_local_parity_allowlist.toml)
+	$(PY) scripts/check_ci_local_parity.py --report-skipped
+
+pr-ready-alert-rules: ## alert-rules-test when a Docker daemon is reachable, else a loud SKIPPED line (CI still runs it)
+	@if docker info >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory alert-rules-test; \
+	else \
+		echo "!!! SKIPPED make alert-rules-test -- no reachable Docker daemon here; CI job alert-rules still runs it"; \
+	fi
+
+# make ci plus every other make target .github/workflows/ci.yml runs on a pull request. scripts/check_ci_local_parity.py
+# (ci-parity-check, part of harness-check) fails when CI gains a target this list lacks. Run it serially (no -j): the
+# coverage gates read the data test-unit-ci writes. `make -k pr-ready` keeps going to show every failure CI would show.
+pr-ready: ci-parity-check pr-ready-skipped ci discipline-hft latency-audit arch-gate test-collection-check research-audit-strict env-vars-guard docs-contract-check dead-config-scan dead-metrics-scan research-check security-audit test-unit-ci feature-parity coverage-branch-gate coverage-domain coverage-markdown perf-gate-default benchmark-ci latency-gate-ci test-integration-ci test-clickhouse-writer-smoke pr-ready-alert-rules ## Everything CI runs on a pull request (ci + the targets it lacks); SKIPPED lines name what cannot run here
 
 # ============================================================================
 # Failure Simulation / Drill Targets
@@ -367,10 +435,13 @@ PROMTOOL_IMAGE ?= prom/prometheus:v2.55.1
 # Every rule file config/monitoring/prometheus.yml loads (tests/unit/test_alert_rules_test_yaml.py keeps the two lists equal).
 ALERT_RULE_FILES := config/monitoring/alerts/rules.yaml config/monitoring/alerts/replay_parity_alert.yml config/monitoring/alerts/slo_recording_rules.yaml
 
+# Every promtool unit-test file; one file per area so tests can be added without editing a shared file.
+ALERT_TEST_FILES := $(sort $(wildcard config/monitoring/alerts/*_test.yaml))
+
 .PHONY: alert-rules-test
 alert-rules-test: ## Run promtool check rules and test rules on config/monitoring/alerts in Docker (Prometheus v2.55.1)
 	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) check rules $(ALERT_RULE_FILES)
-	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) test rules config/monitoring/alerts/rules_test.yaml
+	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) test rules $(ALERT_TEST_FILES)
 
 drill-recon-mismatch: ## Run reconciliation mismatch drill (integration test)
 	uv run pytest tests/integration/test_recon_mismatch_drill.py -v --no-cov

@@ -169,8 +169,10 @@ def test_drainer_fdatasync_error_keeps_records_in_ring_and_trips_breaker(paths, 
     journal = _open(paths, capacity=16)
     monkeypatch.setattr(J, "_fdatasync", failing)
     journal.fsync = True
+    # Commit both rows before the drainer can trip on the epoch alone.
+    assert journal.append(J.OP_EPOCH_START, 0, journal.epoch, 0, 0, time.monotonic_ns()) == 1
+    assert journal.append(J.OP_ADMIT, 1, 0, 1, 10_000, 1) == 2
     journal.start()
-    journal.append(J.OP_ADMIT, 1, 0, 1, 10_000, 1)
     assert _wait(lambda: journal.drainer_error is not None)
     assert journal.released_seq == 0
     assert metrics.breaker().values[-1] == ("set", 1)
@@ -575,3 +577,55 @@ def test_read_ring_rejects_uncommitted_slot_away_from_next_sequence(paths):
     journal.close(drain=False)
     with pytest.raises(JournalCorruptError):
         J.read_ring(paths[0])
+
+
+@pytest.mark.parametrize("short", [True, False])
+def test_segment_header_survives_partial_writes_or_refuses_no_progress(paths, monkeypatch, short):
+    journal = _open(paths, capacity=8)
+    write = os.write
+
+    def first_write(fd, data):
+        monkeypatch.setattr(os, "write", write)
+        return write(fd, data[:3]) if short else 0
+
+    try:
+        journal.append(J.OP_ADMIT, 1, 0, 1, 10_000, 1)
+        monkeypatch.setattr(os, "write", first_write)
+        if short:
+            assert journal._drain_once() == 1
+            assert J.read_segments(journal.segment_dir, journal.epoch).records.shape[0] == 1
+        else:
+            with pytest.raises(OSError):
+                journal._drain_once()
+            assert journal.released_seq == 0
+    finally:
+        journal.close(drain=False)
+
+
+def test_full_flag_clears_only_after_breaker_transition_is_published(paths, monkeypatch):
+    metrics = _Metrics()
+    monkeypatch.setattr(J, "get_metrics", lambda: metrics)
+    journal = _open(paths, capacity=4)
+    flag = np.zeros(1, dtype=np.int64)
+    journal.attach_full_flag(flag, 0)
+    observed = []
+    breaker = metrics.breaker()
+    publish = breaker.set
+
+    def record(value):
+        observed.append((value, journal.full, int(flag[0])))
+        publish(value)
+
+    monkeypatch.setattr(breaker, "set", record)
+    try:
+        for i in range(4):
+            journal.append(J.OP_ADMIT, i + 1, 0, 1, 10_000, i)
+        with pytest.raises(J.JournalFullError):
+            journal.append(J.OP_ADMIT, 5, 0, 1, 10_000, 5)
+        journal._drain_once()
+        journal._update_full()
+        assert observed == [(1, True, 1), (0, True, 1)]
+        assert not journal.full and int(flag[0]) == 0
+        assert journal.append(J.OP_ADMIT, 5, 0, 1, 10_000, 5) == 5
+    finally:
+        journal.close()

@@ -92,6 +92,8 @@ from hft_platform.hotpath.risk import (
     K_EXEMPT_SYNC_FAULT,
     K_EXPIRY_ENABLED,
     K_HALT_EXEMPT,
+    K_INGRESS_FAULT,
+    K_JOURNAL_FULL,
     K_MAX_LOTS,
     K_P5_EXEMPT_BYPASS,
     K_P5_OVERFLOW_REJECTS,
@@ -167,7 +169,13 @@ def arm_trading(ctl: Any, *, reconciled: bool, ledger_enforce: bool, fresh_publi
     truthy non-bool included, refuses: the word is stored as 0 (disarmed)
     and False is returned.
     """
-    if reconciled is True and ledger_enforce is True and fresh_publish is True:
+    if (
+        reconciled is True
+        and ledger_enforce is True
+        and fresh_publish is True
+        and _load_word(ctl, K_JOURNAL_FULL) == 0
+        and _load_word(ctl, K_INGRESS_FAULT) == 0
+    ):
         _store_word(ctl, K_TRADING_ENABLED, 1)
         return True
     _store_word(ctl, K_TRADING_ENABLED, 0)

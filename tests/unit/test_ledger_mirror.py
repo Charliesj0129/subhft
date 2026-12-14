@@ -843,3 +843,15 @@ def test_pack_scope_rejects_out_of_range_fields() -> None:
         pack_scope(1 << 16, 0, 0)
     with pytest.raises(ValueError, match="range"):
         pack_scope(0, 0, 2)
+
+
+def test_recheck_after_writer_finishes_commit_during_lookahead():
+    mirror, halts = make_mirror(KernelWriter())
+    writer = KernelWriter()
+    writer.start()
+    writer.seed(0, 0, 0)
+    mirror.rearm(RingJournalSource(writer.buffer))
+    assert mirror._hole_check(1) == ledger_mirror._IDLE
+    assert mirror._torn(1) == ledger_mirror._IDLE
+    mirror._deliver_halt()
+    assert not halts

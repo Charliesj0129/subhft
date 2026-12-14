@@ -109,3 +109,45 @@ async def test_a_failed_broker_query_clears_the_verified_time() -> None:
         await svc.sync_portfolio()
 
     assert svc.positions_verified_mono_ns == 0
+
+
+def _replace_latch() -> None:
+    name = manual_latches.RECONCILIATION_MISMATCH
+    assert manual_latches.release(name, token=manual_latches.tokens()[name], actor="operator", reason="reviewed")
+    _latch()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timing", ["before", "during", "release"])
+async def test_new_latch_requires_its_own_clean_samples(timing: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = _service(*AGREE)
+    if timing != "before":
+        _latch()
+    await svc.sync_portfolio()
+    with monkeypatch.context() as scoped:
+        if timing == "before":
+            _latch()
+        elif timing == "during":
+
+            def replace_during_query():
+                _replace_latch()
+                return AGREE[1]
+
+            scoped.setattr(svc.client.get_positions, "side_effect", replace_during_query)
+        else:
+            release = manual_latches.release_when
+
+            def replace_before_lock(*args, **kwargs):
+                _replace_latch()
+                return release(*args, **kwargs)
+
+            scoped.setattr(manual_latches, "release_when", replace_before_lock)
+        await svc.sync_portfolio()
+
+    name = manual_latches.RECONCILIATION_MISMATCH
+    assert name in manual_latches.active()
+    if timing != "before":
+        await svc.sync_portfolio()
+        assert name in manual_latches.active()
+    await svc.sync_portfolio()
+    assert name not in manual_latches.active()

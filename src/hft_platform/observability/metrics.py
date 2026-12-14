@@ -205,12 +205,22 @@ class MetricsRegistry:
                 _pn("halt_drain_safety_intent_lost_total"),
                 _pn("loss_exit_orders_total"),
                 _pn("loss_exit_unpriced_total"),
+                _pn("startup_recon_status"),
+                _pn("startup_recon_positions_loaded"),
+                _pn("startup_recon_auto_corrected"),
+                _pn("startup_recon_not_comparable"),
+                _pn("portfolio_unrealized_pnl"),
+                _pn("mtm_unpriced_positions"),
+                _pn("halt_cancel_orders_total"),
+                _pn("hft_liquidity_gate_checks_total"),
                 _pn("kill_switch_flatten_blocked"),
                 # H2: HALT notification-callback dispatch observability
                 _pn("halt_callback_no_loop_total"),
                 _pn("halt_callback_schedule_failed_total"),
                 _pn("halt_callback_dispatched_total"),
                 _pn("background_task_failed_total"),
+                _pn("trace_buffer_dropped_total"),
+                _pn("trace_write_errors_total"),
                 _pn("order_actions_total"),
                 _pn("order_reject_total"),
                 _pn("order_contract_code_resolution_total"),
@@ -319,6 +329,7 @@ class MetricsRegistry:
                 _pn("clickhouse_pool_active"),
                 _pn("clickhouse_pool_timeout_total"),
                 _pn("clickhouse_pool_checkout_latency_ms"),
+                _pn("clickhouse_table_parts_bytes"),
                 # CE-M2 Gateway SLO metrics
                 _pn("gateway_dedup_hits_total"),
                 _pn("gateway_reject_total"),
@@ -755,6 +766,15 @@ class MetricsRegistry:
             _pn("loss_exit_unpriced_total"),
             "Exit triggers that could not be priced (no two-sided book), by trigger",
             ["trigger"],
+        )
+        self.trace_buffer_dropped_total = Counter(
+            _pn("trace_buffer_dropped_total"),
+            "Diagnostic trace records dropped by the bounded buffer",
+            ["reason"],
+        )
+        self.trace_write_errors_total = Counter(
+            _pn("trace_write_errors_total"),
+            "Diagnostic trace records lost to serialization or file errors",
         )
         self.kill_switch_flatten_blocked = Gauge(
             _pn("kill_switch_flatten_blocked"),
@@ -1502,6 +1522,11 @@ class MetricsRegistry:
             "ClickHouse connection pool checkout latency (ms)",
             buckets=[0.1, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000],
         )
+        self.clickhouse_table_parts_bytes = Gauge(
+            _pn("clickhouse_table_parts_bytes"),
+            "Active on-disk bytes of a ClickHouse system log table (system.parts), sampled by the writer heartbeat",
+            ["database", "table"],
+        )
 
         # CE-M2 Gateway SLO (CE2-07)
         # SLO: P99 < 1ms, alert > 2ms
@@ -2214,6 +2239,39 @@ class MetricsRegistry:
         self.reconciliation_untrusted_sample_streak = Gauge(
             _pn("reconciliation_untrusted_sample_streak"),
             "Consecutive reconciliation samples skipped as untrustworthy (straddled fill or partial broker snapshot)",
+        )
+        self.startup_recon_status = Gauge(
+            _pn("startup_recon_status"),
+            "Startup position reconciliation status (0=not_run, 1=pass, 2=discrepancy, 3=error)",
+        )
+        self.startup_recon_positions_loaded = Gauge(
+            _pn("startup_recon_positions_loaded"),
+            "Number of symbols loaded into PositionStore at startup",
+        )
+        self.startup_recon_auto_corrected = Gauge(
+            _pn("startup_recon_auto_corrected"),
+            "Number of position discrepancies auto-corrected at startup",
+        )
+        self.startup_recon_not_comparable = Gauge(
+            _pn("startup_recon_not_comparable"),
+            "Symbols the broker could not confirm at startup because orders route to a paper venue",
+        )
+        self.portfolio_unrealized_pnl = Gauge(
+            _pn("portfolio_unrealized_pnl"),
+            "Portfolio-level mark-to-market unrealized PnL (scaled int x10000)",
+        )
+        self.mtm_unpriced_positions = Gauge(
+            _pn("mtm_unpriced_positions"),
+            "Non-flat positions with no usable mid-price at the last mark-to-market",
+        )
+        self.halt_cancel_orders_total = Counter(
+            _pn("halt_cancel_orders_total"),
+            "Total CANCEL commands enqueued due to HALT state",
+        )
+        self.liquidity_gate_checks_total = Counter(
+            _pn("hft_liquidity_gate_checks_total"),
+            "Total liquidity gate checks",
+            ["result"],
         )
 
         # System (v2)
