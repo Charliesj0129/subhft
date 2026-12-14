@@ -25,6 +25,7 @@ from hft_platform.alpha.evidence import (
     governed_refusals,
 )
 from hft_platform.alpha.experiments import ExperimentTracker
+from hft_platform.alpha.outcomes import VERDICT_RULES_VERSION
 from hft_platform.alpha.paths import repo_root
 from hft_platform.alpha.provenance import RUN_STAMP_SCHEMA, build_run_stamp
 
@@ -198,7 +199,7 @@ def test_run_stamp_v1_records_mode_rules_engines_protocol_and_calibration(tmp_pa
     )
     assert stamp["schema"] == RUN_STAMP_SCHEMA == "run_stamp.v1"
     assert stamp["mode"] == "governed"
-    assert stamp["verdict_rules_version"] == "v1"
+    assert stamp["verdict_rules_version"] == VERDICT_RULES_VERSION == "v2"
     assert stamp["engine_versions"]["python"]
     assert {"hftbacktest", "numpy", "numba"} <= set(stamp["engine_versions"])
     assert stamp["protocol_sha256"] == "ab" * 32

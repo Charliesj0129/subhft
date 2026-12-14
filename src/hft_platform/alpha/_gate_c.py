@@ -106,6 +106,7 @@ def _invoke_sub_gates_with_verdict(  # noqa: C901 - branchy dispatch; refactor t
         get_registered_sub_gates,
     )
     from hft_platform.alpha._sub_gates.maker import FillRateValidationGate
+    from hft_platform.alpha._sub_gates.power import assess_fail
     from hft_platform.backtest.result import BacktestResult
 
     ensure_builtin_sub_gates_registered()
@@ -184,6 +185,12 @@ def _invoke_sub_gates_with_verdict(  # noqa: C901 - branchy dispatch; refactor t
                 "metrics": sub.metrics,
                 "details": sub.details,
             }
+            if sub.outcome is Outcome.FAIL:
+                # Verdict rules v2: say whether this FAIL is evidence enough to kill.
+                evidence = assess_fail(sub.name, result, eval_thresholds, sub.metrics)
+                if evidence is not None:
+                    entry["powered"] = bool(evidence["powered"])
+                    entry["evidence"] = evidence
         except Exception as exc:  # noqa: BLE001
             entry = {
                 "name": str(getattr(gate, "name", "unknown")),

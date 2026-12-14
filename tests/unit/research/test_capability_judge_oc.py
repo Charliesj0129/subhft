@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 import research.registry.capability_judge_oc as oc
+from hft_platform.alpha.outcomes import VERDICT_RULES_VERSION
 from research.registry import capability_worlds as cw
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -246,7 +247,11 @@ def test_tiny_run_writes_four_files_verifies_manifest_and_repeats_byte_identical
         assert hashlib.sha256((outs[0] / name).read_bytes()).hexdigest() == digest
     summary = json.loads((outs[0] / "summary.json").read_text())
     assert summary["spec_sha256"] == hashlib.sha256(spec_path.read_bytes()).hexdigest()
-    assert summary["verdict_rules_version"] == "v1" and summary["usable"] is True and summary["scale"] == 1.0
+    assert (
+        summary["verdict_rules_version"] == VERDICT_RULES_VERSION
+        and summary["usable"] is True
+        and summary["scale"] == 1.0
+    )
     assert summary["profile"]["path"].endswith("vm_ul6_strict_v2.yaml") and len(summary["profile"]["sha256"]) == 64
     assert {"single_submission", "selection_on_null", "pathological_null"} <= {
         c["experiment"] for c in summary["cells"]
