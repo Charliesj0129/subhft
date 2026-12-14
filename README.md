@@ -46,7 +46,7 @@ Shioaji；Fubon 設 `HFT_BROKER=fubon` 與 `HFT_FUBON_*`。
 | 安裝開發環境 | `make dev` |
 | 測試 | `make test`、`make test-all`、`make test-file FILE=...`、`make coverage` |
 | 品質 | `make lint`、`make typecheck`、`make discipline`、`make dependency-boundary` |
-| 合併前 | `make check`、`make ci` |
+| 合併前 | `make check`、`make ci`、`make pr-ready`（`ci` 加上 CI 在 PR 上額外跑的全部 make 目標；本機無法執行的會印 SKIPPED） |
 | 運維檢查 | `make pre-market-check`、`make post-market-check`、`make recorder-status` |
 | 效能 | `make benchmark`、`make hotpath-profile`、`make benchmark-compare` |
 | 演練 | `make drill-ck-down`、`make drill-wal-pressure`、`make drill-recon-mismatch` |
