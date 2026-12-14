@@ -491,6 +491,27 @@ def _threshold_check(name: str, value: Any, threshold: float, *, at_least: bool)
     )
 
 
+def _drawdown_check(max_drawdown: Any, threshold: float) -> dict:
+    """``gate_c.max_drawdown``: the engine's drawdown share of peak against the profile's ceiling.
+
+    ``inf`` is what ``drawdown_share_of_peak`` reports for a run that was never above zero
+    (ADR-010). That is a result, and it fails; it is not a missing value.
+    """
+    name = "gate_c.max_drawdown"
+    try:
+        unbounded = bool(np.isposinf(float(max_drawdown)))
+    except (TypeError, ValueError):
+        unbounded = False
+    if unbounded:
+        return check_entry(
+            name,
+            Outcome.FAIL,
+            metrics={"value": None, "threshold": float(threshold), "unbounded": True},
+            details="equity never above zero; no peak to take a drawdown share of",
+        )
+    return _threshold_check(name, max_drawdown, threshold, at_least=False)
+
+
 def _maker_core_checks(
     *,
     sharpe_is: Any,
@@ -517,9 +538,7 @@ def _maker_core_checks(
             "gate_c.winning_day_pct", winning_day_pct, thresholds.get("winning_day_pct_min", 55), at_least=True
         ),
         _threshold_check("gate_c.pnl_per_fill", pnl_per_fill, thresholds.get("pnl_per_fill_min_pts", 0), at_least=True),
-        _threshold_check(
-            "gate_c.max_drawdown", max_drawdown, thresholds.get("max_drawdown_pct", 30) / 100, at_least=False
-        ),
+        _drawdown_check(max_drawdown, thresholds.get("max_drawdown_pct", 30) / 100),
         has_fills,
     ]
 

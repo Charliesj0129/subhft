@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Protocol
 import numpy as np
 import structlog
 
+from hft_platform.alpha.stats import drawdown_share_of_peak
 from hft_platform.contracts.maker_actions import CancelQuote, Hold, PostQuote
 from research.backtest.cost_models import CostModel
 from research.backtest.fill_models import FillModel, QueuePosition
@@ -236,6 +237,17 @@ class ClickHouseSource:
         if not 0 <= int(split_minute) < 24 * 60:
             raise ValueError(f"split_minute must be a minute of the day, got {split_minute!r}")
         return self._governed().local_slots(tz=tz, split_minute=int(split_minute), root=root)
+
+
+def _max_drawdown_over_dates(daily_pnl: Sequence[dict]) -> float:
+    """The drawdown the max_drawdown sub-gate measures, read off the same daily rows the way it reads them (ADR-010).
+
+    One value per date, in date order: a caller may pass its days in any order, or one day twice.
+    """
+    pnl_by_date: dict[str, float] = {}
+    for row in daily_pnl:
+        pnl_by_date[str(row["date"])] = pnl_by_date.get(str(row["date"]), 0.0) + float(row["pnl_pts"])
+    return drawdown_share_of_peak([pnl_by_date[day] for day in sorted(pnl_by_date)])
 
 
 class MakerEngine:
@@ -478,12 +490,7 @@ class MakerEngine:
             sharpe = float(np.mean(daily_returns) / np.std(daily_returns) * np.sqrt(252))
         oos = self._oos_sharpe(daily_returns, self._is_oos_split)
 
-        max_dd = 0.0
-        peak = equity[0]
-        for val in equity:
-            peak = max(peak, val)
-            dd = (peak - val) / max(abs(peak), 1e-9)
-            max_dd = max(max_dd, dd)
+        max_dd = _max_drawdown_over_dates(daily_pnl)
 
         pnl_per_fill = total_net / total_fills if total_fills > 0 else 0.0
         qf = getattr(self._fill_model, "queue_fraction", None)
