@@ -393,3 +393,86 @@ def test_promtool_input_check_reports_a_phantom_series(tmp_path: Path) -> None:
     assert unexported_test_inputs(tmp_path, {"hft_real_total"}, set()) == [
         "area_test.yaml: input series hft_phantom_total is not exported by anything"
     ]
+
+
+METRICS_MODULE = REPO_ROOT / "src" / "hft_platform" / "observability" / "metrics.py"
+
+
+def registry_collectors(source: str) -> dict[str, set[str]]:
+    """MetricsRegistry attribute name -> the series its collector exports, from ``self.x = Counter("name", ...)``."""
+    collectors: dict[str, set[str]] = {}
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and node.value.args):
+            continue
+        target = node.targets[0]
+        func = node.value.func
+        ctor = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+        name = _literal_name(node.value.args[0])
+        if ctor in _COLLECTOR_KINDS and isinstance(target, ast.Attribute) and name:
+            collectors[target.attr] = exported_series(name, _COLLECTOR_KINDS[ctor], client_library=True)
+    return collectors
+
+
+def attribute_uses(sources: list[str]) -> set[str]:
+    """Attribute names read anywhere (``x.attr`` or ``getattr(x, "attr")``); assignment targets do not count."""
+    used: set[str] = set()
+    for source in sources:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+                used.add(node.attr)
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "getattr"
+                and len(node.args) > 1
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)
+            ):
+                used.add(node.args[1].value)
+    return used
+
+
+def unwritten_alert_reads(rules: list[dict], collectors: dict[str, set[str]], used: set[str]) -> list[str]:
+    read_by: dict[str, set[str]] = {}
+    for rule in rules:
+        if "alert" in rule:
+            for name in metric_names_in_expr(str(rule.get("expr", ""))):
+                read_by.setdefault(name, set()).add(rule["alert"])
+    findings = []
+    for attr, series in sorted(collectors.items()):
+        alerts = sorted({alert for name in series & set(read_by) for alert in read_by[name]})
+        if alerts and attr not in used:
+            findings.append(f"MetricsRegistry.{attr} is read by {', '.join(alerts)} but no code ever touches it")
+    return findings
+
+
+def test_every_alerted_registry_collector_has_a_writer() -> None:
+    sources = [path.read_text(encoding="utf-8") for path in sorted((REPO_ROOT / "src").rglob("*.py"))]
+    collectors = registry_collectors(METRICS_MODULE.read_text(encoding="utf-8"))
+    assert len(collectors) > 100
+    assert unwritten_alert_reads(_rules(RULE_DIR), collectors, attribute_uses(sources)) == []
+
+
+def test_unwritten_collector_check_reports_a_registered_but_untouched_counter() -> None:
+    registry = (
+        "class MetricsRegistry:\n"
+        "    def __init__(self):\n"
+        "        self.used_total = Counter(_pn('used_total'), 'd')\n"
+        "        self.orphan_total = Counter(_pn('orphan_total'), 'd')\n"
+        "        self.quiet_gauge = Gauge('quiet_gauge', 'd')\n"
+    )
+    writer = "def f(m):\n    m.used_total.inc()\n    getattr(m, 'quiet_gauge').set(1)\n"
+    rules = [
+        {"alert": "A", "expr": "increase(used_total[5m]) > 0 and increase(orphan_total[5m]) > 0"},
+        {"alert": "B", "expr": "quiet_gauge > 0"},
+        {"record": "r", "expr": "orphan_total"},
+    ]
+    collectors = registry_collectors(registry)
+    assert collectors["orphan_total"] == {"orphan_total", "orphan_created"}
+    assert unwritten_alert_reads(rules, collectors, attribute_uses([registry, writer])) == [
+        "MetricsRegistry.orphan_total is read by A but no code ever touches it"
+    ]

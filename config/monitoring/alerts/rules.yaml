@@ -26,7 +26,7 @@ groups:
 
   # Feed Health
   - alert: FeedGapCritical
-    expr: rate(feed_events_total[30s]) == 0 and market_trading_hours_active == 1
+    expr: sum by (job, instance) (rate(feed_events_total[30s])) == 0 and on() market_trading_hours_active == 1
     for: 5s
     labels:
         severity: critical
@@ -621,7 +621,7 @@ groups:
         description: "No quote data callback re-register attempts exceeded threshold in the last 1h."
 
   - alert: ShioajiWatchdogThreadDown
-    expr: max_over_time(shioaji_thread_alive{thread="quote_watchdog"}[5m]) < 1 and market_trading_hours_active == 1
+    expr: max_over_time(shioaji_thread_alive{thread="quote_watchdog"}[5m]) < 1 and on() market_trading_hours_active == 1
     for: 1m
     labels:
         severity: critical

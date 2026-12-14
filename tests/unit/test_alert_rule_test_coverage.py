@@ -6,7 +6,7 @@ exported for weeks. promtool `test rules` evaluates the rule on synthetic series
 some case in a config/monitoring/alerts/*_test.yaml expects it to FIRE (a non-empty exp_alerts). A quiet-only case
 does not count.
 
-Untested alerts are listed in alert_rules_untested_baseline.txt. The list may only shrink: a new alert must come with
+Untested alerts are listed in UNTESTED_BASELINE below. The list may only shrink: a new alert must come with
 a firing test, and an alert that gains one must leave the list, so the remaining gap is always exact.
 """
 
@@ -18,7 +18,58 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALERTS_DIR = REPO_ROOT / "config" / "monitoring" / "alerts"
-BASELINE_PATH = Path(__file__).with_name("alert_rules_untested_baseline.txt")
+UNTESTED_BASELINE = frozenset(
+    {
+        "AlphaSignalSilent",
+        "AutonomyStateTransition",
+        "CallbackParseMissDetected",
+        "ContractEventCallbackUnregistered",
+        "ContractsStaleVsBrokerAnnouncement",
+        "EventLoopLagHigh",
+        "ExecutionRouterLagP99High",
+        "FeaturePlaneLatencyP99High",
+        "FeaturePlaneUpdateErrorRatioHigh",
+        "FeatureQualityFlagsSpike",
+        "FeedReconnectExceptionDetected",
+        "FeedReconnectFailureRatioHigh",
+        "FeedReconnectTimeoutDetected",
+        "FeedResubscribeFailing",
+        "FeedSessionConflictDetected",
+        "FeedSubscriptionPermanentlyFailed",
+        "FeedTimeSkewCritical",
+        "GatewayDispatchLatencyP99High",
+        "GatewayIntentChannelDepthHigh",
+        "HighRejectRate",
+        "HostDiskSpaceWarn",
+        "LokiDown",
+        "OrphanedFillDetected",
+        "PortfolioRealizedGivebackInfo",
+        "QueueDepthSpike",
+        "QuoteFacadeLoggedOut",
+        "QuoteWatchdogCallbackReregisterHigh",
+        "RawQueueDropsDetected",
+        "RecorderDeadLetterQueueNonEmpty",
+        "RecorderInsertFailedRatioHigh",
+        "RecorderInsertRetryRatioHigh",
+        "ReplayParityDailyJobStale",
+        "ReplayParityPreRecorder",
+        "ReplayParityShadowDegraded",
+        "ReplayParitySimDegraded",
+        "ResearchDataTooLarge",
+        "SSDWearLevelLow",
+        "ShioajiCaExpiringSoon",
+        "ShioajiCallbackIngressLatencyP99High",
+        "ShioajiLoginFailuresDetected",
+        "ShioajiPendingQuoteStall",
+        "ShioajiSessionLockConflictDetected",
+        "StrategyExceptionsRateHigh",
+        "StrategyHoldsPositionButEmitsNoIntents",
+        "WALBacklogFilesHigh",
+        "WALDrainETAHigh",
+        "WALReplayErrorsDetected",
+        "WALReplayLagHigh",
+    }
+)
 
 
 def defined_alerts(alerts_dir: Path) -> dict[str, str]:
@@ -45,11 +96,6 @@ def alerts_with_firing_case(alerts_dir: Path) -> set[str]:
     return fired
 
 
-def read_baseline(path: Path) -> set[str]:
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return {line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")}
-
-
 def coverage_problems(alerts: dict[str, str], fired: set[str], baseline: set[str]) -> list[str]:
     untested = set(alerts) - fired
     problems = [f"{name} has no promtool case that makes it fire" for name in sorted(untested - baseline)]
@@ -61,7 +107,13 @@ def coverage_problems(alerts: dict[str, str], fired: set[str], baseline: set[str
 def test_every_alert_has_a_firing_promtool_test_or_is_in_the_shrinking_baseline() -> None:
     alerts = defined_alerts(ALERTS_DIR)
     assert len(alerts) > 100
-    assert coverage_problems(alerts, alerts_with_firing_case(ALERTS_DIR), read_baseline(BASELINE_PATH)) == []
+    assert coverage_problems(alerts, alerts_with_firing_case(ALERTS_DIR), set(UNTESTED_BASELINE)) == []
+
+
+def test_no_critical_alert_is_left_without_a_firing_test() -> None:
+    alerts = defined_alerts(ALERTS_DIR)
+    critical_untested = sorted(name for name in UNTESTED_BASELINE if alerts.get(name) == "critical")
+    assert critical_untested == []
 
 
 def test_gate_reports_new_untested_stale_and_unknown_entries(tmp_path: Path) -> None:
