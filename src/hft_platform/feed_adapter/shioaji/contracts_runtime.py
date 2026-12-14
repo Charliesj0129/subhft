@@ -274,15 +274,25 @@ def _symbols_require_derivative_contracts(symbols: list[dict[str, Any]]) -> bool
 
 
 def _read_contract_status(api: Any) -> str:
-    """Return ``api.Contracts.status`` as text, or ``"missing"`` when absent.
+    """Return ``api.Contracts.status`` as text, ``"missing"`` when absent, or ``"unavailable:<ExcType>"``.
 
     Reported when the refresh re-reads the SDK's contract store, so the log says
     which load it is serialising rather than implying a broker round-trip.
+
+    This is a log field, so it must never be the reason a refresh fails. On a
+    logged-out shioaji 1.7.x facade, ``api.Contracts`` is not absent -- reading it
+    *raises* ``shioaji.AuthError("Not authenticated")``, and a ``getattr`` default
+    only absorbs ``AttributeError``. On THESHOW 2026-12-13 that exception left
+    ``refresh_contracts_and_symbols`` between taking the refresh lock and the
+    ``try`` that releases it, and ended the refresh thread.
     """
-    contracts = getattr(api, "Contracts", None)
-    if contracts is None:
-        return "missing"
-    return str(getattr(contracts, "status", None))
+    try:
+        contracts = getattr(api, "Contracts", None)
+        if contracts is None:
+            return "missing"
+        return str(getattr(contracts, "status", None))
+    except Exception as exc:
+        return f"unavailable:{type(exc).__name__}"
 
 
 class StaleInstrumentError(Exception):
@@ -1633,6 +1643,35 @@ class ContractsRuntime:
         except Exception as exc:
             logger.debug("operation_fallback", error=str(exc))
 
+    def _record_refresh_loop_failure(self, trigger: str, exc: Exception) -> None:
+        """Make one failed refresh pass visible, without ever raising out of the loop.
+
+        ``refresh_contracts_and_symbols`` reports its own rebuild errors; this covers
+        what escapes it. Each step is guarded separately: if the status write or the
+        metric raised from inside the loop's handler, it would end the thread -- the
+        very failure this exists to prevent.
+        """
+        try:
+            logger.exception(
+                "contract_refresh_loop_iteration_failed",
+                conn_id=str(getattr(self._client, "conn_id", "-")),
+                trigger=trigger,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+        except Exception as log_exc:
+            logger.debug("operation_fallback", error=str(log_exc))
+        try:
+            self.write_refresh_status(result="error", error=f"{type(exc).__name__}: {exc}")
+        except Exception as status_exc:
+            logger.debug("operation_fallback", error=str(status_exc))
+        try:
+            metrics = getattr(self._client, "metrics", None)
+            if metrics and hasattr(metrics, "contract_refresh_total"):
+                metrics.contract_refresh_total.labels(result="error").inc()
+        except Exception as metric_exc:
+            logger.debug("operation_fallback", error=str(metric_exc))
+
     def start_contract_refresh_thread(self) -> None:
         if self._client._contract_refresh_running:
             return
@@ -1644,20 +1683,43 @@ class ContractsRuntime:
         self.write_refresh_status(result="thread_started")
 
         def _refresh_loop() -> None:
-            if self.is_contract_cache_stale():
-                logger.info("Contract cache stale at startup; triggering immediate refresh")
-                self.refresh_contracts_and_symbols()
-            next_refresh = time.monotonic() + self._client._contract_refresh_s
-            while self._client._contract_refresh_running:
-                time.sleep(60.0)
-                if not self._client._contract_refresh_running:
-                    break
-                if time.monotonic() >= next_refresh:
-                    logger.info("Scheduled contract refresh starting")
-                    self.refresh_contracts_and_symbols()
-                    next_refresh = time.monotonic() + self._client._contract_refresh_s
-            self._client._contract_refresh_running = False
-            self._client._set_thread_alive_metric("contract_refresh", False)
+            # One bad pass must not end this thread, and if the thread does end,
+            # the running flag and the liveness gauge must say so. Nothing restarts
+            # it: ``start_contract_refresh_thread`` returns early while the flag is
+            # set. On THESHOW 2026-12-13 a logged-out ``api.Contracts`` read raised
+            # ``shioaji.AuthError`` out of the first scheduled pass; the thread
+            # died ("Exception in thread shioaji-contract-refresh") and the flag
+            # and gauge stayed True -- a dead thread reporting alive.
+            #
+            # The handlers below are inside the loop on purpose: HFT-T001
+            # (scripts/check_discipline.py) rejects a thread-target loop with no
+            # broad try/except in or around it.
+            try:
+                try:
+                    if self.is_contract_cache_stale():
+                        logger.info("Contract cache stale at startup; triggering immediate refresh")
+                        self.refresh_contracts_and_symbols()
+                except Exception as exc:
+                    self._record_refresh_loop_failure("startup", exc)
+                next_refresh = time.monotonic() + self._client._contract_refresh_s
+                while self._client._contract_refresh_running:
+                    time.sleep(60.0)
+                    try:
+                        if not self._client._contract_refresh_running:
+                            break
+                        if time.monotonic() >= next_refresh:
+                            logger.info("Scheduled contract refresh starting")
+                            try:
+                                self.refresh_contracts_and_symbols()
+                            finally:
+                                # A failing pass waits out the interval like a passing
+                                # one; retrying every poll would hammer a broken session.
+                                next_refresh = time.monotonic() + self._client._contract_refresh_s
+                    except Exception as exc:
+                        self._record_refresh_loop_failure("scheduled", exc)
+            finally:
+                self._client._contract_refresh_running = False
+                self._client._set_thread_alive_metric("contract_refresh", False)
 
         self._client._contract_refresh_thread = threading.Thread(
             target=_refresh_loop,

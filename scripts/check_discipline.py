@@ -722,6 +722,309 @@ def check_module_level_metrics(tree: ast.Module, path: Path) -> list[Violation]:
     ]
 
 
+# ---------------------------------------------------------------------------
+# HFT-T001: thread target whose "while" loop has no broad try/except
+# ---------------------------------------------------------------------------
+#
+# A background thread that dies on its first exception does so quietly: Python
+# prints one traceback through threading.excepthook and the thread is gone. If a
+# "running" flag or a liveness gauge was set before the loop, it stays set, so
+# the process reports a live thread that does nothing. THESHOW 2026-12-13: the
+# shioaji-contract-refresh thread died on shioaji.AuthError out of a logged-out
+# api.Contracts read, and "thread_alive" stayed 1 until the process restarted.
+#
+# The rule is lexical, on purpose, so it can be read and reasoned about:
+#   * the thread target must be resolvable in the same module -- a local
+#     function, a module-level function, or "self.<method>" of the enclosing
+#     class (also through functools.partial). Anything else is not examined;
+#   * a "while" loop in that function is protected when a "try" whose handler
+#     catches Exception, BaseException or everything (bare "except:") encloses
+#     the loop, or sits anywhere inside the loop body. A handler whose body
+#     contains a top-level "raise" does not count: it passes the error on.
+#   * nested functions and classes are separate scopes and are not entered.
+#
+# Known limits (a presence check, not a coverage proof): a broad try that covers
+# only part of the loop body still counts, "for" loops and threading.Thread
+# subclasses ("run" methods) are not examined, and a target that only calls the
+# loop from another function is not followed. Those need review, not a rule.
+
+_BROAD_EXCEPTION_NAMES = frozenset({"Exception", "BaseException"})
+_TRY_NODES = tuple(t for t in (ast.Try, getattr(ast, "TryStar", None)) if t is not None)
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+# (path under src/, qualified function name) -> reason. An exemption is a claim
+# a reviewer can check; test_discipline_thread_loops.py fails when an entry no
+# longer matches a real hit, so this table cannot quietly outlive its code.
+_HFT_T001_EXEMPT: dict[tuple[str, str], str] = {
+    ("hft_platform/hotpath/control.py", "RiskPublisher.start.run"): (
+        "run() only calls self.publish(), whose whole body sits in try/except Exception "
+        "(counts the error, closes the daylight-open flag, logger.exception), so nothing escapes "
+        "the loop. Not edited here: risk-side file, outside this change's scope."
+    ),
+    ("hft_platform/recorder/writer.py", "DataWriter._start_heartbeat_thread._heartbeat_loop"): (
+        "try/finally clears _heartbeat_running on any exit, so the flag cannot outlive the thread, and "
+        "_do_heartbeat_check catches its own errors. Residual gap: an error from _schedule_reconnect or "
+        "the metrics call still ends the heartbeat. Follow-up: recorder/ is not feed_adapter/, so it "
+        "was not changed here."
+    ),
+}
+
+
+def _is_broad_exception_type(node: ast.expr | None) -> bool:
+    if node is None:
+        return True  # bare "except:"
+    if isinstance(node, ast.Name):
+        return node.id in _BROAD_EXCEPTION_NAMES
+    if isinstance(node, ast.Attribute):
+        return (
+            node.attr in _BROAD_EXCEPTION_NAMES
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "builtins"
+        )
+    if isinstance(node, ast.Tuple):
+        return any(_is_broad_exception_type(e) for e in node.elts)
+    return False
+
+
+def _try_has_broad_handler(node: ast.AST) -> bool:
+    """True if a try statement has a handler that absorbs any Exception."""
+    if not isinstance(node, _TRY_NODES):
+        return False
+    for handler in node.handlers:
+        if not _is_broad_exception_type(handler.type):
+            continue
+        # "except Exception: ...; raise" ends the thread just the same.
+        if any(isinstance(stmt, ast.Raise) for stmt in handler.body):
+            continue
+        return True
+    return False
+
+
+def _child_statement_lists(stmt: ast.stmt) -> list[list[ast.stmt]]:
+    """The statement lists directly nested in a compound statement."""
+    lists: list[list[ast.stmt]] = []
+    for field in ("body", "orelse", "finalbody"):
+        value = getattr(stmt, field, None)
+        if isinstance(value, list) and value and isinstance(value[0], ast.stmt):
+            lists.append(value)
+    for handler in getattr(stmt, "handlers", None) or []:
+        lists.append(handler.body)
+    for case in getattr(stmt, "cases", None) or []:
+        lists.append(case.body)
+    return lists
+
+
+def _loop_body_has_broad_try(loop: ast.While) -> bool:
+    stack: list[ast.stmt] = list(loop.body)
+    while stack:
+        stmt = stack.pop()
+        if isinstance(stmt, (*_FUNCTION_NODES, ast.ClassDef)):
+            continue
+        if _try_has_broad_handler(stmt):
+            return True
+        for stmts in _child_statement_lists(stmt):
+            stack.extend(stmts)
+    return False
+
+
+def _unguarded_while_loops(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.While]:
+    found: list[ast.While] = []
+
+    def visit(stmts: list[ast.stmt], guarded: bool) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (*_FUNCTION_NODES, ast.ClassDef)):
+                continue
+            if isinstance(stmt, _TRY_NODES):
+                visit(stmt.body, guarded or _try_has_broad_handler(stmt))
+                for handler in stmt.handlers:
+                    visit(handler.body, guarded)
+                visit(stmt.orelse, guarded)
+                visit(stmt.finalbody, guarded)
+                continue
+            if isinstance(stmt, ast.While) and not guarded and not _loop_body_has_broad_try(stmt):
+                found.append(stmt)
+            for child in _child_statement_lists(stmt):
+                visit(child, guarded)
+
+    visit(func.body, False)
+    return found
+
+
+class _ThreadTargetFinder(ast.NodeVisitor):
+    """Collect (Thread(...) call, resolved target function, qualified name).
+
+    Tracks which import each name came from, so `threading.Thread`, an aliased
+    module and `from threading import Thread` are all recognised while a
+    class that merely happens to be called Thread is not.
+    """
+
+    def __init__(self) -> None:
+        self.thread_names: set[str] = set()
+        self.threading_modules: set[str] = set()
+        self.partial_names: set[str] = {"partial"}
+        self.module: ast.Module | None = None
+        self.scopes: list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef] = []
+        self.qualnames: dict[int, str] = {}
+        self.hits: list[tuple[ast.Call, ast.FunctionDef | ast.AsyncFunctionDef]] = []
+
+    def collect_imports(self, tree: ast.Module) -> None:
+        self.module = tree
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "threading":
+                        self.threading_modules.add(alias.asname or "threading")
+            elif isinstance(node, ast.ImportFrom) and node.module == "threading" and node.level == 0:
+                for alias in node.names:
+                    if alias.name == "Thread":
+                        self.thread_names.add(alias.asname or "Thread")
+
+    def _is_thread_constructor(self, func: ast.expr) -> bool:
+        if isinstance(func, ast.Name):
+            return func.id in self.thread_names
+        return (
+            isinstance(func, ast.Attribute)
+            and func.attr == "Thread"
+            and isinstance(func.value, ast.Name)
+            and func.value.id in self.threading_modules
+        )
+
+    def _is_partial(self, func: ast.expr) -> bool:
+        if isinstance(func, ast.Name):
+            return func.id in self.partial_names
+        return isinstance(func, ast.Attribute) and func.attr == "partial"
+
+    @staticmethod
+    def _scope_functions(body: list[ast.stmt]) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+        """Functions defined directly in one scope (not in nested scopes)."""
+        defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+        stack: list[ast.stmt] = list(reversed(body))
+        while stack:
+            stmt = stack.pop()
+            if isinstance(stmt, _FUNCTION_NODES):
+                defs[stmt.name] = stmt
+                continue
+            if isinstance(stmt, ast.ClassDef):
+                continue
+            for stmts in _child_statement_lists(stmt):
+                stack.extend(reversed(stmts))
+        return defs
+
+    def _resolve(self, target: ast.expr) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        if isinstance(target, ast.Call) and self._is_partial(target.func) and target.args:
+            return self._resolve(target.args[0])
+        if isinstance(target, ast.Name):
+            for scope in reversed(self.scopes):
+                if isinstance(scope, ast.ClassDef):
+                    continue  # class-body names are not visible from the methods
+                found = self._scope_functions(scope.body).get(target.id)
+                if found is not None:
+                    return found
+            if self.module is not None:
+                return self._scope_functions(self.module.body).get(target.id)
+            return None
+        if (
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id in {"self", "cls"}
+        ):
+            for scope in reversed(self.scopes):
+                if isinstance(scope, ast.ClassDef):
+                    return self._scope_functions(scope.body).get(target.attr)
+        return None
+
+    def _enter(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef, name: str) -> None:
+        parent = self.qualnames[id(self.scopes[-1])] if self.scopes else ""
+        self.qualnames[id(node)] = f"{parent}.{name}" if parent else name
+        self.scopes.append(node)
+        self.generic_visit(node)
+        self.scopes.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._enter(node, node.name)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._enter(node, node.name)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._enter(node, node.name)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if self._is_thread_constructor(node.func):
+            target: ast.expr | None = None
+            for kw in node.keywords:
+                if kw.arg == "target":
+                    target = kw.value
+            if target is None and len(node.args) >= 2:
+                target = node.args[1]  # Thread(group, target, ...)
+            if target is not None:
+                resolved = self._resolve(target)
+                if resolved is not None:
+                    self.hits.append((node, resolved))
+        self.generic_visit(node)
+
+
+def _src_relative(path: Path) -> str:
+    """Path from the hft_platform package down, e.g. hft_platform/feed_adapter/x.py.
+
+    Uses the last "hft_platform" component: the checkout itself may live in a
+    directory of that name (~/hft_platform/...), which is not the package.
+    """
+    parts = path.parts
+    for index in range(len(parts) - 1, -1, -1):
+        if parts[index] == "hft_platform":
+            return "/".join(parts[index:])
+    return path.as_posix()
+
+
+def unguarded_thread_loops(tree: ast.Module, path: Path) -> list[tuple[str, ast.Call, ast.While]]:
+    """Every (target qualname, Thread(...) call, while loop) the rule would flag, exemptions not applied."""
+    if "hft_platform" not in path.parts or _is_test_file(path):
+        return []
+    finder = _ThreadTargetFinder()
+    finder.collect_imports(tree)
+    if not (finder.thread_names or finder.threading_modules):
+        return []
+    finder.visit(tree)
+
+    found: list[tuple[str, ast.Call, ast.While]] = []
+    seen: set[tuple[int, int]] = set()
+    for call, func in finder.hits:
+        qualname = finder.qualnames.get(id(func), func.name)
+        for loop in _unguarded_while_loops(func):
+            if (id(func), loop.lineno) in seen:
+                continue  # the same target started from more than one Thread(...) call
+            seen.add((id(func), loop.lineno))
+            found.append((qualname, call, loop))
+    return found
+
+
+def check_thread_loop_guard(tree: ast.Module, path: Path) -> list[Violation]:
+    """HFT-T001: a threading.Thread target's "while" loop has no broad try/except.
+
+    One uncaught exception ends the thread, and any "running" flag or liveness
+    gauge set before the loop keeps claiming it is alive. See the block comment
+    above for exactly what counts as protected and what is not examined.
+    """
+    rel = _src_relative(path)
+    return [
+        Violation(
+            file=str(path),
+            line=loop.lineno,
+            severity=Severity.HIGH,
+            rule_id="HFT-T001",
+            message=(
+                f"thread target '{qualname}' (Thread started at line {call.lineno}) has a while loop "
+                "with no try/except Exception inside or around it; one exception ends the thread "
+                "while its running flag and liveness gauge keep claiming it is alive"
+            ),
+        )
+        for qualname, call, loop in unguarded_thread_loops(tree, path)
+        if (rel, qualname) not in _HFT_T001_EXEMPT
+    ]
+
+
+
 ALL_CHECKS = [
     check_silent_except,
     check_pytest_in_sys_modules,
@@ -733,6 +1036,7 @@ ALL_CHECKS = [
     check_broker_sdk_imports,
     check_hot_path_decimal,
     check_module_level_metrics,
+    check_thread_loop_guard,
 ]
 
 
@@ -825,6 +1129,7 @@ _BLOCKING_RULES = frozenset({
     "HFT-A001", "HFT-A002", "HFT-A003", "HFT-A004",
     "HFT-P001", "HFT-P002", "HFT-P003", "HFT-P004", "HFT-P005",
     "HFT-O001",
+    "HFT-T001",
 })
 
 
