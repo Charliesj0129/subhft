@@ -2,8 +2,9 @@
 
 ## Status
 Proposed (2026-11-15). Builds on ADR-005 sections 5 and 6. Changes no gate threshold, floor,
-profile, verdict rule or status rule. No governed run has been made or reproduced with it yet
-(see "Not done").
+profile, verdict rule or status rule. No governed run has been made or reproduced with it yet;
+two exploratory runs of the Gate C maker lane on real data compared equal (see "Measured on
+real data" and "Not done").
 
 ## Context
 ADR-005 gave every run a RunStamp and sealed governed runs under an evidence root. The stamp
@@ -133,9 +134,49 @@ there with a reason in a reviewed change; it is not tolerated silently.
 - The taker lane records its invocation and file hashes; its engine settings are not recorded
   separately (its config hash already existed).
 
+## Measured on real data (2026-11-16)
+Not governed runs. `run_gate_c` was called directly for `c17_tmf_frontmonth_native_maker`
+(maker lane, local ClickHouse, profile `vm_ul6_strict_v2`, exploratory mode, trading days
+pinned), twice per day set, each time in a process of its own, and the two sealed run
+directories were compared with `evidence compare`. Gates A and B were not run, no verdict
+event was written, and the verdicts below say nothing formal about the alpha. Runs and the
+driver are under `~/hft_research_evidence_trial/` (outside the repo and the evidence root).
+
+| Days | Commit | Rows read | Reads | Fields compared | Differences | Inputs changed | Verdict (both) |
+|---|---|---|---|---|---|---|---|
+| 5 (2026-10-22..29, one contract) | `a359808d1` | 3,388,809 | 5 | 906 | 0 | none | NEEDS-MORE-DAYS |
+| 87 (2026-06-22..11-09, five contracts, four rolls) | `948da6e91` | 73,358,223 | 90 | 2,012 | 0 | none | KILL |
+
+What this shows: on this machine the maker lane is deterministic, `rows_sha256`,
+`modules_sha256` and `lock_sha256` repeat across processes, and the only fields that differ
+are two of the five masked ones (`run_id`, `scorecard_path`). What it does not show:
+`evidence reproduce` end to end on a governed run, the taker lane, another machine, or a
+rerun after the archive has been reloaded.
+
+Three facts found on the way, none of them about this ADR's code:
+- The governed lane is closed for every registered alpha. All 12 (11 maker, 1 taker) fail the
+  strict Gate A paper check: their `paper_refs` name internal notes, not paper-index keys. A
+  strict pipeline run of c17 also fails Gate A's field check, which reads the `--data` file,
+  a file the maker lane never reads.
+- The full `TMF_frontmonth` schedule (173 days) is INVALID: 7 scheduled days around the
+  February, March, April and June rolls hold no event of the scheduled contract. The engine
+  refuses the run, as ADR-004 says it must.
+- `gate_c.max_drawdown` takes `MakerEngine`'s drawdown, which divides each drawdown by the
+  running peak of cumulative PnL at that moment, floored at 1e-9, with equity starting at 0.
+  A run that loses before it has ever been ahead reports a drawdown of the loss times 1e9
+  (1.5e12 and 1.8e14 in the two runs above) against a threshold of 0.15. Simulated with that
+  formula, an honest maker with an annual Sharpe of 6 gets through the check 2.6% of the
+  time and one with 10 gets through 17%, whatever the number of days; the sub-gate
+  `max_drawdown`, which divides by the final peak, lets them through 99% and 100% of the
+  time at 250 days (`~/hft_research_evidence_trial/drawdown_formula_check.py`). The core
+  check is blocking, so a maker PASS is close to unreachable through the real engine. The
+  capability benchmark and both sealed sets leave the Gate C core checks out, so none of
+  their PASS rates measured this. Not fixed here: which formula the 15% was registered for
+  is a decision about a gate.
+
 ## Not done
-- No governed run has been made with this code and none reproduced: local ClickHouse needs a
-  credential this work was not given. Until one run is reproduced on real data, the mask list
-  is a guess and the claim "governed runs are reproducible" is unverified.
+- No governed run has been made with this code and none reproduced, for the first reason
+  above. Until one is, `evidence reproduce` itself is exercised only by the end-to-end test
+  with a fake source and engine, and the mask list rests on the two comparisons above.
 - `evidence reproduce` is not part of CI and no schedule reruns sealed runs.
 - ADR-005 section 5 still describes the stamp without the three parts; this ADR is the record.
