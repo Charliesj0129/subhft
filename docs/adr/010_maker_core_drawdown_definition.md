@@ -44,14 +44,23 @@ One definition, in one place: `hft_platform.alpha.stats.drawdown_share_of_peak`
 that sum). The sub-gate, `MakerEngine.max_drawdown` and therefore
 `gate_c.max_drawdown` all use it.
 
-- Never fell (or no days): 0.0.
-- Fell and was never above zero: `inf`. The core check reports this as a FAIL
-  with `unbounded: true`, as the sub-gate already did, not as a missing value.
-- Otherwise the share, compared with `max_drawdown_pct / 100` as before.
+- Never above zero: `inf`. There is no peak to take a share of. The core
+  check reports this as a FAIL with `unbounded: true`, not as a missing value.
+- No days: 0.0 (the run fails `gate_c.has_fills`).
+- Otherwise the share, compared with `max_drawdown_pct / 100` as before. The
+  engine reads its daily rows in date order, as the sub-gate does.
 
-The sub-gate's numbers do not change (same arithmetic, moved into the shared
-function). The engine's number changes for every run. The taker lane is not
-touched.
+The two checks differ in one case. For a run that was never above zero and did
+not fall further after its first day (`-100, +1, +1`), the sub-gate reports
+INSUFFICIENT_SAMPLE ("not measurable") and the core check reports FAIL.
+Neither lets the run pass and neither can KILL. The engine reports `inf`
+rather than a not-a-number for it because other readers compare the stored
+number with a ceiling (`paper_trade_batch`: `abs(drawdown) > max`), and a
+not-a-number passes every such comparison.
+
+The sub-gate's results do not change (same arithmetic, moved into the shared
+function; 60,030 generated series compared by the reviewer, 0 differences).
+The engine's number changes for every run. The taker lane is not touched.
 
 ## Consequences
 - The two checks now measure the same thing for a maker run, so the core check
@@ -59,7 +68,16 @@ touched.
   was decided.
 - Under verdict rules v2 both are robustness gates: they block a PASS and
   cannot KILL. The fix therefore cannot turn a KILL into anything; it removes a
-  block on PASS for runs whose only drawdown failure was the artefact.
+  block on PASS.
+- That block is removed for more than the 1e9 artefact. The denominator moves
+  from the peak at the time of the fall to the highest peak of the whole run,
+  so a real fall from an early peak weighs less once the run has earned more:
+  `+100, -30, +1000` was 30% (FAIL) and is 2.8% (PASS). In 20,000 simulated
+  250-day runs (i.i.d. normal, mean 3, sd 10) 18,132 move from FAIL to PASS on
+  this check, and 11,087 of those had an old value below 1e6, i.e. a fall
+  measured against the running peak rather than a value blown up by the floor.
+  This is what "use the sub-gate's definition" means; no run moves from PASS
+  to FAIL except through the never-above-zero rule.
 - Recorded maker runs carry the old number in `max_drawdown`. Defect
   `maker-core-drawdown-running-peak` in `config/research/defects.yaml` marks
   them stale (`evidence audit-stale`). Legacy record on 2026-11-16: one maker
@@ -70,8 +88,11 @@ touched.
 - The running sum starts at the first day's PnL, not at zero (the sub-gate's
   existing rule). A loss on the first day that the run recovers from is not
   counted as a fall: -10 then +100 has a drawdown of 0, where a curve started
-  at zero would give 10 over 90. Changing that would change the sub-gate, which
-  was not part of this decision.
+  at zero would give 10 over 90; `-1000, +1100, +10` has a drawdown of 0 where
+  a curve started at zero gives 909%. The old core check failed that run, for
+  the wrong reason. Starting both checks at zero would count it and would only
+  tighten them; it changes the sub-gate's numbers, which was not part of this
+  decision. Open question for the owner.
 - The share is taken over the final peak, so the same fall weighs less the
   longer a profitable run continues. That is the sub-gate's registered meaning
   of the 15%.
@@ -82,4 +103,9 @@ touched.
 - `tests/unit/backtest/test_maker_drawdown_share_of_peak.py`: the definition,
   the engine through its real day accounting (only the order simulation
   replaced), parity with the sub-gate on the same days, and the core check.
-  With the old formula put back in memory, 8 of its 22 tests fail.
+  With the old formula put back in memory, 14 of its 33 tests fail; seven
+  other in-memory mutations (run order, fall tested before the peak, a
+  missing peak read as zero, and others) each fail at least one.
+- Independent review (2026-11-16): the sub-gate refactor is behaviour-
+  preserving; the review found the never-above-zero case reported as 0.0, the
+  date-order gap and the understated consequence above, all addressed here.

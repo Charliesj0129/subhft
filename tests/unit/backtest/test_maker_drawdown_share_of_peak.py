@@ -71,12 +71,17 @@ class _DayPnlEngine(MakerEngine):
         return fills, 0, sell, sell
 
 
-def _engine_drawdown(daily: list[float]) -> float:
-    days = {f"2026-01-{i + 1:02d}": value for i, value in enumerate(daily)}
+def _engine_result(days: dict[str, float]) -> Any:
+    """The engine's result for ``days`` (date -> net PnL in points), run in the mapping's order."""
     engine = _DayPnlEngine(fill_model=_NoFillModel(), cost_model=_ZeroCost(), ck_source=_DaySource(days))  # type: ignore[arg-type]
     result = engine.run(strategy=object(), instrument="TEST", dates=list(days), pipeline_mode="strict")  # type: ignore[arg-type]
-    assert [row["pnl_pts"] for row in result.daily_pnl] == daily  # the fake produced the prescribed days
-    return float(result.max_drawdown)
+    # the fake produced the prescribed days
+    assert [(row["date"], row["pnl_pts"]) for row in result.daily_pnl] == list(days.items())
+    return result
+
+
+def _engine_drawdown(daily: list[float]) -> float:
+    return float(_engine_result({f"2026-01-{i + 1:02d}": value for i, value in enumerate(daily)}).max_drawdown)
 
 
 def _sub_gate_share(daily: list[float]) -> float | None:
@@ -107,10 +112,24 @@ def test_drawdown_share_of_peak_divides_by_the_highest_peak_not_the_running_one(
     assert drawdown_share_of_peak([100.0, -30.0, 50.0]) == pytest.approx(30.0 / 120.0)
 
 
-def test_drawdown_share_of_peak_is_zero_without_a_fall_and_unbounded_without_a_peak() -> None:
+def test_drawdown_share_of_peak_is_zero_without_a_fall_and_for_no_days() -> None:
     assert drawdown_share_of_peak([]) == 0.0
     assert drawdown_share_of_peak([5.0, 5.0]) == 0.0
-    assert drawdown_share_of_peak([-5.0, -5.0]) == math.inf
+
+
+@pytest.mark.parametrize(
+    "daily",
+    [
+        [-5.0, -5.0],  # fell further
+        [-100.0],  # one losing day
+        [-100.0, 1.0, 1.0],  # under water throughout, never fell after day one
+        [-10.0, 10.0],  # back to zero, never above it
+        [0.0, 0.0, 0.0],  # never moved
+    ],
+)
+def test_drawdown_share_of_peak_is_unbounded_when_the_run_was_never_above_zero(daily: list[float]) -> None:
+    """Review finding: testing the fall first reported 0.0, "no drawdown", for a run under water throughout."""
+    assert drawdown_share_of_peak(daily) == math.inf
 
 
 # --- the engine ----------------------------------------------------------------------------------
@@ -143,8 +162,17 @@ def test_engine_drawdown_equals_the_max_drawdown_sub_gate_on_the_same_days(daily
     assert _engine_drawdown(daily) == pytest.approx(_sub_gate_share(daily))
 
 
-def test_engine_drawdown_of_a_run_never_above_zero_is_unbounded() -> None:
-    assert _engine_drawdown([-10.0, -5.0, 3.0]) == math.inf
+@pytest.mark.parametrize("daily", [[-10.0, -5.0, 3.0], [-100.0, 1.0, 1.0], [-100.0]])
+def test_engine_drawdown_of_a_run_never_above_zero_is_unbounded(daily: list[float]) -> None:
+    assert _engine_drawdown(daily) == math.inf
+
+
+def test_engine_drawdown_reads_the_days_in_date_order_as_the_sub_gate_does() -> None:
+    """Run order 01-02, 01-01, 01-03 reads as -30, +100, +50 (no fall); by date it is +100, -30, +50."""
+    result = _engine_result({"2026-01-02": -30.0, "2026-01-01": 100.0, "2026-01-03": 50.0})
+    assert result.max_drawdown == pytest.approx(30.0 / 120.0)
+    sub_gate = MaxDrawdownGate().evaluate(result, None, {"max_drawdown_pct": 15.0})
+    assert sub_gate.metrics["max_dd_pct"] == pytest.approx(100.0 * result.max_drawdown)
 
 
 # --- Gate C's core check -------------------------------------------------------------------------
@@ -176,6 +204,19 @@ def test_core_drawdown_check_still_fails_a_drawdown_above_the_ceiling() -> None:
 def test_core_drawdown_check_passes_exactly_at_the_ceiling() -> None:
     assert _drawdown_check(0.15, 0.15)["outcome"] == Outcome.PASS.value
     assert _drawdown_check(0.1500001, 0.15)["outcome"] == Outcome.FAIL.value
+
+
+@pytest.mark.parametrize("daily", [[-100.0, 1.0, 1.0], [-10.0, 10.0], [-100.0]])
+def test_core_drawdown_check_fails_a_run_under_water_throughout_where_the_sub_gate_cannot_measure(
+    daily: list[float],
+) -> None:
+    """The one place the two checks differ (ADR-010): neither lets the run pass."""
+    entry = _core_drawdown_entry(_engine_drawdown(daily))
+    assert entry["outcome"] == Outcome.FAIL.value
+    assert entry["metrics"]["unbounded"] is True
+    sub_gate = MaxDrawdownGate().evaluate(type("R", (), {"daily_pnl": daily})(), None, {"max_drawdown_pct": 15.0})
+    assert sub_gate.outcome == Outcome.INSUFFICIENT_SAMPLE
+    assert sub_gate.passed is False
 
 
 def test_core_drawdown_check_fails_an_unbounded_drawdown_instead_of_calling_it_missing() -> None:

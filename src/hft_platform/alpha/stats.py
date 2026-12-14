@@ -167,14 +167,15 @@ def peak_drawdown(pnl: Sequence[float] | np.ndarray) -> tuple[float, float]:
 def drawdown_share_of_peak(pnl: Sequence[float] | np.ndarray) -> float:
     """Largest drawdown of the running sum of ``pnl`` as a share of its highest peak.
 
-    The one definition behind the ``max_drawdown`` sub-gate, ``MakerEngine``'s ``max_drawdown``
-    and Gate C's core drawdown check (ADR-010). ``0.0`` when the series never fell (or is
-    empty); ``inf`` when it fell and was never above zero, since a loss has no size as a share
-    of a peak that is not there.
+    The arithmetic behind the ``max_drawdown`` sub-gate, ``MakerEngine``'s ``max_drawdown`` and
+    Gate C's core drawdown check (ADR-010). ``inf`` when the running sum was never above zero:
+    there is no peak to take a share of, whether or not it fell further, and ``inf`` fails
+    every ceiling a reader compares it with. ``0.0`` for an empty series.
     """
-    fall, peak = peak_drawdown(pnl)
-    if fall <= 0:
+    values = np.asarray(pnl, dtype=np.float64)
+    if values.size == 0:
         return 0.0
+    fall, peak = peak_drawdown(values)
     if peak <= 0:
         return math.inf
     return fall / peak
