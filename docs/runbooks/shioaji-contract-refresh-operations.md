@@ -94,7 +94,7 @@ docker compose restart hft-engine
 ### 模式 3：Thread 鎖死（skipped_locked 持續累積）
 **徵兆**: `contract_refresh_total[result=skipped_locked]` 持續遞增，無 `ok` 記錄。
 
-**原因**: Refresh lock 未正常釋放（前次 refresh 執行緒崩潰）。
+**原因**: Refresh lock 未正常釋放（前次 refresh 執行緒崩潰）。2026-12-14 起 `refresh_contracts_and_symbols` 在任何離開路徑都會釋放該鎖（`try/finally`），此模式只應出現在舊版本。
 
 **處置**:
 ```bash
@@ -141,6 +141,14 @@ Broker 會在 `APISUB/V1/SYS/CONTRACT` 主動推播合約異動，
 我們就是可證明地過期了 —— 不需要任何節奏假設。
 
 `ContractRefreshFetchFailing` 已刪除：對一個結構上不可能成功的呼叫告警沒有意義。
+
+**`ShioajiContractRefreshThreadDown`**（2026-12-14，warning）— `shioaji_thread_alive{thread="contract_refresh"}` 在 5 分鐘窗內從未為 1，持續 10 分鐘。
+2026-12-13 THESHOW 的 contract-refresh 執行緒死於 `shioaji.AuthError`，但 running 旗標與這個 gauge 都停在 1，
+死了 32 小時沒有任何告警能看見。現在執行緒在任何離開路徑都會把兩者清成 0，單次 pass 的例外也不再結束執行緒，
+所以 0 代表執行緒真的不在了（facade 被 `close()`，或例外逃出了每次 pass 的保護）。不依賴交易時段：
+off-hours 死掉的執行緒要在下一次開盤前修好。依 `conn_id` 分系列；沒有啟動過執行緒的 facade 沒有系列，不會誤報。
+處置：查引擎 log 的 `contract_refresh_loop_iteration_failed` 與 `Exception in thread shioaji-contract-refresh`，
+再看 `contract_refresh_total` 各 result；執行緒不會自己重啟，需重啟引擎（登入時會重載合約）。
 
 ### 尚未證實的部分（重要）
 

@@ -717,6 +717,24 @@ groups:
         description: "The preventive session-refresh thread exited. It owns re-login after a failed refresh, so once it is gone the facade cannot recover on its own. Deliberately NOT gated on market_trading_hours_active: the thread dying while the market is shut is exactly the case that stranded a facade for 24h on 2026-07-25, and it must be fixed before the next open."
         runbook_url: "docs/runbooks/feed-reconnect.md"
 
+  # The contract-refresh thread re-reads the SDK's contracts and rebuilds config/contracts.json each interval (and on
+  # every wake after a stale cache). THESHOW 2026-12-13: it died on shioaji.AuthError out of a logged-out
+  # api.Contracts read and stayed dead for 32 h while its running flag and this gauge stayed 1, so a rule like this
+  # could not have fired. The thread now clears both on any exit, and a pass that raises no longer ends it, so a 0
+  # here means the thread really is gone: only close() of the facade, or an error that escaped the per-pass guard.
+  # Same shape as ShioajiSessionRefreshThreadDown, ungated for the same reason (a thread lost off-hours must be fixed
+  # before the next open), but warning like the ContractCache* rules: the damage is a stale cache at the next
+  # universe roll, not a stranded feed. Absent series (thread never started) stay quiet.
+  - alert: ShioajiContractRefreshThreadDown
+    expr: max_over_time(shioaji_thread_alive{thread="contract_refresh"}[5m]) < 1
+    for: 10m
+    labels:
+        severity: warning
+    annotations:
+        summary: "Shioaji contract refresh thread is dead"
+        description: "The contract-refresh thread of conn_id {{ $labels.conn_id }} has been gone for more than 15m. Nothing re-reads the SDK's contracts or rewrites config/contracts.json for that facade until it restarts, so the contract cache ages toward ContractCacheStale and the next universe roll reads it stale. Read the engine log for 'contract_refresh_loop_iteration_failed' and 'Exception in thread shioaji-contract-refresh', and contract_refresh_total by result."
+        runbook_url: "docs/runbooks/shioaji-contract-refresh-operations.md"
+
   - alert: ShioajiLoginFailuresDetected
     expr: increase(shioaji_login_fail_total[10m]) > 0
     for: 0s
