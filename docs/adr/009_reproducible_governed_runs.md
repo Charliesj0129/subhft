@@ -71,9 +71,11 @@ the run INVALID. A rerun pins the days of the run it repeats.
   other read;
 - is not the alpha's latest run. `ExperimentTracker.list_runs` leaves reruns out unless asked
   (`include_reruns`), so promotion, the correlation pool and paper-trade selection resolve
-  "latest" to a run that has verdict events, and `promote_alpha` refuses a scorecard whose
-  sealed manifest carries the link. Review finding: a newer rerun would otherwise have been
-  promoted, or killed, under a run id with no `gate_c` event.
+  "latest" to a run that is not a rerun. The index and `research status` do the same and
+  count reruns separately (`rerun_count`). `promote_alpha` refuses a scorecard whose sealed
+  directory carries the link in its manifest or in its run stamp: the stamp's copy is covered
+  by the manifest's hashes, the manifest's own copy by nothing. Review finding: a newer rerun
+  would otherwise have been promoted, or killed, under a run id with no `gate_c` event.
 
 What the rerun found goes to `ledger/reproductions.jsonl`, one event per comparison:
 

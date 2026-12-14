@@ -16,7 +16,14 @@ import numpy as np
 import pytest
 
 from hft_platform.alpha import promotion
-from hft_platform.alpha.evidence import LEDGER_RELPATH, EvidenceWriter, RunMode, rerun_link
+from hft_platform.alpha.evidence import (
+    LEDGER_RELPATH,
+    EvidenceWriter,
+    RunMode,
+    rerun_link,
+    rerun_refusal,
+    stamp_rerun_link,
+)
 from hft_platform.alpha.experiments import ExperimentRun, ExperimentTracker
 from hft_platform.alpha.promotion import PromotionConfig, PromotionError, promote_alpha
 
@@ -158,33 +165,80 @@ def test_rerun_link_of_an_unreadable_manifest_raises_instead_of_saying_not_a_rer
         rerun_link(tmp_path)
 
 
-def test_refuse_rerun_scorecard_passes_an_original_and_an_unsealed_scorecard(tracker: ExperimentTracker) -> None:
+def test_rerun_link_reads_the_sealed_stamp_when_the_manifest_carries_no_link(tracker: ExperimentTracker) -> None:
+    """The manifest's copy of the link is covered by no hash; the stamp's copy is covered by the manifest."""
+    root = tracker.base_dir
+    _seal(root, "again")  # sealed without the manifest link, as if it had been taken out
+    assert "reproduces" not in json.loads((root / "runs" / "again" / "manifest.json").read_text(encoding="utf-8"))
+    assert rerun_link(root / "runs" / "again") == "orig"
+
+
+def test_rerun_link_of_a_sealed_directory_without_a_run_meta_is_none(tmp_path: Path) -> None:
+    directory = tmp_path / "validations" / "a1" / "v1"
+    directory.mkdir(parents=True)
+    (directory / "scorecard.json").write_text("{}", encoding="utf-8")
+    EvidenceWriter(tmp_path).seal(directory, alpha_id="a1", mode=RunMode.GOVERNED)
+    assert rerun_link(directory) is None
+
+
+@pytest.mark.parametrize("content", ["{not json", "[]"])
+def test_rerun_link_of_an_unreadable_sealed_meta_raises_instead_of_saying_not_a_rerun(
+    tracker: ExperimentTracker, content: str
+) -> None:
+    root = tracker.base_dir
+    _seal(root, "again")
+    (root / "runs" / "again" / "meta.json").write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match="sealed run meta"):
+        rerun_link(root / "runs" / "again")
+
+
+@pytest.mark.parametrize(
+    ("stamp", "expected"),
+    [
+        ({"invocation": {"config": {"reproduces": "orig"}}}, "orig"),
+        ({"invocation": {"config": {"reproduces": None}}}, None),
+        ({"invocation": {"config": []}}, None),
+        ({"invocation": "x"}, None),
+        ({}, None),
+        (None, None),
+        ("not a stamp", None),
+    ],
+)
+def test_stamp_rerun_link_reads_only_a_recorded_link(stamp: Any, expected: str | None) -> None:
+    assert stamp_rerun_link(stamp) == expected
+
+
+def test_rerun_refusal_passes_an_original_and_an_unsealed_scorecard(tracker: ExperimentTracker) -> None:
     root = tracker.base_dir
     unsealed = root / "runs" / "orig" / "scorecard.json"
-    assert promotion._refuse_rerun_scorecard(unsealed) is None
-    assert promotion._refuse_rerun_scorecard(_seal(root, "orig")) is None
+    assert rerun_refusal(unsealed) is None
+    assert rerun_refusal(_seal(root, "orig")) is None
 
 
-def test_refuse_rerun_scorecard_names_the_run_to_promote_instead(tracker: ExperimentTracker) -> None:
+def test_rerun_refusal_names_the_run_to_promote_instead(tracker: ExperimentTracker) -> None:
     scorecard = _seal(tracker.base_dir, "again", reproduces="orig")
-    with pytest.raises(PromotionError, match="belongs to a rerun of run 'orig'"):
-        promotion._refuse_rerun_scorecard(scorecard)
+    refusal = rerun_refusal(scorecard)
+    assert refusal is not None
+    assert "belongs to a rerun of run 'orig'" in refusal
+    assert "Promote the run it repeats" in refusal
 
 
-def test_refuse_rerun_scorecard_refuses_a_manifest_it_cannot_read(tracker: ExperimentTracker) -> None:
+def test_rerun_refusal_refuses_a_manifest_it_cannot_read(tracker: ExperimentTracker) -> None:
     run_dir = tracker.runs_dir / "again"
     (run_dir / "manifest.json").write_text("{not json", encoding="utf-8")
-    with pytest.raises(PromotionError, match="cannot be read"):
-        promotion._refuse_rerun_scorecard(run_dir / "scorecard.json")
+    refusal = rerun_refusal(run_dir / "scorecard.json")
+    assert refusal is not None
+    assert "cannot be read" in refusal
 
 
 @pytest.mark.parametrize("run_mode", ["exploratory", "governed"])
+@pytest.mark.parametrize("manifest_link", ["orig", None], ids=["link_in_manifest", "link_only_in_sealed_stamp"])
 def test_promote_alpha_refuses_a_reruns_scorecard_before_it_writes_anything(
-    tracker: ExperimentTracker, tmp_path: Path, run_mode: str
+    tracker: ExperimentTracker, tmp_path: Path, run_mode: str, manifest_link: str | None
 ) -> None:
     root = tracker.base_dir
     _seal(root, "orig")
-    scorecard = _seal(root, "again", reproduces="orig")
+    scorecard = _seal(root, "again", reproduces=manifest_link)
     before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file())
     config = PromotionConfig(
         alpha_id="a1",

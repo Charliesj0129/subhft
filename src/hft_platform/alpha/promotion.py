@@ -33,7 +33,7 @@ from hft_platform.alpha.evidence import (
     RunMode,
     is_sealed,
     require_governed,
-    rerun_link,
+    rerun_refusal,
 )
 from hft_platform.alpha.outcomes import Outcome, Verdict, VerdictResult, derive_verdict, resolve_outcome
 from hft_platform.alpha.provenance import file_sha256, git_state
@@ -207,7 +207,8 @@ def promote_alpha(config: PromotionConfig) -> PromotionResult:  # noqa: C901
     if not scorecard_path.exists():
         raise FileNotFoundError(f"scorecard not found: {scorecard_path}")
 
-    _refuse_rerun_scorecard(scorecard_path)
+    if refusal := rerun_refusal(scorecard_path):
+        raise PromotionError(refusal)
     writer, commit = _governed_promotion_writer(config, root, scorecard_path)
     _verify_sealed_scorecard(scorecard_path)
     scorecard = json.loads(scorecard_path.read_text())
@@ -864,20 +865,6 @@ def _governed_promotion_writer(
     if reasons:
         raise GovernedRunRefused(reasons)
     return writer, commit
-
-
-def _refuse_rerun_scorecard(scorecard_path: Path) -> None:
-    """Refuse the scorecard of a rerun (ADR-009): it carries no verdict event, so a promotion event or a kill
-    on its run id would rest on a run that was never an evaluation."""
-    try:
-        link = rerun_link(scorecard_path.parent)
-    except ValueError as exc:
-        raise PromotionError(str(exc)) from exc
-    if link:
-        raise PromotionError(
-            f"scorecard {scorecard_path} belongs to a rerun of run {link!r}; a rerun is not new evidence. "
-            "Promote the run it repeats."
-        )
 
 
 def _verify_sealed_scorecard(scorecard_path: Path) -> None:

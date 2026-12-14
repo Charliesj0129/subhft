@@ -20,6 +20,7 @@ from uuid import uuid4
 import numpy as np
 from structlog import get_logger
 
+from hft_platform.alpha.evidence import stamp_rerun_link
 from hft_platform.alpha.paths import repo_path
 from hft_platform.alpha.provenance import build_run_stamp
 from hft_platform.core import timebase
@@ -90,10 +91,7 @@ class ExperimentRun:
     @property
     def reproduces(self) -> str | None:
         """The sealed run this one repeats (ADR-009), from the config its stamp recorded; None for a run of its own."""
-        invocation = self.run_stamp.get("invocation")
-        config = invocation.get("config") if isinstance(invocation, dict) else None
-        link = config.get("reproduces") if isinstance(config, dict) else None
-        return str(link) if link else None
+        return stamp_rerun_link(self.run_stamp)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
