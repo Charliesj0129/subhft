@@ -293,6 +293,7 @@ Every deploy verifies the baseline set:
 ```bash
 docker inspect hft-engine --format 'StartedAt={{.State.StartedAt}} Restarts={{.RestartCount}} Health={{.State.Health.Status}}'
 docker compose ps                                     # 11/11 healthy
+make host-preflight                                   # run from the dev checkout, not on the host: exit 0 (D11)
 docker compose logs hft-engine --since 10m | grep -icE 'code: ?451|Too Many Connections'   # 0
 docker compose logs hft-engine --since 10m | grep -iE '"level": ?"(error|critical)"'       # empty
 curl -s localhost:9090/metrics | grep '^hft_quote_conn_subscribed_count'   # 4 facades x 74
@@ -325,6 +326,46 @@ still read correctly for D3.
 
 The host tree's own `git status` cannot serve this purpose: the deployed files
 show as plain `M`, with no record of which commit they came from.
+
+### D11 — Preflight container egress and the nftables flush hazard, before and after
+
+Container egress can vanish while every signal this deploy flow reads stays green.
+On 2026-12-13 06:49Z a separate project's installer ran
+`systemctl enable --now nftables.service` on THESHOW. Ubuntu's `/etc/nftables.conf`
+begins with `flush ruleset`, which wiped Docker's iptables-nft NAT/FORWARD rules, so every
+container on `subhft_default` (`hft-engine`, `hft-bot`, ...) timed out on outbound TCP while
+the host itself was fine. Docker healthchecks stayed `healthy`; Prometheus fired
+`ShioajiLoginFailuresDetected` and `PlatformReduceOnlyActive`, but Alertmanager -> hft-bot ->
+Telegram returned 503 because hft-bot had no egress either. Nobody was told for ~32 h
+(`docs/incidents/2026-12-13-docker-egress-lost-nftables-flush.md`).
+
+A deploy restarts the engine, which must log in to the broker over exactly this egress (the
+incident surfaced as `ShioajiLoginFailuresDetected`), so every deploy is bracketed by the
+read-only preflight (`scripts/ops/host_preflight.py`, stdlib only, no sudo), run from the
+dev checkout:
+
+```bash
+make host-preflight      # = ssh theshow 'python3 -' < scripts/ops/host_preflight.py
+echo $?                  # 0 ok | 1 fail | 2 could not check
+```
+
+- **Before the stop** (pre-deploy checklist; Class A step 6; before a Class C recreate): exit 0
+  is required. Exit 1 or 2 aborts the deploy; nothing is stopped while egress is unproven.
+- **After the start** (part of the D9 baseline set): exit 0 is required before the deploy may be
+  called PASS. A rollback is verified the same way.
+- It checks (a) a TCP connect to `1.1.1.1:443` from the host and from inside each running
+  container (`hft-engine`, `hft-bot`): host OK + container FAIL is
+  `container egress lost (docker NAT rules missing?)`; and (b) whether `nftables.service` is
+  enabled or active, docker is active, and `/etc/nftables.conf` has an uncommented
+  `flush ruleset`. Exit 2 means a check could not run (container not running, `python3`
+  missing in the image, host itself cannot reach the target): treat it as a stop, not a pass.
+  `--json` prints one document; `--containers`, `--target`, `--timeout` and `--nftables-conf`
+  adjust it (run the ssh form directly to pass flags).
+- On a FAIL the script only prints the remediation: disable `nftables.service`, then restart
+  docker in a controlled stop -> 60 s -> start window (D0 silence and D1 authorisation apply).
+  **Never `systemctl stop nftables.service`**: its `ExecStop` also runs `flush ruleset`.
+- While egress is lost the Telegram path is dead too: confirm via Prometheus and Alertmanager
+  directly, not by waiting for a page.
 
 ---
 
@@ -362,6 +403,7 @@ ssh -o BatchMode=yes -o ConnectTimeout=8 charl@100.91.176.126 \
 [ ] pass criteria written down (D9)
 [ ] D0a not planned for 14:25-14:50 Taipei on a weekday (backup window)
 [ ] D0  silence command ready; it is created at step 6a, just before the stop
+[ ] D11 make host-preflight exits 0 (container egress + nftables flush); exit 1 or 2 = do not deploy
 [ ] market closed, or change is safe mid-session
 [ ] disk >= 20% free: ssh ... 'df -h /home/charl/subhft'
 ```
@@ -418,7 +460,8 @@ ssh $HOST "docker exec hft-engine python -m py_compile $(printf '/app/%s ' $FILE
 ```
 
 **6. Capture the baseline** for the metrics named in D9 — you cannot show a
-metric changed without its before value.
+metric changed without its before value. Run `make host-preflight` (D11) now as well:
+exit 0 is required before the stop; exit 1 or 2 aborts the deploy.
 
 **6a. D0a, then D0 — immediately before the stop.** On the host, the
 `pgrep -f '[c]lickhouse_backup.sh'` check must print nothing (any pid: abort and
@@ -438,7 +481,8 @@ docker exec hft-engine sh -c 'find /app/outputs -type f | wc -l'   # must match"
 ```
 
 **8. Verify** — poll for readiness rather than sleeping a fixed interval, then
-re-read every D9 check plus the change-specific ones. Facades take ~20 s: four
+re-read every D9 check (including `make host-preflight`, exit 0) plus the
+change-specific ones. Facades take ~20 s: four
 staggered logins ≥ 2 s apart, 74 symbols each, zero 451.
 
 Confirm the restart actually picked up the new source. `HFT_GIT_SHA` /
@@ -504,6 +548,9 @@ for the per-facade gauges.
 
 Rare, expensive, and the only class that destroys state. Requires a rescue plan
 in writing before it starts.
+
+Run `make host-preflight` first (D11): the recreate replaces the engine container, and a host
+whose containers have no egress cannot log the new one in to the broker.
 
 Container environment is fixed at creation, so an `.env` change **cannot** be
 applied by `restart` — this is why `HFT_WAL_MANIFEST_PATH` sat in `.env`
@@ -649,6 +696,7 @@ procedure and verifies health restoration.
 | Reduce-only re-latches on every boot | non-auto-recoverable `recorder_data_loss` | fix the underlying cause first, then re-arm, then restart |
 | Broker `code: 451` after restart | concurrent logins across quote facades | login slot should serialize them; check `shioaji_login_slot_timeouts_total` and `docs/runbooks/feed-reconnect.md` |
 | `grep -c 451` returns non-zero but no error | substring match in timestamps/values | use `code: ?451\|Too Many Connections` |
+| Containers time out on outbound TCP while the host is fine, healthchecks `healthy`, `ShioajiLoginFailuresDetected` / `PlatformReduceOnlyActive` firing but no Telegram page | Docker's NAT/FORWARD rules were flushed (`nftables.service` + `flush ruleset`) | `make host-preflight`; D11 and `docs/incidents/2026-12-13-docker-egress-lost-nftables-flush.md` |
 
 ---
 
@@ -728,4 +776,6 @@ tree, then restart. Past two cores of the same signature, delete the older ones.
 - `docs/runbooks/live-trading-activation-sop.md` — the `HFT_ORDER_MODE=live` red line
 - `docs/runbooks/feed-reconnect.md` — broker reconnect, 451 storms, stranded facades
 - `docs/runbooks/WALDiskPressureCritical.md` — WAL disk pressure and the re-arm sequence
+- `docs/incidents/2026-12-13-docker-egress-lost-nftables-flush.md` — why D11 exists
+- `scripts/ops/host_preflight.py` — the D11 preflight (`make host-preflight`)
 - `.agent/rules/41-deployment.md` — the compact agent-facing form of these laws
