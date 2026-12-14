@@ -70,6 +70,15 @@ _L7_AUDIT_TABLES: frozenset[str] = frozenset({"hft.orders", "hft.fills"})
 
 _L7_AUDIT_MIGRATION_VERSIONS: tuple[str, str] = ("20260505_001", "20260505_002")
 
+_SYSTEM_LOG_DATABASE = "system"
+_SYSTEM_LOG_TABLES: tuple[str, ...] = ("trace_log", "text_log", "part_log", "query_log")
+_PARTS_BYTES_SQL = (
+    "SELECT database, table, sum(bytes_on_disk) FROM system.parts "
+    "WHERE active AND database = 'system' "
+    "AND table IN ('trace_log','text_log','part_log','query_log') "
+    "GROUP BY database, table"
+)
+
 
 class DataWriter:
     # Default to native protocol (port 9000) for better performance
@@ -210,6 +219,8 @@ class DataWriter:
         # Heartbeat configuration (B4)
         self._heartbeat_interval_s = float(os.getenv("HFT_CH_HEARTBEAT_INTERVAL_S", "30"))
         self._heartbeat_timeout_s = float(os.getenv("HFT_CH_HEARTBEAT_TIMEOUT_S", "5"))
+        self._parts_sample_interval_s = float(os.getenv("HFT_CH_PARTS_SAMPLE_INTERVAL_S", "300"))
+        self._last_parts_sample_mono = float("-inf")
         self._heartbeat_thread: threading.Thread | None = None
         self._heartbeat_running = False
         self._last_heartbeat_ts = 0.0
@@ -624,16 +635,44 @@ class DataWriter:
         self._heartbeat_thread.start()
 
     def _do_heartbeat_check(self) -> bool:
-        """Execute SELECT 1 to verify connection health."""
+        """Execute SELECT 1 to verify connection health, then sample system log table sizes."""
         try:
             with self._ch_heartbeat_lock:
                 if not self.ch_client:
                     return False
                 self.ch_client.command("SELECT 1")
-            return True
         except Exception as e:
             logger.warning("ClickHouse heartbeat check failed", error=str(e))
             return False
+        self._sample_table_parts_bytes()
+        return True
+
+    def _sample_table_parts_bytes(self) -> None:
+        """Export system log table sizes at most once per interval; a failure never affects heartbeat health."""
+        metrics = self.metrics
+        if metrics is None:
+            return
+        now = time.monotonic()
+        if now - self._last_parts_sample_mono < self._parts_sample_interval_s:
+            return
+        self._last_parts_sample_mono = now
+        try:
+            with self._ch_heartbeat_lock:
+                client = self.ch_client
+                if client is None:
+                    return
+                result = client.query(_PARTS_BYTES_SQL)
+            sizes = {str(row[1]): int(row[2]) for row in result.result_rows if row[0] == _SYSTEM_LOG_DATABASE}
+            for table in _SYSTEM_LOG_TABLES:
+                metrics.clickhouse_table_parts_bytes.labels(database=_SYSTEM_LOG_DATABASE, table=table).set(
+                    sizes.get(table, 0)
+                )
+        except Exception as e:
+            logger.warning(
+                "ClickHouse system log size sample failed, keeping previous values",
+                error=str(e),
+                interval_s=self._parts_sample_interval_s,
+            )
 
     def _schedule_reconnect(self, reason: str) -> None:
         if not self.ch_enabled or not clickhouse_connect:

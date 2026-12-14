@@ -1,5 +1,6 @@
 import math
 from dataclasses import dataclass
+from decimal import DecimalException
 from typing import Any, Callable, Dict, Optional
 
 from structlog import get_logger
@@ -9,7 +10,9 @@ from hft_platform.core import timebase
 from hft_platform.core.order_ids import OrderIdResolver
 from hft_platform.core.pricing import PriceCodec, SymbolMetadataPriceScaleProvider
 from hft_platform.execution.field_map import BrokerExecFieldMap, ShioajiExecFieldMap
+from hft_platform.execution.fill_validation import MAX_I64, validate_fill
 from hft_platform.feed_adapter.normalizer import SymbolMetadata
+from hft_platform.observability.metric_write import metric_write
 from hft_platform.observability.metrics import MetricsRegistry
 
 logger = get_logger("exec_normalizer")
@@ -102,12 +105,31 @@ class ExecutionNormalizer:
         value = self._first_nonempty(payload, keys, default="")
         return str(value) if value else ""
 
-    def _first_int(self, payload: Any, keys: tuple[str, ...]) -> int:
-        value = self._first_nonempty(payload, keys, default=0)
-        try:
-            return int(value or 0)
-        except (TypeError, ValueError):
-            return 0
+    @staticmethod
+    def _whole_qty(value: Any) -> int | None:
+        if isinstance(value, str):
+            text = value.strip()
+            if not text.isascii() or not text.isdecimal():
+                return None
+            digits = text.lstrip("0")
+            if len(digits) > 19:
+                return None
+            value = int(digits or "0")
+        if type(value) is int and 0 <= value <= MAX_I64:
+            return value
+        return None
+
+    def _order_qty(self, payload: Any, keys: tuple[str, ...]) -> int:
+        for key in keys:
+            raw = self._payload_get(payload, key)
+            if raw is None or raw == "":
+                continue
+            value = self._whole_qty(raw)
+            if value is None:
+                raise ValueError("invalid order quantity")
+            if value:
+                return value
+        return 0
 
     def _unwrap_data(self, raw: RawExecEvent) -> tuple[Any, Any | None]:
         d = raw.data
@@ -206,7 +228,8 @@ class ExecutionNormalizer:
         return int(fv * 1_000_000_000)  # seconds -> ns
 
     def normalize_order(self, raw: RawExecEvent) -> Optional[OrderEvent]:
-        self.metrics.execution_events_total.labels(type="order").inc()
+        with metric_write:
+            self.metrics.execution_events_total.labels(type="order").inc()
         d, state = self._unwrap_data(raw)
         # Mapping logic (Mock implementation based on typical fields)
         # Shioaji fields: ord_no, seq_no, id (order_id), action, price, qty, status
@@ -219,7 +242,8 @@ class ExecutionNormalizer:
                 # A broker payload the platform cannot read is a defect in the
                 # adapter's conversion, never a routine skip.
                 logger.warning("normalize_order_non_mapping_payload", payload_type=str(type(d)))
-                self.metrics.order_normalization_failed_total.labels(reason="non_mapping_payload").inc()
+                with metric_write:
+                    self.metrics.order_normalization_failed_total.labels(reason="non_mapping_payload").inc()
                 return None
 
             status_payload = d.get("status")
@@ -242,9 +266,17 @@ class ExecutionNormalizer:
 
             status = self._map_status(status_text, op_type=op_type, op_code=op_code, state=state)
 
+            operation = str(op_type or "").rsplit(".", 1)[-1].strip().upper()
+            rejected_operation = ""
+            if operation and operation != "NEW" and status in (OrderStatus.CANCELLED, OrderStatus.FAILED):
+                if str(op_code) != "00" and (op_code or status == OrderStatus.FAILED):
+                    rejected_operation = operation
+                    status = OrderStatus.FAILED
+
             if "order" in d and not isinstance(d.get("order"), dict):
                 logger.warning("normalize_order_non_mapping_order_block", order_type=str(type(d.get("order"))))
-                self.metrics.order_normalization_failed_total.labels(reason="non_mapping_order_block").inc()
+                with metric_write:
+                    self.metrics.order_normalization_failed_total.labels(reason="non_mapping_order_block").inc()
                 return None
             order = d.get("order", {}) if isinstance(d.get("order"), dict) else {}
             ord_no = self._first_str(order, fm.order_id_keys()) or self._first_str(d, fm.order_id_keys())
@@ -275,8 +307,8 @@ class ExecutionNormalizer:
             price_val = self._payload_get(order, "price") or 0
             price = self.price_codec.scale(symbol, price_val)
 
-            submitted = self._first_int(order, fm.submitted_qty_keys())
-            filled = self._first_int(order, fm.filled_qty_keys())
+            submitted = self._order_qty(order, fm.submitted_qty_keys())
+            filled = self._order_qty(order, fm.filled_qty_keys())
             return OrderEvent(
                 order_id=oid,
                 strategy_id=strategy_id,
@@ -284,30 +316,22 @@ class ExecutionNormalizer:
                 status=status,
                 submitted_qty=submitted,
                 filled_qty=filled,
-                remaining_qty=max(0, submitted - filled),
+                remaining_qty=0 if rejected_operation else max(0, submitted - filled),
+                rejected_operation=rejected_operation,
                 price=price,
                 side=Side.BUY if "buy" in str(order.get("action", "")).lower() else Side.SELL,
                 ingest_ts_ns=raw.ingest_ts_ns,
                 broker_ts_ns=self._normalize_ts_ns(exchange_ts),
                 client_order_id=client_order_id or "",
             )
-        except (KeyError, TypeError, ValueError) as e:
-            logger.error("Order normalization failed", error=str(e), data=d)
+        except (KeyError, TypeError, ValueError, DecimalException, OverflowError) as e:
+            logger.error("Order normalization failed", error_type=type(e).__name__)
             return None
 
     @staticmethod
     def _positive_qty(value: Any) -> int | None:
         """A strictly positive whole quantity from an int or a decimal string; anything else is None."""
-        if isinstance(value, bool):
-            return None
-        if isinstance(value, int):
-            return value if value > 0 else None
-        if isinstance(value, str):
-            text = value.strip()
-            if text.isascii() and text.isdecimal():
-                number = int(text)
-                return number if number > 0 else None
-        return None
+        return ExecutionNormalizer._whole_qty(value) or None
 
     def _first_positive_qty(self, holders: tuple[Any, ...], keys: tuple[str, ...]) -> int | None:
         for holder in holders:
@@ -371,7 +395,8 @@ class ExecutionNormalizer:
             if value
         )
         label = present or "none"
-        self.metrics.order_attribution_unresolved_total.labels(present=label).inc()
+        with metric_write:
+            self.metrics.order_attribution_unresolved_total.labels(present=label).inc()
         if label not in self._unattributed_shapes_logged:
             self._unattributed_shapes_logged.add(label)
             logger.warning(
@@ -385,7 +410,8 @@ class ExecutionNormalizer:
             )
 
     def normalize_fill(self, raw: RawExecEvent) -> Optional[FillEvent]:  # noqa: C901
-        self.metrics.execution_events_total.labels(type="fill").inc()
+        with metric_write:
+            self.metrics.execution_events_total.labels(type="fill").inc()
         d, _ = self._unwrap_data(raw)
         fm = self.field_map
 
@@ -395,19 +421,22 @@ class ExecutionNormalizer:
             return getattr(d, key, default)
 
         try:
-            qty = self._first_int(d, fm.submitted_qty_keys())
-            if qty <= 0:
+            qty = self._positive_qty(self._first_nonempty(d, fm.submitted_qty_keys()))
+            if qty is None:
                 logger.warning(
                     "normalize_fill_zero_qty", raw_keys=list(d.keys()) if isinstance(d, dict) else str(type(d))
                 )
                 return None
-            price_value = get("price") or 0
+            price_value = get("price")
+            if isinstance(price_value, bool) or isinstance(get("ts"), bool):
+                return None
+            price_value = price_value or 0
 
             # Map action/side
             action = get("action")
             if isinstance(action, Side):
                 side = action
-            elif action == -1:
+            elif type(action) is int and action == -1:
                 side = Side.SELL
             elif type(action) is int and action == 1:
                 side = Side.BUY
@@ -429,7 +458,8 @@ class ExecutionNormalizer:
                     sym = self._first_str(c, fm.symbol_keys())
             if not sym:
                 logger.critical("fill_rejected_missing_symbol", side=side.name, qty=qty)
-                self.metrics.execution_events_total.labels(type="fill_rejected_no_symbol").inc()
+                with metric_write:
+                    self.metrics.execution_events_total.labels(type="fill_rejected_no_symbol").inc()
                 return None
 
             strategy_id = self._resolve_strategy_id(raw)
@@ -475,7 +505,8 @@ class ExecutionNormalizer:
                 # nanosecond collapse into one.
                 match_ts_ns = self._normalize_ts_ns(get("ts"), reject_nonfinite=True)
                 fill_id = f"synth_{sym}|{order_id}|{side.name}|{scale_price}|{qty}|{match_ts_ns}"
-                self.metrics.synthetic_fill_id_total.inc()
+                with metric_write:
+                    self.metrics.synthetic_fill_id_total.inc()
                 logger.info(
                     "synthetic_fill_id_generated",
                     fill_id=fill_id,
@@ -503,11 +534,12 @@ class ExecutionNormalizer:
                     side=side.name,
                     qty=qty,
                 )
-                self.metrics.execution_events_total.labels(type="fill_rejected_no_account").inc()
+                with metric_write:
+                    self.metrics.execution_events_total.labels(type="fill_rejected_no_account").inc()
                 return None
             account_id = str(raw_account_id)
 
-            return FillEvent(
+            fill = FillEvent(
                 fill_id=fill_id,
                 account_id=account_id,
                 order_id=order_id,
@@ -524,31 +556,33 @@ class ExecutionNormalizer:
                 ),
                 client_order_id=client_order_id or "",
             )
-        except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as _exc:
-            logger.error("Fill normalization failed", error=str(_exc))
+            validate_fill(fill)
+            return fill
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError, DecimalException) as _exc:
+            logger.error("Fill normalization failed", error_type=type(_exc).__name__)
             return None
 
     def _map_status(
         self, s: str | None, op_type: str | None = None, op_code: str | None = None, state: Any = None
     ) -> OrderStatus:
-        text = str(s).upper() if s is not None else ""
+        text = str(s).strip().rsplit(".", 1)[-1].upper() if s is not None else ""
         if "PENDING" in text:
             return OrderStatus.PENDING_SUBMIT
         if "SUBMITTED" in text or "PRESUBMITTED" in text:
             return OrderStatus.SUBMITTED
         if "PART" in text and "FILL" in text:
             return OrderStatus.PARTIALLY_FILLED
-        if "FILLED" in text:
+        if text == "FILLED":
             return OrderStatus.FILLED
-        if "CANCELLED" in text or "CANCELED" in text:
+        if text in {"CANCELLED", "CANCELED"}:
             return OrderStatus.CANCELLED
-        if "FAILED" in text:
+        if text == "FAILED":
             return OrderStatus.FAILED
-        if op_type:
-            op_upper = str(op_type).upper()
+        if not text and op_type:
+            op_upper = str(op_type).rsplit(".", 1)[-1].upper()
             if op_code and str(op_code) != "00":
                 return OrderStatus.FAILED
-            if "CANCEL" in op_upper:
+            if op_upper == "CANCEL" and str(op_code) == "00":
                 return OrderStatus.CANCELLED
             if "UPDATE" in op_upper or "NEW" in op_upper:
                 return OrderStatus.SUBMITTED

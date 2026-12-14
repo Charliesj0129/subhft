@@ -837,3 +837,139 @@ async def test_direct_cancel_uses_validated_callable_when_dispatch_attribute_cha
     adapter.client.cancel_order.assert_called_once_with(target)
     adapter.client.place_order.assert_not_called()
     assert adapter._is_cancel_inflight(target_key)
+
+
+@pytest.mark.parametrize("case", ["market", "exchange", "duplicate"])
+@pytest.mark.asyncio
+async def test_late_preparation_refusals(adapter, case):
+    cmd = _make_cmd(_make_intent(idempotency_key="late"))
+    key = f"{cmd.intent.strategy_id}:1"
+
+    def params(symbol):
+        if case == "duplicate":
+            adapter.live_orders[key] = existing
+        return {"price_type": "MKT" if case == "market" else "LMT"}
+
+    existing = object()
+    adapter.metadata.order_params = params
+    if case == "exchange":
+        adapter.metadata.exchange = lambda symbol: ""
+        adapter.client.get_exchange = lambda symbol: ""
+    assert await adapter.prepare_kernel_send(cmd, 1) is None
+    if case == "duplicate":
+        assert adapter.live_orders[key] is existing
+    adapter.client.place_order.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_registration_expiry_and_no_broker_identity(adapter):
+    cmd = _make_cmd(_make_intent(trace_id="trace", idempotency_key="unidentified"))
+    ticket = await adapter.prepare_kernel_send(cmd, 1)
+    key = f"{cmd.intent.strategy_id}:1"
+    assert adapter._cmd_trace_id_map[key] == "trace"
+    cmd.deadline_ns = 1
+    assert not adapter.register_kernel_send(ticket)
+    adapter.reject_kernel_unsent(cmd, ticket)
+    adapter.client.place_order.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_no_broker_ids_retains_fill_correlation(adapter):
+    cmd = _make_cmd(_make_intent(idempotency_key="unknown"))
+    assert await adapter.prepare_kernel_send(cmd, 1)
+    await adapter._register_kernel_send(cmd, SimpleNamespace())
+    assert adapter.peek_order_key_from_pending_candidates([cmd.intent.symbol], "Buy") == f"{cmd.intent.strategy_id}:1"
+
+
+@pytest.mark.asyncio
+async def test_cancel_target_disappears_or_is_busy(adapter, monkeypatch):
+    from hft_platform.contracts.strategy import IntentType
+
+    key = f"{_make_intent().strategy_id}:1"
+    adapter.live_orders[key] = object()
+    adapter.client.cancel_order = MagicMock()
+    cmd = _make_cmd(_make_intent(intent_type=IntentType.CANCEL, target_order_id=key, intent_id=2))
+    ticket = await adapter.prepare_kernel_send(cmd, 1)
+    assert adapter.register_kernel_send(ticket)
+    assert await adapter.prepare_kernel_send(cmd, 1) is None
+    adapter.reject_kernel_unsent(cmd, ticket)
+    assert not adapter._is_cancel_inflight(key)
+    adapter.live_orders.pop(key)
+    watch = MagicMock()
+    monkeypatch.setattr(OrderAdapter, "_watch_cancel", watch)
+    await adapter._register_kernel_send(cmd, None)
+    watch.assert_not_called()
+
+
+def test_cancel_side_ignores_stale_mapping_and_other_rows(adapter):
+    from hft_platform.order.kernel_dispatch import LoopCancelSide
+
+    original = _make_intent()
+    adapter._track_live_order_intent("gone", original, original.side)
+    adapter.cancel_kernel_side(original.strategy_id, original.symbol, L.SIDE_BUY)
+    assert not adapter._background_tasks
+    with pytest.raises(ValueError, match="unknown kernel"):
+        adapter.cancel_kernel_side(original.strategy_id, original.symbol, -1)
+    loop = MagicMock()
+    handler = LoopCancelSide(loop, adapter, [original.symbol], original.strategy_id)
+    row = np.zeros(L.CMD_WIDTH, dtype=np.int64)
+    row[L.CMD_KIND] = L.OP_NEW
+    handler(row)
+    loop.call_soon_threadsafe.assert_not_called()
+
+
+def test_cancelled_registration_disables_orders(adapter):
+    task = MagicMock()
+    task.cancelled.return_value = True
+    adapter._background_tasks.add(task)
+    adapter._kernel_registration_done(task)
+    assert task not in adapter._background_tasks and adapter._order_mode == "disabled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case,reason",
+    [
+        ("kind", "unsupported"),
+        ("epoch", "epoch changed"),
+        ("mark", "did not confirm"),
+        ("revoked", "revoked during mark_sent"),
+    ],
+)
+async def test_direct_registration_fences(adapter, case, reason):
+    cmd = _make_cmd(_make_intent(idempotency_key="dispatch"))
+    ticket = await adapter.prepare_kernel_send(cmd, 1)
+    if case == "kind":
+        cmd.intent.intent_type = 999
+    if case == "epoch":
+        ticket.epoch += 1
+    direct = make_direct(
+        adapter,
+        asyncio.get_running_loop(),
+        mark_sent=lambda c: case != "mark",
+        validate=MagicMock(side_effect=[True, True, case != "revoked"]),
+    )
+    with pytest.raises(DispatchNotSent, match=reason):
+        direct.dispatch_row(ticket, np.zeros(L.CMD_WIDTH, dtype=np.int64))
+    await asyncio.sleep(0)
+    adapter.client.place_order.assert_not_called()
+
+
+def test_expired_cross_thread_registration_never_registers(adapter, monkeypatch):
+    from concurrent.futures import Future
+
+    from hft_platform.order import kernel_dispatch
+
+    loop = MagicMock()
+    with pytest.raises(ValueError, match="control"):
+        DirectDispatcher(adapter.client, adapter, loop, np.zeros(1), time.monotonic_ns, bool)
+    direct = make_direct(adapter, loop)
+    register = MagicMock()
+    monkeypatch.setattr(OrderAdapter, "register_kernel_send", register)
+    future = Future()
+    monkeypatch.setattr(future, "result", MagicMock(side_effect=TimeoutError))
+    monkeypatch.setattr(kernel_dispatch, "Future", lambda: future)
+    assert not direct._register_before_send(PreparedKernelSend(_make_cmd(_make_intent()), {}, 1))
+    loop.call_soon_threadsafe.call_args.args[0]()
+    assert future.cancelled()
+    register.assert_not_called()

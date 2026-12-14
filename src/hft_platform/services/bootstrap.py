@@ -1246,7 +1246,7 @@ class SystemBootstrapper:
             intent_channel = LocalIntentChannel(maxsize=risk_queue_size)
             exposure_store = ExposureStore()
             dedup_store = IdempotencyStore()
-            dedup_store.load()
+            dedup_store.load(start_session=True)
             # Bug 22: wire position_provider so GatewayPolicy can allow
             # reducing orders through HALT/DEGRADE (prevents R47 cover deadlock).
             gateway_policy = GatewayPolicy(

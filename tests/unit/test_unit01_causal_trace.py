@@ -566,3 +566,142 @@ def test_causal_probe_accepts_exactly_one_record_per_stage(monkeypatch, copies):
 
     monkeypatch.setattr(GatewayService, "_emit_trace", injected)
     assert unit01_causal_probe.main() == (0 if copies == 1 else 1)
+
+
+@pytest.mark.parametrize("collector", ["drop", "error"])
+def test_trace_worker_survives_collector_failure(tmp_path, monkeypatch, collector):
+    original = DecisionTraceSampler._write_record
+
+    def write(self, **kwargs):
+        if kwargs["trace_id"] == "bad":
+            raise OSError("unavailable storage")
+        original(self, **kwargs)
+
+    monkeypatch.setattr(DecisionTraceSampler, "_write_record", write)
+    instance = DecisionTraceSampler(True, 1, str(tmp_path), 10_000_000)
+    broken = MagicMock()
+    broken.inc.side_effect = RuntimeError("collector unavailable")
+    broken.labels.side_effect = RuntimeError("collector unavailable")
+    try:
+        if collector == "drop":
+            instance._drop_metric = broken
+            with instance._lock:
+                instance.emit(stage="fill", trace_id="dropped", payload={})
+        else:
+            instance._error_metric = broken
+            instance.emit(stage="fill", trace_id="bad", payload={})
+        instance.emit(stage="fill", trace_id="good", payload={})
+    finally:
+        drained = instance.close()
+    assert [r["trace_id"] for r in _records(tmp_path)] == ["good"]
+    assert instance.completed_total == instance.accepted_total
+    assert drained is (collector == "drop")
+    assert instance.write_errors_total == int(collector == "error")
+    assert instance.dropped_total == int(collector == "drop")
+
+
+@pytest.mark.parametrize("interval,expected", [(None, list(range(100))), ("100", [99])])
+def test_enabled_trace_default_preserves_each_id_and_respects_explicit_sampling(
+    tmp_path, monkeypatch, interval, expected
+):
+    monkeypatch.setenv("HFT_DIAG_TRACE_ENABLED", "1")
+    monkeypatch.setenv("HFT_DIAG_TRACE_DIR", str(tmp_path))
+    monkeypatch.setenv("HFT_DIAG_TRACE_BUFFER_CAPACITY", "128")
+    if interval is None:
+        monkeypatch.delenv("HFT_DIAG_TRACE_SAMPLE_EVERY", raising=False)
+    else:
+        monkeypatch.setenv("HFT_DIAG_TRACE_SAMPLE_EVERY", interval)
+    sampler = DecisionTraceSampler.from_env()
+    for index in range(100):
+        sampler.emit(stage="noncritical", trace_id=str(index), payload={})
+    assert sampler.close()
+    assert [int(row["trace_id"]) for row in _records(tmp_path)] == expected
+
+
+@pytest.mark.parametrize(
+    "stages,expected",
+    [
+        (["noncritical", "risk_reject", "gateway_reject"], (0, 0)),
+        (["noncritical", "risk_reject", "risk_reject"], (1, 1)),
+        (["noncritical", "risk_reject", "gateway_reject", "unknown"], (0, 1)),
+    ],
+)
+def test_probe_detects_missing_and_duplicate_records_across_files(tmp_path, stages, expected):
+    from scripts.roadmap.unit01_trace_probe import compare
+
+    for index, stage in enumerate(stages):
+        (tmp_path / f"{index}.jsonl").write_text(json.dumps({"stage": stage, "trace_id": "unit01-0"}) + "\n")
+    assert compare(tmp_path, 1) == expected
+
+
+@pytest.mark.asyncio
+async def test_recovery_refusal_traces_keyless_order(pipeline):
+    p = pipeline
+    p.gateway._dedup.load(start_session=True)
+    intent = OrderIntent(1, "unit01", "2330", IntentType.NEW, Side.BUY, 1_001_500, 1)
+    await p.gateway._process_envelope(IntentEnvelope(intent, timebase.now_ns(), "synthetic"))
+    assert intent.trace_id
+    assert p.adapter._api_queue.empty()
+    assert p.sampler.flush()
+    records = [r for r in _records(Path(p.sampler.out_dir)) if r["stage"] == "gateway_reject"]
+    assert [(r["trace_id"], r["payload"]["reason"]) for r in records] == [(intent.trace_id, "DEDUP_CAPACITY")]
+
+
+def test_trace_without_any_order_identity_stays_unresolved(pipeline):
+    fill = _fill(order_id="", client_order_id="")
+    pipeline.execution._trace_fill("execution_fill", fill)
+    assert pipeline.sampler.flush()
+    record = _records(Path(pipeline.sampler.out_dir))[-1]
+    assert record["trace_id"].startswith("unresolved-fill:")
+    assert record["payload"]["correlation"] == "unresolved"
+
+
+@pytest.mark.asyncio
+async def test_gateway_without_age_release_never_starts_expiry_worker(pipeline):
+    service = pipeline.gateway
+    service._exposure.ttl_release_enabled = False
+    task = asyncio.create_task(service.run())
+    try:
+        await asyncio.sleep(0)
+        assert service.running
+        assert service._exposure_expiry_task is None
+    finally:
+        task.cancel()
+        await task
+    assert not service.running
+
+
+def test_keyless_order_release_checks_owner_and_operation(pipeline):
+    from dataclasses import replace
+
+    from hft_platform.gateway.exposure import ExposureKey, order_key_for
+
+    service = pipeline.gateway
+    intent = OrderIntent(1, "unit01", "2330", IntentType.NEW, Side.BUY, 100, 2)
+    key = ExposureKey.from_intent(intent)
+    owner = SimpleNamespace(intent=intent)
+    store = service._exposure
+    assert store.check_and_update(key, intent, order_key=order_key_for(intent))[0]
+    store.bind_order_command(order_key_for(intent), owner)
+    store.release_exposure(key, replace(intent))
+    assert store.get_global_notional() == 200
+    service._release_retired_exposure(SimpleNamespace(intent=replace(intent, intent_type=IntentType.CANCEL)))
+    assert store.get_global_notional() == 200
+    service._release_retired_exposure(owner)
+    assert store.get_global_notional() == 0
+
+
+@pytest.mark.asyncio
+async def test_typed_admission_refusal_releases_only_current_exposure(pipeline):
+    p = pipeline
+    p.runner._typed_intent_fastpath = True
+    frame = p.runner._intent_factory("unit01", "2330", Side.BUY, 1_001_500, 1, 0, IntentType.NEW, trace_id="held")
+    frame = (*frame[:14], "reject-key", *frame[15:])
+    p.gateway._admission = SimpleNamespace(admit=lambda cmd: (False, "LIMIT"))
+    await p.gateway._process_envelope(TypedIntentEnvelope(frame, timebase.now_ns(), "typed"))
+    assert p.gateway._exposure.get_global_notional() == 0
+    assert p.adapter._api_queue.empty()
+    record = p.gateway._dedup.check_or_reserve_protected("reject-key")
+    assert record is not None
+    assert record.approved is False
+    assert record.reason_code == "LIMIT"

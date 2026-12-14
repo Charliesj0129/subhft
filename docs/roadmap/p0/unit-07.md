@@ -15,11 +15,11 @@ on 2026-12-01; the measurements below are from the checkpointed earlier rounds
 except for the kernel grid, worst-fill, and scenario commands rerun in this
 round. Local MET
 means only the measured domain in the row, never service-wide correctness.
-The nine locally met rows are the P50 and P99 latency percentiles, leaks,
-false rejections, combinations, pending exposure, worst fills, scenarios
-and Monte Carlo. P99.99 latency, throughput, fail-closed and
-authorization remain locally NOT_MET; the first two failed every rerun on 2026-12-04.
-Kernel status counts: MET 9, NOT_MET 4. Production status counts: MET 0,
+The local kernel met all three latency ceilings and the throughput floor
+in three runs pinned to CPU 0 with CI stopped. Earlier shared-load failures
+remain recorded below. Fail-closed behavior and configuration authorization
+remain locally NOT_MET.
+Kernel status counts: MET 11, NOT_MET 2. Production status counts: MET 0,
 NOT_MET 6, NEEDS_PROD 7. Production is NOT_MET where the actual Python safety
 path is incomplete or its target remains unproven, and NEEDS_PROD where
 deploying or wiring the measured work is still necessary. No production row is
@@ -33,10 +33,10 @@ complete pending-order lifecycle to the position limit validator.
 
 | Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
 |---|---:|---|---|---|---|---|
-| Risk Evaluation P50 | ≤100 ns | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 70.73 ns, 1,000,000 samples | MET | NEEDS_PROD | Unwired `risk_check_new`; 86.62 ns in the 2026-12-04 reruns. |
-| Risk Evaluation P99 | ≤1 μs | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 77.59 ns, 1,000,000 samples | MET | NEEDS_PROD | Same measurement. |
-| Risk Evaluation P99.99 | ≤5 μs | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 7.60 us, 9.81 us, 9.02 us (three reruns, 2026-12-04) | NOT_MET | NEEDS_PROD | One run on 2026-12-01 passed at 2612.06 ns; every 2026-12-04 rerun failed and exited 1. No CPU isolation. |
-| 模擬風控決策吞吐量 | ≥10M/s | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 9.08M, 8.99M, 9.20M per second (three reruns, 2026-12-04) | NOT_MET | NEEDS_PROD | Includes timing and sample writes; not complete service throughput. |
+| Risk Evaluation P50 | ≤100 ns | `taskset -c 0 python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 55.25, 55.25, 64.80 ns | MET | NEEDS_PROD | CPU 0, CI stopped, three local runs on 2026-12-14. Unwired kernel only. See shared-load results below. |
+| Risk Evaluation P99 | ≤1 μs | `taskset -c 0 python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 78.44, 57.97, 82.53 ns | MET | NEEDS_PROD | CPU 0, CI stopped, three local runs on 2026-12-14. Unwired kernel only. See shared-load results below. |
+| Risk Evaluation P99.99 | ≤5 μs | `taskset -c 0 python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 2.543, 2.562, 1.382 μs | MET | NEEDS_PROD | CPU 0, CI stopped, three local runs on 2026-12-14. Unwired kernel only. See shared-load results below. |
+| 模擬風控決策吞吐量 | ≥10M/s | `taskset -c 0 python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 14,181,032, 14,433,409 and 12,113,076 decisions/s | MET | NEEDS_PROD | CPU 0, CI stopped, three local runs on 2026-12-14. Unwired kernel only. See shared-load results below. |
 | 違規訂單漏放 | 0 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 0 leaks among 999,685,641 illegal grid cases | MET | NOT_MET | Oracle and kernel agree on all 1,000,000,000 cases. Grid excludes other rules, lifecycle and integrations; zero production leaks unproven. |
 | 合法訂單誤判率 | ≤0.0001% | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 0/314,359 legal grid cases, 0% | MET | NOT_MET | The enumerated grid is not a representative legal-order population. |
 | Risk Rule Combination Tests | 10^9 | `UV_OFFLINE=1 UV_CACHE_DIR=/tmp/uv-roadmap-cache uv run --no-sync python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000` | 1,000,000,000 cases; 0 mismatches; 41.554 s | MET | NEEDS_PROD | Full count executed against an independent oracle for the enumerated grid only; not proof of all production rule combinations. |
@@ -220,7 +220,7 @@ not be wired to dispatch without current, complete position and pending exposure
 rejects NEW (`R_FAULTED`) until `control.reset_fault`. A rerun of
 `uv run python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 10000000`
 reported 0 mismatches over 10,000,000 grid cases, P50 55.25 ns, P99 66.16 ns,
-P99.99 7,523.77 ns (the P99.99 target is still not met).
+P99.99 7,523.77 ns (P99.99 missed the target in that run).
 
 ## Local shadow comparison
 
@@ -295,3 +295,40 @@ they change (`tests/unit/hotpath/test_hotpath_config_and_exemption_sink.py`).
 Remaining limits: only one sink per StormGuard and per RiskEngine (a second publisher replaces the
 first); a grant still reaches the kernel on the next publish cycle (late in the fail-closed direction);
 `risk_check_new` (the pre-P5 decision, used by the shadow scripts) does not read the two new words.
+
+## Local kernel reruns on 2026-12-14
+
+Each unpinned run used one million timed decisions and the
+full billion-case grid. All three exited 1. Each grid had 314,359 approvals,
+999,685,641 rejections and no mismatches. Concurrent local work shared the
+host, so these results cannot isolate a code regression.
+
+| Run | P50 ns | P99 ns | P99.99 ns | Decisions/s | Grid seconds |
+|---|---:|---:|---:|---:|---:|
+| 1 | 76.34 | 91.74 | 11,152.42 | 4,173,487 | 112.797 |
+| 2 | 76.34 | 88.39 | 11,276.95 | 3,367,125 | 135.098 |
+| 3 | 92.41 | 99.78 | 20,925.68 | 3,799,742 | 152.317 |
+
+After these runs the probe was tightened to require the unrounded
+10,000,000 decisions/s floor in addition to the three latency ceilings,
+checksum and grid parity. The timed loop and oracle are unchanged.
+
+## CPU-affinity reruns on 2026-12-14
+
+With local CI stopped, the same workload ran three times on the first
+available CPU using the exact table command in the project virtual
+environment. All three runs exited 0 with a zero checksum and zero oracle
+mismatches. Each run timed one million decisions including sample writes
+and compared 1,000,000,000 grid cases. No samples were discarded.
+CPU affinity does not reserve the processor or provide a scheduling guarantee.
+
+| Run | P50 ns | P99 ns | P99.99 ns | Decisions/s | Grid seconds |
+|---|---:|---:|---:|---:|---:|
+| 1 | 55.25 | 78.44 | 2,543.37 | 14,181,032 | 35.740 |
+| 2 | 55.25 | 57.97 | 2,562.47 | 14,433,409 | 39.130 |
+| 3 | 64.80 | 82.53 | 1,381.84 | 12,113,076 | 39.989 |
+
+The recorded local passes apply only to this workload and CPU placement.
+The earlier concurrent runs missed both throughput and P99.99. These
+observations cannot isolate the cause of the difference or establish
+production service performance.

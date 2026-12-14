@@ -12,7 +12,8 @@ import hft_platform.execution.startup_recon as startup_recon_module
 from hft_platform.contracts.constants import MANUAL_STRATEGY_ID
 from hft_platform.execution.checkpoint import PositionCheckpointWriter
 from hft_platform.execution.positions import Position, PositionStore
-from hft_platform.execution.startup_recon import StartupPositionVerifier, startup_recon_status
+from hft_platform.execution.startup_recon import StartupPositionVerifier
+from hft_platform.observability.metrics import MetricsRegistry
 
 TRADING_DATE = "20260105"
 
@@ -318,7 +319,7 @@ def test_recover_broker_only_skips_symbols_the_broker_reports_flat():
     assert result.source == "broker_only"
     assert result.positions_loaded == 1
     assert set(store._recovery_positions) == {f"ACC:{MANUAL_STRATEGY_ID}:TMFJ6"}
-    assert startup_recon_status._value.get() == 1
+    assert MetricsRegistry.get().startup_recon_status._value.get() == 1
 
 
 def test_recover_checkpoint_only_skips_flat_entries_but_keeps_realized_pnl_of_a_named_strategy():

@@ -12,13 +12,14 @@ from typing import Any, Callable, Dict, Optional, Union
 
 from structlog import get_logger
 
-from hft_platform.contracts.execution import OrderStatus
+from hft_platform.contracts.execution import OrderStatus, is_order_terminal
 from hft_platform.core import timebase
 from hft_platform.core.pricing import PriceCodec
 from hft_platform.engine.event_bus import RingBufferBus
 from hft_platform.execution.field_map import BrokerExecFieldMap
 from hft_platform.execution.normalizer import ExecutionNormalizer, RawExecEvent
 from hft_platform.execution.positions import PositionStore
+from hft_platform.observability.metric_write import metric_write
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.recorder.wal import WALWriter
 from hft_platform.risk.admission import SharedAdmission
@@ -202,7 +203,7 @@ class ExecutionRouter:
         # the step, and a restart inside that window re-processes fills that
         # were already applied -- double-counted positions. Named ``_seconds``
         # rather than ``_s`` so the float gate reads the unit off the name
-        # instead of off a ``# noqa`` nobody has to keep true.
+        # without a lint suppression.
         #
         # -inf, not 0.0: under the old wall clock, 0.0 meant "1970", i.e. always
         # longer ago than any interval. ``time.monotonic()`` counts from boot,
@@ -272,6 +273,14 @@ class ExecutionRouter:
         reported = reader(raw, admitted_quantity)
         return reported if type(reported) is int and reported >= 0 else None
 
+    def _held_rejection(self, event: Any) -> bool:
+        """A late rejection cannot supersede a terminal awaiting deal reconciliation."""
+        if event.status != OrderStatus.FAILED or self._admission is None:
+            return False
+        key = str(getattr(event, "client_order_id", "") or "")
+        cmd_id = self._admission.cmd_id_for(key)
+        return cmd_id is not None and self._admission.terminal_held(cmd_id)
+
     def _admission_order_terminal(self, order_event: Any, raw: Any = None) -> None:
         """Retire the reservation on a cancel, reject, expire or filled status.
 
@@ -284,17 +293,19 @@ class ExecutionRouter:
         reserved quantity or OrderAdapter re-queries the broker. A reject that follows a
         terminal already holding the reservation changes nothing.
         """
+        if not is_order_terminal(order_event) or self._held_rejection(order_event):
+            return
         admission = self._admission
         status = int(order_event.status)
         hotpath = getattr(self, "hotpath_assembly", None)
-        if hotpath is not None and status >= _FIRST_TERMINAL_STATUS:
+        if hotpath is not None:
             reported = self._broker_terminal_fill(raw, int(order_event.submitted_qty))
             if status != _CANCELLED_STATUS or reported is not None:
                 target = max(int(order_event.filled_qty), int(reported or 0))
                 if status == _FIRST_TERMINAL_STATUS:
                     target = max(target, int(order_event.submitted_qty))
                 hotpath.on_order_terminal(order_event, target)
-        if admission is None or status < _FIRST_TERMINAL_STATUS:
+        if admission is None:
             return
         key = str(getattr(order_event, "client_order_id", "") or "")
         cmd_id = admission.cmd_id_for(key) if key else None
@@ -309,8 +320,6 @@ class ExecutionRouter:
                 admission.terminal_unknown(cmd_id, str(getattr(order_event, "order_id", "") or ""))
                 return
             target = max(target, reported)
-        elif admission.terminal_held(cmd_id):
-            return
         admission.terminal_when_applied(cmd_id, target)
 
     def set_fill_tracker(self, tracker: Any) -> None:
@@ -321,6 +330,16 @@ class ExecutionRouter:
         """
         self._fill_tracker = tracker
         self._bind_admission()
+
+    def _publish_order(self, order_event: Any) -> None:
+        """Apply the same slot ownership rules during normal operation and shutdown."""
+        if not getattr(order_event, "rejected_operation", "") and self._held_rejection(order_event):
+            order_event.rejected_operation = "UNRESOLVED"
+            order_event.remaining_qty = 0
+        if not getattr(order_event, "rejected_operation", ""):
+            self._apply_fill_ledger(order_event)
+            self._release_slot_once(order_event)
+        self._publish_nowait(order_event)
 
     def _apply_fill_ledger(self, order_event: Any) -> None:
         """Give an order status event the filled quantity the broker did not send.
@@ -353,16 +372,14 @@ class ExecutionRouter:
         """
         tracker = self._fill_tracker
         key = getattr(order_event, "client_order_id", "")
-        if tracker is None or not key or int(order_event.status) < _FIRST_TERMINAL_STATUS:
+        if tracker is None or not key or not is_order_terminal(order_event):
             return
         note = getattr(tracker, "note_terminal", None)
         if not callable(note) or note(key) is not True:
             return
         order_event.remaining_qty = 0
-        try:
+        with metric_write:
             self.metrics.order_repeat_terminal_total.labels(status=OrderStatus(order_event.status).name).inc()
-        except Exception:  # noqa: BLE001 — a metric must never break the fill path
-            pass
 
     def set_risk_engine(self, risk_engine: object) -> None:
         """Set or replace the risk engine reference (late-bind from bootstrap)."""
@@ -480,7 +497,8 @@ class ExecutionRouter:
         previous_key = f"{_PREVIOUS_FILL_DEDUP_KEY_PREFIX}{len(fill.account_id)}:{fill.account_id}|{suffix}"
         accountless_key = f"{_ACCOUNTLESS_FILL_DEDUP_KEY_PREFIX}{suffix}"
         if previous_key in self._seen_fill_ids:
-            self.metrics.duplicate_fill_total.inc()
+            with metric_write:
+                self.metrics.duplicate_fill_total.inc()
             return True
         v2_exact = accountless_key in self._seen_fill_ids
         v3_rounded = v2_rounded = False
@@ -492,10 +510,12 @@ class ExecutionRouter:
             v2_rounded = accountless_key in self._seen_fill_ids
         broker_id = bool(fill.fill_id) and not fill.fill_id.startswith("synth_")
         if v3_rounded and broker_id:
-            self.metrics.duplicate_fill_total.inc()
+            with metric_write:
+                self.metrics.duplicate_fill_total.inc()
             return True
         if v2_exact or v2_rounded or v3_rounded:
-            self.metrics.duplicate_fill_total.inc()
+            with metric_write:
+                self.metrics.duplicate_fill_total.inc()
             logger.warning("fill_dedup_legacy_identity_ambiguous")
             return True
         legacy = self._legacy_fill_ids
@@ -513,7 +533,8 @@ class ExecutionRouter:
             return False
         if not 0 < fill.match_ts_ns < self._legacy_fill_boundary_ns:
             return False
-        self.metrics.duplicate_fill_total.inc()
+        with metric_write:
+            self.metrics.duplicate_fill_total.inc()
         logger.warning(
             "duplicate_fill_skipped_legacy",
             fill_id=fill_id,
@@ -814,14 +835,17 @@ class ExecutionRouter:
                 else:
                     self._dlq_retry_tick_pending = True
             except Exception as exc:
-                self.metrics.execution_router_errors_total.inc()
+                with metric_write:
+                    self.metrics.execution_router_errors_total.inc()
                 logger.error("fill_dlq_retry_ticker_failed", error=str(exc))
 
     async def _run_router_loop(self) -> None:
         self.running = True
         logger.info("ExecutionRouter started")
-        self.metrics.execution_router_alive.set(1)
-        self.metrics.execution_router_heartbeat_ts.set(timebase.now_s())
+        with metric_write:
+            self.metrics.execution_router_alive.set(1)
+        with metric_write:
+            self.metrics.execution_router_heartbeat_ts.set(timebase.now_s())
         while self.running:
             try:
                 raw: RawExecEvent = await self.raw_queue.get()
@@ -829,11 +853,14 @@ class ExecutionRouter:
                 if self._overflow_buf:
                     while self._overflow_buf and not self.raw_queue.full():
                         self.raw_queue.put_nowait(self._overflow_buf.popleft())
-                        self.metrics.exec_overflow_drained_total.inc()
+                        with metric_write:
+                            self.metrics.exec_overflow_drained_total.inc()
                 now_ns = timebase.now_ns()
                 if raw.ingest_ts_ns:
-                    self.metrics.execution_router_lag_ns.observe(now_ns - raw.ingest_ts_ns)
-                self.metrics.execution_router_heartbeat_ts.set(timebase.now_s())
+                    with metric_write:
+                        self.metrics.execution_router_lag_ns.observe(now_ns - raw.ingest_ts_ns)
+                with metric_write:
+                    self.metrics.execution_router_heartbeat_ts.set(timebase.now_s())
 
                 order_ids_changed = False
                 if raw.topic == "_dlq_retry_tick":
@@ -845,9 +872,7 @@ class ExecutionRouter:
                     order_ids_changed = self._backfill_order_id_map(raw)
                     order_event = self.normalizer.normalize_order(raw)
                     if order_event:
-                        self._apply_fill_ledger(order_event)
-                        self._release_slot_once(order_event)
-                        self._publish_nowait(order_event)
+                        self._publish_order(order_event)
 
                         # Direct order recording safety net: bypass RingBufferBus
                         # to prevent order events from being overwritten by tick
@@ -861,12 +886,13 @@ class ExecutionRouter:
                                 try:
                                     self._recorder_queue.put_nowait({"topic": _topic, "data": _payload})
                                 except asyncio.QueueFull:
-                                    self.metrics.recorder_exec_drops_total.labels(topic="orders").inc()
+                                    with metric_write:
+                                        self.metrics.recorder_exec_drops_total.labels(topic="orders").inc()
                                     logger.warning("recorder_queue_full", topic="orders", event_type="order")
                                     self._wal_fallback_write(_topic, _payload)
 
                         # OrderStatus 3=FILLED, 4=CANCELLED, 5=FAILED
-                        if int(order_event.status) >= 3:
+                        if is_order_terminal(order_event):
                             self._admission_order_terminal(order_event, raw)
                             handler = self.terminal_handler
                             if callable(handler):
@@ -890,7 +916,8 @@ class ExecutionRouter:
                     if fill_event is None:
                         # M3/M4: normalization failed (missing account, parse error, etc.)
                         # Persist raw event data to exec overflow DLQ for later recovery.
-                        self.metrics.fill_normalization_failed_total.inc()
+                        with metric_write:
+                            self.metrics.fill_normalization_failed_total.inc()
                         self._wal_fallback_write("deal_normalization_failed", raw.data)
                         continue
                     if fill_event:
@@ -900,7 +927,8 @@ class ExecutionRouter:
                         # order-scoped broker seqno the paper server reissues.
                         _dedup_key = fill_dedup_key(fill_event)
                         if _dedup_key in self._seen_fill_ids:
-                            self.metrics.duplicate_fill_total.inc()
+                            with metric_write:
+                                self.metrics.duplicate_fill_total.inc()
                             logger.warning(
                                 "duplicate_fill_skipped",
                                 fill_digest=_fill_log_digest(fill_event),
@@ -914,7 +942,8 @@ class ExecutionRouter:
                         # _retry_orphaned_fills later dropped the resolved fill as a
                         # duplicate; and a fill whose apply raised was marked seen
                         # without ever being applied, so a replay could not fix it.
-                        self.metrics.fills_total.inc()
+                        with metric_write:
+                            self.metrics.fills_total.inc()
                         if fill_event.strategy_id == "UNKNOWN":
                             # Attempt phantom order reconciliation before DLQ.
                             # Phantom orders are dispatch-failed orders that may have
@@ -936,9 +965,8 @@ class ExecutionRouter:
                                         # outcome. Measured on THESHOW 2026-09-10: 4 increments,
                                         # of which 2 were reconciliations -- half the warnings
                                         # that alert sent were reporting the recovery working.
-                                        _phantom_metric = getattr(self.metrics, "phantom_fill_reconciled_total", None)
-                                        if _phantom_metric is not None:
-                                            _phantom_metric.inc()
+                                        with metric_write:
+                                            self.metrics.phantom_fill_reconciled_total.inc()
                                         logger.warning(
                                             "orphaned_fill_phantom_reconciled",
                                             symbol=fill_event.symbol,
@@ -956,7 +984,8 @@ class ExecutionRouter:
 
                                 dlq = get_orphaned_fill_dlq()
                                 dlq.add(fill_event)
-                                self.metrics.orphaned_fill_total.inc()
+                                with metric_write:
+                                    self.metrics.orphaned_fill_total.inc()
                                 logger.warning(
                                     "Orphaned fill routed to DLQ",
                                     symbol=fill_event.symbol,
@@ -979,7 +1008,8 @@ class ExecutionRouter:
                                         try:
                                             self._recorder_queue.put_nowait({"topic": _o_topic, "data": _o_payload})
                                         except asyncio.QueueFull:
-                                            self.metrics.recorder_exec_drops_total.labels(topic="fills").inc()
+                                            with metric_write:
+                                                self.metrics.recorder_exec_drops_total.labels(topic="fills").inc()
                                             self._wal_fallback_write(_o_topic, _o_payload)
                                 continue
 
@@ -990,7 +1020,8 @@ class ExecutionRouter:
                             if _cmd_created_ns > 0:
                                 _latency_ns = fill_event.ingest_ts_ns - _cmd_created_ns
                                 if _latency_ns > 0:
-                                    self.metrics.e2e_order_latency_ns.observe(_latency_ns)
+                                    with metric_write:
+                                        self.metrics.e2e_order_latency_ns.observe(_latency_ns)
 
                         # TCA: enrich FillEvent with decision/arrival prices
                         if _order_key is not None:
@@ -1040,7 +1071,8 @@ class ExecutionRouter:
                                 try:
                                     self._recorder_queue.put_nowait({"topic": _topic, "data": _payload})
                                 except asyncio.QueueFull:
-                                    self.metrics.recorder_exec_drops_total.labels(topic="fills").inc()
+                                    with metric_write:
+                                        self.metrics.recorder_exec_drops_total.labels(topic="fills").inc()
                                     logger.warning("recorder_queue_full", topic="fills", event_type="fill")
                                     self._wal_fallback_write(_topic, _payload)
 
@@ -1067,14 +1099,16 @@ class ExecutionRouter:
             except asyncio.CancelledError:
                 break
             except Exception as e:  # noqa: BLE001 — supervisor catch-all
-                self.metrics.execution_router_errors_total.inc()
+                with metric_write:
+                    self.metrics.execution_router_errors_total.inc()
                 logger.error("ExecutionRouter Error", error=str(e))
             finally:
                 try:
                     self.raw_queue.task_done()
                 except ValueError:
                     pass  # task_done called too many times
-        self.metrics.execution_router_alive.set(0)
+        with metric_write:
+            self.metrics.execution_router_alive.set(0)
 
     async def stop(self, drain_timeout_s: float = 2.0) -> int:
         """Graceful shutdown: stop accepting new events and drain remaining queue items.
@@ -1096,7 +1130,8 @@ class ExecutionRouter:
         while time.monotonic_ns() < deadline:
             if self._overflow_buf and not self.raw_queue.full():
                 self.raw_queue.put_nowait(self._overflow_buf.popleft())
-                self.metrics.exec_overflow_drained_total.inc()
+                with metric_write:
+                    self.metrics.exec_overflow_drained_total.inc()
             try:
                 raw = self.raw_queue.get_nowait()
             except _asyncio.QueueEmpty:
@@ -1108,8 +1143,8 @@ class ExecutionRouter:
                     self._backfill_order_id_map(raw)
                     order_event = self.normalizer.normalize_order(raw)
                     if order_event:
-                        self._publish_nowait(order_event)
-                        if int(order_event.status) >= 3:
+                        self._publish_order(order_event)
+                        if is_order_terminal(order_event):
                             self._admission_order_terminal(order_event, raw)
                             handler = self.terminal_handler
                             if callable(handler):
@@ -1130,7 +1165,8 @@ class ExecutionRouter:
                 elif raw.topic == "deal":
                     fill_event = self.normalizer.normalize_fill(raw)
                     if fill_event is None:
-                        self.metrics.fill_normalization_failed_total.inc()
+                        with metric_write:
+                            self.metrics.fill_normalization_failed_total.inc()
                         _shutdown_wal("deal_normalization_failed", raw.data)
                         continue
                     if fill_event:
@@ -1154,9 +1190,8 @@ class ExecutionRouter:
                                         # Counted for the same reason the main loop counts it:
                                         # a reconciliation that leaves no trace looks identical
                                         # to a fill that never arrived.
-                                        _sd_metric = getattr(self.metrics, "phantom_fill_reconciled_total", None)
-                                        if _sd_metric is not None:
-                                            _sd_metric.inc()
+                                        with metric_write:
+                                            self.metrics.phantom_fill_reconciled_total.inc()
                                         logger.warning(
                                             "shutdown_drain_phantom_reconciled",
                                             symbol=fill_event.symbol,
@@ -1170,7 +1205,8 @@ class ExecutionRouter:
 
                                 dlq = get_orphaned_fill_dlq()
                                 dlq.add(fill_event)
-                                self.metrics.orphaned_fill_total.inc()
+                                with metric_write:
+                                    self.metrics.orphaned_fill_total.inc()
                                 logger.warning(
                                     "shutdown_drain_orphaned_fill_to_dlq",
                                     symbol=fill_event.symbol,
@@ -1333,6 +1369,8 @@ class ExecutionRouter:
                     in_flight = None
                     still_orphaned.append(fill)
                     failed += 1
+                    # A failed startup recovery must propagate reporting errors
+                    # after holding the uncertain fill. The finally block requeues the tail.
                     self.metrics.execution_router_errors_total.inc()
                     logger.error(
                         "recover_fill_gaps_on_fill_failed",
@@ -1404,7 +1442,8 @@ class ExecutionRouter:
                     _dedup_key = fill_dedup_key(fill)
                     if _dedup_key in self._seen_fill_ids:
                         next_unattempted = index + 1
-                        self.metrics.duplicate_fill_total.inc()
+                        with metric_write:
+                            self.metrics.duplicate_fill_total.inc()
                         logger.warning(
                             "duplicate_fill_skipped_dlq",
                             fill_digest=_fill_log_digest(fill),
@@ -1468,7 +1507,8 @@ class ExecutionRouter:
                             try:
                                 self._recorder_queue.put_nowait({"topic": _topic, "data": _payload})
                             except asyncio.QueueFull:
-                                self.metrics.recorder_exec_drops_total.labels(topic="fills").inc()
+                                with metric_write:
+                                    self.metrics.recorder_exec_drops_total.labels(topic="fills").inc()
                                 logger.warning("recorder_queue_full", topic="fills", event_type="fill_dlq_retry")
                                 self._wal_fallback_write(_topic, _payload)
             finally:
@@ -1478,9 +1518,8 @@ class ExecutionRouter:
                 finally:
                     for unapplied in resolved[next_unattempted:]:
                         dlq.add(unapplied)
-            _dlq_metric = getattr(self.metrics, "dlq_retry_resolved_total", None)
-            if _dlq_metric is not None:
-                _dlq_metric.inc(len(resolved))
+            with metric_write:
+                self.metrics.dlq_retry_resolved_total.inc(len(resolved))
 
     def _wal_fallback_write(self, topic: str, payload: Any) -> asyncio.Future[Any] | None:
         """WAL write when recorder queue is full. Logs failures via done_callback."""
@@ -1492,14 +1531,12 @@ class ExecutionRouter:
                 symbol=_symbol,
                 reason="wal_writer_none_and_recorder_full",
             )
-            _loss = getattr(self.metrics, "exec_fill_data_loss_total", None)
-            if _loss is not None:
-                _loss.inc()
+            with metric_write:
+                self.metrics.exec_fill_data_loss_total.inc()
             return None
         try:
-            _wal_fallback = getattr(self.metrics, "recorder_exec_wal_fallback_total", None)
-            if _wal_fallback is not None:
-                _wal_fallback.labels(topic=topic).inc()
+            with metric_write:
+                self.metrics.recorder_exec_wal_fallback_total.labels(topic=topic).inc()
             task = asyncio.ensure_future(self._wal_writer.write(topic, [payload]))
             self._wal_fallback_tasks.add(task)
             task.add_done_callback(self._wal_fallback_tasks.discard)
@@ -1507,29 +1544,25 @@ class ExecutionRouter:
             def _on_wal_done(fut: asyncio.Future[Any]) -> None:
                 if fut.cancelled():
                     logger.error("wal_fallback_async_cancelled", topic=topic)
-                    _fail = getattr(self.metrics, "recorder_exec_wal_fallback_failure_total", None)
-                    if _fail is not None:
-                        _fail.labels(topic=topic).inc()
+                    with metric_write:
+                        self.metrics.recorder_exec_wal_fallback_failure_total.labels(topic=topic).inc()
                     return
                 exc = fut.exception()
                 if exc is not None:
                     logger.error("wal_fallback_async_failed", error=str(exc), topic=topic)
-                    _fail = getattr(self.metrics, "recorder_exec_wal_fallback_failure_total", None)
-                    if _fail is not None:
-                        _fail.labels(topic=topic).inc()
+                    with metric_write:
+                        self.metrics.recorder_exec_wal_fallback_failure_total.labels(topic=topic).inc()
                 elif fut.result() is False:
                     logger.error("wal_fallback_async_rejected", topic=topic)
-                    _fail = getattr(self.metrics, "recorder_exec_wal_fallback_failure_total", None)
-                    if _fail is not None:
-                        _fail.labels(topic=topic).inc()
+                    with metric_write:
+                        self.metrics.recorder_exec_wal_fallback_failure_total.labels(topic=topic).inc()
 
             task.add_done_callback(_on_wal_done)
             return task
         except Exception as wal_exc:  # noqa: BLE001
             logger.error("wal_fallback_failed", error=str(wal_exc), topic=topic)
-            _fail = getattr(self.metrics, "recorder_exec_wal_fallback_failure_total", None)
-            if _fail is not None:
-                _fail.labels(topic=topic).inc()
+            with metric_write:
+                self.metrics.recorder_exec_wal_fallback_failure_total.labels(topic=topic).inc()
         return None
 
     def _publish_nowait(self, event: Any) -> None:

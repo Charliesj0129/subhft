@@ -169,8 +169,10 @@ def test_drainer_fdatasync_error_keeps_records_in_ring_and_trips_breaker(paths, 
     journal = _open(paths, capacity=16)
     monkeypatch.setattr(J, "_fdatasync", failing)
     journal.fsync = True
+    # Commit both rows before the drainer can trip on the epoch alone.
+    assert journal.append(J.OP_EPOCH_START, 0, journal.epoch, 0, 0, time.monotonic_ns()) == 1
+    assert journal.append(J.OP_ADMIT, 1, 0, 1, 10_000, 1) == 2
     journal.start()
-    journal.append(J.OP_ADMIT, 1, 0, 1, 10_000, 1)
     assert _wait(lambda: journal.drainer_error is not None)
     assert journal.released_seq == 0
     assert metrics.breaker().values[-1] == ("set", 1)

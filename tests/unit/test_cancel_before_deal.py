@@ -497,3 +497,136 @@ async def test_off_mode_adapter_requery_does_nothing(adapter_env):
     adapter._start_unknown_terminal_requery()
     assert adapter._unknown_requery_task is None
     assert client.lookups == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown", [False, True])
+@pytest.mark.parametrize("operation", ["Cancel", "UpdatePrice", "UpdateQty", "Amend"])
+async def test_rejected_change_keeps_original_order_and_reservation(book, operation, shutdown):
+    router, _ = _router(book)
+    raw = _order_raw("Failed", op_code="99")
+    raw.data["operation"]["op_type"] = operation
+    tracker = MagicMock()
+    tracker.filled_qty_for.return_value = 0
+    router.set_fill_tracker(tracker)
+    if shutdown:
+        router.raw_queue.put_nowait(raw)
+        await router.stop()
+    else:
+        await _drive(router, raw)
+    assert book.pending() == (3, 0)
+    assert book.count("terminal") == 0
+    router.terminal_handler.assert_not_called()
+    tracker.note_terminal.assert_not_called()
+    event = router.bus.publish_nowait.call_args.args[0]
+    assert event.remaining_qty == 0
+    from hft_platform.recorder.mapper import map_event_to_record
+
+    record = map_event_to_record(event, router.normalizer.metadata)
+    assert record[1]["status"] == ("CANCEL_REJECTED" if operation == "Cancel" else "CHANGE_REJECTED")
+    from hft_platform.strategies.r47_maker import R47MakerStrategy
+
+    strategy = R47MakerStrategy(strategy_id=STRATEGY, max_pos=3)
+    strategy._cancel_inflight_targets.add(BROKER_ID)
+    strategy._active_buy_oid[SYMBOL] = BROKER_ID
+    strategy._pending_buy[SYMBOL] = 3
+    strategy.handle_event(MagicMock(), event)
+    assert strategy._pending_buy[SYMBOL] == 3
+    assert strategy._active_buy_oid[SYMBOL] == BROKER_ID
+    assert (BROKER_ID in strategy._cancel_inflight_targets) is (operation != "Cancel")
+    await _drive(router, _cancelled(order_quantity=3, cancel_quantity=3))
+    assert book.pending() == (0, 0)
+    assert book.count("terminal") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["Unfilled", "NotCancelled", "CancelFailed", "NotFailed"])
+async def test_unrecognized_status_substrings_cannot_retire_an_order(book, status):
+    router, _ = _router(book)
+    raw = _order_raw(status)
+    raw.data.pop("operation")
+    await _drive(router, raw)
+    assert book.pending() == (3, 0)
+    router.terminal_handler.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_cancel_without_operation_code_needs_explicit_terminal_status(book):
+    router, _ = _router(book)
+    for status in ("", "Cancelled"):
+        raw = _order_raw(status, 3, 3)
+        raw.data.pop("operation")
+        raw.data["op_type"] = "Cancel"
+        await _drive(router, raw)
+        assert book.pending() == ((0, 0) if status else (3, 0))
+
+
+def test_held_cancel_also_blocks_ambiguous_reject_feedback_to_hotpath(book):
+    router, _ = _router(book)
+    router.hotpath_assembly = MagicMock()
+    raw = _cancelled(order_quantity=3)
+    cancelled = router.normalizer.normalize_order(raw)
+    assert cancelled is not None
+    router._admission_order_terminal(cancelled, raw)
+    assert book.shared.unknown_terminals() == [(CMD_ID, BROKER_ID)]
+    router.hotpath_assembly.on_order_terminal.assert_not_called()
+    failed = _order_raw("Failed")
+    failed.data.pop("operation")
+    event = router.normalizer.normalize_order(failed)
+    assert event is not None
+    router._admission_order_terminal(event, failed)
+    router.hotpath_assembly.on_order_terminal.assert_not_called()
+    assert book.pending() == (3, 0)
+    confirmed = _cancelled(order_quantity=3, cancel_quantity=3)
+    router._admission_order_terminal(cancelled, confirmed)
+    router.hotpath_assembly.on_order_terminal.assert_called_once_with(cancelled, 0)
+    assert book.pending() == (0, 0)
+
+
+def test_terminal_hook_requires_final_status_and_raw_quantity(book):
+    router, _ = _router(book)
+    submitted = router.normalizer.normalize_order(_order_raw("Submitted"))
+    assert submitted is not None
+    router._admission_order_terminal(submitted)
+    assert book.pending() == (3, 0)
+    assert book.shared.unknown_terminals() == []
+    cancelled = router.normalizer.normalize_order(_cancelled(3, 3))
+    assert cancelled is not None
+    router._admission_order_terminal(cancelled)
+    assert book.shared.unknown_terminals() == [(CMD_ID, BROKER_ID)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown", [False, True])
+async def test_held_reject_cannot_free_a_strategy_slot(book, shutdown):
+    router, _ = _router(book)
+    await _drive(router, _cancelled(order_quantity=3))
+    router.terminal_handler.reset_mock()
+    failed = _order_raw("Failed")
+    failed.data.pop("operation")
+    if shutdown:
+        router.raw_queue.put_nowait(failed)
+        await router.stop()
+    else:
+        await _drive(router, failed)
+    event = router.bus.publish_nowait.call_args.args[0]
+    assert event.remaining_qty == 0
+    assert event.rejected_operation == "UNRESOLVED"
+    from hft_platform.recorder.mapper import map_event_to_record
+
+    record = map_event_to_record(event, router.normalizer.metadata)
+    assert record[1]["status"] == "UNRESOLVED_REJECTION"
+    router.terminal_handler.assert_not_called()
+    assert book.shared.unknown_terminals() == [(CMD_ID, BROKER_ID)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "listing", [{}, "", (), [None], [{}], [{"id": True}], [{"order_id": " "}], [_trade("other"), {}]]
+)
+async def test_partial_or_malformed_order_list_keeps_unknown_reserved(adapter_env, listing, monkeypatch):
+    book, adapter, client, _ = await _held_unknown(adapter_env, [])
+    monkeypatch.setattr(client, "list_open_orders", lambda: listing)
+    assert await adapter.requery_unknown_terminals() == 0
+    assert book.pending() == (3, 0)
+    assert book.shared.unknown_terminals() == [(CMD_ID, BROKER_ID)]

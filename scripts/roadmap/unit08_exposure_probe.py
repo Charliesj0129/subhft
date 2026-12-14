@@ -9,6 +9,7 @@ approves both and exits 1: the exposure the ledger exists to close.
 from __future__ import annotations
 
 import os
+import sys
 
 from hft_platform.contracts.strategy import IntentType, OrderCommand, OrderIntent, Side, StormGuardState
 from hft_platform.risk.admission import MODE_ENFORCE, SharedAdmission, pending_ledger_mode
@@ -47,19 +48,24 @@ def main() -> None:
         approvals += int(approved)
 
     position_after_all_fills = POSITION - approvals
-    print(
+    sys.stdout.write(
         f"mode={mode} orders=2 approved={approvals} "
-        f"initial_position={POSITION} position_after_all_fills={position_after_all_fills}"
+        f"initial_position={POSITION} position_after_all_fills={position_after_all_fills}\n"
     )
     if shared is not None:
+        # Rejecting both orders or skipping the reservation would also leave
+        # zero pending after fills. Verify the intermediate state explicitly.
+        if [cmd.cmd_id for cmd in commands] != [1] or shared.pending_quantities("X", "s") != (0, POSITION):
+            raise SystemExit(1)
         for command in commands:
-            shared.mark_sent(command.cmd_id)
+            if shared.mark_sent(command.cmd_id) is not True:
+                raise SystemExit(1)
             shared.fill_applied(command.cmd_id, command.intent.qty)
         pending = shared.pending_quantities("X", "s")
-        print(f"pending_after_fills={pending} reserved={len(shared)}")
+        sys.stdout.write(f"pending_after_fills={pending} reserved={len(shared)}\n")
         if pending != (0, 0) or len(shared) != 0:
             raise SystemExit(1)
-    if position_after_all_fills < 0:
+    if position_after_all_fills != 0:
         raise SystemExit(1)
 
 

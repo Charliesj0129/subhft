@@ -59,6 +59,7 @@ import structlog
 import yaml
 
 from hft_platform.core import timebase
+from hft_platform.ipc import SHM_ROOT
 
 logger = structlog.get_logger(__name__)
 
@@ -69,7 +70,7 @@ MODES = (MODE_OFF, MODE_SHADOW, MODE_ENFORCE)
 ENV_MODE = "HFT_HOTPATH_MODE"
 DEFAULT_CONFIG_PATH = "config/live/hotpath.yaml"
 DEFAULT_STRATEGIES_PATH = "config/live/strategies.yaml"
-DEFAULT_RING_DIR = "/dev/shm/hft_hotpath"
+DEFAULT_RING_DIR = os.fspath(SHM_ROOT / "hft_hotpath")
 DEFAULT_SEGMENT_DIR = ".state/hotpath_journal"
 LIVE_LOOP_ID = "r47_tmf_v1"
 R47_STRATEGY_ID = "R47_MAKER_TMF"
@@ -842,9 +843,10 @@ class HotpathAssembly:
 
     @_shadow_guarded()
     def on_order_terminal(self, event: Any, target: int) -> None:
+        from hft_platform.contracts.execution import is_order_terminal
         from hft_platform.hotpath import layout as L
 
-        if event.strategy_id != self.strategy_id or int(event.status) < 3:
+        if event.strategy_id != self.strategy_id or not is_order_terminal(event):
             return
         key = str(event.order_id)
         if key in self._terminal_seen:

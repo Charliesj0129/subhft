@@ -353,7 +353,9 @@ def test_boot_heartbeat_is_written_by_the_thread_that_boots_not_the_caller_of_ne
 
     def spy(epoch_path: str) -> None:
         real(epoch_path)
-        writers.append(threading.get_ident())
+        # Other allocators may still be heartbeating on their own epoch files.
+        if epoch_path == str(state_path):
+            writers.append(threading.get_ident())
 
     monkeypatch.setattr(order_token, "touch_heartbeat", spy)
     alloc = OrderTokenAllocator()
@@ -366,7 +368,8 @@ def test_boot_heartbeat_is_written_by_the_thread_that_boots_not_the_caller_of_ne
     worker = threading.Thread(target=boot_in_worker)
     worker.start()
     worker.join(5.0)
-    alloc.next_token(_free)
+    assert not worker.is_alive()
+    assert alloc.next_token(_free) == "000000"
     alloc.close()
 
     assert writers == booted
