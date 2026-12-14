@@ -588,7 +588,12 @@ def test_maker_engine_settings_name_every_setting_handed_to_the_engine() -> None
 
 def test_maker_engine_settings_record_the_latency_numbers_of_a_dataclass_profile() -> None:
     settings = _maker_settings(latency=LatencyProfile(place_ns=12_000_000, cancel_ns=34_000_000))
-    assert settings["latency"] == {"place_ns": 12_000_000, "cancel_ns": 34_000_000}
+    assert settings["latency"] == {"place_ns": 12_000_000, "cancel_ns": 34_000_000, "profile_id": ""}
+
+
+def test_maker_engine_settings_record_the_label_a_latency_profile_carries() -> None:
+    settings = _maker_settings(latency=LatencyProfile(place_ns=1, cancel_ns=2, profile_id="r47_named"))
+    assert settings["latency"] == {"place_ns": 1, "cancel_ns": 2, "profile_id": "r47_named"}
 
 
 @pytest.mark.parametrize("latency", [None, "r47_profile_name", {"place_ns": 1}, LatencyProfile])
@@ -906,6 +911,7 @@ def test_maker_run_stamp_records_the_latency_numbers_the_engine_ran_with(tmp_pat
     assert run.stamp["invocation"]["engine"]["latency"] == {
         "place_ns": int(float(resolved["submit_ack_latency_ms"]) * 1_000_000),
         "cancel_ns": int(float(resolved["cancel_ack_latency_ms"]) * 1_000_000),
+        "profile_id": "",
     }
 
 
