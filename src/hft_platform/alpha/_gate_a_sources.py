@@ -7,10 +7,10 @@ can open. It does not have to be a paper.
     a row of ``research/knowledge/paper_index.json``.
 ``doc:<path>``
     a non-empty document (``.md``, ``.rst``, ``.txt``, ``.pdf``, ``.ipynb``)
-    inside the repository that git tracks, so the commit a run is stamped with
-    fixes its content, and that is not part of an alpha package: an alpha's own
-    files are not its source, and another alpha is cited as ``alpha:``. Its
-    sha256 goes into the Gate A report.
+    under ``docs/``, ``research/`` or ``outputs/`` that git tracks, so the
+    commit a run is stamped with fixes its content, and that is not part of an
+    alpha package: an alpha's own files are not its source, and another alpha
+    is cited as ``alpha:``. Its sha256 goes into the Gate A report.
 ``alpha:<alpha_id>``
     another alpha package (a directory with ``impl.py`` or ``manifest.yaml``)
     under ``research/alphas`` or a batch of ``research/archive``. This is
@@ -22,6 +22,7 @@ Anything else does not resolve. Nothing here reads the network.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from collections.abc import Callable, Iterable, Mapping
@@ -39,6 +40,8 @@ SCHEMES = (PAPER, DOC, ALPHA)
 PRIMARY_KINDS = frozenset({PAPER, DOC})
 # What a ``doc:`` reference may point at: written material, not code, configuration or data.
 DOC_SUFFIXES = frozenset({".md", ".rst", ".txt", ".pdf", ".ipynb"})
+# Where research material lives. Agent rules, test notes and build files are not research sources.
+DOC_ROOTS = ("docs", "research", "outputs")
 _ALPHA_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _PACKAGE_FILES = ("impl.py", "manifest.yaml")
 
@@ -109,9 +112,15 @@ def _resolve_doc(ref: str, value: str, root: Path | None, is_tracked: Callable[[
     if not path.is_relative_to(base):
         return SourceResolution(ref, DOC, False, reason="path leaves the repository")
     relative = path.relative_to(base).as_posix()
-    if _inside_alpha_package(path.relative_to(base).parts):
+    # As written and as resolved: a package directory that is a link elsewhere is still the package.
+    written = Path(os.path.normpath(value)).parts
+    if _inside_alpha_package(written) or _inside_alpha_package(path.relative_to(base).parts):
         return SourceResolution(
             ref, DOC, False, target=relative, reason="part of an alpha package; an alpha is cited as alpha:<id>"
+        )
+    if path.relative_to(base).parts[0] not in DOC_ROOTS:
+        return SourceResolution(
+            ref, DOC, False, target=relative, reason=f"research documents live under {', '.join(DOC_ROOTS)}"
         )
     if path.suffix.lower() not in DOC_SUFFIXES:
         return SourceResolution(
