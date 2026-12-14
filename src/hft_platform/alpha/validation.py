@@ -144,6 +144,8 @@ def run_alpha_validation(config: ValidationConfig, *, gate_c_runtime: GateCRunti
     experiments_base = _resolve_data_path(root, config.experiments_dir)
     # An unknown run_mode raises here: a typo must not run as governed or silently as exploratory.
     governed = RunMode(config.run_mode) is RunMode.GOVERNED
+    if config.reproduces and not governed:
+        raise ValueError("reproduces names a sealed governed run; only a governed run can repeat it")
     writer, start_commit = _start_governed_run(config, root, Path(experiments_base)) if governed else (None, None)
     validation_dir = _make_validation_artifact_dir(Path(experiments_base), config.alpha_id)
     registry = AlphaDiscoveryRegistry()
@@ -267,7 +269,41 @@ def _start_governed_run(
     evidence = require_governed(git_commit=commit, git_dirty=dirty, profile_name=_profile_name(config))
     if experiments_base.resolve() != evidence:
         raise GovernedRunRefused([f"experiments_dir {experiments_base} is not the evidence root {evidence}"])
+    if config.reproduces:
+        reasons = _rerun_refusals(evidence, config, commit)
+        if reasons:
+            raise GovernedRunRefused(reasons)
     return EvidenceWriter(evidence), commit
+
+
+def _rerun_refusals(evidence: Path, config: ValidationConfig, commit: str | None) -> list[str]:
+    """Why this run may not call itself a rerun of ``config.reproduces``; empty when it may.
+
+    A rerun is sealed but appends no verdict event and its holdout read is not
+    counted as a new look. That is only right when it repeats a sealed run of
+    the same alpha on the same commit; anything else is a new evaluation and
+    must run as one.
+    """
+    run_id = str(config.reproduces)
+    if run_id in {"", ".", ".."} or Path(run_id).name != run_id:
+        return [f"reproduces {run_id!r} is not a run id"]
+    run_dir = evidence / "runs" / run_id
+    try:
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        stamp = json.loads((run_dir / "meta.json").read_text(encoding="utf-8")).get("run_stamp") or {}
+    except (OSError, ValueError):
+        return [f"reproduces {run_id!r}: no sealed run with a readable manifest and meta.json under {run_dir}"]
+    reasons = []
+    if manifest.get("alpha_id") != config.alpha_id:
+        reasons.append(f"reproduces {run_id!r} is a run of {manifest.get('alpha_id')!r}, not of {config.alpha_id!r}")
+    if manifest.get("reproduces"):
+        reasons.append(f"reproduces {run_id!r} is itself a rerun; repeat the run it repeats")
+    if not commit or stamp.get("git_commit") != commit:
+        reasons.append(
+            f"reproduces {run_id!r} ran on commit {stamp.get('git_commit')}, this checkout is on {commit}: "
+            "a run on other code is a new evaluation, not a rerun"
+        )
+    return reasons
 
 
 def _record_holdout_access(
@@ -289,7 +325,11 @@ def _record_holdout_access(
             holdout_key=str(key), alpha_id=config.alpha_id, run_id=run_id, mode=RunMode(config.run_mode)
         )
     return writer.record_holdout_access(
-        holdout_key=str(key), alpha_id=config.alpha_id, run_id=run_id, mode=RunMode(config.run_mode)
+        holdout_key=str(key),
+        alpha_id=config.alpha_id,
+        run_id=run_id,
+        mode=RunMode(config.run_mode),
+        reproduces=config.reproduces or None,
     )
 
 
@@ -319,6 +359,12 @@ def _publish_governed_run(
     The tree is checked again here: a run that dirtied it, that ends on a
     different commit than it started on, or whose Gate C stamp does not show
     that same clean commit, is refused before anything reaches the ledger.
+
+    A rerun (``config.reproduces``) is sealed and appends nothing to the
+    verdict ledger: it is the same look repeated, and alpha status derives
+    from the latest verdict event, so its events would move or kill a status
+    without new evidence. What the rerun found goes to the reproduction
+    ledger, written by the caller that compares the two runs.
     """
     commit, dirty = git_state(root)
     stamp: dict[str, Any] = {}
@@ -357,8 +403,9 @@ def _publish_governed_run(
         "git_commit": commit,
         "profile": _profile_name(config),
         "evidence": evidence,
-        **link,
     }
+    if link:
+        return
     for stage, report in reports.items():
         if report.details.get("skipped"):
             continue

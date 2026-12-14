@@ -128,18 +128,28 @@ class WindowRead:
 _HASH_CHUNK_ROWS = 4096
 
 
+def _plain(value: Any) -> Any:
+    """A numpy scalar as its Python value; anything else JSON cannot hold as its ``str``."""
+    if isinstance(value, np.generic):
+        return value.item()
+    return str(value)
+
+
 def rows_sha256(rows: Sequence[tuple[Any, ...]]) -> str:
     """sha256 of the rows a read hands on, in order: what the data was, not only where it came from.
 
     Rows are hashed as compact JSON joined by commas, so a list and a tuple of
     the same values hash alike and the result does not depend on the chunking.
     Two reads of an unchanged table give the same value; a row added, dropped,
-    reordered or changed gives another.
+    reordered or changed gives another. A numpy scalar hashes as its Python
+    value; any other value JSON cannot hold hashes as its ``str``, so a client
+    that starts returning another type for a column changes the hash.
+    Costs about 0.7 s per 500,000 rows.
     """
     digest = hashlib.sha256()
     for start in range(0, len(rows), _HASH_CHUNK_ROWS):
         chunk = list(rows[start : start + _HASH_CHUNK_ROWS])
-        digest.update(json.dumps(chunk, separators=(",", ":"), default=str)[1:-1].encode("utf-8"))
+        digest.update(json.dumps(chunk, separators=(",", ":"), default=_plain)[1:-1].encode("utf-8"))
         digest.update(b",")
     return digest.hexdigest()
 
