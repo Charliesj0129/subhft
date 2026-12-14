@@ -15,6 +15,10 @@ Rules v2, applied to the blocking checks only::
     FAIL underpowered, or INSUFFICIENT_SAMPLE without n    -> INCONCLUSIVE
     otherwise                                              -> PASS
 
+An INCONCLUSIVE reason reads ``<check>:underpowered`` when more data could
+decide it and ``<check>:not_robust`` when a robustness check failed: the
+sample's shape, not its size, is what blocks the PASS.
+
 A FAIL is powered when both hold: the run's sample gate (``min_sample_size``)
 passed, and the check's own evidence test, when it has one, says the failure
 is powered (``powered``; see ``_sub_gates/power.py``). A check with no evidence
@@ -207,6 +211,7 @@ def derive_verdict(
     buckets: dict[str, list[str]] = {}
     obligations: list[tuple[str, str]] = []
     failing: list[str] = []
+    not_robust: set[str] = set()
     required: list[int] = []
     for name, outcome, entry in resolved:
         if name not in blocking_names or outcome is Outcome.PASS:
@@ -217,6 +222,9 @@ def derive_verdict(
             continue
         failing.append(name)
         buckets.setdefault(bucket, []).append(name)
+        evidence = entry.get("evidence")
+        if outcome is Outcome.FAIL and isinstance(evidence, Mapping) and evidence.get("kind") == "robustness":
+            not_robust.add(name)
         if required_n is not None:
             required.append(required_n)
 
@@ -242,5 +250,8 @@ def derive_verdict(
     if "more_days" in buckets:
         return _result(Verdict.NEEDS_MORE_DAYS, buckets["more_days"], max(required))
     if "underpowered" in buckets:
-        return _result(Verdict.INCONCLUSIVE, [f"{n}:underpowered" for n in buckets["underpowered"]])
+        return _result(
+            Verdict.INCONCLUSIVE,
+            [f"{n}:{'not_robust' if n in not_robust else 'underpowered'}" for n in buckets["underpowered"]],
+        )
     return _result(Verdict.PASS, [])

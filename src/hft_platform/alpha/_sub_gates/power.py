@@ -5,14 +5,19 @@ of a threshold. ``assess_fail`` looks at one sub-gate FAIL and says whether the
 run's own data shows the gated quantity to be below its threshold:
 
 * **Estimate gates** (Sharpe, winning days, edge per trip, the lower-bound
-  gates on mean daily PnL, fill quality) are powered when the one-sided
+  gates on mean daily PnL, pnl per fill) are powered when the one-sided
   ``KILL_CONFIDENCE`` bound of the estimate, taken on the side that favours
-  the candidate, still fails the threshold. Standard errors are widened for
-  serial correlation across days and never narrowed by it.
+  the candidate, still fails the threshold. Bounds use the Student-t quantile
+  for the number of days read; standard errors are widened for serial
+  correlation across days and never narrowed by it.
 * **Robustness gates** (drawdown, dominance, concentration, monthly spread,
   inventory and parity checks) describe the sample that was drawn. A failure
   says the evidence is fragile, which blocks a PASS; it does not show that
   more data would fail too, so it is never powered on its own.
+
+Gate C's own maker checks (``gate_c.sharpe_is`` and its siblings) gate the
+same quantities as their sub-gate twins and get the same tests, provided the
+value they report is the one the daily rows give.
 
 A check that is not listed here gets no answer (``None``) and keeps the v1
 stand-in: its FAIL is powered when the sample gate passed.
@@ -29,6 +34,7 @@ from typing import Any
 
 import numpy as np
 from scipy.stats import norm
+from scipy.stats import t as student_t
 
 from hft_platform.alpha._sub_gates.common import _to_daily_series, _to_traded_daily_series
 from hft_platform.alpha.stats import sample_skew_kurtosis
@@ -56,8 +62,12 @@ ROBUSTNESS_GATES = frozenset(
         "force_flat_residual",
         "fill_rate_validation",
         "replay_parity",
+        "gate_c.max_drawdown",
     }
 )
+# How far a Gate C core value may sit from the same quantity recomputed from
+# the daily rows and still be treated as that quantity.
+_CORE_VALUE_REL_TOL = 0.02
 
 
 class _NoEvidence(Exception):
@@ -73,6 +83,16 @@ def _threshold(metrics: Mapping[str, Any], key: str) -> float:
     if value is None or not math.isfinite(float(value)):
         raise _NoEvidence(f"gate reported no {key}")
     return float(value)
+
+
+def _t(n: int) -> float:
+    """One-sided ``KILL_CONFIDENCE`` Student-t quantile for a bound built from ``n`` days."""
+    return float(student_t.ppf(KILL_CONFIDENCE, max(1, int(n) - 1)))
+
+
+def _same_quantity(recomputed: float, reported: float) -> None:
+    if not math.isclose(recomputed, reported, rel_tol=_CORE_VALUE_REL_TOL, abs_tol=1e-6):
+        raise _NoEvidence(f"reported value {reported:.6g} is not what the daily rows give ({recomputed:.6g})")
 
 
 def _series(values: Any, *, min_days: int = 3) -> np.ndarray:
@@ -110,11 +130,11 @@ def mean_standard_error(values: np.ndarray, lags: int) -> float:
 
 def _upper_mean(values: np.ndarray, lags: int) -> tuple[float, float]:
     se = mean_standard_error(values, lags)
-    return float(values.mean()) + _Z * se, se
+    return float(values.mean()) + _t(values.size) * se, se
 
 
-def _sharpe_upper_annual(daily: np.ndarray, lags: int) -> tuple[float, float]:
-    """Upper bound of the annualized daily Sharpe (Mertens standard error)."""
+def _sharpe_upper_annual(daily: np.ndarray, lags: int) -> tuple[float, float, float]:
+    """Upper bound, standard error and point value of the annualized daily Sharpe (Mertens)."""
     std = float(daily.std(ddof=1))
     if std <= 0.0:
         raise _NoEvidence("daily pnl has no variance")
@@ -123,7 +143,7 @@ def _sharpe_upper_annual(daily: np.ndarray, lags: int) -> tuple[float, float]:
     variance_term = max(1e-12, 1.0 - skewness * sharpe + ((kurtosis - 1.0) / 4.0) * sharpe**2)
     se = math.sqrt(variance_term * serial_inflation(daily, lags) / (daily.size - 1))
     scale = math.sqrt(_TRADING_DAYS_PER_YEAR)
-    return (sharpe + _Z * se) * scale, se * scale
+    return (sharpe + _t(daily.size) * se) * scale, se * scale, sharpe * scale
 
 
 def _wilson_bound(successes: float, n: float, *, upper: bool) -> float:
@@ -144,7 +164,7 @@ def _ratio_upper(numerators: np.ndarray, denominators: np.ndarray, lags: int) ->
     ratio = float(numerators.sum()) / total_den
     residuals = numerators - ratio * denominators
     se = mean_standard_error(residuals, lags) / (total_den / denominators.size)
-    return ratio + _Z * se, ratio, se
+    return ratio + _t(denominators.size) * se, ratio, se
 
 
 def _day_rows(result: Any, key: str) -> tuple[np.ndarray, np.ndarray]:
@@ -166,23 +186,34 @@ def _day_rows(result: Any, key: str) -> tuple[np.ndarray, np.ndarray]:
 
 def _sharpe_threshold(result: Any, thresholds: Mapping[str, Any], metrics: Mapping[str, Any]) -> dict[str, Any]:
     daily = _series(_to_daily_series(result.daily_pnl))
-    upper, se = _sharpe_upper_annual(daily, _lags(thresholds))
+    upper, se, _ = _sharpe_upper_annual(daily, _lags(thresholds))
     threshold = _threshold(metrics, "threshold")
     return {"powered": upper < threshold, "upper_bound": upper, "threshold": threshold, "standard_error": se}
 
 
 def _deflated_sharpe_maker(result: Any, thresholds: Mapping[str, Any], metrics: Mapping[str, Any]) -> dict[str, Any]:
+    """Powered when the Sharpe itself is shown to be below ``deflated_min``.
+
+    The gate also subtracts a selection penalty, but that penalty shrinks as
+    days are added: a candidate under ``deflated_min + penalty`` today may
+    clear it later with the same Sharpe. Only the floor is a fixed target.
+    """
     daily = _series(_to_daily_series(result.daily_pnl))
-    upper, se = _sharpe_upper_annual(daily, _lags(thresholds))
-    threshold = _threshold(metrics, "deflated_min") + _threshold(metrics, "penalty")
+    upper, se, _ = _sharpe_upper_annual(daily, _lags(thresholds))
+    threshold = _threshold(metrics, "deflated_min")
     return {"powered": upper < threshold, "upper_bound": upper, "threshold": threshold, "standard_error": se}
+
+
+def _winning_upper_pct(daily: np.ndarray, lags: int) -> tuple[float, float, float]:
+    wins = (daily > 0).astype(np.float64)
+    effective_n = daily.size / serial_inflation(wins, lags)
+    share = float(wins.mean())
+    return _wilson_bound(share * effective_n, effective_n, upper=True) * 100.0, effective_n, share * 100.0
 
 
 def _winning_day_pct(result: Any, thresholds: Mapping[str, Any], metrics: Mapping[str, Any]) -> dict[str, Any]:
     daily = _series(_to_daily_series(result.daily_pnl))
-    wins = (daily > 0).astype(np.float64)
-    effective_n = daily.size / serial_inflation(wins, _lags(thresholds))
-    upper = _wilson_bound(float(wins.mean()) * effective_n, effective_n, upper=True) * 100.0
+    upper, effective_n, _ = _winning_upper_pct(daily, _lags(thresholds))
     threshold = _threshold(metrics, "threshold")
     return {"powered": upper < threshold, "upper_bound": upper, "threshold": threshold, "effective_days": effective_n}
 
@@ -215,29 +246,48 @@ def _mean_daily_lower_bound_gate(
 
 
 def _fill_quality(result: Any, thresholds: Mapping[str, Any], metrics: Mapping[str, Any]) -> dict[str, Any]:
-    """Powered when either failing leg is: pnl per fill, or adverse-fill share.
+    """Powered only through the pnl-per-fill leg.
 
-    Adverse fills are not reported per day, so their share is treated as one
-    observation per traded day: a wide bound, on purpose.
+    The adverse-fill share is reported as one number for the whole run. Its
+    spread across days is unknown, and one heavy day can carry it, so that leg
+    blocks a PASS and never kills.
     """
     pnl, fills = _day_rows(result, "fills")
-    evidence: dict[str, Any] = {"powered": False}
     min_ppf = _threshold(metrics, "min_pnl_per_fill")
     reported_ppf = _threshold(metrics, "pnl_per_fill")
-    if reported_ppf < min_ppf:
-        upper, ratio, se = _ratio_upper(pnl, fills, _lags(thresholds))
-        if not math.isclose(ratio, reported_ppf, rel_tol=1e-6, abs_tol=1e-9):
-            raise _NoEvidence("pnl_per_fill does not match the daily rows")
-        evidence.update(pnl_per_fill_upper_bound=upper, pnl_per_fill_threshold=min_ppf, standard_error=se)
-        evidence["powered"] = upper < min_ppf
-    max_adverse = _threshold(metrics, "max_adverse_fill_pct")
-    adverse = _threshold(metrics, "adverse_fill_pct")
-    if adverse > max_adverse:
-        traded_days = float((fills > 0).sum())
-        lower = _wilson_bound(adverse / 100.0 * traded_days, traded_days, upper=False) * 100.0
-        evidence.update(adverse_fill_pct_lower_bound=lower, adverse_fill_pct_threshold=max_adverse)
-        evidence["powered"] = bool(evidence["powered"]) or lower > max_adverse
-    return evidence
+    if reported_ppf >= min_ppf:
+        return {"powered": False}
+    upper, ratio, se = _ratio_upper(pnl, fills, _lags(thresholds))
+    if not math.isclose(ratio, reported_ppf, rel_tol=1e-6, abs_tol=1e-9):
+        raise _NoEvidence("pnl_per_fill does not match the daily rows")
+    return {"powered": upper < min_ppf, "upper_bound": upper, "threshold": min_ppf, "standard_error": se}
+
+
+# --- Gate C's own maker checks: same quantities, same tests -----------------
+
+
+def _core_sharpe(result: Any, thresholds: Mapping[str, Any], metrics: Mapping[str, Any]) -> dict[str, Any]:
+    daily = _series(_to_daily_series(result.daily_pnl))
+    upper, se, point = _sharpe_upper_annual(daily, _lags(thresholds))
+    _same_quantity(point, _threshold(metrics, "value"))
+    threshold = _threshold(metrics, "threshold")
+    return {"powered": upper < threshold, "upper_bound": upper, "threshold": threshold, "standard_error": se}
+
+
+def _core_winning_day_pct(result: Any, thresholds: Mapping[str, Any], metrics: Mapping[str, Any]) -> dict[str, Any]:
+    daily = _series(_to_daily_series(result.daily_pnl))
+    upper, effective_n, point = _winning_upper_pct(daily, _lags(thresholds))
+    _same_quantity(point, _threshold(metrics, "value"))
+    threshold = _threshold(metrics, "threshold")
+    return {"powered": upper < threshold, "upper_bound": upper, "threshold": threshold, "effective_days": effective_n}
+
+
+def _core_pnl_per_fill(result: Any, thresholds: Mapping[str, Any], metrics: Mapping[str, Any]) -> dict[str, Any]:
+    pnl, fills = _day_rows(result, "fills")
+    upper, ratio, se = _ratio_upper(pnl, fills, _lags(thresholds))
+    _same_quantity(ratio, _threshold(metrics, "value"))
+    threshold = _threshold(metrics, "threshold")
+    return {"powered": upper < threshold, "upper_bound": upper, "threshold": threshold, "standard_error": se}
 
 
 _ESTIMATE_TESTS: dict[str, Callable[[Any, Mapping[str, Any], Mapping[str, Any]], dict[str, Any]]] = {
@@ -249,6 +299,9 @@ _ESTIMATE_TESTS: dict[str, Callable[[Any, Mapping[str, Any], Mapping[str, Any]],
     "stationary_block_bootstrap": _mean_daily_lower_bound_gate(_to_daily_series, "ci_min"),
     "cost_uncertainty": _mean_daily_lower_bound_gate(_to_traded_daily_series, "threshold_pts"),
     "fill_quality": _fill_quality,
+    "gate_c.sharpe_is": _core_sharpe,
+    "gate_c.winning_day_pct": _core_winning_day_pct,
+    "gate_c.pnl_per_fill": _core_pnl_per_fill,
 }
 
 ESTIMATE_GATES = frozenset(_ESTIMATE_TESTS)
@@ -257,11 +310,12 @@ ESTIMATE_GATES = frozenset(_ESTIMATE_TESTS)
 def assess_fail(
     name: str, result: Any, thresholds: Mapping[str, Any], metrics: Mapping[str, Any] | None
 ) -> dict[str, Any] | None:
-    """Evidence for one sub-gate FAIL, or ``None`` for a check not classified here.
+    """Evidence for one blocking FAIL, or ``None`` for a check not classified here.
 
     The returned dict always has ``powered`` (bool) and ``kind``. An estimate
-    gate whose inputs are missing or degenerate is not powered and says why in
-    ``no_evidence``: a failure that cannot be measured cannot kill.
+    gate whose inputs are missing or degenerate, or whose test breaks, is not
+    powered and says why in ``no_evidence``: a failure that cannot be measured
+    cannot kill, and must not turn the measured FAIL into an ERROR either.
     """
     if name in ROBUSTNESS_GATES:
         return {"powered": False, "kind": ROBUSTNESS}
@@ -271,7 +325,7 @@ def assess_fail(
     base: dict[str, Any] = {"kind": ESTIMATE, "confidence": KILL_CONFIDENCE}
     try:
         evidence = test(result, thresholds, metrics or {})
-    except (_NoEvidence, ValueError, TypeError, ZeroDivisionError) as exc:
-        return {**base, "powered": False, "no_evidence": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - recorded in the entry; see docstring
+        return {**base, "powered": False, "no_evidence": str(exc) or type(exc).__name__}
     powered = bool(evidence.pop("powered"))
     return {**base, "powered": powered, **{k: float(v) for k, v in evidence.items()}}
