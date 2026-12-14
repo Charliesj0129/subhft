@@ -11,6 +11,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from hft_platform.alpha import pass_protocol
+from hft_platform.alpha.outcomes import Verdict
 from research.registry.capability_streams import OUTCOMES, SpecV2, Stream, window_payload
 from research.registry.capability_worlds import SpecError
 
@@ -150,6 +152,49 @@ def baseline_procedures(spec: SpecV2) -> dict[str, Procedure]:
     return out
 
 
+def confirmed_pass(days: Sequence[int]) -> Procedure:
+    """PASS protocol v1 (``hft_platform.alpha.pass_protocol``) on the listed look days.
+
+    Looks start at the registration day. A whole-sample KILL is final; the first whole-sample PASS is
+    provisional; PASS is returned only once the protocol confirms it. The fresh-days judge call is made
+    only when the other two conditions already hold (it cannot change the outcome otherwise).
+    """
+    listed = tuple(days)
+
+    def procedure(view: ProjectView) -> str:
+        state = pass_protocol.ProtocolState(registered_day=view.registered_day)
+        for day in listed:
+            if day < state.registered_day:
+                continue
+            whole = Verdict(view.judge(day).verdict)
+            if whole is Verdict.INVALID:
+                return "OPEN"
+            persistence: bool | None = None
+            fresh: Verdict | None = None
+            window = pass_protocol.persistence_window(state, day)
+            if window is not None:
+                rows = view.payload(day, first_day=window[0])["daily_pnl"]
+                persistence = bool(pass_protocol.persistence_test([row["pnl_pts"] for row in rows])["passed"])
+            window = pass_protocol.fresh_window(state, day)
+            if window is not None and whole is Verdict.PASS and persistence:
+                fresh = Verdict(view.judge(day, first_day=window[0]).verdict)
+                if fresh is Verdict.INVALID:
+                    return "OPEN"
+            state = pass_protocol.advance(state, day=day, whole=whole, persistence_passed=persistence, fresh=fresh)
+            if state.certification is pass_protocol.Certification.CONFIRMED:
+                return "PASS"
+            if state.certification is pass_protocol.Certification.KILLED:
+                return "KILL"
+        return "OPEN"
+
+    return procedure
+
+
+def protocol_procedures(spec: SpecV2) -> dict[str, Procedure]:
+    """Procedures under development, scored on the spec's sequential look days; not baselines."""
+    return {"confirmed_pass": confirmed_pass(spec.sequential_days)} if spec.sequential_days else {}
+
+
 def register(name: str) -> Callable[[Procedure], Procedure]:
     """Decorator adding a procedure to ``EXTRA_PROCEDURES`` (scorable by name)."""
 
@@ -164,7 +209,7 @@ def register(name: str) -> Callable[[Procedure], Procedure]:
 
 def resolve_procedures(spec: SpecV2, names: Sequence[str] | None = None) -> dict[str, Procedure]:
     """The baselines when ``names`` is None, else the named baselines / registered procedures (SpecError if unknown)."""
-    known = {**baseline_procedures(spec), **EXTRA_PROCEDURES}
+    known = {**baseline_procedures(spec), **protocol_procedures(spec), **EXTRA_PROCEDURES}
     if names is None:
         return baseline_procedures(spec)
     unknown = [n for n in names if n not in known]
