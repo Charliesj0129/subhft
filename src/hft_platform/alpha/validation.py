@@ -68,6 +68,7 @@ from hft_platform.alpha._validation_helpers import (  # noqa: E402, F401
 # Re-export canonical types from _validation_types (single source of truth)
 # ---------------------------------------------------------------------------
 from hft_platform.alpha._validation_types import (  # noqa: E402
+    RERUN_FREE_CONFIG_KEYS,
     GateReport,
     ValidationConfig,
     ValidationResult,
@@ -82,7 +83,7 @@ from hft_platform.alpha.evidence import (  # noqa: E402
 )
 from hft_platform.alpha.gate_c_runtime import GateCRuntime  # noqa: E402
 from hft_platform.alpha.outcomes import Verdict  # noqa: E402
-from hft_platform.alpha.provenance import file_sha256, git_state  # noqa: E402
+from hft_platform.alpha.provenance import config_record, file_sha256, git_state  # noqa: E402
 
 _log = structlog.get_logger(__name__)
 
@@ -280,9 +281,10 @@ def _rerun_refusals(evidence: Path, config: ValidationConfig, commit: str | None
     """Why this run may not call itself a rerun of ``config.reproduces``; empty when it may.
 
     A rerun is sealed but appends no verdict event and its holdout read is not
-    counted as a new look. That is only right when it repeats a sealed run of
-    the same alpha on the same commit; anything else is a new evaluation and
-    must run as one.
+    counted as a new look. That is only right when it is the same evaluation
+    again: a sealed run of the same alpha, on the same commit, with the same
+    resolved config (profile content included) and, for a maker run, the same
+    trading days. Anything else is a new evaluation and must run as one.
     """
     run_id = str(config.reproduces)
     if run_id in {"", ".", ".."} or Path(run_id).name != run_id:
@@ -303,6 +305,39 @@ def _rerun_refusals(evidence: Path, config: ValidationConfig, commit: str | None
             f"reproduces {run_id!r} ran on commit {stamp.get('git_commit')}, this checkout is on {commit}: "
             "a run on other code is a new evaluation, not a rerun"
         )
+    reasons.extend(_rerun_config_refusals(run_id, stamp, config))
+    return reasons
+
+
+def _rerun_config_refusals(run_id: str, stamp: dict[str, Any], config: ValidationConfig) -> list[str]:
+    """Why ``config`` is not the config the sealed run ``run_id`` recorded; empty when it is."""
+    invocation = stamp.get("invocation")
+    recorded = invocation.get("config") if isinstance(invocation, dict) else None
+    if not isinstance(invocation, dict) or not isinstance(recorded, dict):
+        return [f"reproduces {run_id!r} did not record its config; it cannot be shown to be the same evaluation"]
+    mine = config_record(config)
+    differing = sorted(
+        key
+        for key in set(recorded) | set(mine)
+        if key not in RERUN_FREE_CONFIG_KEYS and recorded.get(key) != mine.get(key)
+    )
+    reasons = []
+    if differing:
+        reasons.append(f"config differs from the one {run_id!r} recorded in: {', '.join(differing)}")
+    profile = recorded.get("profile")
+    if not (isinstance(profile, dict) and profile.get("sha256")):
+        # Equal names are not equal rules: without the content hash the profile may have changed.
+        reasons.append(f"reproduces {run_id!r} did not record its profile's content")
+    engine = invocation.get("engine")
+    days = engine.get("days") if isinstance(engine, dict) else None
+    pinned = list(config.maker_days) if config.maker_days is not None else None
+    if isinstance(days, list):
+        if pinned != [str(day) for day in days]:
+            reasons.append(f"maker_days are not the {len(days)} trading days {run_id!r} ran on")
+    elif isinstance(engine, dict):
+        reasons.append(f"reproduces {run_id!r} recorded engine settings without its trading days")
+    elif pinned is not None:
+        reasons.append(f"maker_days are pinned but {run_id!r} recorded no trading days")
     return reasons
 
 

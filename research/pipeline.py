@@ -436,7 +436,10 @@ def _run_pipeline(args: argparse.Namespace, *, mode: str) -> int:
         ):
             notes.append("Gate C verdict is KILL; recorded in the kill ledger.")
     elif validate_only:
-        notes.append("Promotion step skipped by --validate-only; the result is not promotable.")
+        notes.append(
+            "Promotion step skipped by --validate-only: this run promotes nothing. "
+            "The sealed PASS stays in the evidence root and `hft alpha promote` can still act on it."
+        )
     else:
         try:
             promotion = _promote(
@@ -487,9 +490,10 @@ def _run_pipeline(args: argparse.Namespace, *, mode: str) -> int:
     print(f"[research.pipeline] report: {report_path}")
     print(f"[research.pipeline] mode={mode} passed={flow_pass} promotable={promotable}")
 
-    # A validate-only run that reached PASS did what it was asked; it is still reported as
-    # passed=False and promotable=False, because the flow stopped before promotion.
-    if flow_pass or allow_gate_fail or (validate_only and bool(validation.passed)):
+    # A validate-only run that reached PASS did what it was asked (the factory index step
+    # included); it is still reported as passed=False and promotable=False, because the flow
+    # stopped before promotion.
+    if flow_pass or allow_gate_fail or (validate_only and bool(validation.passed) and index_rc == 0):
         return 0
     return 2
 

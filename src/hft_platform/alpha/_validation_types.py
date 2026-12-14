@@ -78,6 +78,14 @@ class ValidationConfig:
     maker_days: tuple[str, ...] | None = None
 
 
+# Config fields in which a rerun may differ from the run it repeats, and why each is safe:
+# ``reproduces`` is the link itself; ``project_root`` and ``experiments_dir`` say where the
+# checkout and the evidence root are (the code identity is the commit, and a governed run
+# can only write to the evidence root); ``maker_days`` is checked against the days the
+# original actually ran. Every other field must be equal, the profile content included.
+RERUN_FREE_CONFIG_KEYS: tuple[str, ...] = ("reproduces", "project_root", "experiments_dir", "maker_days")
+
+
 @dataclass(frozen=True, slots=True)
 class ScreenConfig:
     """Lightweight screening configuration for pre-Gate-C evaluation."""

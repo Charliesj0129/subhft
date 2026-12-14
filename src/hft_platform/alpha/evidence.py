@@ -235,6 +235,24 @@ def is_sealed(directory: str | Path) -> bool:
     return (Path(directory) / MANIFEST_NAME).is_file()
 
 
+def rerun_link(directory: str | Path) -> str | None:
+    """The run id a sealed ``directory`` says it repeats (ADR-009); None for a run of its own or an unsealed one.
+
+    A manifest that cannot be read raises ``ValueError``: "not a rerun" must not be the answer by default.
+    """
+    manifest_path = Path(directory) / MANIFEST_NAME
+    if not manifest_path.is_file():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"evidence manifest {manifest_path} cannot be read: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError(f"evidence manifest {manifest_path} is not a JSON object")
+    link = manifest.get("reproduces")
+    return str(link) if link else None
+
+
 class EvidenceWriter:
     """Seals evidence directories and appends verdict events under one evidence root."""
 
@@ -392,17 +410,22 @@ class EvidenceWriter:
         peek is a read. The result flags reuse (``reused``: this alpha read
         the same holdout before); it never changes a verdict.
 
-        ``reproduces`` marks the read of a rerun (same commit, same holdout,
-        the run it repeats named). It is recorded like any read but is the
-        same look repeated, so it is counted under ``prior_reruns`` and not
-        under ``prior_reads`` / ``reused``.
+        ``reproduces`` names the run a rerun repeats. Its read is the same
+        look repeated only when that run itself read this holdout (an earlier
+        record of ``holdout_key`` by that run, not itself a repeat): then it
+        is counted under ``prior_reruns`` and not under ``prior_reads`` /
+        ``reused``. A read of a holdout the named run never read is a new
+        look whatever it calls itself; it is recorded with ``new_look`` and
+        counted like any other read. ``repeat_of_recorded_read`` in the
+        result says which of the two this read was (``None`` without a link).
         """
         if not holdout_key or not alpha_id:
             raise ValueError("holdout access needs holdout_key and alpha_id")
         path = self.root / HOLDOUT_ACCESS_RELPATH
         with _locked(path) as fd:
             prior = [r for r in _read_jsonl(path, HOLDOUT_ACCESS_SCHEMA) if r.get("holdout_key") == holdout_key]
-            record = {
+            looks = [r for r in prior if not _is_repeat_read(r)]
+            record: dict[str, Any] = {
                 "schema": HOLDOUT_ACCESS_SCHEMA,
                 "access_id": uuid4().hex,
                 "recorded_at": _now_iso(),
@@ -411,10 +434,13 @@ class EvidenceWriter:
                 "run_id": run_id,
                 "mode": RunMode(mode).value,
             }
+            repeat: bool | None = None
             if reproduces:
                 record["reproduces"] = str(reproduces)
+                repeat = any(r.get("run_id") == str(reproduces) for r in looks)
+                if not repeat:
+                    record["new_look"] = True
             _append_whole(fd, _compact(record), path)
-        looks = [r for r in prior if not r.get("reproduces")]
         same_alpha = [r for r in looks if r.get("alpha_id") == alpha_id]
         return {
             "recorded": True,
@@ -424,6 +450,7 @@ class EvidenceWriter:
             "prior_reruns": len(prior) - len(looks),
             "prior_run_ids": [r.get("run_id") for r in same_alpha][-5:],
             "reused": bool(same_alpha),
+            "repeat_of_recorded_read": repeat,
         }
 
     def read_holdout_accesses(self) -> Iterator[dict[str, Any]]:
@@ -443,6 +470,11 @@ class EvidenceWriter:
                 _append_whole(fd, _compact({"schema": schema, stamp: _now_iso(), **dict(record)}), path)
                 added += 1
         return added
+
+
+def _is_repeat_read(record: Mapping[str, Any]) -> bool:
+    """True for the holdout read of a rerun that repeated a read its original made."""
+    return bool(record.get("reproduces")) and not record.get("new_look")
 
 
 def record_exploratory_holdout_access(

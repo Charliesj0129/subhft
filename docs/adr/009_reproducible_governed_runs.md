@@ -51,15 +51,29 @@ the run INVALID. A rerun pins the days of the run it repeats.
 ### 3. A rerun is the same look, not a new one
 `ValidationConfig.reproduces` names the sealed run a rerun repeats. Such a run:
 
-- is refused unless the named run is a sealed run of the same alpha, is not itself a rerun, and
-  ran on the commit the checkout is on. A run on other code is a new evaluation and goes
-  through the pipeline;
+- is refused unless it is the same evaluation again. The named run must be a sealed run of the
+  same alpha, not itself a rerun, on the commit the checkout is on, and it must have recorded
+  a config equal to this one in every field except the four a rerun may differ in
+  (`RERUN_FREE_CONFIG_KEYS`: the link, the checkout path, the evidence root path, and
+  `maker_days`, which is compared with the days the original ran instead). The profile is
+  compared by content hash; a run that recorded only the profile's name is refused. A maker
+  rerun must be pinned to exactly the original's trading days. Anything else is a new
+  evaluation and goes through the pipeline. Review finding: without the config check, a
+  changed evaluation could be sealed under a rerun's exemptions (no verdict event, no
+  holdout look);
 - is sealed, and its manifests carry the link;
 - appends **no verdict event**. Alpha status derives from the latest verdict event, so a
   rerun's events would move a status (GATE_D back to GATE_C) or kill it for good without new
   evidence. Review finding, reproduced with `derive_status`;
-- has its holdout read recorded with the link and counted under `prior_reruns`, not as a new
-  look at the holdout.
+- has its holdout read recorded with the link. It is counted under `prior_reruns`, not as a
+  new look, only when the named run itself has a recorded read of that holdout key. A read
+  of a holdout the original never read is recorded with `new_look` and counted like any
+  other read;
+- is not the alpha's latest run. `ExperimentTracker.list_runs` leaves reruns out unless asked
+  (`include_reruns`), so promotion, the correlation pool and paper-trade selection resolve
+  "latest" to a run that has verdict events, and `promote_alpha` refuses a scorecard whose
+  sealed manifest carries the link. Review finding: a newer rerun would otherwise have been
+  promoted, or killed, under a run id with no `gate_c` event.
 
 What the rerun found goes to `ledger/reproductions.jsonl`, one event per comparison:
 
@@ -78,8 +92,11 @@ The event lists the input groups that differ and those a stamp did not record (n
   nothing.
 - `python -m research evidence reproduce RUN_ID`: verify the seal, rebuild the config from the
   stamp, rerun governed on the same commit and clean tree, compare, append the event.
-- `python -m research run ... --validate-only` (strict only): Gates A-C governed and sealed, no
-  promotion step, `promotable=False`; a KILL is still recorded.
+- `python -m research run ... --validate-only` (strict only): Gates A-C governed and sealed;
+  this run's promotion step never runs and its report says `promotable=False`. The sealed
+  PASS stays in the evidence root, where a later `hft alpha promote` can act on it: the flag
+  skips a step, it does not mark the result. A KILL is still recorded. Exit 0 needs a PASS
+  and a successful index step.
 
 ### 5. What may differ between two runs of the same inputs
 `MASKED_PATHS` in `research/registry/reproduce.py` lists every result field the comparison
@@ -94,7 +111,10 @@ there with a reason in a reviewed change; it is not tolerated silently.
 - Cost: hashing rows adds about 0.7 s per 500,000 rows (about 100 s on a 150-day maker run);
   `meta.json` grows by roughly 0.5-1 KB per window read.
 - A run made before this change records no invocation and cannot be rerun mechanically; the
-  command says so and writes nothing.
+  command says so and writes nothing. The same holds for a stamp with engine settings but no
+  trading days (written only by the first commit of this work; no such run was made).
+- The comparison's "rules" group is unrecorded, never "the same", for a run that did not hash
+  its profile.
 
 ## Known limits
 - Exact comparison will flag last-digit float differences across machines or library builds as

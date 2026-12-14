@@ -12,7 +12,9 @@ import pytest
 from research import pipeline
 
 
-def _drive(monkeypatch, tmp_path: Path, *, extra: list[str], passed: bool, mode: str = "strict") -> dict[str, Any]:
+def _drive(
+    monkeypatch, tmp_path: Path, *, extra: list[str], passed: bool, mode: str = "strict", index_rc: int = 0
+) -> dict[str, Any]:
     """Run the pipeline with every stage faked; return what ran, the exit code and the final report."""
     calls: dict[str, Any] = {"promote": 0, "kill": 0}
     validation = types.SimpleNamespace(
@@ -29,7 +31,7 @@ def _drive(monkeypatch, tmp_path: Path, *, extra: list[str], passed: bool, mode:
 
     monkeypatch.setattr(pipeline, "_bind_governed_evidence_root", lambda *a, **k: None)
     monkeypatch.setattr(pipeline, "_run_factory_audit", lambda *a, **k: 0)
-    monkeypatch.setattr(pipeline, "_run_factory_index", lambda *a, **k: 0)
+    monkeypatch.setattr(pipeline, "_run_factory_index", lambda *a, **k: index_rc)
     monkeypatch.setattr(pipeline, "_validate", lambda *a, **k: validation)
     monkeypatch.setattr(pipeline, "_promote", _promote)
     monkeypatch.setattr(pipeline, "record_gate_c_kill", _kill)
@@ -54,6 +56,24 @@ def test_validate_only_pass_never_reaches_promotion(monkeypatch, tmp_path: Path)
     assert out["report"]["promotion_report"] is None
     assert any("--validate-only" in note for note in out["report"]["notes"])
     assert not any("Promotion not approved" in note for note in out["report"]["notes"])
+
+
+def test_validate_only_pass_says_the_sealed_result_can_still_be_promoted_later(monkeypatch, tmp_path: Path) -> None:
+    out = _drive(monkeypatch, tmp_path, extra=["--validate-only"], passed=True)
+
+    (note,) = [note for note in out["report"]["notes"] if "--validate-only" in note]
+    assert "this run promotes nothing" in note
+    assert "`hft alpha promote` can still act on it" in note
+    assert "not promotable" not in note
+
+
+def test_validate_only_pass_with_a_failed_index_step_is_not_a_success(monkeypatch, tmp_path: Path) -> None:
+    out = _drive(monkeypatch, tmp_path, extra=["--validate-only"], passed=True, index_rc=1)
+
+    assert out["rc"] == 2
+    assert out["promote"] == 0
+    assert out["report"]["passed"] is False
+    assert any("Factory index failed" in note for note in out["report"]["notes"])
 
 
 def test_strict_pass_without_the_flag_still_promotes(monkeypatch, tmp_path: Path) -> None:

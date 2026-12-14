@@ -173,8 +173,9 @@ def add_common_research_pipeline_args(
             "--validate-only",
             action="store_true",
             help=(
-                "Stop after validation: Gates A-C run governed and are sealed, the promotion step never runs "
-                "and the result is not promotable. A KILL verdict is still recorded."
+                "Stop after validation: Gates A-C run governed and are sealed, and this run's promotion step "
+                "never runs. The sealed result stays in the evidence root, where a later `hft alpha promote` "
+                "can still act on a PASS. A KILL verdict is still recorded."
             ),
         )
     if not strict:

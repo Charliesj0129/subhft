@@ -1104,6 +1104,27 @@ def _report(gate: str, passed: bool, **details: Any) -> GateReport:
     return GateReport(gate=gate, passed=passed, details=dict(details))
 
 
+@dataclasses.dataclass(frozen=True)
+class _Profile:
+    """A profile with content to hash: what a governed run resolves (``config_record`` hashes dataclasses only)."""
+
+    name: str = "vm_ul6_strict_v2"
+    floor: float = 1.0
+
+
+def _original_config(**fields: Any) -> ValidationConfig:
+    """The config the sealed original of these tests recorded."""
+    return ValidationConfig(**{"alpha_id": "a1", "data_paths": [], "profile": _Profile(), **fields})
+
+
+def _rerun_config(run_id: str = "abc", **fields: Any) -> ValidationConfig:
+    """A config that repeats ``run_id`` and is otherwise the one :func:`_original_config` recorded."""
+    return _original_config(reproduces=run_id, **fields)
+
+
+_NO_ENGINE: Any = object()
+
+
 def _seal_original_run(
     root: Path,
     run_id: str,
@@ -1111,11 +1132,21 @@ def _seal_original_run(
     alpha_id: str = "a1",
     commit: str | None = "c0ffee",
     reproduces: str | None = None,
+    config: ValidationConfig | None = None,
+    record_config: bool = True,
+    engine: Any = None,
 ) -> Path:
-    """A sealed governed run under ``root``: the run a rerun names in ``reproduces``."""
+    """A sealed governed run under ``root``: the run a rerun names in ``reproduces``.
+
+    It recorded ``config`` (default: :func:`_original_config`) and ``engine`` settings; ``record_config=False``
+    makes it a run stamped before invocations were recorded.
+    """
     run_dir = root / "runs" / run_id
     run_dir.mkdir(parents=True)
-    stamp = {"run_stamp": {"git_commit": commit, "git_dirty": False}}
+    run_stamp: dict[str, Any] = {"git_commit": commit, "git_dirty": False}
+    if record_config:
+        run_stamp["invocation"] = {"argv": [], "config": config_record(config or _original_config()), "engine": engine}
+    stamp = {"run_stamp": run_stamp}
     (run_dir / "meta.json").write_text(json.dumps(stamp), encoding="utf-8")
     extra: dict[str, Any] = {"run_id": run_id}
     if reproduces:
@@ -1165,7 +1196,7 @@ def governed_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> types.Simpl
             "project_root": str(tmp_path),
             "experiments_dir": str(root),
             "run_mode": "governed",
-            "profile": types.SimpleNamespace(name="vm_ul6_strict_v2"),
+            "profile": _Profile(),
         }
         cfg.update(overrides)
         return ValidationConfig(**cfg)
@@ -1173,7 +1204,7 @@ def governed_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> types.Simpl
     def _run(*, original: dict[str, Any] | None = None, seal: bool = True, **overrides: Any) -> types.SimpleNamespace:
         """Run once; a config with ``reproduces`` first gets the sealed original it names (``original`` tunes it)."""
         if overrides.get("reproduces") and seal:
-            _seal_original_run(root, str(overrides["reproduces"]), **(original or {}))
+            _seal_original_run(root, str(overrides["reproduces"]), **{"config": _config(), **(original or {})})
         validation.run_alpha_validation(_config(**overrides))
         paths = [root / "runs" / "run-1" / "manifest.json", *sorted(root.glob("validations/a1/*/manifest.json"))]
         manifests = {p.relative_to(root).as_posix(): json.loads(p.read_text(encoding="utf-8")) for p in paths}
@@ -1280,7 +1311,7 @@ def test_governed_run_that_reproduces_the_parent_directory_is_refused_as_not_a_r
 
 def test_rerun_refusals_of_a_run_that_may_be_repeated_is_empty(tmp_path: Path) -> None:
     _seal_original_run(tmp_path, "abc")
-    config = ValidationConfig(alpha_id="a1", data_paths=[], reproduces="abc")
+    config = _rerun_config("abc")
     assert validation._rerun_refusals(tmp_path, config, "c0ffee") == []
 
 
@@ -1288,7 +1319,7 @@ def test_rerun_refusals_of_a_run_that_may_be_repeated_is_empty(tmp_path: Path) -
 def test_rerun_refusals_name_a_run_whose_sealed_files_are_not_both_readable(tmp_path: Path, missing: str) -> None:
     run_dir = _seal_original_run(tmp_path, "abc")
     (run_dir / missing).unlink()
-    config = ValidationConfig(alpha_id="a1", data_paths=[], reproduces="abc")
+    config = _rerun_config("abc")
     (reason,) = validation._rerun_refusals(tmp_path, config, "c0ffee")
     assert "no sealed run with a readable manifest and meta.json" in reason
 
@@ -1297,14 +1328,14 @@ def test_rerun_refusals_name_a_run_whose_sealed_files_are_not_both_readable(tmp_
 def test_rerun_refusals_name_a_run_whose_sealed_file_is_not_json(tmp_path: Path, broken: str) -> None:
     run_dir = _seal_original_run(tmp_path, "abc")
     (run_dir / broken).write_text("{not json", encoding="utf-8")
-    config = ValidationConfig(alpha_id="a1", data_paths=[], reproduces="abc")
+    config = _rerun_config("abc")
     (reason,) = validation._rerun_refusals(tmp_path, config, "c0ffee")
     assert "no sealed run with a readable manifest and meta.json" in reason
 
 
 def test_rerun_refusals_name_every_reason_at_once(tmp_path: Path) -> None:
     _seal_original_run(tmp_path, "abc", alpha_id="other_alpha", commit="deadbeef", reproduces="first")
-    config = ValidationConfig(alpha_id="a1", data_paths=[], reproduces="abc")
+    config = _rerun_config("abc")
     reasons = validation._rerun_refusals(tmp_path, config, "c0ffee")
     assert len(reasons) == 3
     assert any("is a run of 'other_alpha'" in r for r in reasons)
@@ -1312,17 +1343,112 @@ def test_rerun_refusals_name_every_reason_at_once(tmp_path: Path) -> None:
     assert any("ran on commit deadbeef, this checkout is on c0ffee" in r for r in reasons)
 
 
+def test_rerun_refusals_refuse_an_original_that_recorded_no_config(tmp_path: Path) -> None:
+    _seal_original_run(tmp_path, "abc", record_config=False)
+    (reason,) = validation._rerun_refusals(tmp_path, _rerun_config("abc"), "c0ffee")
+    assert "did not record its config" in reason
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("is_oos_split", 0.55), ("data_paths", ["other.npz"]), ("signal_threshold", 0.9), ("run_mode", "governed")],
+)
+def test_rerun_refusals_name_the_config_field_that_differs_from_the_original(
+    tmp_path: Path, field: str, value: Any
+) -> None:
+    _seal_original_run(tmp_path, "abc")
+    assert getattr(_original_config(), field) != value
+    (reason,) = validation._rerun_refusals(tmp_path, _rerun_config("abc", **{field: value}), "c0ffee")
+    assert reason == f"config differs from the one 'abc' recorded in: {field}"
+
+
+def test_rerun_refusals_name_every_differing_config_field_in_one_reason(tmp_path: Path) -> None:
+    _seal_original_run(tmp_path, "abc")
+    config = _rerun_config("abc", is_oos_split=0.55, signal_threshold=0.9)
+    (reason,) = validation._rerun_refusals(tmp_path, config, "c0ffee")
+    assert reason.endswith("recorded in: is_oos_split, signal_threshold")
+
+
+def test_rerun_refusals_refuse_a_profile_of_the_same_name_with_other_content(tmp_path: Path) -> None:
+    _seal_original_run(tmp_path, "abc")
+    config = _rerun_config("abc", profile=_Profile(floor=0.5))
+    assert config.profile.name == _original_config().profile.name
+    (reason,) = validation._rerun_refusals(tmp_path, config, "c0ffee")
+    assert reason.endswith("recorded in: profile")
+
+
+@pytest.mark.parametrize("profile", [None, types.SimpleNamespace(name="vm_ul6_strict_v2")])
+def test_rerun_refusals_refuse_an_original_whose_profile_content_was_not_recorded(tmp_path: Path, profile: Any) -> None:
+    # Both sides agree (same name, no hash on either): equal records, and still not shown to be the same rules.
+    _seal_original_run(tmp_path, "abc", config=_original_config(profile=profile))
+    (reason,) = validation._rerun_refusals(tmp_path, _rerun_config("abc", profile=profile), "c0ffee")
+    assert "did not record its profile's content" in reason
+
+
+def test_rerun_refusals_allow_a_rerun_from_another_checkout_path_and_evidence_root(tmp_path: Path) -> None:
+    _seal_original_run(tmp_path, "abc", config=_original_config(project_root="/a", experiments_dir="/a/ev"))
+    config = _rerun_config("abc", project_root="/b", experiments_dir="/b/ev")
+    assert validation._rerun_refusals(tmp_path, config, "c0ffee") == []
+
+
+_DAYS_RAN = ["2026-03-17", "2026-03-18"]
+
+
+def test_rerun_refusals_allow_a_maker_rerun_pinned_to_the_days_the_original_ran(tmp_path: Path) -> None:
+    _seal_original_run(tmp_path, "abc", engine={"engine": "maker_engine", "days": _DAYS_RAN})
+    config = _rerun_config("abc", maker_days=tuple(_DAYS_RAN))
+    assert validation._rerun_refusals(tmp_path, config, "c0ffee") == []
+
+
+@pytest.mark.parametrize(
+    "pinned",
+    [None, (), ("2026-03-17",), ("2026-03-18", "2026-03-17"), ("2026-03-17", "2026-03-18", "2026-03-19")],
+)
+def test_rerun_refusals_refuse_a_maker_rerun_not_pinned_to_exactly_the_days_the_original_ran(
+    tmp_path: Path, pinned: tuple[str, ...] | None
+) -> None:
+    _seal_original_run(tmp_path, "abc", engine={"engine": "maker_engine", "days": _DAYS_RAN})
+    (reason,) = validation._rerun_refusals(tmp_path, _rerun_config("abc", maker_days=pinned), "c0ffee")
+    assert reason == "maker_days are not the 2 trading days 'abc' ran on"
+
+
+def test_rerun_refusals_refuse_an_original_whose_engine_settings_lack_its_days(tmp_path: Path) -> None:
+    # A maker run stamped before the days were recorded: nothing says which days to repeat.
+    _seal_original_run(tmp_path, "abc", engine={"engine": "maker_engine"})
+    for pinned in (None, tuple(_DAYS_RAN)):
+        (reason,) = validation._rerun_refusals(tmp_path, _rerun_config("abc", maker_days=pinned), "c0ffee")
+        assert reason == "reproduces 'abc' recorded engine settings without its trading days"
+
+
+def test_rerun_refusals_refuse_pinned_days_for_an_original_without_engine_settings(tmp_path: Path) -> None:
+    _seal_original_run(tmp_path, "abc", engine=None)
+    (reason,) = validation._rerun_refusals(tmp_path, _rerun_config("abc", maker_days=tuple(_DAYS_RAN)), "c0ffee")
+    assert reason == "maker_days are pinned but 'abc' recorded no trading days"
+
+
+def test_governed_run_that_reproduces_a_run_with_another_config_is_refused_before_any_gate_runs(governed_run) -> None:
+    with pytest.raises(
+        evidence.GovernedRunRefused, match="config differs from the one 'abc' recorded in: is_oos_split"
+    ):
+        governed_run.run(reproduces="abc", is_oos_split=0.55)
+    assert governed_run.gate_a_calls == []
+    assert not (governed_run.root / "validations").exists()
+    assert not (governed_run.root / "runs" / "run-1").exists()
+    assert not (governed_run.root / evidence.LEDGER_RELPATH).exists()
+    assert not (governed_run.root / evidence.HOLDOUT_ACCESS_RELPATH).exists()
+
+
 @pytest.mark.parametrize("commit", [None, ""])
 def test_rerun_refusals_refuse_a_checkout_whose_commit_is_unknown(tmp_path: Path, commit: str | None) -> None:
     _seal_original_run(tmp_path, "abc", commit=None)
-    config = ValidationConfig(alpha_id="a1", data_paths=[], reproduces="abc")
+    config = _rerun_config("abc")
     (reason,) = validation._rerun_refusals(tmp_path, config, commit)
     assert "a new evaluation, not a rerun" in reason
 
 
 def test_rerun_refusals_refuse_an_original_whose_stamp_names_no_commit(tmp_path: Path) -> None:
     _seal_original_run(tmp_path, "abc", commit=None)
-    config = ValidationConfig(alpha_id="a1", data_paths=[], reproduces="abc")
+    config = _rerun_config("abc")
     (reason,) = validation._rerun_refusals(tmp_path, config, "c0ffee")
     assert "ran on commit None" in reason
 
@@ -1363,15 +1489,51 @@ def test_holdout_read_of_a_rerun_is_not_counted_as_a_look_by_later_reads(tmp_pat
     assert access["prior_reruns"] == 2
 
 
-def test_holdout_reruns_alone_do_not_make_a_later_read_a_reuse(tmp_path: Path) -> None:
+def test_holdout_read_of_a_rerun_whose_original_never_read_the_holdout_is_a_look(tmp_path: Path) -> None:
     writer = EvidenceWriter(tmp_path / "ev")
-    _read_holdout(writer, "r2", reproduces="r1")
+    first = _read_holdout(writer, "r2", reproduces="r1")
+    assert first["repeat_of_recorded_read"] is False
+    (record,) = list(writer.read_holdout_accesses())
+    assert record["reproduces"] == "r1"
+    assert record["new_look"] is True
     access = _read_holdout(writer, "r3")
-    assert access["prior_reads"] == 0
-    assert access["prior_reads_any_alpha"] == 0
-    assert access["prior_run_ids"] == []
-    assert access["reused"] is False
-    assert access["prior_reruns"] == 1
+    assert access["prior_reads"] == 1
+    assert access["prior_reads_any_alpha"] == 1
+    assert access["prior_run_ids"] == ["r2"]
+    assert access["reused"] is True
+    assert access["prior_reruns"] == 0
+
+
+def test_holdout_read_of_a_rerun_on_another_holdout_than_its_original_read_is_a_look(tmp_path: Path) -> None:
+    writer = EvidenceWriter(tmp_path / "ev")
+    _read_holdout(writer, "r1")
+    moved = writer.record_holdout_access(
+        holdout_key="k2", alpha_id="a1", run_id="r2", mode=RunMode.GOVERNED, reproduces="r1"
+    )
+    assert moved["repeat_of_recorded_read"] is False
+    later = writer.record_holdout_access(holdout_key="k2", alpha_id="a1", run_id="r3", mode=RunMode.GOVERNED)
+    assert later["prior_reads"] == 1
+    assert later["prior_run_ids"] == ["r2"]
+    assert later["reused"] is True
+    assert later["prior_reruns"] == 0
+
+
+def test_holdout_read_of_a_rerun_that_repeats_a_recorded_read_says_so(tmp_path: Path) -> None:
+    writer = EvidenceWriter(tmp_path / "ev")
+    assert _read_holdout(writer, "r1")["repeat_of_recorded_read"] is None
+    repeat = _read_holdout(writer, "r2", reproduces="r1")
+    assert repeat["repeat_of_recorded_read"] is True
+    assert "new_look" not in list(writer.read_holdout_accesses())[1]
+
+
+def test_holdout_read_that_names_a_repeat_as_its_original_is_a_look(tmp_path: Path) -> None:
+    # r2 repeated r1's read; r3 naming r2 has no first read of r2 to repeat.
+    writer = EvidenceWriter(tmp_path / "ev")
+    _read_holdout(writer, "r1")
+    _read_holdout(writer, "r2", reproduces="r1")
+    chained = _read_holdout(writer, "r3", reproduces="r2")
+    assert chained["repeat_of_recorded_read"] is False
+    assert _read_holdout(writer, "r4")["prior_run_ids"] == ["r1", "r3"]
 
 
 def test_holdout_read_without_a_link_counts_no_reruns(tmp_path: Path) -> None:
