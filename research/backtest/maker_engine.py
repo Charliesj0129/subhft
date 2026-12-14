@@ -118,9 +118,6 @@ class LatencyProfile:
         return cls(place_ns=800_000_000, cancel_ns=800_000_000)
 
 
-# What a strategy can read off the events ``MakerEngine`` hands it (ADR-011). ``on_tick`` is called
-# for quote events only; trades go to the fill model and never reach the strategy, so on every
-# event a strategy sees ``trade_price`` and ``trade_volume`` are 0 and ``is_trade`` is False.
 STRATEGY_EVENT_FIELDS: tuple[str, ...] = (
     "exch_ts",
     "bid_price",
@@ -134,7 +131,12 @@ STRATEGY_EVENT_FIELDS: tuple[str, ...] = (
 
 
 class MakerStrategy(Protocol):
-    """Strategy decides when/where to quote. Engine decides fills."""
+    """Strategy decides when/where to quote. Engine decides fills.
+
+    ``STRATEGY_EVENT_FIELDS`` is what a strategy can read off the events ``MakerEngine`` hands it (ADR-011).
+    ``on_tick`` is called for quote events only; trades go to the fill model and never reach the strategy, so on
+    every event a strategy sees ``trade_price`` and ``trade_volume`` are 0 and ``is_trade`` is False.
+    """
 
     def on_tick(self, tick: TickData) -> list[PostQuote | CancelQuote | Hold]: ...
 

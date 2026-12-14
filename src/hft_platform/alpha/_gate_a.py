@@ -29,7 +29,6 @@ _FIELD_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
-# Key under which the fields a lane's own data source lacks are reported.
 LANE_SOURCE = "<lane data source>"
 
 
@@ -46,14 +45,18 @@ def run_gate_a(
     ``lane_source_fields`` (ADR-011): the fields the alpha's lane hands a strategy from its own
     data source (the maker lane reads ClickHouse through the governed reader and never opens
     ``data_paths``). When given, the manifest's ``data_fields`` are checked against them and
-    ``data_paths`` are reported as not read instead of being judged.
+    ``data_paths`` are reported as not read instead of being judged. The fields the lane's own data source
+    lacks are reported under ``LANE_SOURCE``.
+
+    Sources (ADR-011): a source is a paper, a tracked document or another alpha, and each must resolve to
+    something the repository holds. They are resolved only when a run asks for source governance. Lineage alone
+    (``alpha:``) does not say where the idea came from, so a list with no primary source does not pass.
     """
     required = [str(field) for field in getattr(manifest, "data_fields", ())]
     available_fields_union: set[str] = set()
     missing_fields_by_path: dict[str, list[str]] = {}
     invalid_data_formats: dict[str, list[str]] = {}
     lane_fields = None if lane_source_fields is None else {str(field) for field in lane_source_fields}
-    # The files this gate judges: the ones the lane reads.
     judged_paths = [] if lane_fields is not None else list(data_paths)
     if lane_fields is not None:
         available_fields_union.update(lane_fields)
@@ -100,8 +103,6 @@ def run_gate_a(
     paper_ref_missing = bool(require_paper_refs and not paper_refs)
     unresolved_paper_refs: list[str] = []
     unmapped_paper_refs: list[str] = []
-    # ADR-011: a source is a paper, a tracked document or another alpha, and each must resolve to
-    # something the repository holds. Resolved only when a run asks for source governance.
     sources: list[SourceResolution] = []
     no_primary_source = False
     if (require_paper_refs or require_paper_index_link) and paper_refs:
@@ -109,7 +110,6 @@ def run_gate_a(
         unresolved_paper_refs = [s.ref for s in sources if not s.resolved]
         if require_paper_index_link:
             unmapped_paper_refs = [s.ref for s in sources if s.resolved and s.kind == PAPER and not s.mapped]
-        # Lineage alone (``alpha:``) does not say where the idea came from.
         no_primary_source = not has_primary_source(sources)
     paper_governance_passed = (
         not paper_ref_missing and not unresolved_paper_refs and not unmapped_paper_refs and not no_primary_source
@@ -288,7 +288,6 @@ def run_gate_a(
                 "data_ul_missing_fields": data_ul_missing_fields_by_path,
                 "warnings": data_ul_warnings,
                 "required_data_provenance_fields": list(required_data_provenance_fields),
-                # ADR-011: the lane reads its own source; these files were not opened and not judged.
                 "lane_source": lane_fields is not None,
                 "data_paths_not_read": list(data_paths) if lane_fields is not None else [],
                 "allowed_data_roots": allowed_roots,
