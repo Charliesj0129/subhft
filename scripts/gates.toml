@@ -16,6 +16,11 @@ script = "scripts/check_agent_docs.py"
 ci = true
 via = "harness-check"
 
+[gate.workflow-pipefail-check]
+script = "scripts/check_workflow_pipefail.py"
+ci = true
+via = "harness-check"
+
 [gate.arch-gate]
 script = "scripts/arch_conformance_gate.py"
 ci = true

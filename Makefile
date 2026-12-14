@@ -159,14 +159,18 @@ comment-ratchet-check: ## No new '#' comment lines in Python source (ratchet: sc
 ratchet-baselines-check: ## No ratchet baseline entry rises (BASE_REF=origin/main; default: merge-base of HEAD and origin/main; scripts/ratchet_baselines.toml)
 	$(PY) scripts/check_ratchet_baselines.py $(if $(BASE_REF),--base-ref $(BASE_REF))
 
+.PHONY: workflow-pipefail-check
+workflow-pipefail-check: ## Every workflow run step that pipes must run with pipefail (scripts/check_workflow_pipefail.py)
+	$(PY) scripts/check_workflow_pipefail.py
+
 commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
 	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
 
 ci-parity-check: ## Every make target CI runs on a pull request is reached by pr-ready, or allowlisted with a reason (scripts/ci_local_parity_allowlist.toml)
 	$(PY) scripts/check_ci_local_parity.py
 
-harness-check: agent-docs-check suppressions-check ci-parity-check comment-ratchet-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), CI-parity of pr-ready, comment ratchet
-	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_ci_local_parity.py tests/unit/test_comment_ratchet.py tests/unit/test_comment_feedback_hook.py tests/unit/test_ratchet_baselines.py
+harness-check: agent-docs-check suppressions-check ci-parity-check comment-ratchet-check workflow-pipefail-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), CI-parity of pr-ready, comment ratchet, workflow pipefail
+	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_ci_local_parity.py tests/unit/test_comment_ratchet.py tests/unit/test_comment_feedback_hook.py tests/unit/test_ratchet_baselines.py tests/unit/test_check_workflow_pipefail.py
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
 	$(PY) scripts/audit_broad_except.py
