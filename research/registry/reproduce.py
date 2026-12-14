@@ -39,16 +39,13 @@ from pathlib import Path
 from typing import Any, get_args, get_origin, get_type_hints
 
 from hft_platform.alpha import provenance
-from hft_platform.alpha._validation_types import ValidationConfig
+from hft_platform.alpha._validation_types import RERUN_FREE_CONFIG_KEYS, ValidationConfig
 from hft_platform.alpha.evidence import MANIFEST_NAME, EvidenceWriter, GovernedRunRefused, is_sealed
 
-# Config keys left out of the config identity, each because another input covers what it could change:
-# ``reproduces``     the rerun links to the run it repeats, by construction;
-# ``maker_days``     a rerun pins the days the original found; the days actually run are in the engine settings;
-# ``project_root``   where the checkout is, spelled as the caller spelled it; the code identity is the commit
-#                    and the module hashes;
-# ``experiments_dir`` where the evidence root is; a governed run can only write to the evidence root.
-VOLATILE_CONFIG_KEYS: tuple[str, ...] = ("reproduces", "maker_days", "project_root", "experiments_dir")
+# Config keys left out of the config identity: the ones a rerun may differ in, defined once
+# next to ``ValidationConfig`` (``RERUN_FREE_CONFIG_KEYS``, with the reason for each) and
+# checked by ``validation._rerun_refusals`` before a rerun is allowed to start.
+VOLATILE_CONFIG_KEYS: tuple[str, ...] = RERUN_FREE_CONFIG_KEYS
 
 # Path pattern -> why the field may differ between two runs of the same inputs. A pattern
 # matches the path equal to it and every path below it (``a.b`` masks ``a.b``, ``a.b.c``,
@@ -228,13 +225,19 @@ def input_identity(stamp: Mapping[str, Any]) -> dict[str, Any]:
     identity["libraries"] = {"engine_versions": stamp.get("engine_versions"), "lock_sha256": lock} if lock else None
 
     recorded_profile = config.get("profile") if config is not None else None
-    identity["rules"] = {
-        "profile": stamp.get("profile"),
-        "profile_sha256": recorded_profile.get("sha256") if isinstance(recorded_profile, Mapping) else None,
-        "verdict_rules_version": stamp.get("verdict_rules_version"),
-        "protocol_sha256": stamp.get("protocol_sha256"),
-        "calibration": stamp.get("calibration"),
-    }
+    profile_sha256 = recorded_profile.get("sha256") if isinstance(recorded_profile, Mapping) else None
+    # The profile's content is the rule set. Its name alone does not say what the floors were.
+    identity["rules"] = (
+        {
+            "profile": stamp.get("profile"),
+            "profile_sha256": profile_sha256,
+            "verdict_rules_version": stamp.get("verdict_rules_version"),
+            "protocol_sha256": stamp.get("protocol_sha256"),
+            "calibration": stamp.get("calibration"),
+        }
+        if profile_sha256
+        else None
+    )
     return identity
 
 
@@ -401,8 +404,9 @@ def rebuild_config(
 
     ``project_root``, ``experiments_dir`` and ``reproduces`` come from the arguments,
     ``run_mode`` is forced to ``governed``, and ``maker_days`` is pinned to the trading
-    days the original's engine settings recorded (when it recorded any), so the rerun
-    reads the same days and not whatever the source holds by now. A field the current ``ValidationConfig``
+    days the original's engine settings recorded, so the rerun reads the same days and
+    not whatever the source holds by now; engine settings without days are refused (a
+    run with no engine settings, the taker lane, has no days to pin). A field the current ``ValidationConfig``
     does not have means a newer version wrote the record, and a profile that loads to
     other content than the recorded sha256 is a different rule set: both are refused.
     """
@@ -427,6 +431,10 @@ def rebuild_config(
     days = engine.get("days") if isinstance(engine, Mapping) else None
     if isinstance(days, list):
         overrides["maker_days"] = tuple(str(day) for day in days)
+    elif isinstance(engine, Mapping):
+        # A maker run stamped before the days were recorded: unpinned, the rerun would read
+        # whatever the source holds today and still call itself the same evaluation.
+        raise ReproduceError("the stamp records engine settings without the trading days the run used")
     tuples = _tuple_field_names(ValidationConfig)
     kwargs: dict[str, Any] = {}
     for name, value in record.items():

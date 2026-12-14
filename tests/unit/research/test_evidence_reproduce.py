@@ -27,6 +27,11 @@ OTHER_COMMIT = "b" * 40
 # --- builders --------------------------------------------------------------------------------------------------
 
 
+# The engine settings a maker run records: what it was given, and the trading days it ran.
+_ENGINE: dict[str, Any] = {"queue": "pp3", "days": ["2026-10-01", "2026-10-02"]}
+_PROFILE = ValidationProfile(name="strict_profile", is_strict=True)
+
+
 def _config(root: Path, project: Path, **fields: Any) -> ValidationConfig:
     """The config a governed run would have recorded: project and evidence root as the rerun will rebuild them."""
     return ValidationConfig(
@@ -55,7 +60,7 @@ def _stamp(config: ValidationConfig, **overrides: Any) -> dict[str, Any]:
         "protocol_sha256": "p" * 64,
         "calibration": "cal-1",
         "lock_sha256": "l" * 64,
-        "invocation": invocation_record(config, engine={"queue": "pp3"}),
+        "invocation": invocation_record(config, engine=dict(_ENGINE)),
         "data_reads": None,
     }
     stamp.update(overrides)
@@ -272,7 +277,7 @@ def test_input_identity_config_ignores_the_link_to_the_run_it_repeats(root: Path
     linked = reproduce.input_identity(_stamp(_config(root, project, reproduces="orig")))["config"]
     assert plain == linked
     assert plain["config_hash"] == "cfg1"
-    assert plain["engine"] == {"queue": "pp3"}
+    assert plain["engine"] == _ENGINE
 
 
 def test_input_identity_config_changes_with_any_other_config_field(root: Path, project: Path) -> None:
@@ -327,9 +332,8 @@ def test_input_identity_libraries_need_the_lock_digest() -> None:
     assert reproduce.input_identity({"engine_versions": versions})["libraries"] is None
 
 
-def test_input_identity_rules_carry_the_profile_digest_and_are_never_unrecorded(root: Path, project: Path) -> None:
-    profile = ValidationProfile(name="strict_profile", is_strict=True)
-    config = _config(root, project, profile=profile)
+def test_input_identity_rules_carry_the_profile_digest(root: Path, project: Path) -> None:
+    config = _config(root, project, profile=_PROFILE)
     rules = reproduce.input_identity(_stamp(config))["rules"]
     assert rules == {
         "profile": "strict_profile",
@@ -338,9 +342,21 @@ def test_input_identity_rules_carry_the_profile_digest_and_are_never_unrecorded(
         "protocol_sha256": "p" * 64,
         "calibration": "cal-1",
     }
-    empty = reproduce.input_identity({})["rules"]
-    assert empty is not None
-    assert empty["profile_sha256"] is None
+
+
+def test_input_identity_rules_are_unrecorded_without_the_profile_content(root: Path, project: Path) -> None:
+    # The profile's name, the rules version and the protocol hash are all there; the floors are not.
+    named_only = _stamp(_config(root, project))
+    assert named_only["profile"] == "strict_profile"
+    assert reproduce.input_identity(named_only)["rules"] is None
+    assert reproduce.input_identity({})["rules"] is None
+
+
+def test_compare_inputs_lists_rules_as_unrecorded_when_neither_run_hashed_its_profile(
+    root: Path, project: Path
+) -> None:
+    identity = reproduce.input_identity(_stamp(_config(root, project)))
+    assert reproduce.compare_inputs(identity, dict(identity)) == {"changed": [], "unrecorded": ["rules"]}
 
 
 # --- compare_inputs --------------------------------------------------------------------------------------------
@@ -547,7 +563,7 @@ def test_classify_an_unrecorded_input_alone_does_not_change_the_outcome() -> Non
 
 
 def test_reproduction_event_names_both_runs_and_carries_the_comparison(root: Path, project: Path) -> None:
-    stamp = _stamp(_config(root, project))
+    stamp = _stamp(_config(root, project, profile=_PROFILE))
     original = _sealed("orig", report={"x": 1}, stamp=stamp)
     rerun = _sealed("again", report={"x": 2}, stamp=dict(stamp, datasets={"d.npz": "other"}))
     event = reproduce.reproduction_event(original, rerun)
@@ -987,7 +1003,7 @@ def test_cli_verify_json_carries_the_result_per_directory(
 
 def _pair(root: Path, project: Path, **second: Any) -> None:
     """Runs ``a`` and ``b`` that match, except as ``second`` says (``stamp`` overrides, ``scorecard``)."""
-    config = _config(root, project)
+    config = _config(root, project, profile=_PROFILE)
     scorecard = {**_scorecard(), "sharpe_is": float("nan")}
     _write_run(root, "a", stamp=_stamp(config), scorecard=scorecard)
     _write_run(
@@ -1191,12 +1207,36 @@ def test_rebuild_config_pins_the_days_the_original_engine_ran(root: Path, projec
     assert rebuilt.maker_days == ("2026-10-01", "2026-10-02")
 
 
-def test_rebuild_config_leaves_the_days_open_when_the_original_recorded_none(root: Path, project: Path) -> None:
+def test_rebuild_config_leaves_the_days_open_for_a_run_without_engine_settings(root: Path, project: Path) -> None:
     config = _config(root, project)
-    rebuilt = reproduce.rebuild_config(
-        _stamp(config), reproduces="orig", experiments_dir=str(root), project_root=str(project)
-    )
+    stamp = _stamp(config, invocation=invocation_record(config))
+    assert stamp["invocation"]["engine"] is None
+    rebuilt = reproduce.rebuild_config(stamp, reproduces="orig", experiments_dir=str(root), project_root=str(project))
     assert rebuilt.maker_days is None
+
+
+@pytest.mark.parametrize("engine", [{"engine": "maker_engine"}, {"engine": "maker_engine", "days": None}, {}])
+def test_rebuild_config_refuses_engine_settings_that_do_not_say_which_days_ran(
+    root: Path, project: Path, engine: dict[str, Any]
+) -> None:
+    config = _config(root, project)
+    stamp = _stamp(config, invocation={"argv": [], "config": config_record(config), "engine": engine})
+    with pytest.raises(reproduce.ReproduceError, match="without the trading days"):
+        reproduce.rebuild_config(stamp, reproduces="orig", experiments_dir=str(root), project_root=str(project))
+
+
+def test_rebuild_config_pins_an_empty_list_of_days_as_recorded(root: Path, project: Path) -> None:
+    config = _config(root, project)
+    stamp = _stamp(config, invocation={"argv": [], "config": config_record(config), "engine": {"days": []}})
+    rebuilt = reproduce.rebuild_config(stamp, reproduces="orig", experiments_dir=str(root), project_root=str(project))
+    assert rebuilt.maker_days == ()
+
+
+def test_the_config_keys_left_out_of_the_identity_are_the_ones_a_rerun_may_differ_in() -> None:
+    from hft_platform.alpha._validation_types import RERUN_FREE_CONFIG_KEYS
+
+    assert reproduce.VOLATILE_CONFIG_KEYS is RERUN_FREE_CONFIG_KEYS
+    assert set(RERUN_FREE_CONFIG_KEYS) == {"reproduces", "project_root", "experiments_dir", "maker_days"}
 
 
 def test_reproduction_event_carries_both_stored_verdicts(root: Path, project: Path) -> None:
