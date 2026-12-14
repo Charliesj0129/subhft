@@ -13,7 +13,9 @@ both outside the checkout:
     for runs that a registered defect affects (they flag evidence, never
     derive a status); ``ledger/holdout_access.jsonl``, every read of an
     out-of-sample holdout by any run, governed or exploratory (a second read
-    is flagged, never gated); ``protocols/``, pre-registrations.
+    is flagged, never gated); ``ledger/reproductions.jsonl``, one event per
+    rerun of a sealed run compared with it (they say whether a result could
+    be reproduced, never derive a status); ``protocols/``, pre-registrations.
 ``$HFT_RESEARCH_DATA_ROOT`` (default ``~/hft_research_data``)
     datasets; not in git.
 
@@ -28,7 +30,6 @@ relative value is refused: it would resolve against the cwd.
 from __future__ import annotations
 
 import fcntl
-import hashlib
 import json
 import os
 import subprocess
@@ -41,6 +42,7 @@ from typing import Any
 from uuid import uuid4
 
 from hft_platform.alpha.paths import RepoRootNotFoundError, repo_root
+from hft_platform.alpha.provenance import canonical_sha256 as canonical_sha256  # re-export
 from hft_platform.alpha.provenance import file_sha256
 from hft_platform.core import timebase
 
@@ -59,9 +61,16 @@ STALE_RELPATH = "ledger/stale.jsonl"
 STALE_MARK_SCHEMA = "stale_mark.v1"
 HOLDOUT_ACCESS_RELPATH = "ledger/holdout_access.jsonl"
 HOLDOUT_ACCESS_SCHEMA = "holdout_access.v1"
+REPRODUCTIONS_RELPATH = "ledger/reproductions.jsonl"
+REPRODUCTION_SCHEMA = "reproduction_event.v1"
+# REPRODUCED: same inputs, same results. NOT_REPRODUCED: same inputs, a result differs
+# (the run depends on something the stamp does not record). INPUTS_CHANGED: code, data,
+# config or libraries differ, so the comparison says nothing about reproducibility.
+REPRODUCTION_OUTCOMES = ("REPRODUCED", "NOT_REPRODUCED", "INPUTS_CHANGED")
 ROOT_LAYOUT = ("runs", "validations", "ledger", "legacy", "protocols")
 
 _REQUIRED_EVENT_FIELDS = ("alpha_id", "stage", "passed")
+_REQUIRED_REPRODUCTION_FIELDS = ("alpha_id", "original_run_id", "rerun_run_id", "outcome")
 
 
 class RunMode(StrEnum):
@@ -138,12 +147,6 @@ def require_governed(*, git_commit: str | None, git_dirty: bool | None, profile_
     if reasons:
         raise GovernedRunRefused(reasons)
     return evidence_root(required=True)
-
-
-def canonical_sha256(payload: Any) -> str:
-    """sha256 of ``payload`` as sorted, compact JSON."""
-    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-    return hashlib.sha256(blob).hexdigest()
 
 
 def _now_iso() -> str:
@@ -311,6 +314,35 @@ class EvidenceWriter:
     def read_verdicts(self) -> Iterator[dict[str, Any]]:
         """The ledger's events in order; a malformed line raises ``ValueError``."""
         yield from _read_jsonl(self.ledger_path, VERDICT_EVENT_SCHEMA)
+
+    def append_reproduction(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """Append one reproduction event (a rerun compared with the sealed run it repeats) and return it.
+
+        The event names both runs and one of ``REPRODUCTION_OUTCOMES``. It
+        records whether a result could be reproduced; the status rules never
+        read it.
+        """
+        missing = [k for k in _REQUIRED_REPRODUCTION_FIELDS if not event.get(k)]
+        if missing:
+            raise ValueError(f"reproduction event lacks {', '.join(missing)}")
+        if event["outcome"] not in REPRODUCTION_OUTCOMES:
+            raise ValueError(f"reproduction outcome {event['outcome']!r} is not one of {REPRODUCTION_OUTCOMES}")
+        if event["original_run_id"] == event["rerun_run_id"]:
+            raise ValueError("a run cannot reproduce itself")
+        record = {
+            "schema": REPRODUCTION_SCHEMA,
+            "event_id": uuid4().hex,
+            "recorded_at": _now_iso(),
+            **dict(event),
+        }
+        path = self.root / REPRODUCTIONS_RELPATH
+        with _locked(path) as fd:
+            _append_whole(fd, _compact(record), path)
+        return record
+
+    def read_reproductions(self) -> Iterator[dict[str, Any]]:
+        """The reproduction events in order; a malformed line raises ``ValueError``."""
+        yield from _read_jsonl(self.root / REPRODUCTIONS_RELPATH, REPRODUCTION_SCHEMA)
 
     def append_legacy_kills(self, kills: Iterable[Mapping[str, Any]]) -> int:
         """Archive pre-ledger kills under ``legacy/kills.jsonl``; return how many were new.

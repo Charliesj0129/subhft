@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from dataclasses import asdict, replace
+from dataclasses import asdict, is_dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,7 @@ from hft_platform.alpha._validation_types import GateReport, ValidationConfig
 from hft_platform.alpha.evidence import canonical_sha256
 from hft_platform.alpha.gate_c_runtime import GateCRuntime, GateCRuntimeMissingError
 from hft_platform.alpha.outcomes import Outcome, Verdict, VerdictResult, check_entry, derive_verdict
-from hft_platform.alpha.provenance import build_run_stamp
+from hft_platform.alpha.provenance import build_run_stamp, data_reads_record, invocation_record
 from hft_platform.alpha.stats import benjamini_hochberg
 
 logger = structlog.get_logger("alpha.gate_c")
@@ -428,7 +428,11 @@ def _run_stamp(
     *,
     calibration: str | None = None,
     protocol_sha256: str | None = None,
+    engine: dict[str, Any] | None = None,
+    data_reads: Any = None,
 ) -> dict[str, Any]:
+    """The run's stamp. ``engine`` is the engine settings actually used; ``data_reads`` the reader's
+    provenance of every database window read (None when the engine read files only)."""
     profile = getattr(config, "profile", None)
     return build_run_stamp(
         data_paths=data_paths,
@@ -437,7 +441,25 @@ def _run_stamp(
         mode=str(getattr(config, "run_mode", "exploratory")),
         protocol_sha256=protocol_sha256,
         calibration=calibration,
+        invocation=invocation_record(config, engine=engine) if is_dataclass(config) else None,
+        data_reads=data_reads_record(data_reads) if data_reads is not None else None,
     )
+
+
+def _maker_engine_settings(
+    *, instrument: str, fill_model: Any, queue_fraction: float, cost_model: Any, latency_profile: str, roll: Any
+) -> dict[str, Any]:
+    """Every setting the maker lane hands its engine, as plain values. Its hash is the run's config hash."""
+    return {
+        "engine": "maker_engine",
+        "instrument": instrument,
+        "pipeline_mode": "strict",
+        "fill_model": str(getattr(fill_model, "label", fill_model)),
+        "queue_fraction": float(queue_fraction),
+        "cost_model": str(getattr(cost_model, "label", cost_model)),
+        "latency_profile": str(latency_profile),
+        "roll": roll,
+    }
 
 
 _ROLLED_SUFFIX = "_frontmonth"
@@ -868,6 +890,16 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
                 pipeline_mode="strict",
             )
         roll = _roll_details(schedule)
+        # MakerEngine reports no config hash; the settings handed to it are the run's configuration.
+        engine_settings = _maker_engine_settings(
+            instrument=instrument,
+            fill_model=fill_model,
+            queue_fraction=qf,
+            cost_model=cost,
+            latency_profile=latency_profile_name,
+            roll=roll,
+        )
+        maker_config_hash = canonical_sha256(engine_settings)
 
         # --- Maker Gate C: evaluate using maker_scorecard + gate_thresholds ---
         maker_thresholds = _merge_profile_thresholds(
@@ -898,7 +930,7 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             strategy_type="maker",
             result_payload={
                 "run_id": result.run_id,
-                "config_hash": result.config_hash,
+                "config_hash": maker_config_hash,
                 "instrument": instrument,
                 "strategy_name": alpha_id,
                 "engine": "maker_engine",
@@ -954,7 +986,7 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             passed=maker_passed,
             details={
                 "run_id": result.run_id,
-                "config_hash": result.config_hash,
+                "config_hash": maker_config_hash,
                 "engine_type": "maker",
                 "fill_model": result.fill_model,
                 "cost_model": result.cost_model,
@@ -982,7 +1014,7 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
         meta_path = tracker.log_run(
             run_id=result.run_id,
             alpha_id=alpha_id,
-            config_hash=result.config_hash,
+            config_hash=maker_config_hash,
             data_paths=resolved_data_paths,
             metrics={
                 "sharpe_is": float(result.sharpe_is),
@@ -1001,14 +1033,16 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             equity=result.equity_curve,
             run_stamp=_run_stamp(
                 resolved_data_paths,
-                result.config_hash,
+                maker_config_hash,
                 config,
                 calibration="uncalibrated",
                 protocol_sha256=roll["protocol_sha256"] if roll else None,
+                engine=engine_settings,
+                data_reads=getattr(ck_source, "reads", None),
             ),
         )
         report.details["experiment_meta_path"] = str(meta_path)
-        return report, result.run_id, result.config_hash, str(scorecard_path), str(meta_path)
+        return report, result.run_id, maker_config_hash, str(scorecard_path), str(meta_path)
     else:
         # --- Taker path: mid-to-mid screening runner, then the fill-priced TakerSim ---
         from hft_platform.alpha.latency_profiles import resolve_profile

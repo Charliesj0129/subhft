@@ -69,6 +69,9 @@ class ValidationConfig:
     # "governed" publishes to the evidence root and the verdict ledger
     # (alpha.evidence); "exploratory" runs are labelled and never reach the ledger.
     run_mode: str = "exploratory"
+    # run_id of the sealed run this one repeats (``evidence reproduce``). A rerun is the
+    # same look at the same data, not new evidence; its ledger events carry the link.
+    reproduces: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

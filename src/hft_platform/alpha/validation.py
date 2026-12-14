@@ -335,14 +335,17 @@ def _publish_governed_run(
         raise GovernedRunRefused(reasons)
 
     evidence: dict[str, str] = {}
-    sealed = [writer.seal(validation_dir, alpha_id=config.alpha_id, mode=RunMode.GOVERNED, extra={"run_id": run_id})]
+    link = {"reproduces": config.reproduces} if config.reproduces else {}
+    sealed = [
+        writer.seal(validation_dir, alpha_id=config.alpha_id, mode=RunMode.GOVERNED, extra={"run_id": run_id, **link})
+    ]
     if experiment_meta_path:
         sealed.append(
             writer.seal(
                 Path(experiment_meta_path).parent,
                 alpha_id=config.alpha_id,
                 mode=RunMode.GOVERNED,
-                extra={"run_id": run_id, "run_stamp_sha256": canonical_sha256(stamp)},
+                extra={"run_id": run_id, "run_stamp_sha256": canonical_sha256(stamp), **link},
             )
         )
     for manifest in sealed:
@@ -354,6 +357,7 @@ def _publish_governed_run(
         "git_commit": commit,
         "profile": _profile_name(config),
         "evidence": evidence,
+        **link,
     }
     for stage, report in reports.items():
         if report.details.get("skipped"):
