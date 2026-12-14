@@ -705,6 +705,29 @@ jobs:
           fi
 
   # ============================================================================
+  # Stage 6b: Ratchet baselines (PRs only)
+  # ============================================================================
+  # Each ratchet gate compares the tree with its baseline file, so editing the baseline up passes it. This job
+  # compares every baseline in scripts/ratchet_baselines.toml with the PR's base branch and fails if any entry
+  # rises. It needs the base branch's history: a shallow clone cannot resolve origin/<base> and the check exits 2.
+  ratchet-baselines:
+    name: Ratchet Baselines (no raised entry)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # origin/<base> must resolve; a shallow clone fails the check closed
+      - uses: ./.github/actions/setup-python-uv
+
+      - name: No ratchet baseline entry rises against the PR base
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+        run: make ratchet-baselines-check BASE_REF="$BASE_REF"
+
+  # ============================================================================
   # Stage 7: PR Review Gate (PRs only)
   # ============================================================================
   pr-review-gate:

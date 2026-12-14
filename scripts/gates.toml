@@ -92,6 +92,10 @@ script = "scripts/check_comment_ratchet.py"
 ci = true
 via = "harness-check"
 
+[gate.ratchet-baselines-check]
+script = "scripts/check_ratchet_baselines.py"
+ci = true
+
 [gate.commit-msg-check]
 script = "scripts/check_commit_msg.py"
 ci = false
