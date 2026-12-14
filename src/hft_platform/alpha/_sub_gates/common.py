@@ -9,6 +9,7 @@ import numpy as np
 
 from hft_platform.alpha._sub_gates.registry import SubGateResult
 from hft_platform.alpha.outcomes import Outcome
+from hft_platform.alpha.stats import peak_drawdown
 
 
 def _entry_to_float(entry: Any) -> float:
@@ -133,11 +134,7 @@ class MaxDrawdownGate:
                 metrics={"max_dd_pct": None, "threshold": float(threshold_pct)},
                 details="no daily pnl to evaluate",
             )
-        equity = np.cumsum(pnl)
-        running_max = np.maximum.accumulate(equity)
-        drawdown = running_max - equity
-        max_dd = float(drawdown.max()) if len(drawdown) else 0.0
-        peak = float(running_max.max()) if len(running_max) else 0.0
+        max_dd, peak = peak_drawdown(pnl)
         if peak <= 0:
             if max_dd <= 0:
                 # Equity never moved: there is no drawdown to measure yet.
