@@ -73,7 +73,7 @@ def git_tracks(root: Path, relative: str) -> bool:
     try:
         done = subprocess.run(  # noqa: S603 -- fixed argv, no shell
             # --literal-pathspecs: the path names one file; "*" in it is not a pattern.
-            ["git", "--literal-pathspecs", "-C", str(root), "ls-files", "--error-unmatch", "--", relative],  # noqa: S607
+            ["git", "--literal-pathspecs", "-C", str(root), "ls-files", "--error-unmatch", "--", relative],  # noqa: S607 -- git resolved from PATH, argv fixed
             capture_output=True,
             check=False,
             timeout=30,
