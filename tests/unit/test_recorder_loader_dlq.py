@@ -508,6 +508,35 @@ class TestQuarantineCorruptFile:
         quarantine_corrupt_file(svc, fpath, fname, "reason")
         assert os.path.isdir(svc.corrupt_dir)
 
+    def test_counts_each_quarantined_file_for_the_corruption_alert(self, tmp_path):
+        svc = _make_svc(tmp_path)
+        svc.metrics = MagicMock()
+        wal_dir = tmp_path / "wal"
+        wal_dir.mkdir()
+        for fname in ("a.jsonl", "b.jsonl"):
+            (wal_dir / fname).write_text("badjson\n")
+            quarantine_corrupt_file(svc, str(wal_dir / fname), fname, "all_lines_corrupt")
+
+        assert svc.metrics.wal_corrupt_files_total.inc.call_count == 2
+
+    def test_counts_a_corrupt_file_even_when_the_move_fails(self, tmp_path):
+        svc = _make_svc(tmp_path)
+        svc.metrics = MagicMock()
+
+        quarantine_corrupt_file(svc, "/nonexistent/path/bad.jsonl", "bad.jsonl", "reason")
+
+        svc.metrics.wal_corrupt_files_total.inc.assert_called_once_with()
+
+    def test_quarantines_without_a_metrics_registry(self, tmp_path):
+        svc = _make_svc(tmp_path)
+        wal_dir = tmp_path / "wal"
+        wal_dir.mkdir()
+        (wal_dir / "c.jsonl").write_text("badjson\n")
+
+        quarantine_corrupt_file(svc, str(wal_dir / "c.jsonl"), "c.jsonl", "reason")
+
+        assert os.path.exists(os.path.join(svc.corrupt_dir, "c.jsonl"))
+
     def test_handles_move_error_gracefully(self, tmp_path):
         svc = _make_svc(tmp_path)
         # fpath does not exist → shutil.move will fail

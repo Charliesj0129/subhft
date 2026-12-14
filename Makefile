@@ -155,8 +155,11 @@ suppressions-check: ## No new reasonless noqa/type-ignore in src (ratchet: scrip
 commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
 	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
 
-harness-check: agent-docs-check suppressions-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
-	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py
+ci-parity-check: ## Every make target CI runs on a pull request is reached by pr-ready, or allowlisted with a reason (scripts/ci_local_parity_allowlist.toml)
+	$(PY) scripts/check_ci_local_parity.py
+
+harness-check: agent-docs-check suppressions-check ci-parity-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), CI-parity of pr-ready
+	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_ci_local_parity.py
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
 	$(PY) scripts/audit_broad_except.py
@@ -340,6 +343,23 @@ bandit: ## Code security scan, the same command as the CI Security Scan job
 latency-audit: ## Validate alpha scorecards declare latency profile + pass Gate D 80% tolerance
 	uv run python -m hft_platform.alpha.latency_audit --strict
 
+.PHONY: ci-parity-check pr-ready pr-ready-skipped pr-ready-alert-rules
+
+pr-ready-skipped: ## Print a loud SKIPPED line for every CI target pr-ready cannot run locally (scripts/ci_local_parity_allowlist.toml)
+	$(PY) scripts/check_ci_local_parity.py --report-skipped
+
+pr-ready-alert-rules: ## alert-rules-test when a Docker daemon is reachable, else a loud SKIPPED line (CI still runs it)
+	@if docker info >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory alert-rules-test; \
+	else \
+		echo "!!! SKIPPED make alert-rules-test -- no reachable Docker daemon here; CI job alert-rules still runs it"; \
+	fi
+
+# make ci plus every other make target .github/workflows/ci.yml runs on a pull request. scripts/check_ci_local_parity.py
+# (ci-parity-check, part of harness-check) fails when CI gains a target this list lacks. Run it serially (no -j): the
+# coverage gates read the data test-unit-ci writes. `make -k pr-ready` keeps going to show every failure CI would show.
+pr-ready: ci-parity-check pr-ready-skipped ci discipline-hft latency-audit arch-gate test-collection-check research-audit-strict env-vars-guard docs-contract-check dead-config-scan dead-metrics-scan research-check security-audit test-unit-ci feature-parity coverage-branch-gate coverage-domain coverage-markdown perf-gate-default benchmark-ci latency-gate-ci test-integration-ci test-clickhouse-writer-smoke pr-ready-alert-rules ## Everything CI runs on a pull request (ci + the targets it lacks); SKIPPED lines name what cannot run here
+
 # ============================================================================
 # Failure Simulation / Drill Targets
 # ============================================================================
@@ -379,10 +399,13 @@ PROMTOOL_IMAGE ?= prom/prometheus:v2.55.1
 # Every rule file config/monitoring/prometheus.yml loads (tests/unit/test_alert_rules_test_yaml.py keeps the two lists equal).
 ALERT_RULE_FILES := config/monitoring/alerts/rules.yaml config/monitoring/alerts/replay_parity_alert.yml config/monitoring/alerts/slo_recording_rules.yaml
 
+# Every promtool unit-test file; one file per area so tests can be added without editing a shared file.
+ALERT_TEST_FILES := $(sort $(wildcard config/monitoring/alerts/*_test.yaml))
+
 .PHONY: alert-rules-test
 alert-rules-test: ## Run promtool check rules and test rules on config/monitoring/alerts in Docker (Prometheus v2.55.1)
 	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) check rules $(ALERT_RULE_FILES)
-	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) test rules config/monitoring/alerts/rules_test.yaml
+	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) test rules $(ALERT_TEST_FILES)
 
 drill-recon-mismatch: ## Run reconciliation mismatch drill (integration test)
 	uv run pytest tests/integration/test_recon_mismatch_drill.py -v --no-cov
