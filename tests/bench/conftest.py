@@ -127,6 +127,7 @@ class _StubAdapter:
 
     def __init__(self) -> None:
         self._api_queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=65536)
+        self.running = True
 
     async def execute(self, cmd: OrderCommand) -> bool:
         self._api_queue.put_nowait(cmd)
