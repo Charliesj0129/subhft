@@ -3,15 +3,65 @@
 from __future__ import annotations
 
 import asyncio
+import functools
+import inspect
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+import structlog
 import yaml
 
 from hft_platform.contracts.execution import FillEvent, Side
 from hft_platform.contracts.strategy import TIF, IntentType, OrderIntent
+
+_STRUCTLOG_GUARD: dict[str, Any] = {}
+
+
+def _configure_without_logger_cache(original: Callable[..., None]) -> Callable[..., None]:
+    """Wrap ``structlog.configure`` so ``cache_logger_on_first_use`` is always False.
+
+    ``configure_logging`` asks for ``cache_logger_on_first_use=True``. A cached proxy keeps the
+    processor list that was current when it first logged. ``configure_logging`` passes a new list
+    on every call, and ``structlog.testing.capture_logs`` edits only the current one, so a module
+    logger first used before a later ``configure_logging`` call is invisible to it for the rest of
+    the worker. That is why ``capture_logs`` tests passed alone and failed after unrelated tests,
+    and which tests failed changed with the xdist split. With the cache off every call binds
+    against the live configuration, so ``capture_logs`` sees every module's events whatever ran
+    before.
+    """
+    signature = inspect.signature(original)
+
+    @functools.wraps(original)
+    def configure(*args: Any, **kwargs: Any) -> None:
+        bound = signature.bind(*args, **kwargs)
+        bound.arguments["cache_logger_on_first_use"] = False
+        original(*bound.args, **bound.kwargs)
+
+    return configure
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Install the guard before collection, so no import-time ``configure_logging`` escapes it."""
+    if _STRUCTLOG_GUARD:
+        return
+    original = structlog.configure
+    _STRUCTLOG_GUARD["configure"] = original
+    _STRUCTLOG_GUARD["cache"] = structlog.get_config()["cache_logger_on_first_use"]
+    setattr(structlog, "configure", _configure_without_logger_cache(original))
+    original(cache_logger_on_first_use=False)
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    if not _STRUCTLOG_GUARD:
+        return
+    original = _STRUCTLOG_GUARD.pop("configure")
+    cache = _STRUCTLOG_GUARD.pop("cache")
+    setattr(structlog, "configure", original)
+    original(cache_logger_on_first_use=cache)
+
 
 # ---------------------------------------------------------------------------
 # Config helpers
@@ -70,6 +120,10 @@ def module_log_sink(monkeypatch: pytest.MonkeyPatch):
     does, without patching ``configure_logging`` the way its neighbours do — the
     module-level loggers hold a cached bound logger and ``capture_logs`` goes
     blind for the rest of the session.
+
+    ``pytest_configure`` above now keeps that cache off for the whole unit run, so
+    ``capture_logs`` is reliable again; this fixture remains for tests that want a
+    recorder independent of the processor chain.
 
     The failure is nastier than a plain flake: the event still reaches stdout,
     so the test reads as "the code stopped logging" when the code is fine and

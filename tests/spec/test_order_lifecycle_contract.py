@@ -83,7 +83,7 @@ def _make_risk_engine(tmp_path, *, storm_state: StormGuardState = StormGuardStat
         mock_lr.get.return_value = None
         from hft_platform.risk.engine import RiskEngine
 
-        engine = RiskEngine(str(cfg_path), asyncio.Queue(), asyncio.Queue())
+        engine = RiskEngine(str(cfg_path), asyncio.Queue(), asyncio.Queue(), position_provider=lambda *_: 0)
         engine.metrics = None
         engine.storm_guard.state = storm_state
         return engine

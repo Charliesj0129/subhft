@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hft_platform.recorder.loader import WALLoaderService
+from tests.unit.time_stub import sleepless_time
 
 # These tests exercise WAL loading/archiving, not dedup logic.
 # Explicitly disable dedup to isolate concerns.
@@ -221,7 +222,7 @@ def test_insert_with_retry_records_success_after_retry_outcome(tmp_path):
     loader.metrics = MagicMock()
     loader._insert_max_retries = 2
 
-    with patch("time.sleep", return_value=None):
+    with patch("hft_platform.recorder._loader_ch.time", sleepless_time(return_value=None)):
         ok = loader._insert_with_retry(
             "hft.market_data",
             ["symbol"],

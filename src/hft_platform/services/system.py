@@ -1136,6 +1136,7 @@ class HFTSystem:
             # only after the canonical baseline is loaded.
             if orders_enabled and os.getenv("HFT_STARTUP_RECON_ENABLED", "1") == "1" and self.startup_verifier:
                 self._bind_checkpoint_identity()
+                self.position_store._recovery_broker_alias = self.registry.broker_id or ""
                 try:
                     recovery = await self.startup_verifier.recover(
                         account_id=self.registry.account_id or self.registry.broker_id,
@@ -1878,10 +1879,11 @@ class HFTSystem:
             from hft_platform.execution.fill_dlq import get_orphaned_fill_dlq
 
             dlq = get_orphaned_fill_dlq()
-            dlq_count = dlq.count
-            dlq.drain()
-            results["fill_dlq"] = f"drained {dlq_count} entries"
-            logger.info("graceful_reset: fill DLQ drained", count=dlq_count)
+            drained = dlq.drain()
+            held = dlq.pending_reconciliation_count
+            results["fill_dlq"] = f"drained {len(drained)} entries"
+            results["fill_dlq_held"] = f"{held} held for reconciliation"
+            logger.info("graceful_reset: fill DLQ drained", count=len(drained), held=held)
         except Exception as exc:
             results["fill_dlq"] = f"error: {exc}"
 
@@ -3069,7 +3071,7 @@ class HFTSystem:
             # the final synchronous write is not contending with it for the
             # persist lock while the loop is on its way down.
             await self.exec_service.flush_fill_dedup()
-            self.exec_service.persist_fill_dedup()
+            await asyncio.to_thread(self.exec_service.persist_fill_dedup)
         except Exception as exc:
             logger.warning("fill_dedup_persist_failed_shutdown", error=str(exc))
 

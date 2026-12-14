@@ -232,6 +232,11 @@ def _checkpoint_store() -> MagicMock:
         "acc:r47:台指期": _pos("台指期", 1, 331235000, _BIG, 7),
     }
     store = MagicMock()
+    store.snapshot_checkpoint_state.side_effect = lambda: (
+        *store.snapshot_positions_with_recovery(),
+        store._peak_equity_scaled,
+        store._total_realized_pnl_scaled,
+    )
     store._peak_equity_scaled = 9223372036854775807
     store._total_realized_pnl_scaled = -_BIG
     store.snapshot_positions_with_recovery.return_value = (positions, {})

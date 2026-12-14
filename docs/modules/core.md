@@ -95,3 +95,7 @@ cal.is_trading_hours(product_type="future")   # Handles cross-midnight night ses
 3. **Per-symbol rate check**: SOFT logs a warning and returns SOFT (`core/rate_limiter.py:100-102`); HARD logs an error and returns HARD (`core/rate_limiter.py:96-98`). The order adapter rejects only on HARD (`order/adapter.py:3512`)
 4. **Shioaji ordno mutation**: order ordno `"vA0G6"` becomes fill ordno `"vA0G671S"` (`order_ids.py:116-117`) — `OrderIdResolver` handles prefix-match fallback
 5. **MarketCalendar cross-midnight**: 00:00-05:00 checks the previous day's trading status (`_is_futures_night_session`, `market_calendar.py:271`)
+
+## Integration safety rationale
+
+A symbol that cannot be recorded must not bypass its own rate limit. The per-symbol limiter tracks last activity in monotonic order.

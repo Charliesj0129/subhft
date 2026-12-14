@@ -26,6 +26,13 @@ Order execution, fill normalization, scaled-integer position accounting, reconci
 
 ## Position Tracking
 
+When a fill has no realized PnL change, `PositionStore` recomputes the
+portfolio total from live positions, recovery positions, and the evicted PnL
+bank. Live position values are summed with `operator.attrgetter` and `map` to
+avoid per-position Python tracing overhead under coverage, while preserving the
+full recomputation needed by recovery and reconciliation. This remains O(n) per
+such fill and O(n²) for a sequence that opens n distinct positions.
+
 ```python
 store = PositionStore()
 delta = store.on_fill(fill_event)  # Returns PositionDelta
@@ -70,3 +77,11 @@ path = writer.write_checkpoint()  # Temp file, fsync, then rename (atomic)
 - Includes portfolio aggregates: `peak_equity_scaled`, `total_realized_pnl_scaled` (`checkpoint.py:203-204`)
 - Includes accumulated fees per position (`fees_scaled`, `checkpoint.py:178`)
 - `identity` = `checkpoint_identity(broker_id, account_id, order_mode)` (`checkpoint.py:41`), set by bootstrap (`checkpoint.py:110-112`). The account is stored as a SHA-256 prefix (`checkpoint.py:53`), never the number.
+
+## Integration safety rationale
+
+Fill timestamps retain integer nanosecond precision so separate fills do not share a deduplication identity. Flat attributed positions retain accounting history; ambiguous account aliases must not be assigned to a strategy. Reconciliation does not infer a fill from a repeated broker snapshot, and a corrupt or incomparable snapshot cannot clear a hold. Startup recovery fences its position checks and writes against fill writers.
+
+Legacy accountless or rounded-timestamp deduplication keys are treated as duplicates during migration; collisions can suppress a distinct fill. WAL fallback futures are retained through the shutdown deadline. Malformed DLQ records are preserved for operator recovery.
+
+The orphan retry batches rotate the in-memory queue. Overflow-evicted fills are retained on disk for recovery, not automatically retried; removing the old disk record safely requires a durable identity ledger. As on main, resolved fills leave the queue before their position update finishes.

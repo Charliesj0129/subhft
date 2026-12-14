@@ -1,6 +1,6 @@
 import enum
 import os
-from collections import deque
+from collections import OrderedDict, deque
 
 from structlog import get_logger
 
@@ -70,7 +70,7 @@ class PerSymbolRateLimiter:
         self._soft_limit = soft_limit or int(os.getenv("HFT_PER_SYMBOL_RATE_SOFT", "30"))
         self._hard_limit = hard_limit or int(os.getenv("HFT_PER_SYMBOL_RATE_HARD", "50"))
         self._window_s = window_s or float(os.getenv("HFT_PER_SYMBOL_RATE_WINDOW", "10"))  # precision-ok: time
-        self._windows: dict[str, deque[float]] = {}
+        self._windows: OrderedDict[str, deque[float]] = OrderedDict()
         self._call_count = 0
         self._max_symbols = max_symbols
 
@@ -84,9 +84,16 @@ class PerSymbolRateLimiter:
 
     def check(self, symbol: str) -> PerSymbolRateResult:
         """Check rate for a symbol. Returns OK, SOFT, or HARD."""
-        now = timebase.now_s()
+        now = timebase.monotonic_ns() / 1_000_000_000
         window = self._windows.get(symbol)
         if window is None:
+            if len(self._windows) >= self._max_symbols and self._windows:
+                oldest = next(iter(self._windows))
+                oldest_window = self._windows[oldest]
+                if not oldest_window or now - oldest_window[-1] > self._window_s:
+                    del self._windows[oldest]
+            if len(self._windows) >= self._max_symbols:
+                return PerSymbolRateResult.HARD
             return PerSymbolRateResult.OK
 
         while window and now - window[0] > self._window_s:
@@ -120,11 +127,12 @@ class PerSymbolRateLimiter:
 
         if symbol not in self._windows:
             self._windows[symbol] = deque()
-        self._windows[symbol].append(timebase.now_s())
+        self._windows[symbol].append((timebase.monotonic_ns() / 1_000_000_000))
+        self._windows.move_to_end(symbol)
 
     def _evict_idle(self) -> None:
         """Remove symbols with empty windows."""
-        now = timebase.now_s()
+        now = timebase.monotonic_ns() / 1_000_000_000
         to_remove = []
         for sym, window in self._windows.items():
             while window and now - window[0] > self._window_s:

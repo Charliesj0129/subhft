@@ -128,7 +128,7 @@ def mock_broker():
 
 @pytest.fixture()
 def risk_engine(risk_config_path, queues):
-    return RiskEngine(risk_config_path, queues[0], queues[1])
+    return RiskEngine(risk_config_path, queues[0], queues[1], position_provider=lambda *_: 0)
 
 
 @pytest.mark.asyncio

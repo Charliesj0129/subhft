@@ -45,6 +45,7 @@ from hft_platform.gateway.dedup import IdempotencyStore
 from hft_platform.gateway.exposure import ExposureStore
 from hft_platform.gateway.policy import GatewayPolicy
 from hft_platform.gateway.service import GatewayService, _get_trace_sampler
+from hft_platform.order.dispatch_outcome import DispatchOutcome
 
 # ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -379,11 +380,8 @@ async def test_inflight_dedup_rejects_second_envelope():
 
     assert svc._rejected == 1
     assert svc._dedup_hits == 1
-    # Rejection feedback sent
-    assert rejection_sink.qsize() == 1
-    fb = rejection_sink.get_nowait()
-    assert isinstance(fb, RiskFeedback)
-    assert fb.reason_code == "DEDUP_IN_FLIGHT"
+
+    assert rejection_sink.empty()
 
 
 # ── TTL-expired intent path (lines 313-332) ──────────────────────────────
@@ -461,12 +459,9 @@ async def test_policy_rejection_commits_dedup_for_typed_view():
     assert "HALT" in rec.reason_code
 
 
-# ── Risk evaluate exception releases exposure + dedup (lines 440, 452) ────
-
-
 @pytest.mark.asyncio
-async def test_evaluate_exception_releases_exposure_and_dedup():
-    """Risk evaluate() exception releases exposure and dedup slot."""
+async def test_evaluate_exception_releases_exposure_and_retains_rejection():
+    """Risk evaluate() exception releases exposure and remembers the NEW."""
     ch = LocalIntentChannel(maxsize=64, ttl_ms=0)
     svc, api_q = _build_service(channel=ch, approve=True)
 
@@ -479,9 +474,11 @@ async def test_evaluate_exception_releases_exposure_and_dedup():
     with pytest.raises(RuntimeError, match="risk engine crash"):
         await svc._process_envelope(envelope)
 
-    # Dedup slot released
     rec = svc._dedup.check_or_reserve("eval-err-key")
-    assert rec is None  # slot was released, so check_or_reserve reserves a new one
+    assert rec is not None
+    assert rec.approved is False
+    assert rec.reason_code == "risk_evaluation_failed"
+    assert svc._exposure.global_notional == 0
 
 
 # ── NOT_LEADER rejection releases exposure (lines 460, 471) ──────────────
@@ -554,6 +551,7 @@ async def test_order_gate_refusal_commits_dedup_without_gateway_feedback():
     ch = LocalIntentChannel(maxsize=64, ttl_ms=0)
     rejection_sink = asyncio.Queue(maxsize=64)
     svc, api_q = _build_service(channel=ch, approve=True, queue_full=True, rejection_sink=rejection_sink)
+    svc._order_adapter.execute = AsyncMock(return_value=DispatchOutcome.NOT_SENT)
 
     intent = _make_intent(1, "qfull-exp-key")
     envelope = IntentEnvelope(intent=intent, enqueued_ns=0, ack_token="tok-qfull")

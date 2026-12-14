@@ -327,6 +327,7 @@ class TestStartupFillBackfill:
             ),
             startup_fill_reconciler=SimpleNamespace(run=_run_backfill),
             registry=SimpleNamespace(account_id="acct-1", broker_id="shioaji"),
+            position_store=SimpleNamespace(),
             checkpoint_writer=None,
             recon_service=_AsyncRunner(),
             strategy_runner=SimpleNamespace(
@@ -537,6 +538,7 @@ def _startup_stub(events: list[str], *, bus: SimpleNamespace, md_record_direct: 
         ),
         startup_fill_reconciler=SimpleNamespace(run=_run_backfill),
         registry=SimpleNamespace(account_id="acct-1", broker_id="shioaji"),
+        position_store=SimpleNamespace(),
         checkpoint_writer=None,
         recon_service=_AsyncRunner(),
         strategy_runner=SimpleNamespace(
@@ -553,6 +555,31 @@ def _quiet_startup_env(monkeypatch) -> None:
     monkeypatch.setenv("HFT_CHECKPOINT_ENABLED", "0")
     monkeypatch.setenv("HFT_PNL_EXPORTER_ENABLED", "0")
     monkeypatch.setenv("HFT_LOOP_STALL_KILL_S", "0")  # no stall watchdog thread; see the backfill test above
+
+
+@pytest.mark.asyncio
+async def test_system_run_binds_broker_alias_before_recovery_and_first_fill(monkeypatch):
+    from hft_platform.contracts.execution import FillEvent, Side
+    from hft_platform.execution.positions import PositionStore
+    from hft_platform.services.system import HFTSystem
+
+    _quiet_startup_env(monkeypatch)
+    sys_obj = _startup_stub([], bus=SimpleNamespace(cursor=17), md_record_direct=True)
+    sys_obj.registry.account_id = ""
+    sys_obj.registry.broker_id = "broker_alias"
+    sys_obj.position_store = PositionStore()
+    sys_obj.startup_verifier.recover.return_value.close()
+
+    async def recover(*, account_id):
+        assert account_id == "broker_alias"
+        assert sys_obj.position_store._recovery_broker_alias == "broker_alias"
+        sys_obj.position_store.load_recovery(account_id, "SYM", 5, 1_000_000, strategy_id="strategy")
+        return SimpleNamespace(halted=False, source="broker_only", positions_loaded=1, auto_corrected=0)
+
+    sys_obj.startup_verifier.recover = recover
+    await HFTSystem.run(sys_obj)
+    fill = FillEvent("fill", "real_account", "order", "strategy", "SYM", Side.BUY, 1, 1_000_000, 0, 0, 1, 1)
+    assert sys_obj.position_store.on_fill(fill).net_qty == 6
 
 
 class TestRecorderBridgeReservation:

@@ -56,7 +56,7 @@ strategies:
 def engine(cfg_path):
     q_in = asyncio.Queue()
     q_out = asyncio.Queue()
-    return RiskEngine(cfg_path, q_in, q_out)
+    return RiskEngine(cfg_path, q_in, q_out, position_provider=lambda *_: 0)
 
 
 def _intent(
@@ -115,13 +115,13 @@ def test_init_fast_gate_disabled_by_default(engine):
 
 
 def test_init_fast_gate_enabled_but_import_fails(cfg_path, monkeypatch):
-    """If FastGate import fails, returns None gracefully."""
+    """An explicitly enabled gate cannot be silently disabled."""
     monkeypatch.setenv("HFT_RISK_FAST_GATE", "1")
     with patch.dict("sys.modules", {"hft_platform.risk.fast_gate": None}):
         q_in = asyncio.Queue()
         q_out = asyncio.Queue()
-        e = RiskEngine(cfg_path, q_in, q_out)
-        assert e._fast_gate is None
+        with pytest.raises(ImportError):
+            RiskEngine(cfg_path, q_in, q_out)
 
 
 def test_init_fast_gate_invalid_scale(cfg_path, monkeypatch):
@@ -580,4 +580,6 @@ def test_on_config_reload_clears_validator_caches(engine):
     engine.on_config_reload(new_config)
 
     for v in engine.validators:
-        assert v.config is new_config
+        assert v.config is engine.config
+        assert v.config == new_config
+        assert v.config is not new_config

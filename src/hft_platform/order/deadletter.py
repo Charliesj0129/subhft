@@ -61,6 +61,7 @@ class RejectionReason(str, Enum):
     # A place_order that timed out and never resolved: no Trade, no error,
     # nothing bound, past the phantom TTL (``release_stale_phantom_pendings``).
     OUTCOME_UNRESOLVED = "outcome_unresolved"
+    LIVE_ORDER_CAPACITY = "live_order_capacity"
     UNKNOWN = "unknown"
 
 
