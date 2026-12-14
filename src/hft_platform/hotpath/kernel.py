@@ -1,0 +1,753 @@
+"""Tick-to-command kernel: one event slot in, zero or more command records out.
+
+Per BidAsk the order is the Python pipeline's: trade-classifier quote update
+(normalizer), LOB update, R47 on_stats on the fresh stats, risk + command for
+each NEW, then the feature update and R47 on_features (so stats N sees the
+features of N-1, as the bus delivers them). Per Tick: classify, LOB
+update_tick, R47 on_tick. Feedback records (fills, terminals, risk feedback,
+gaps, positions) are applied before the next market event.
+"""
+
+from __future__ import annotations
+
+from numba import njit
+
+from hft_platform.hotpath._intrinsics import (
+    cpu_relax,
+    fence_acquire,
+    fence_release,
+    load_acquire,
+    rdtsc,
+    store_release,
+)
+from hft_platform.hotpath.layout import (
+    BOOK_MID_X2,
+    BOOK_SPREAD,
+    CMD_AUX0,
+    CMD_AUX1,
+    CMD_CMD_ID,
+    CMD_CREATED_NS,
+    CMD_DEADLINE_MONO,
+    CMD_DECISION_PRICE,
+    CMD_DONE_TSC,
+    CMD_INGEST_TSC,
+    CMD_INTENT_ID,
+    CMD_KIND,
+    CMD_PRICE,
+    CMD_QTY,
+    CMD_REASON,
+    CMD_SG_STATE,
+    CMD_SIDE,
+    CMD_SYM,
+    EV_ASK_PX,
+    EV_ASK_QTY,
+    EV_BID_PX,
+    EV_BID_QTY,
+    EV_INGEST_TSC,
+    EV_KIND,
+    EV_LAST_PX,
+    EV_LAST_QTY,
+    EV_LOCAL_TS,
+    EV_N_ASK,
+    EV_N_BID,
+    EV_SYM,
+    FB_FLAGS,
+    FB_KIND,
+    FB_QTY,
+    FB_REMAINING,
+    FB_SIDE,
+    FB_SYM,
+    FB_V0,
+    FB_V1,
+    FBF_SIDE_NONE,
+    FBF_SKIP_DECREMENT,
+    FBF_WAS_APPROVED,
+    FBK_CTX_POS,
+    FBK_FEATURE_FLAGS,
+    FBK_FILL,
+    FBK_GAP,
+    FBK_NET_POS,
+    FBK_RISK_FEEDBACK,
+    FBK_SYMBOL_ENABLE,
+    FBK_TERMINAL,
+    FBK_TRACKED,
+    KIND_BIDASK,
+    KIND_TICK,
+    OP_CANCEL_SIDE,
+    OP_CANCEL_SIDE_STALE,
+    OP_NEW,
+    OP_REJECT,
+    OP_SLOW_INTENT,
+    QUALITY_STATE_RESET,
+)
+from hft_platform.hotpath.lob import STATS_EMIT, lob_apply
+from hft_platform.hotpath.r47 import (
+    CF_CLS_ENABLED,
+    CF_STALE_EVENT_NS,
+    CF_TTL_NS,
+    G_CMD_FULL,
+    G_CMD_ID,
+    G_EVENTS,
+    G_INTENT_SEQ,
+    G_REJECT,
+    G_SLOW,
+    G_STALE_SKIP,
+    IB_KIND,
+    IB_PRICE,
+    IB_SIDE,
+    IBK_CANCEL,
+    IBK_CANCEL_STALE,
+    IBK_NEW,
+    QUALITY_PARTIAL,
+    ST_CLS_ASK,
+    ST_CLS_BID,
+    ST_CLS_PREV,
+    ST_CTX_POS,
+    ST_ENABLED,
+    ST_FE_HAS_PREV,
+    ST_FE_L1A,
+    ST_FE_L1B,
+    ST_FE_PPM,
+    ST_FE_QNEXT,
+    ST_TRK_B,
+    ST_TRK_S,
+    py_round_half_even,
+    r47_on_features,
+    r47_on_fill,
+    r47_on_gap,
+    r47_on_risk_feedback,
+    r47_on_stats,
+    r47_on_terminal,
+    r47_on_tick,
+)
+from hft_platform.hotpath.ring import HEAD, TAIL
+from hft_platform.hotpath.risk import (
+    K_BATCH,
+    K_CLK_SEQ,
+    K_CLOCK_MODE,
+    K_CMD_ID_BASE,
+    K_INTENT_ID_BASE,
+    K_MONO0,
+    K_NOW_MONO,
+    K_NOW_WALL,
+    K_SG_STATE,
+    K_STOP,
+    K_TSC0,
+    K_WALL0,
+    R_CMD_RING_FULL,
+    R_HALT_POST_APPROVE,
+    R_OK,
+    RK_NET,
+    SG_HALT,
+    SLOW_FIRST,
+    risk_check_new,
+)
+
+CLK_NS_PER_TICK = 0
+
+
+@njit(cache=True, nogil=True, inline="always")
+def classify(st, s, price):
+    bb = st[s, ST_CLS_BID]
+    ba = st[s, ST_CLS_ASK]
+    if bb == 0 and ba == 0:
+        return 0
+    if bb > 0 and ba > 0 and bb > ba:
+        return 0
+    if price >= ba and ba > 0:
+        st[s, ST_CLS_PREV] = 1
+        return 1
+    if price <= bb and bb > 0:
+        st[s, ST_CLS_PREV] = -1
+        return -1
+    mid_x2 = bb + ba
+    t_x2 = price * 2
+    if t_x2 > mid_x2:
+        st[s, ST_CLS_PREV] = 1
+        return 1
+    if t_x2 < mid_x2:
+        st[s, ST_CLS_PREV] = -1
+        return -1
+    return st[s, ST_CLS_PREV]
+
+
+@njit(cache=True, nogil=True, inline="always")
+def write_cmd(
+    cmds,
+    cmd_cur,
+    cmd_mask,
+    g,
+    kind,
+    s,
+    side,
+    price,
+    qty,
+    intent_id,
+    cmd_id,
+    created,
+    deadline,
+    sg,
+    dprice,
+    tsc_in,
+    reason,
+    aux0,
+    aux1,
+):
+    head = cmd_cur[HEAD]
+    if head - load_acquire(cmd_cur, TAIL) > cmd_mask:
+        g[G_CMD_FULL] += 1
+        return False
+    row = cmds[head & cmd_mask]
+    row[CMD_KIND] = kind
+    row[CMD_SYM] = s
+    row[CMD_SIDE] = side
+    row[CMD_PRICE] = price
+    row[CMD_QTY] = qty
+    row[CMD_INTENT_ID] = intent_id
+    row[CMD_CMD_ID] = cmd_id
+    row[CMD_CREATED_NS] = created
+    row[CMD_DEADLINE_MONO] = deadline
+    row[CMD_SG_STATE] = sg
+    row[CMD_DECISION_PRICE] = dprice
+    row[CMD_INGEST_TSC] = tsc_in
+    row[CMD_REASON] = reason
+    row[CMD_AUX0] = aux0
+    row[CMD_AUX1] = aux1
+    row[CMD_DONE_TSC] = rdtsc()
+    store_release(cmd_cur, HEAD, head + 1)
+    return True
+
+
+@njit(cache=True, nogil=True, inline="always")
+def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, now_wall, now_mono, tsc_in):
+    mid_x2 = books[s, BOOK_MID_X2]
+    dprice = mid_x2 // 2 if mid_x2 > 0 else 0
+    for k in range(n):
+        kind = ib[k, IB_KIND]
+        side = ib[k, IB_SIDE]
+        if kind == IBK_CANCEL or kind == IBK_CANCEL_STALE:
+            op = OP_CANCEL_SIDE_STALE if kind == IBK_CANCEL_STALE else OP_CANCEL_SIDE
+            write_cmd(
+                cmds,
+                cmd_cur,
+                cmd_mask,
+                g,
+                op,
+                s,
+                side,
+                0,
+                0,
+                0,
+                0,
+                now_wall,
+                0,
+                ctl[K_SG_STATE],
+                dprice,
+                tsc_in,
+                0,
+                0,
+                0,
+            )
+            continue
+        if kind != IBK_NEW:
+            continue
+        price = ib[k, IB_PRICE]
+        g[G_INTENT_SEQ] += 1
+        intent_id = ctl[K_INTENT_ID_BASE] + g[G_INTENT_SEQ]
+        code, aux0, aux1 = risk_check_new(ctl, rk, s, side, price, 1, now_wall, now_mono)
+        if code >= SLOW_FIRST:
+            g[G_SLOW] += 1
+            if not write_cmd(
+                cmds,
+                cmd_cur,
+                cmd_mask,
+                g,
+                OP_SLOW_INTENT,
+                s,
+                side,
+                price,
+                1,
+                intent_id,
+                0,
+                now_wall,
+                0,
+                ctl[K_SG_STATE],
+                dprice,
+                tsc_in,
+                code,
+                aux0,
+                aux1,
+            ):
+                r47_on_risk_feedback(st, s, side)
+            continue
+        if code == R_OK:
+            g[G_CMD_ID] += 1
+            cmd_id = ctl[K_CMD_ID_BASE] + g[G_CMD_ID]
+            sg = ctl[K_SG_STATE]
+            if sg == SG_HALT:
+                code = R_HALT_POST_APPROVE
+            else:
+                deadline = now_mono + cf[CF_TTL_NS]
+                if write_cmd(
+                    cmds,
+                    cmd_cur,
+                    cmd_mask,
+                    g,
+                    OP_NEW,
+                    s,
+                    side,
+                    price,
+                    1,
+                    intent_id,
+                    cmd_id,
+                    now_wall,
+                    deadline,
+                    sg,
+                    dprice,
+                    tsc_in,
+                    0,
+                    0,
+                    0,
+                ):
+                    continue
+                code = R_CMD_RING_FULL
+        g[G_REJECT] += 1
+        r47_on_risk_feedback(st, s, side)
+        write_cmd(
+            cmds,
+            cmd_cur,
+            cmd_mask,
+            g,
+            OP_REJECT,
+            s,
+            side,
+            price,
+            1,
+            intent_id,
+            0,
+            now_wall,
+            0,
+            ctl[K_SG_STATE],
+            dprice,
+            tsc_in,
+            code,
+            aux0,
+            aux1,
+        )
+
+
+CMD_RESERVE = 8
+
+
+@njit(cache=True, nogil=True, inline="always")
+def is_stale(cf, now_wall, local_ts):
+    if local_ts <= 0:
+        return False
+    return now_wall - local_ts > cf[CF_STALE_EVENT_NS]
+
+
+@njit(cache=True, nogil=True, inline="always")
+def process_tick(ev, books, imb, st, fl, g, cf, cff, s, now_wall):
+    direction = 0
+    if cf[CF_CLS_ENABLED] != 0:
+        direction = classify(st, s, ev[EV_LAST_PX])
+    lob_apply(books, imb, ev)
+    if st[s, ST_ENABLED] != 0:
+        if is_stale(cf, now_wall, ev[EV_LOCAL_TS]):
+            g[G_STALE_SKIP] += 1
+        else:
+            r47_on_tick(st, fl, cff, s, direction, ev[EV_LAST_QTY])
+
+
+@njit(cache=True, nogil=True, inline="always")
+def process_event(
+    ev,
+    books,
+    imb,
+    st,
+    fl,
+    pe_q,
+    pe_dq,
+    pe_cnt,
+    pe_tab,
+    g,
+    cf,
+    cff,
+    ctl,
+    rk,
+    ib,
+    cmds,
+    cmd_cur,
+    cmd_mask,
+    now_wall,
+    now_mono,
+):
+    s = ev[EV_SYM]
+    kind = ev[EV_KIND]
+    g[G_EVENTS] += 1
+    if kind == KIND_TICK:
+        process_tick(ev, books, imb, st, fl, g, cf, cff, s, now_wall)
+        return
+    if kind != KIND_BIDASK:
+        return
+    nb = ev[EV_N_BID]
+    na = ev[EV_N_ASK]
+    if nb > 0 and na > 0:
+        bb = ev[EV_BID_PX]
+        ba = ev[EV_ASK_PX]
+        if bb > 0 and ba > 0:
+            st[s, ST_CLS_BID] = bb
+            st[s, ST_CLS_ASK] = ba
+    if lob_apply(books, imb, ev) != STATS_EMIT:
+        return
+    enabled = st[s, ST_ENABLED] != 0
+    mid_x2 = books[s, BOOK_MID_X2]
+    if enabled and cmd_mask + 1 - (cmd_cur[HEAD] - load_acquire(cmd_cur, TAIL)) < CMD_RESERVE:
+        g[G_CMD_FULL] += 1
+    elif enabled:
+        n = r47_on_stats(st, fl, g, cf, cff, s, mid_x2, books[s, BOOK_SPREAD], imb[s], now_wall, ib)
+        if n > 0:
+            emit_intents(
+                n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, now_wall, now_mono, ev[EV_INGEST_TSC]
+            )
+    if mid_x2 == 0:
+        if st[s, ST_FE_HAS_PREV] == 0:
+            return
+        qflags = st[s, ST_FE_QNEXT] | QUALITY_PARTIAL
+        st[s, ST_FE_QNEXT] = 0
+        l1b = st[s, ST_FE_L1B]
+        l1a = st[s, ST_FE_L1A]
+        ppm = st[s, ST_FE_PPM]
+    else:
+        l1b = ev[EV_BID_QTY] if nb > 0 else 0
+        l1a = ev[EV_ASK_QTY] if na > 0 else 0
+        total = l1b + l1a
+        ppm = py_round_half_even(((l1b - l1a) * 1_000_000.0) / float(total)) if total > 0 else 0
+        qflags = st[s, ST_FE_QNEXT]
+        st[s, ST_FE_QNEXT] = 0
+        st[s, ST_FE_HAS_PREV] = 1
+        st[s, ST_FE_L1B] = l1b
+        st[s, ST_FE_L1A] = l1a
+        st[s, ST_FE_PPM] = ppm
+    if enabled:
+        if is_stale(cf, now_wall, ev[EV_LOCAL_TS]):
+            g[G_STALE_SKIP] += 1
+        else:
+            r47_on_features(st, fl, g, cf, cff, pe_q, pe_dq, pe_cnt, pe_tab, s, l1b, l1a, ppm, qflags)
+
+
+@njit(cache=True, nogil=True, inline="always")
+def apply_feedback(fb, st, fl, g, pe_q, pe_dq, pe_cnt, rk):
+    kind = fb[FB_KIND]
+    s = fb[FB_SYM]
+    flags = fb[FB_FLAGS]
+    if kind == FBK_FILL:
+        r47_on_fill(st, s, fb[FB_SIDE], fb[FB_QTY])
+    elif kind == FBK_TERMINAL:
+        if flags & FBF_SKIP_DECREMENT == 0:
+            r47_on_terminal(st, s, fb[FB_SIDE], fb[FB_REMAINING])
+    elif kind == FBK_RISK_FEEDBACK:
+        if flags & (FBF_WAS_APPROVED | FBF_SIDE_NONE) == 0:
+            r47_on_risk_feedback(st, s, fb[FB_SIDE])
+    elif kind == FBK_GAP:
+        r47_on_gap(st, fl, g, pe_q, pe_dq, pe_cnt)
+    elif kind == FBK_CTX_POS:
+        st[s, ST_CTX_POS] = fb[FB_V0]
+    elif kind == FBK_TRACKED:
+        st[s, ST_TRK_B] = fb[FB_V0]
+        st[s, ST_TRK_S] = fb[FB_V1]
+    elif kind == FBK_SYMBOL_ENABLE:
+        st[s, ST_ENABLED] = fb[FB_V0]
+    elif kind == FBK_NET_POS:
+        rk[s, RK_NET] = fb[FB_V0]
+    elif kind == FBK_FEATURE_FLAGS:
+        lo = 0 if s < 0 else s
+        hi = st.shape[0] if s < 0 else s + 1
+        for k in range(lo, hi):
+            if s >= 0 or st[k, ST_FE_HAS_PREV] != 0:
+                st[k, ST_FE_QNEXT] |= fb[FB_V0]
+                if fb[FB_V0] & QUALITY_STATE_RESET:
+                    st[k, ST_FE_HAS_PREV] = 0
+
+
+@njit(cache=True, nogil=True, inline="always")
+def clock_now(ctl, clk):
+    if ctl[K_CLOCK_MODE] != 0:
+        return ctl[K_NOW_WALL], ctl[K_NOW_MONO]
+    while True:
+        seq = load_acquire(ctl, K_CLK_SEQ)
+        if seq & 1:
+            cpu_relax()
+            continue
+        tsc0 = ctl[K_TSC0]
+        wall0 = ctl[K_WALL0]
+        mono0 = ctl[K_MONO0]
+        rate = clk[CLK_NS_PER_TICK]
+        fence_acquire()
+        if load_acquire(ctl, K_CLK_SEQ) == seq:
+            break
+    d = int(float(rdtsc() - tsc0) * rate)
+    return wall0 + d, mono0 + d
+
+
+@njit(cache=True, nogil=True)
+def clock_reanchor(ctl, clk, tsc, wall, mono, rate):
+    seq = ctl[K_CLK_SEQ]
+    store_release(ctl, K_CLK_SEQ, seq + 1)
+    fence_release()
+    ctl[K_TSC0] = tsc
+    ctl[K_WALL0] = wall
+    ctl[K_MONO0] = mono
+    clk[CLK_NS_PER_TICK] = rate
+    store_release(ctl, K_CLK_SEQ, seq + 2)
+
+
+@njit(cache=True, nogil=True)
+def drain(
+    ring,
+    ring_cur,
+    ring_mask,
+    fbr,
+    fb_cur,
+    fb_mask,
+    books,
+    imb,
+    st,
+    fl,
+    pe_q,
+    pe_dq,
+    pe_cnt,
+    pe_tab,
+    g,
+    cf,
+    cff,
+    ctl,
+    rk,
+    ib,
+    cmds,
+    cmd_cur,
+    cmd_mask,
+    clk,
+    max_events,
+):
+    return drain_timed(
+        ring,
+        ring_cur,
+        ring_mask,
+        fbr,
+        fb_cur,
+        fb_mask,
+        books,
+        imb,
+        st,
+        fl,
+        pe_q,
+        pe_dq,
+        pe_cnt,
+        pe_tab,
+        g,
+        cf,
+        cff,
+        ctl,
+        rk,
+        ib,
+        cmds,
+        cmd_cur,
+        cmd_mask,
+        clk,
+        max_events,
+        ib,
+        ib,
+        -1,
+        0,
+    )
+
+
+@njit(cache=True, nogil=True, inline="always")
+def drain_timed(
+    ring,
+    ring_cur,
+    ring_mask,
+    fbr,
+    fb_cur,
+    fb_mask,
+    books,
+    imb,
+    st,
+    fl,
+    pe_q,
+    pe_dq,
+    pe_cnt,
+    pe_tab,
+    g,
+    cf,
+    cff,
+    ctl,
+    rk,
+    ib,
+    cmds,
+    cmd_cur,
+    cmd_mask,
+    clk,
+    max_events,
+    lat,
+    svc,
+    lat_mask,
+    seq0,
+):
+    done = 0
+    tail = ring_cur[TAIL]
+    head = load_acquire(ring_cur, HEAD)
+    while done < max_events and tail < head:
+        ftail = fb_cur[TAIL]
+        fhead = load_acquire(fb_cur, HEAD)
+        if ftail < fhead:
+            while ftail < fhead:
+                apply_feedback(fbr[ftail & fb_mask], st, fl, g, pe_q, pe_dq, pe_cnt, rk)
+                ftail += 1
+            store_release(fb_cur, TAIL, ftail)
+        ev = ring[tail & ring_mask]
+        t0 = rdtsc()
+        now_wall, now_mono = clock_now(ctl, clk)
+        process_event(
+            ev,
+            books,
+            imb,
+            st,
+            fl,
+            pe_q,
+            pe_dq,
+            pe_cnt,
+            pe_tab,
+            g,
+            cf,
+            cff,
+            ctl,
+            rk,
+            ib,
+            cmds,
+            cmd_cur,
+            cmd_mask,
+            now_wall,
+            now_mono,
+        )
+        if lat_mask >= 0:
+            t1 = rdtsc()
+            k = (seq0 + done) & lat_mask
+            lat[k] = t1 - ev[EV_INGEST_TSC]
+            svc[k] = t1 - t0
+        tail += 1
+        done += 1
+        store_release(ring_cur, TAIL, tail)
+    ftail = fb_cur[TAIL]
+    fhead = load_acquire(fb_cur, HEAD)
+    if ftail < fhead:
+        while ftail < fhead:
+            apply_feedback(fbr[ftail & fb_mask], st, fl, g, pe_q, pe_dq, pe_cnt, rk)
+            ftail += 1
+        store_release(fb_cur, TAIL, ftail)
+    return done
+
+
+@njit(cache=True, nogil=True)
+def hot_loop(
+    ring,
+    ring_cur,
+    ring_mask,
+    fbr,
+    fb_cur,
+    fb_mask,
+    books,
+    imb,
+    st,
+    fl,
+    pe_q,
+    pe_dq,
+    pe_cnt,
+    pe_tab,
+    g,
+    cf,
+    cff,
+    ctl,
+    rk,
+    ib,
+    cmds,
+    cmd_cur,
+    cmd_mask,
+    clk,
+    lat,
+    svc,
+    lat_mask,
+):
+    total = 0
+    batch = ctl[K_BATCH] if ctl[K_BATCH] > 0 else 256
+    while load_acquire(ctl, K_STOP) == 0:
+        tail = ring_cur[TAIL]
+        if load_acquire(ring_cur, HEAD) == tail:
+            ftail = fb_cur[TAIL]
+            if load_acquire(fb_cur, HEAD) != ftail:
+                drain_timed(
+                    ring,
+                    ring_cur,
+                    ring_mask,
+                    fbr,
+                    fb_cur,
+                    fb_mask,
+                    books,
+                    imb,
+                    st,
+                    fl,
+                    pe_q,
+                    pe_dq,
+                    pe_cnt,
+                    pe_tab,
+                    g,
+                    cf,
+                    cff,
+                    ctl,
+                    rk,
+                    ib,
+                    cmds,
+                    cmd_cur,
+                    cmd_mask,
+                    clk,
+                    0,
+                    lat,
+                    svc,
+                    lat_mask,
+                    total,
+                )
+            cpu_relax()
+            continue
+        total += drain_timed(
+            ring,
+            ring_cur,
+            ring_mask,
+            fbr,
+            fb_cur,
+            fb_mask,
+            books,
+            imb,
+            st,
+            fl,
+            pe_q,
+            pe_dq,
+            pe_cnt,
+            pe_tab,
+            g,
+            cf,
+            cff,
+            ctl,
+            rk,
+            ib,
+            cmds,
+            cmd_cur,
+            cmd_mask,
+            clk,
+            batch,
+            lat,
+            svc,
+            lat_mask,
+            total,
+        )
+    return total
