@@ -186,8 +186,8 @@ check: lint typecheck discipline float-gate dependency-boundary test-hygiene-che
 # Benchmarks
 # ============================================================================
 
-latency-gate-ci: ## Run latency regression benchmarks (CI)
-	uv run pytest tests/bench/ -m bench -v --tb=short
+latency-gate-ci: ## Run latency regression benchmarks (CI); --no-cov: coverage tracing inflates every sample and fails the 70% gate
+	uv run pytest tests/bench/ -m bench -v --tb=short --no-cov
 
 benchmark: ## Run benchmarks (pytest-benchmark)
 	uv run pytest tests/benchmark \

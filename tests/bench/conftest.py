@@ -123,8 +123,14 @@ class _StubRiskForGateway:
 
 
 class _StubAdapter:
+    """Stands in for OrderAdapter: execute() is the gate the gateway awaits (it returns accepted)."""
+
     def __init__(self) -> None:
         self._api_queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=65536)
+
+    async def execute(self, cmd: OrderCommand) -> bool:
+        self._api_queue.put_nowait(cmd)
+        return True
 
 
 @pytest.fixture()
