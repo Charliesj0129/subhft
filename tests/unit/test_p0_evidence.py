@@ -61,6 +61,10 @@ def test_p0_inventory_fails_when_a_unit_is_unavailable(tmp_path, monkeypatch, ca
     "command",
     [
         "echo tests/unit/test_shared_admission.py",
+        "taskset -c 0 echo scripts/roadmap/unit_07_kernel_check.py",
+        "taskset -c 0 python scripts/roadmap/unit_07_kernel_check.py --help",
+        "taskset -p 0 python scripts/roadmap/unit_07_kernel_check.py",
+        "taskset -c invalid python scripts/roadmap/unit_07_kernel_check.py",
         "pytest --collect-only tests/unit/test_shared_admission.py",
         "pytest --help tests/unit/test_shared_admission.py",
         "pytest -q # tests/unit/test_shared_admission.py",
@@ -80,6 +84,7 @@ def test_met_rejects_reference_without_a_measurement_command(command):
     [
         "UV_OFFLINE=1 uv run --no-sync python -u scripts/roadmap/unit08_signal_bench.py --samples 1000000",
         ".venv/bin/python -m pytest -q tests/unit/test_shared_admission.py",
+        "taskset -c 0 python -u scripts/roadmap/unit_07_kernel_check.py --samples 1000000 --cases 1000000000",
         "uv run pytest -n 2 --no-cov tests/unit/test_shared_admission.py",
     ],
 )
