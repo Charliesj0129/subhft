@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from hft_platform.contracts.strategy import IntentType, StormGuardState
-from hft_platform.order.halt_canceller import cancel_all_live_orders, halt_cancel_orders_total
+from hft_platform.observability.metrics import MetricsRegistry
+from hft_platform.order.halt_canceller import cancel_all_live_orders
 
 
 def _make_adapter(live_orders: dict | None = None) -> SimpleNamespace:
@@ -91,8 +92,8 @@ async def test_metric_incremented() -> None:
     adapter = _make_adapter(orders)
     sg = _make_storm_guard(StormGuardState.HALT)
 
-    before = halt_cancel_orders_total._value.get()
+    before = MetricsRegistry.get().halt_cancel_orders_total._value.get()
     await cancel_all_live_orders(adapter, sg)
-    after = halt_cancel_orders_total._value.get()
+    after = MetricsRegistry.get().halt_cancel_orders_total._value.get()
 
     assert after - before == 1
