@@ -78,6 +78,7 @@ from hft_platform.core.write_all import write_all
 from hft_platform.hotpath._intrinsics import fence_release, load_acquire, rdtsc, store_release
 from hft_platform.hotpath.ledger import ledger_checksum
 from hft_platform.hotpath.risk import R_JOURNAL_FULL as R_JOURNAL_FULL
+from hft_platform.ipc import SHM_ROOT
 from hft_platform.observability.metrics import get_metrics
 from hft_platform.risk.ledger_journal import JournalCorruptError, JournalError
 
@@ -124,7 +125,7 @@ J_RELEASED: Final = 32
 J_FULL: Final = 48
 J_REFUSED: Final = 56
 
-DEFAULT_SHM_DIR: Final = "/dev/shm"
+DEFAULT_SHM_DIR: Final = os.fspath(SHM_ROOT)
 SEGMENT_SUBDIR: Final = "hotpath_journal"
 DEFAULT_CHECKPOINT_EVERY: Final = 256
 

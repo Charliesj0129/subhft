@@ -43,3 +43,25 @@ A local run of `.venv/bin/python scripts/roadmap/unit06_snapshot_shadow.py --sam
 compared 256 synthetic scenarios over eight symbols. Across 1,000,000 samples
 the kernel, Python comparison and reduce-only policy each had zero mismatches.
 This excludes broker acquisition, durable state and live account reconciliation.
+
+
+## Local broker-boundary rerun on 2026-12-14
+
+`uv run --no-sync python scripts/roadmap/unit06_snapshot_shadow.py --samples 1000000`
+compared one million eight-symbol snapshots across 256 scenarios. The kernel,
+Python comparator and reduce-only policy each had zero mismatches.
+
+| Path | P50 ns | P99 ns | P99.99 ns |
+|---|---:|---:|---:|
+| Kernel snapshot | 1,138 | 4,351 | 12,051,588 |
+| Python snapshot | 12,473 | 43,789 | 24,037,215 |
+| Kernel reduce-only | 843 | 6,477 | 12,055,140 |
+| Python policy | 1,487 | 9,538 | 12,088,609 |
+
+The shared-host run excludes upstream fetching and state publication.
+`uv run --no-sync python -m pytest --no-cov -q tests/unit/test_broker_worker_adapter.py tests/unit/test_broker_worker_pool.py tests/unit/test_broker_worker_shutdown.py tests/unit/test_phantom_broker_lookup.py tests/unit/test_phantom_order_reconciliation.py tests/unit/test_unit06_broker_snapshot.py tests/unit/test_unit06_snapshot_integrity.py tests/unit/test_unit06_unproven_corrections.py tests/unit/test_daily_reconcile.py`
+passed 107 tests. These local checks cannot establish actual broker rate
+compliance, phantom resolution, or zero position and cash drift. Acceptance
+requires authoritative snapshots aligned to the ledger cut, pre-open and
+post-close records, and reconciliation outcomes including unresolved items.
+No broker connection was made.

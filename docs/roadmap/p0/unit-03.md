@@ -596,3 +596,12 @@ normal routing and shutdown. A later confirmed cancellation releases it once.
 The harness exercises a child process exiting before shutdown, checksum and
 write failures, competing writers and rejected operations. These cases cannot
 establish the complete broker population or the zero-defect targets.
+
+## Local broker adapters on 2026-12-14
+
+`uv run --no-sync python -m pytest -q --no-cov tests/unit/test_fubon_open_orders_probe.py tests/unit/test_shioaji_list_open_orders.py tests/unit/test_auto_recovery_fubon.py tests/unit/test_fubon_open_orders.py tests/unit/test_order_adapter_dedup.py tests/unit/test_order_adapter_timeout_dedup.py tests/unit/test_per_symbol_rate_limiter.py`
+passed 127 tests in 32.24 seconds. The tests used broker stand-ins, including
+scripted Fubon order statuses and a mocked Shioaji listing. No broker login
+or order operation was performed. The phantom and rate-limit rows still
+require authoritative end-of-window open orders and broker-wide request and
+rejection counts for the same sessions.
