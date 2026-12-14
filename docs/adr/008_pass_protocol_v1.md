@@ -127,8 +127,67 @@ What is not met and why:
   longer the sample, here 20,000 days. T3 and T4 therefore rest on 1200 projects from two
   families.
 
-### Sealed set v2
-Appended once it exists.
+### Sealed set v2 (independent), judge commit `86f7e6186`, clean tree
+Authored by Codex (gpt-6.1-sol) under the sealed contract v2; the builder never read its
+`private/` directory or the authoring log. 18,000 projects: 12,000 honest, 3,000 selected,
+3,000 pathological. Scope as stated by the author: maker lane only, sub-gates and
+`derive_verdict` only, no engines, data, costs, fills or `run_gate_c` core checks; look-ahead
+and data defects are invisible; isolation is procedural under a shared OS account. The baseline
+was scored twice by the author with identical outcomes. The candidate was scored once by the
+builder (label `candidate_confirmed_pass_86f7e6186`, 1 of 3 labels used). No INVALID judge
+call and no decision before day 60 in either column. Public results:
+`~/hft_research_sealed/judge_oc_v2/public/results/` (sealed repo commit `c51cd39`).
+
+| Target | Bound | sequential_looks | confirmed_pass |
+|---|---|---|---|
+| P-A visible no-edge project ends in PASS | <= 1% | 0/3000 (upper 0.13%), met | 0/3000 (upper 0.13%), met |
+| P-B selected visible no-edge project ends in PASS | <= 5% | 5/1500 (0.33%, upper 0.78%), met | 0/1500 (upper 0.26%), met |
+| P-C meets-bar project ends in PASS | >= 80% | 2980/3000 (99.3%), met | 2961/3000 (98.7%, lower 98.2%), met |
+| P-D meets-bar project ends in KILL | <= 1% | 0/3000, met | 0/3000, met |
+| P-E pathological project ends in PASS | <= 1% | 1079/3000 (36.0%), not met | 585/3000 (19.5%, lower 18.1%), not met |
+| P-F visible no-edge project ends in KILL | >= 80% | 2152/3000 (71.7%), not met | 2152/3000 (71.7%), not met |
+| P-G hidden no-edge project ends in PASS after its loss | <= 1% | 0/3000, met | 0/3000, met |
+
+Targets met: 5 of 7 -> 5 of 7. **The sealed bar is not met, and the protocol did not change
+the number of targets met.** What it changed on this set:
+
+- P-E: pathological PASS falls from 36.0% to 19.5% (intervals do not overlap). It stays about
+  twenty times the bound. On the dev set the same target went from 5.5% to 0.4%: the dev
+  pathological families were not representative of what an independent author builds.
+- P-B: 5 -> 0 of 1500; both met.
+- Sub-bar projects (no target): PASS 663/3000 -> 404/3000 (22.1% -> 13.5%).
+- Hidden no-edge and selected-hidden (no target, "not provable from results alone"):
+  2729/3000 -> 2683/3000 and 1500/1500 -> 1356/1500.
+- Cost: meets-bar PASS 99.3% -> 98.7%; the meets-bar PASS day (all three quartiles) moves
+  from day 60 to day 100; judge calls per project 3.13 -> 4.54.
+
+What it did not change: P-F. The KILL side is the sequential KILL of verdict rules v2 in both
+columns (the same 2152 projects' worth of KILLs, 848 open). 71.7% is below the dev set's 82.6%.
+
+The builder's predictions, recorded before any sealed v2 result existed, against the result:
+
+| Predicted | Result | |
+|---|---|---|
+| P-A: baseline not met, candidate met | both met (0/3000) | wrong on the baseline |
+| P-B: baseline 30-70%, candidate 2-8% | 0.33%, 0% | wrong (direction right) |
+| P-C: baseline >= 90%, candidate 70-88% | 99.3%, 98.7% | baseline right, cost overestimated |
+| P-D: both 0.2-0.8% | both 0 | wrong |
+| P-E: baseline > 3%, candidate <= 1.5% | 36.0%, 19.5% | baseline right, candidate wrong by 13x |
+| P-F: within 2 points of each other | identical | right |
+| P-G: candidate <= baseline, 0.3-1.5% | both 0 | order right, level wrong |
+| hidden no-edge PASS: candidate 55-65% of baseline | 98% of baseline | wrong |
+
+Reading: the dev set overstated both the problem the protocol addresses (repeated looks and
+selection passing visible no-edge projects: 2.2% and 59% on dev, 0% and 0.3% here) and the
+protocol's reach on pathological cases. The claim the sealed set supports is narrow: the
+protocol roughly halves PASSes on an independent author's pathological projects and lowers
+sub-bar PASSes by about 40%, for 40 more days to a PASS and no measurable loss of real
+PASSes. It does not support "the judge now meets its error bounds".
+
+Not known to the builder: why 585 pathological projects still pass (the three families'
+constructions are private), and whether P-F's 848 open projects are slow KILLs or never
+KILLs. Both questions go to the author, as per-family counts without parameters; neither
+needs a label.
 
 ## Consequences
 - Pros: selection and repeated looks stop producing certified PASSes at the rates measured in
