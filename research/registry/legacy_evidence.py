@@ -44,18 +44,27 @@ _CH_KILL_COLUMNS = (
     "scorecard_id",
     "killed_by",
 )
+_CH_KILL_QUERY = (
+    "SELECT kill_id, killed_at, alpha_id, gate, reason, stable_artifact_hash, scorecard_id, killed_by"
+    " FROM audit.alpha_kill_ledger ORDER BY killed_at, kill_id"
+)
 
 
 @dataclass(frozen=True, slots=True)
 class LegacyRun:
+    """A run meta read from ``research/experiments/runs``.
+
+    ``git_commit`` and ``datasets`` come from the run's RunStamp and are None when the run recorded
+    none (every pre-v0 run). ``reproduces`` is the sealed run this one repeats (ADR-009) and is None
+    for a run of its own.
+    """
+
     alpha_id: str
     run_id: str
     timestamp: str
     quarantine: str | None
-    # From the run's RunStamp; None when the run recorded none (every pre-v0 run).
     git_commit: str | None = None
     datasets: tuple[tuple[str, str | None], ...] | None = None
-    # The sealed run this one repeats (ADR-009); None for a run of its own.
     reproduces: str | None = None
 
 
@@ -206,8 +215,7 @@ def read_jsonl_kills(path: Path, known: frozenset[str]) -> list[dict[str, Any]]:
 
 def read_ch_kills(client: Any, known: frozenset[str]) -> list[dict[str, Any]]:
     """Every row of ``audit.alpha_kill_ledger`` (a SELECT; the table is never changed)."""
-    columns = ", ".join(_CH_KILL_COLUMNS)
-    result = client.query(f"SELECT {columns} FROM audit.alpha_kill_ledger ORDER BY killed_at, kill_id")
+    result = client.query(_CH_KILL_QUERY)
     return [_kill_row(dict(zip(_CH_KILL_COLUMNS, row, strict=True)), "clickhouse", known) for row in result.result_rows]
 
 
