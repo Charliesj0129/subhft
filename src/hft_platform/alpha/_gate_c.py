@@ -833,9 +833,6 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             latency_profile=latency_profile,
         )
 
-        # The trading days are fixed before the engine runs and recorded with the run, so a
-        # rerun can be given the same days (config.maker_days) instead of whatever the source
-        # holds by then. A pinned day the source does not hold makes the run INVALID.
         if schedule is not None:
             available = [day.trading_day.isoformat() for day in schedule.days]
         else:
@@ -868,7 +865,6 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
                 pipeline_mode="strict",
             )
         roll = _roll_details(schedule)
-        # MakerEngine reports no config hash; the settings handed to it are the run's configuration.
         engine_settings = _maker_engine_settings(
             instrument=instrument,
             fill_model=fill_model,

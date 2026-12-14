@@ -15,7 +15,10 @@ both outside the checkout:
     out-of-sample holdout by any run, governed or exploratory (a second read
     is flagged, never gated); ``ledger/reproductions.jsonl``, one event per
     rerun of a sealed run compared with it (they say whether a result could
-    be reproduced, never derive a status); ``protocols/``, pre-registrations.
+    be reproduced, never derive a status; the outcome is one of ``REPRODUCTION_OUTCOMES``: REPRODUCED, same inputs
+    and same results; NOT_REPRODUCED, same inputs and a result differs, so the run depends on something the stamp
+    does not record; INPUTS_CHANGED, code, data, config or libraries differ, so the comparison says nothing about
+    reproducibility); ``protocols/``, pre-registrations.
 ``$HFT_RESEARCH_DATA_ROOT`` (default ``~/hft_research_data``)
     datasets; not in git.
 
@@ -42,7 +45,7 @@ from typing import Any
 from uuid import uuid4
 
 from hft_platform.alpha.paths import RepoRootNotFoundError, repo_root
-from hft_platform.alpha.provenance import canonical_sha256 as canonical_sha256  # re-export
+from hft_platform.alpha.provenance import canonical_sha256 as canonical_sha256
 from hft_platform.alpha.provenance import file_sha256
 from hft_platform.core import timebase
 
@@ -63,9 +66,6 @@ HOLDOUT_ACCESS_RELPATH = "ledger/holdout_access.jsonl"
 HOLDOUT_ACCESS_SCHEMA = "holdout_access.v1"
 REPRODUCTIONS_RELPATH = "ledger/reproductions.jsonl"
 REPRODUCTION_SCHEMA = "reproduction_event.v1"
-# REPRODUCED: same inputs, same results. NOT_REPRODUCED: same inputs, a result differs
-# (the run depends on something the stamp does not record). INPUTS_CHANGED: code, data,
-# config or libraries differ, so the comparison says nothing about reproducibility.
 REPRODUCTION_OUTCOMES = ("REPRODUCED", "NOT_REPRODUCED", "INPUTS_CHANGED")
 ROOT_LAYOUT = ("runs", "validations", "ledger", "legacy", "protocols")
 
@@ -258,8 +258,9 @@ def rerun_link(directory: str | Path) -> str | None:
 
     The link is written twice: in the manifest, and in the run stamp inside ``meta.json``, which the
     manifest's hashes cover. Either one makes the directory a rerun, so taking the manifest's copy out
-    does not turn a rerun into a run of its own. A manifest or a sealed meta that cannot be read raises
-    ``ValueError``: "not a rerun" must not be the answer by default.
+    does not turn a rerun into a run of its own. A validation directory has no run meta, so it is not a rerun.
+    A manifest or a sealed meta that cannot be read raises ``ValueError``: "not a rerun" must not be the answer
+    by default.
     """
     manifest_path = Path(directory) / MANIFEST_NAME
     if not manifest_path.is_file():
@@ -268,7 +269,7 @@ def rerun_link(directory: str | Path) -> str | None:
     if link:
         return str(link)
     meta_path = Path(directory) / "meta.json"
-    if not meta_path.is_file():  # a validation directory has no run meta
+    if not meta_path.is_file():
         return None
     return stamp_rerun_link(_read_sealed_object(meta_path, "sealed run meta").get("run_stamp"))
 

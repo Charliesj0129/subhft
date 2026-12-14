@@ -50,6 +50,8 @@ def _maker_engine_settings(
 ) -> dict[str, Any]:
     """The settings the maker lane hands its engine, as plain values. Its hash is the run's config hash.
 
+    MakerEngine reports no config hash, so the settings handed to it are the run's configuration.
+
     Covered here: instrument, fill and cost model with their numbers, the latency profile by name
     and by value, the roll protocol and the trading days run. Not here: the strategy's parameters
     and the engine's defaults (code, covered by the stamp's module hashes) and the ClickHouse
@@ -74,6 +76,10 @@ def _pinned_days(config: ValidationConfig, available: list[str]) -> tuple[list[s
 
     The days to run keep the source's order and each appears once, however the pin lists them:
     a pin says which days, never in which order or how often.
+
+    The trading days are fixed before the engine runs and recorded with the run, so a rerun can be given the same
+    days (``config.maker_days``) instead of whatever the source holds by then. A pinned day the source does not
+    hold makes the run INVALID.
     """
     pinned = getattr(config, "maker_days", None)
     if pinned is None:

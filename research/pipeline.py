@@ -358,6 +358,13 @@ def _promote(
 
 
 def _run_pipeline(args: argparse.Namespace, *, mode: str) -> int:
+    """Run the pipeline for one alpha in ``mode`` and return the process exit code.
+
+    ``--validate-only`` (strict only) measures and seals but never promotes. Unlike ``--no-promote`` (triage) it
+    does not make the flow "passed" on its own, and it still records a KILL. A validate-only run that reached PASS
+    did what it was asked (the factory index step included), so it exits 0; it is still reported as passed=False
+    and promotable=False, because the flow stopped before promotion.
+    """
     explicit_experiments_dir = args.experiments_dir
     root = _fill_path_defaults(args)
     stamp = _stamp()
@@ -379,8 +386,6 @@ def _run_pipeline(args: argparse.Namespace, *, mode: str) -> int:
     skip_gate_b_tests = bool(getattr(args, "skip_gate_b_tests", False)) if not strict_mode else False
     no_promote = bool(getattr(args, "no_promote", False)) if not strict_mode else False
     force_promote = bool(getattr(args, "force_promote", False)) if not strict_mode else False
-    # Strict only: measure and seal, never promote. Unlike --no-promote (triage) it does not make
-    # the flow "passed" on its own and it still records a KILL.
     validate_only = bool(getattr(args, "validate_only", False)) if strict_mode else False
     loaded_profile = _apply_validation_profile(args, strict_mode=strict_mode, notes=notes)
     if strict_mode:
@@ -490,9 +495,6 @@ def _run_pipeline(args: argparse.Namespace, *, mode: str) -> int:
     print(f"[research.pipeline] report: {report_path}")
     print(f"[research.pipeline] mode={mode} passed={flow_pass} promotable={promotable}")
 
-    # A validate-only run that reached PASS did what it was asked (the factory index step
-    # included); it is still reported as passed=False and promotable=False, because the flow
-    # stopped before promotion.
     if flow_pass or allow_gate_fail or (validate_only and bool(validation.passed) and index_rc == 0):
         return 0
     return 2
