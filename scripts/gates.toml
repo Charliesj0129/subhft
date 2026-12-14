@@ -87,6 +87,11 @@ script = "scripts/check_suppressions.py"
 ci = true
 via = "harness-check"
 
+[gate.comment-ratchet-check]
+script = "scripts/check_comment_ratchet.py"
+ci = true
+via = "harness-check"
+
 [gate.commit-msg-check]
 script = "scripts/check_commit_msg.py"
 ci = false
