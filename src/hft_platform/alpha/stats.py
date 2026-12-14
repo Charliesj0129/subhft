@@ -149,6 +149,37 @@ def deflated_sharpe(
     return probabilistic_sharpe(sharpe, observations=observations, benchmark=sr0, skewness=skewness, kurtosis=kurtosis)
 
 
+def peak_drawdown(pnl: Sequence[float] | np.ndarray) -> tuple[float, float]:
+    """``(largest fall, highest peak)`` of the running sum of ``pnl``.
+
+    The fall is measured from the running maximum of the cumulative series, the peak is the
+    highest value that series reaches. Both are in the units of ``pnl``. An empty series gives
+    ``(0.0, 0.0)``.
+    """
+    values = np.asarray(pnl, dtype=np.float64)
+    if values.size == 0:
+        return 0.0, 0.0
+    equity = np.cumsum(values)
+    running_max = np.maximum.accumulate(equity)
+    return float((running_max - equity).max()), float(running_max.max())
+
+
+def drawdown_share_of_peak(pnl: Sequence[float] | np.ndarray) -> float:
+    """Largest drawdown of the running sum of ``pnl`` as a share of its highest peak.
+
+    The one definition behind the ``max_drawdown`` sub-gate, ``MakerEngine``'s ``max_drawdown``
+    and Gate C's core drawdown check (ADR-010). ``0.0`` when the series never fell (or is
+    empty); ``inf`` when it fell and was never above zero, since a loss has no size as a share
+    of a peak that is not there.
+    """
+    fall, peak = peak_drawdown(pnl)
+    if fall <= 0:
+        return 0.0
+    if peak <= 0:
+        return math.inf
+    return fall / peak
+
+
 def sample_skew_kurtosis(values: Sequence[float] | np.ndarray) -> tuple[float, float]:
     """Population skewness and raw kurtosis; ``(0, 3)`` (normal) when undefined."""
     array = np.asarray(values, dtype=np.float64).reshape(-1)

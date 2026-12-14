@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Protocol
 import numpy as np
 import structlog
 
+from hft_platform.alpha.stats import drawdown_share_of_peak
 from hft_platform.contracts.maker_actions import CancelQuote, Hold, PostQuote
 from research.backtest.cost_models import CostModel
 from research.backtest.fill_models import FillModel, QueuePosition
@@ -478,12 +479,10 @@ class MakerEngine:
             sharpe = float(np.mean(daily_returns) / np.std(daily_returns) * np.sqrt(252))
         oos = self._oos_sharpe(daily_returns, self._is_oos_split)
 
-        max_dd = 0.0
-        peak = equity[0]
-        for val in equity:
-            peak = max(peak, val)
-            dd = (peak - val) / max(abs(peak), 1e-9)
-            max_dd = max(max_dd, dd)
+        # ADR-010: the drawdown the max_drawdown sub-gate measures, on the same daily rows.
+        # It used to be each fall over the running peak at that moment, floored at 1e-9, which
+        # reported a first-day loss as the loss times 1e9.
+        max_dd = drawdown_share_of_peak([float(d["pnl_pts"]) for d in daily_pnl])
 
         pnl_per_fill = total_net / total_fills if total_fills > 0 else 0.0
         qf = getattr(self._fill_model, "queue_fraction", None)
