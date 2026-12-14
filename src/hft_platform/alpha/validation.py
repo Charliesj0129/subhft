@@ -68,6 +68,7 @@ from hft_platform.alpha._validation_helpers import (  # noqa: E402, F401
 # Re-export canonical types from _validation_types (single source of truth)
 # ---------------------------------------------------------------------------
 from hft_platform.alpha._validation_types import (  # noqa: E402
+    RERUN_FREE_CONFIG_KEYS,
     GateReport,
     ValidationConfig,
     ValidationResult,
@@ -82,7 +83,7 @@ from hft_platform.alpha.evidence import (  # noqa: E402
 )
 from hft_platform.alpha.gate_c_runtime import GateCRuntime  # noqa: E402
 from hft_platform.alpha.outcomes import Verdict  # noqa: E402
-from hft_platform.alpha.provenance import file_sha256, git_state  # noqa: E402
+from hft_platform.alpha.provenance import config_record, file_sha256, git_state  # noqa: E402
 
 _log = structlog.get_logger(__name__)
 
@@ -144,6 +145,8 @@ def run_alpha_validation(config: ValidationConfig, *, gate_c_runtime: GateCRunti
     experiments_base = _resolve_data_path(root, config.experiments_dir)
     # An unknown run_mode raises here: a typo must not run as governed or silently as exploratory.
     governed = RunMode(config.run_mode) is RunMode.GOVERNED
+    if config.reproduces and not governed:
+        raise ValueError("reproduces names a sealed governed run; only a governed run can repeat it")
     writer, start_commit = _start_governed_run(config, root, Path(experiments_base)) if governed else (None, None)
     validation_dir = _make_validation_artifact_dir(Path(experiments_base), config.alpha_id)
     registry = AlphaDiscoveryRegistry()
@@ -267,7 +270,78 @@ def _start_governed_run(
     evidence = require_governed(git_commit=commit, git_dirty=dirty, profile_name=_profile_name(config))
     if experiments_base.resolve() != evidence:
         raise GovernedRunRefused([f"experiments_dir {experiments_base} is not the evidence root {evidence}"])
+    if config.reproduces:
+        reasons = _rerun_refusals(evidence, config, commit)
+        if reasons:
+            raise GovernedRunRefused(reasons)
     return EvidenceWriter(evidence), commit
+
+
+def _rerun_refusals(evidence: Path, config: ValidationConfig, commit: str | None) -> list[str]:
+    """Why this run may not call itself a rerun of ``config.reproduces``; empty when it may.
+
+    A rerun is sealed but appends no verdict event and its holdout read is not
+    counted as a new look. That is only right when it is the same evaluation
+    again: a sealed run of the same alpha, on the same commit, with the same
+    resolved config (profile content included) and, for a maker run, the same
+    trading days. Anything else is a new evaluation and must run as one.
+    """
+    run_id = str(config.reproduces)
+    if run_id in {"", ".", ".."} or Path(run_id).name != run_id:
+        return [f"reproduces {run_id!r} is not a run id"]
+    run_dir = evidence / "runs" / run_id
+    try:
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        stamp = json.loads((run_dir / "meta.json").read_text(encoding="utf-8")).get("run_stamp") or {}
+    except (OSError, ValueError):
+        return [f"reproduces {run_id!r}: no sealed run with a readable manifest and meta.json under {run_dir}"]
+    reasons = []
+    if manifest.get("alpha_id") != config.alpha_id:
+        reasons.append(f"reproduces {run_id!r} is a run of {manifest.get('alpha_id')!r}, not of {config.alpha_id!r}")
+    if manifest.get("reproduces"):
+        reasons.append(f"reproduces {run_id!r} is itself a rerun; repeat the run it repeats")
+    if not commit or stamp.get("git_commit") != commit:
+        reasons.append(
+            f"reproduces {run_id!r} ran on commit {stamp.get('git_commit')}, this checkout is on {commit}: "
+            "a run on other code is a new evaluation, not a rerun"
+        )
+    reasons.extend(_rerun_config_refusals(run_id, stamp, config))
+    return reasons
+
+
+def _rerun_config_refusals(run_id: str, stamp: dict[str, Any], config: ValidationConfig) -> list[str]:
+    """Why ``config`` is not the config the sealed run ``run_id`` recorded; empty when it is.
+
+    Equal profile names are not equal rules: a recorded profile without its content hash is refused, because the
+    profile may have changed.
+    """
+    invocation = stamp.get("invocation")
+    recorded = invocation.get("config") if isinstance(invocation, dict) else None
+    if not isinstance(invocation, dict) or not isinstance(recorded, dict):
+        return [f"reproduces {run_id!r} did not record its config; it cannot be shown to be the same evaluation"]
+    mine = config_record(config)
+    differing = sorted(
+        key
+        for key in set(recorded) | set(mine)
+        if key not in RERUN_FREE_CONFIG_KEYS and recorded.get(key) != mine.get(key)
+    )
+    reasons = []
+    if differing:
+        reasons.append(f"config differs from the one {run_id!r} recorded in: {', '.join(differing)}")
+    profile = recorded.get("profile")
+    if not (isinstance(profile, dict) and profile.get("sha256")):
+        reasons.append(f"reproduces {run_id!r} did not record its profile's content")
+    engine = invocation.get("engine")
+    days = engine.get("days") if isinstance(engine, dict) else None
+    pinned = list(config.maker_days) if config.maker_days is not None else None
+    if isinstance(days, list):
+        if pinned != [str(day) for day in days]:
+            reasons.append(f"maker_days are not the {len(days)} trading days {run_id!r} ran on")
+    elif isinstance(engine, dict):
+        reasons.append(f"reproduces {run_id!r} recorded engine settings without its trading days")
+    elif pinned is not None:
+        reasons.append(f"maker_days are pinned but {run_id!r} recorded no trading days")
+    return reasons
 
 
 def _record_holdout_access(
@@ -289,7 +363,11 @@ def _record_holdout_access(
             holdout_key=str(key), alpha_id=config.alpha_id, run_id=run_id, mode=RunMode(config.run_mode)
         )
     return writer.record_holdout_access(
-        holdout_key=str(key), alpha_id=config.alpha_id, run_id=run_id, mode=RunMode(config.run_mode)
+        holdout_key=str(key),
+        alpha_id=config.alpha_id,
+        run_id=run_id,
+        mode=RunMode(config.run_mode),
+        reproduces=config.reproduces or None,
     )
 
 
@@ -319,6 +397,12 @@ def _publish_governed_run(
     The tree is checked again here: a run that dirtied it, that ends on a
     different commit than it started on, or whose Gate C stamp does not show
     that same clean commit, is refused before anything reaches the ledger.
+
+    A rerun (``config.reproduces``) is sealed and appends nothing to the
+    verdict ledger: it is the same look repeated, and alpha status derives
+    from the latest verdict event, so its events would move or kill a status
+    without new evidence. What the rerun found goes to the reproduction
+    ledger, written by the caller that compares the two runs.
     """
     commit, dirty = git_state(root)
     stamp: dict[str, Any] = {}
@@ -335,14 +419,17 @@ def _publish_governed_run(
         raise GovernedRunRefused(reasons)
 
     evidence: dict[str, str] = {}
-    sealed = [writer.seal(validation_dir, alpha_id=config.alpha_id, mode=RunMode.GOVERNED, extra={"run_id": run_id})]
+    link = {"reproduces": config.reproduces} if config.reproduces else {}
+    sealed = [
+        writer.seal(validation_dir, alpha_id=config.alpha_id, mode=RunMode.GOVERNED, extra={"run_id": run_id, **link})
+    ]
     if experiment_meta_path:
         sealed.append(
             writer.seal(
                 Path(experiment_meta_path).parent,
                 alpha_id=config.alpha_id,
                 mode=RunMode.GOVERNED,
-                extra={"run_id": run_id, "run_stamp_sha256": canonical_sha256(stamp)},
+                extra={"run_id": run_id, "run_stamp_sha256": canonical_sha256(stamp), **link},
             )
         )
     for manifest in sealed:
@@ -355,6 +442,8 @@ def _publish_governed_run(
         "profile": _profile_name(config),
         "evidence": evidence,
     }
+    if link:
+        return
     for stage, report in reports.items():
         if report.details.get("skipped"):
             continue

@@ -13,6 +13,9 @@ Evidence commands (ADR-005 section 6):
   evidence init                 Create the evidence layout and git init it locally
   evidence import-kills         Archive pre-ledger kills into legacy/kills.jsonl
   evidence audit-stale          Mark runs a registered defect affects (ledger/stale.jsonl)
+  evidence verify [RUN_ID ...]  Check sealed evidence against its manifests
+  evidence compare A B          Compare two sealed runs: inputs first, then every result field
+  evidence reproduce RUN_ID     Rerun a sealed run and record whether it reproduced
 
 `hft alpha` research subcommands (forwarded by the platform CLI, ADR-005):
   alpha {scaffold|search|mine|screen|validate|validate-batch|pipeline|
@@ -67,7 +70,7 @@ Usage: python -m research <command> [options]
 
 Factory:  audit | index
 Pipeline: run  | triage
-Evidence: status | evidence {init|import-kills|audit-stale}
+Evidence: status | evidence {init|import-kills|audit-stale|verify|compare|reproduce}
 Alpha:    alpha {scaffold|search|mine|screen|validate|validate-batch|pipeline|
           batch-correlation|promote-batch} (as `hft alpha`)
 Capability: capability judge-oc --spec <yaml> --out <dir> [--workers N] [--scale F]

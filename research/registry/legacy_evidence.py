@@ -30,6 +30,7 @@ from typing import Any
 
 import yaml
 
+from hft_platform.alpha.evidence import stamp_rerun_link
 from hft_platform.alpha.paths import repo_path
 
 _PYTEST_MARKERS = ("pytest-of-", "/pytest-")
@@ -43,17 +44,28 @@ _CH_KILL_COLUMNS = (
     "scorecard_id",
     "killed_by",
 )
+_CH_KILL_QUERY = (
+    "SELECT kill_id, killed_at, alpha_id, gate, reason, stable_artifact_hash, scorecard_id, killed_by"
+    " FROM audit.alpha_kill_ledger ORDER BY killed_at, kill_id"
+)
 
 
 @dataclass(frozen=True, slots=True)
 class LegacyRun:
+    """A run meta read from ``research/experiments/runs``.
+
+    ``git_commit`` and ``datasets`` come from the run's RunStamp and are None when the run recorded
+    none (every pre-v0 run). ``reproduces`` is the sealed run this one repeats (ADR-009) and is None
+    for a run of its own.
+    """
+
     alpha_id: str
     run_id: str
     timestamp: str
     quarantine: str | None
-    # From the run's RunStamp; None when the run recorded none (every pre-v0 run).
     git_commit: str | None = None
     datasets: tuple[tuple[str, str | None], ...] | None = None
+    reproduces: str | None = None
 
 
 def research_root() -> Path:
@@ -128,22 +140,31 @@ def read_runs(runs_root: Path, known: frozenset[str], *, quarantine: bool = True
                 datasets=tuple((str(k), v if isinstance(v, str) else None) for k, v in datasets.items())
                 if isinstance(datasets, dict)
                 else None,
+                reproduces=stamp_rerun_link(stamp),
             )
         )
     return runs
 
 
 def run_stats(runs: Iterable[LegacyRun]) -> dict[str, dict[str, Any]]:
-    """Per alpha: ``run_count``, ``latest_run_id``, ``latest_timestamp`` and ``quarantined_count``."""
+    """Per alpha: ``run_count``, ``latest_run_id``, ``latest_timestamp``, ``quarantined_count``, ``rerun_count``.
+
+    A rerun (ADR-009) repeats a sealed run to check it. It is counted on its own and is neither a
+    run of the alpha nor its latest run, as in ``ExperimentTracker.list_runs``.
+    """
     per_alpha: dict[str, dict[str, Any]] = {}
     for run in runs:
         if not run.alpha_id:
             continue
         row = per_alpha.setdefault(
-            run.alpha_id, {"run_count": 0, "latest_run_id": "", "latest_timestamp": "", "quarantined_count": 0}
+            run.alpha_id,
+            {"run_count": 0, "latest_run_id": "", "latest_timestamp": "", "quarantined_count": 0, "rerun_count": 0},
         )
         if run.quarantine:
             row["quarantined_count"] += 1
+            continue
+        if run.reproduces:
+            row["rerun_count"] += 1
             continue
         row["run_count"] += 1
         if run.timestamp and run.timestamp >= row["latest_timestamp"]:
@@ -194,8 +215,7 @@ def read_jsonl_kills(path: Path, known: frozenset[str]) -> list[dict[str, Any]]:
 
 def read_ch_kills(client: Any, known: frozenset[str]) -> list[dict[str, Any]]:
     """Every row of ``audit.alpha_kill_ledger`` (a SELECT; the table is never changed)."""
-    columns = ", ".join(_CH_KILL_COLUMNS)
-    result = client.query(f"SELECT {columns} FROM audit.alpha_kill_ledger ORDER BY killed_at, kill_id")
+    result = client.query(_CH_KILL_QUERY)
     return [_kill_row(dict(zip(_CH_KILL_COLUMNS, row, strict=True)), "clickhouse", known) for row in result.result_rows]
 
 
@@ -206,7 +226,8 @@ def combined_run_stats(
 
     ``legacy_run_count`` (``research/experiments/runs``, fixtures quarantined),
     ``governed_run_count`` (``<evidence root>/runs``), their sum ``run_count``,
-    ``quarantined_run_count``, and the latest run across both.
+    ``quarantined_run_count``, ``rerun_count`` (reruns, in neither run count), and the latest
+    run across both that is not a rerun.
     """
     legacy_root = legacy_runs_root if legacy_runs_root is not None else research_root() / "experiments" / "runs"
     known = known if known is not None else known_alpha_ids()
@@ -222,6 +243,7 @@ def combined_run_stats(
             "governed_run_count": int(new.get("run_count", 0)),
             "run_count": int(old.get("run_count", 0)) + int(new.get("run_count", 0)),
             "quarantined_run_count": int(old.get("quarantined_count", 0)),
+            "rerun_count": int(old.get("rerun_count", 0)) + int(new.get("rerun_count", 0)),
             "latest_run_id": str(latest.get("latest_run_id", "")),
             "latest_timestamp": str(latest.get("latest_timestamp", "")),
         }

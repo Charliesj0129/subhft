@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import structlog
 
+from hft_platform.alpha._gate_c_stamp import _maker_engine_settings, _pinned_days, _run_stamp
 from hft_platform.alpha._param_opt import (
     _evaluate_parameter_robustness,
     _evaluate_stress_backtest,
@@ -29,7 +30,6 @@ from hft_platform.alpha._validation_types import GateReport, ValidationConfig
 from hft_platform.alpha.evidence import canonical_sha256
 from hft_platform.alpha.gate_c_runtime import GateCRuntime, GateCRuntimeMissingError
 from hft_platform.alpha.outcomes import Outcome, Verdict, VerdictResult, check_entry, derive_verdict
-from hft_platform.alpha.provenance import build_run_stamp
 from hft_platform.alpha.stats import benjamini_hochberg
 
 logger = structlog.get_logger("alpha.gate_c")
@@ -419,25 +419,6 @@ def _merge_profile_thresholds(base: dict, profile: Any | None, *, strategy_type:
                 value = min(current, value)
         merged[key] = value
     return merged
-
-
-def _run_stamp(
-    data_paths: list[str],
-    config_hash: str,
-    config: ValidationConfig,
-    *,
-    calibration: str | None = None,
-    protocol_sha256: str | None = None,
-) -> dict[str, Any]:
-    profile = getattr(config, "profile", None)
-    return build_run_stamp(
-        data_paths=data_paths,
-        config_hash=config_hash,
-        profile=getattr(profile, "name", None),
-        mode=str(getattr(config, "run_mode", "exploratory")),
-        protocol_sha256=protocol_sha256,
-        calibration=calibration,
-    )
 
 
 _ROLLED_SUFFIX = "_frontmonth"
@@ -853,6 +834,21 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
         )
 
         if schedule is not None:
+            available = [day.trading_day.isoformat() for day in schedule.days]
+        else:
+            available = list(ck_source.available_dates(instrument))
+        run_days, missing_days = _pinned_days(config, available)
+        if missing_days:
+            return _maker_error_report(
+                "gate_c.maker_days", "pinned_days_missing", instrument=instrument, missing=missing_days[:20]
+            )
+        if getattr(config, "maker_days", None) is not None and not run_days:
+            return _maker_error_report("gate_c.maker_days", "pinned_days_empty", instrument=instrument)
+        if schedule is not None and len(run_days) != len(available):
+            keep = set(run_days)
+            schedule = replace(schedule, days=tuple(d for d in schedule.days if d.trading_day.isoformat() in keep))
+
+        if schedule is not None:
             # A scheduled segment without events (a missing month) would
             # shrink the series to fewer contracts, so it is INVALID too.
             try:
@@ -865,9 +861,21 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             result = engine.run(
                 strategy=maker_strategy,
                 instrument=instrument,
+                dates=run_days,
                 pipeline_mode="strict",
             )
         roll = _roll_details(schedule)
+        engine_settings = _maker_engine_settings(
+            instrument=instrument,
+            fill_model=fill_model,
+            queue_fraction=qf,
+            cost_model=cost,
+            latency_profile=latency_profile_name,
+            latency=latency_profile,
+            roll=roll,
+            days=run_days,
+        )
+        maker_config_hash = canonical_sha256(engine_settings)
 
         # --- Maker Gate C: evaluate using maker_scorecard + gate_thresholds ---
         maker_thresholds = _merge_profile_thresholds(
@@ -898,7 +906,7 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             strategy_type="maker",
             result_payload={
                 "run_id": result.run_id,
-                "config_hash": result.config_hash,
+                "config_hash": maker_config_hash,
                 "instrument": instrument,
                 "strategy_name": alpha_id,
                 "engine": "maker_engine",
@@ -954,7 +962,7 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             passed=maker_passed,
             details={
                 "run_id": result.run_id,
-                "config_hash": result.config_hash,
+                "config_hash": maker_config_hash,
                 "engine_type": "maker",
                 "fill_model": result.fill_model,
                 "cost_model": result.cost_model,
@@ -982,7 +990,7 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
         meta_path = tracker.log_run(
             run_id=result.run_id,
             alpha_id=alpha_id,
-            config_hash=result.config_hash,
+            config_hash=maker_config_hash,
             data_paths=resolved_data_paths,
             metrics={
                 "sharpe_is": float(result.sharpe_is),
@@ -1001,14 +1009,16 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             equity=result.equity_curve,
             run_stamp=_run_stamp(
                 resolved_data_paths,
-                result.config_hash,
+                maker_config_hash,
                 config,
                 calibration="uncalibrated",
                 protocol_sha256=roll["protocol_sha256"] if roll else None,
+                engine=engine_settings,
+                data_reads=getattr(ck_source, "reads", None),
             ),
         )
         report.details["experiment_meta_path"] = str(meta_path)
-        return report, result.run_id, result.config_hash, str(scorecard_path), str(meta_path)
+        return report, result.run_id, maker_config_hash, str(scorecard_path), str(meta_path)
     else:
         # --- Taker path: mid-to-mid screening runner, then the fill-priced TakerSim ---
         from hft_platform.alpha.latency_profiles import resolve_profile
