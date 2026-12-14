@@ -756,11 +756,6 @@ _FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
 # a reviewer can check; test_discipline_thread_loops.py fails when an entry no
 # longer matches a real hit, so this table cannot quietly outlive its code.
 _HFT_T001_EXEMPT: dict[tuple[str, str], str] = {
-    ("hft_platform/hotpath/control.py", "RiskPublisher.start.run"): (
-        "run() only calls self.publish(), whose whole body sits in try/except Exception "
-        "(counts the error, closes the daylight-open flag, logger.exception), so nothing escapes "
-        "the loop. Not edited here: risk-side file, outside this change's scope."
-    ),
     ("hft_platform/recorder/writer.py", "DataWriter._start_heartbeat_thread._heartbeat_loop"): (
         "try/finally clears _heartbeat_running on any exit, so the flag cannot outlive the thread, and "
         "_do_heartbeat_check catches its own errors. Residual gap: an error from _schedule_reconnect or "
