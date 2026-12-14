@@ -31,10 +31,8 @@ import pytest
 
 from hft_platform.execution import startup_recon
 from hft_platform.execution.positions import PositionStore
-from hft_platform.execution.startup_recon import (
-    StartupPositionVerifier,
-    startup_recon_not_comparable,
-)
+from hft_platform.execution.startup_recon import StartupPositionVerifier
+from hft_platform.observability.metrics import MetricsRegistry
 
 
 @pytest.fixture(autouse=True)
@@ -139,20 +137,18 @@ class TestPaperRoutingIsNotDrift:
 
         await _recover(verifier, _ckpt(TMFI6=-4, TXFI6=2))
 
-        assert startup_recon_not_comparable._value.get() == 2
+        assert MetricsRegistry.get().startup_recon_not_comparable._value.get() == 2
 
     @pytest.mark.asyncio
     async def test_a_startup_that_verified_nothing_does_not_read_as_a_clean_pass(self) -> None:
         """``startup_recon_status`` 1 means "positions match"; nothing matched."""
-        from hft_platform.execution.startup_recon import startup_recon_status
-
         verifier = StartupPositionVerifier(
             _FakeBrokerClient([]), PositionStore(), checkpoint_path="/fake", order_mode="sim"
         )
 
         await _recover(verifier, _ckpt(TMFI6=-4))
 
-        assert startup_recon_status._value.get() == 2
+        assert MetricsRegistry.get().startup_recon_status._value.get() == 2
 
     @pytest.mark.asyncio
     async def test_a_flat_book_on_both_sides_is_not_reported_as_not_comparable(self) -> None:
@@ -164,7 +160,7 @@ class TestPaperRoutingIsNotDrift:
         result = await _recover(verifier, _ckpt(TMFI6=0))
 
         assert result.mismatches == []
-        assert startup_recon_not_comparable._value.get() == 0
+        assert MetricsRegistry.get().startup_recon_not_comparable._value.get() == 0
 
 
 class TestTheSuppressionIsOneDirectional:

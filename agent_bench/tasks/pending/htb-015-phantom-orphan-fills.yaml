@@ -20,4 +20,5 @@ prompt: |
 variants:
 - name: first_attempt_e516d9a88
   kind: incomplete
-  commit: e516d9a88pending: "hidden tests drive _phantom_lookup_task, _spawn_phantom_bind and BROKER_LOOKUP_PHANTOM_OUTCOMES, which the base lacks; a behavioural probe needs a fake broker that fixes the lookup method name, i.e. prescribes the design"
+  commit: e516d9a88
+  pending: "hidden tests drive _phantom_lookup_task, _spawn_phantom_bind and BROKER_LOOKUP_PHANTOM_OUTCOMES, which the base lacks; a behavioural probe needs a fake broker that fixes the lookup method name, i.e. prescribes the design"

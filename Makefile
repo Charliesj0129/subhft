@@ -125,6 +125,7 @@ typecheck: ## Run mypy type checker
 
 discipline: ## Run AST-based discipline enforcement (HFT-* rules in scripts/check_discipline.py)
 	uv run python scripts/check_discipline.py --ci
+	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_discipline_module_metrics.py
 
 discipline-strict: ## Run discipline enforcement in strict mode (warnings block too)
 	uv run python scripts/check_discipline.py --ci --strict
