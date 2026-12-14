@@ -507,7 +507,27 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--scale", type=float, default=1.0, help="multiply worlds/projects per cell (smoke runs; not for record)"
     )
+    p2 = sub.add_parser("judge-oc-v2", help="judge operating characteristic on project streams and procedures (v2)")
+    p2.add_argument("--spec", required=True, type=Path)
+    p2.add_argument("--out", required=True, type=Path, help="new or empty directory outside the git worktree")
+    p2.add_argument("--workers", type=int, default=4, help=f"worker processes (default 4, cap {MAX_WORKERS})")
+    p2.add_argument("--scale", type=float, default=1.0, help="multiply projects per cell (smoke runs; not for record)")
+    p2.add_argument("--procedures", default=None, help="comma-separated procedure names (default: the baselines)")
+    p3 = sub.add_parser("judge-oc-v2-truth", help="write the v2 truth file from the reference worlds (once)")
+    p3.add_argument("--spec", required=True, type=Path)
+    p3.add_argument("--workers", type=int, default=4, help=f"worker processes (default 4, cap {MAX_WORKERS})")
     args = parser.parse_args(argv)
+    if args.command in ("judge-oc-v2", "judge-oc-v2-truth"):
+        from research.registry import capability_projects
+
+        if args.command == "judge-oc-v2-truth":
+            return capability_projects.run_truth_v2(args.spec, workers=args.workers)
+        if args.scale <= 0:
+            parser.error("--scale must be > 0")
+        names = None if args.procedures is None else [n.strip() for n in args.procedures.split(",") if n.strip()]
+        return capability_projects.run_judge_oc_v2(
+            args.spec, args.out, workers=args.workers, scale=args.scale, procedures=names
+        )
     if args.scale <= 0:
         parser.error("--scale must be > 0")
     return run_judge_oc(args.spec, args.out, workers=args.workers, scale=args.scale)
