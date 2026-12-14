@@ -161,6 +161,11 @@ harness-check: agent-docs-check suppressions-check ## Agent harness gate: agent 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
 	$(PY) scripts/audit_broad_except.py
 
+workspace-gc: ## Plan (or APPLY=1: archive, verify, remove) workspace dirs: make workspace-gc TARGETS="..." ARCHIVE=<dir>
+	@test -n "$(TARGETS)" || { echo "TARGETS=<dirs under ~/hft_worktrees> is required"; exit 2; }
+	@test -n "$(ARCHIVE)" || { echo "ARCHIVE=<existing archive dir> is required"; exit 2; }
+	$(PY) scripts/workspace_gc.py $(TARGETS) --allowed-root $(HOME)/hft_worktrees --allowed-root $(CURDIR)/.runtime/worktrees --archive-root "$(ARCHIVE)" $(if $(APPLY),--apply,)
+
 git-bundle-backup: ## Verified git bundle backup to DEST (existing dir OUTSIDE the repo; required)
 	@test -n "$(DEST)" || { echo "DEST=<existing dir outside the repo> is required"; exit 2; }
 	$(PY) scripts/git_bundle_backup.py --dest "$(DEST)"
@@ -253,7 +258,7 @@ clean-all: clean ## Clean everything
 # CI Simulation
 # ============================================================================
 
-ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check coverage ## Run full CI pipeline locally
+ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check bandit coverage ## Run full CI pipeline locally
 
 .PHONY: test-unit-ci coverage-branch-gate coverage-domain coverage-markdown test-integration-ci test-clickhouse-writer-smoke
 .PHONY: perf-gate-default perf-gate-recorder-io perf-gate-risk-heavy
@@ -315,16 +320,22 @@ render-incident-timeline-json: ## Render incident timeline JSON from nightly_tra
 render-incident-timeline-md: ## Render incident timeline markdown from nightly_trace.jsonl
 	PYTHONPATH=src $(PY) scripts/render_incident_timeline.py nightly_trace.jsonl --format md --out diagnostics_timeline.md
 
-security-audit: ## Dependency security scan with pip-audit fallback to pip check
+PIP_AUDIT_IGNORE := PYSEC-2026-4403 PYSEC-2026-4404 PYSEC-2026-4405 PYSEC-2026-4406
+
+security-audit: ## Dependency security scan with pip-audit fallback to pip check (PIP_AUDIT_IGNORE: orjson 3.13.0 advisories with no fixed release, 2026-12-13)
 	@set -e; \
 	if uv run python -c "import pip_audit" >/dev/null 2>&1; then \
-		rc=0; uv run python -m pip_audit --progress-spinner off > audit-output.txt || rc=$$?; \
+		rc=0; uv run python -m pip_audit --progress-spinner off $(foreach id,$(PIP_AUDIT_IGNORE),--ignore-vuln $(id)) > audit-output.txt || rc=$$?; \
 		cat audit-output.txt; exit $$rc; \
 	else \
 		echo "pip-audit unavailable; fallback to pip check" > audit-output.txt; \
 		rc=0; uv run python -m pip check >> audit-output.txt || rc=$$?; \
 		cat audit-output.txt; exit $$rc; \
 	fi
+
+.PHONY: bandit
+bandit: ## Code security scan, the same command as the CI Security Scan job
+	uv run bandit -r src/hft_platform/ -c pyproject.toml -ll -q
 
 latency-audit: ## Validate alpha scorecards declare latency profile + pass Gate D 80% tolerance
 	uv run python -m hft_platform.alpha.latency_audit --strict
