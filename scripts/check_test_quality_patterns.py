@@ -70,6 +70,57 @@ def _is_blanket_except_pass(handler: ast.ExceptHandler) -> bool:
     return len(handler.body) == 1 and isinstance(handler.body[0], ast.Pass)
 
 
+def _threading_names(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """Names bound to the ``threading`` module and to ``threading.Event`` anywhere in *tree*."""
+    modules: set[str] = set()
+    event_classes: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update((alias.asname or alias.name) for alias in node.names if alias.name == "threading")
+        elif isinstance(node, ast.ImportFrom) and node.module == "threading":
+            event_classes.update((alias.asname or alias.name) for alias in node.names if alias.name == "Event")
+    return modules, event_classes
+
+
+def _is_threading_event_call(node: ast.AST, modules: set[str], event_classes: set[str]) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id in event_classes
+    return (
+        isinstance(func, ast.Attribute)
+        and func.attr == "Event"
+        and isinstance(func.value, ast.Name)
+        and func.value.id in modules
+    )
+
+
+def _has_wait_timeout(call: ast.Call) -> bool:
+    values = [*call.args, *(kw.value for kw in call.keywords if kw.arg == "timeout")]
+    return any(not _is_none_expr(value) for value in values)
+
+
+def _collect_anonymous_event_waits(py_file: Path, tree: ast.Module) -> list[str]:
+    """Flag ``threading.Event().wait(timeout)``: an Event nobody holds can never be set, so it is a sleep."""
+    modules, event_classes = _threading_names(tree)
+    if not modules and not event_classes:
+        return []
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "wait"
+            and _is_threading_event_call(node.func.value, modules, event_classes)
+            and _has_wait_timeout(node)
+        ):
+            violations.append(
+                f"  {py_file}:{node.lineno} anonymous Event wait is a wall-clock sleep ('{ast.unparse(node)}')"
+            )
+    return violations
+
+
 def _collect_violations(py_file: Path, node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
     violations: list[str] = []
     for child in ast.walk(node):
@@ -101,12 +152,14 @@ def main() -> int:
             continue
         for node in _iter_collectable_test_nodes(tree):
             violations.extend(_collect_violations(py_file, node))
+        violations.extend(_collect_anonymous_event_waits(py_file, tree))
 
     if violations:
         print("Weak test quality patterns found:")
         for line in violations:
             print(line)
         print("\nReplace tautologies and blanket swallow blocks with assertions that prove a concrete postcondition.")
+        print("Replace an anonymous 'threading.Event().wait(timeout)' sleep with a named Event the other thread sets.")
         return 1
 
     print("No weak test quality patterns found.")
