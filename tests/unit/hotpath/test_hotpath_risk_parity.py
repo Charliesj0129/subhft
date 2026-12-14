@@ -607,8 +607,8 @@ def hermetic_env(mp: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _warm_kernels() -> None:
-    """Compile the kernels outside the 30 s per-test timeout: a cold numba build is ~80 s."""
+def _warm_kernels(compiled_kernels: None) -> None:
+    """Load the kernels outside the per-test timeout; the session fixture builds them once for all workers."""
     with pytest.MonkeyPatch.context() as mp:
         hermetic_env(mp)
         make_hot_path()
