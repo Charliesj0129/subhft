@@ -1,3 +1,12 @@
+"""Configuration dataclasses of the alpha validation flow.
+
+``RERUN_FREE_CONFIG_KEYS`` are the config fields in which a rerun may differ from the run it repeats, and why each
+is safe: ``reproduces`` is the link itself; ``project_root`` and ``experiments_dir`` say where the checkout and the
+evidence root are (the code identity is the commit, and a governed run can only write to the evidence root);
+``maker_days`` is checked against the days the original actually ran. Every other field must be equal, the profile
+content included.
+"""
+
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -6,6 +15,14 @@ from typing import Any
 
 @dataclass(frozen=True)
 class ValidationConfig:
+    """The settings of one validation run.
+
+    ``reproduces`` is the run_id of the sealed run this one repeats (``evidence reproduce``). A rerun is the same
+    look at the same data, not new evidence; its ledger events carry the link. ``maker_days`` are the trading days
+    (ISO dates) the maker lane runs on; None means every day the source holds when the run starts. A rerun pins the
+    days of the run it repeats, and a pinned day the source no longer holds makes the run INVALID.
+    """
+
     alpha_id: str
     data_paths: list[str]
     is_oos_split: float = 0.7
@@ -69,20 +86,10 @@ class ValidationConfig:
     # "governed" publishes to the evidence root and the verdict ledger
     # (alpha.evidence); "exploratory" runs are labelled and never reach the ledger.
     run_mode: str = "exploratory"
-    # run_id of the sealed run this one repeats (``evidence reproduce``). A rerun is the
-    # same look at the same data, not new evidence; its ledger events carry the link.
     reproduces: str | None = None
-    # Trading days (ISO dates) the maker lane runs on; None = every day the source holds
-    # when the run starts. A rerun pins the days of the run it repeats; a pinned day the
-    # source no longer holds makes the run INVALID.
     maker_days: tuple[str, ...] | None = None
 
 
-# Config fields in which a rerun may differ from the run it repeats, and why each is safe:
-# ``reproduces`` is the link itself; ``project_root`` and ``experiments_dir`` say where the
-# checkout and the evidence root are (the code identity is the commit, and a governed run
-# can only write to the evidence root); ``maker_days`` is checked against the days the
-# original actually ran. Every other field must be equal, the profile content included.
 RERUN_FREE_CONFIG_KEYS: tuple[str, ...] = ("reproduces", "project_root", "experiments_dir", "maker_days")
 
 

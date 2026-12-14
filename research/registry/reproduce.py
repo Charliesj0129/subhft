@@ -26,6 +26,10 @@ appends no verdict event (``alpha.validation``): it is the same look repeated. A
 rerun runs on the commit the original used; a run on other code is a new evaluation
 and goes through the pipeline, after which ``evidence compare`` can set the two side
 by side.
+
+The config identity leaves out ``VOLATILE_CONFIG_KEYS``, the keys a rerun may differ in. They are defined once
+next to ``ValidationConfig`` (``RERUN_FREE_CONFIG_KEYS``, with the reason for each) and checked by
+``validation._rerun_refusals`` before a rerun is allowed to start.
 """
 
 from __future__ import annotations
@@ -42,14 +46,8 @@ from hft_platform.alpha import provenance
 from hft_platform.alpha._validation_types import RERUN_FREE_CONFIG_KEYS, ValidationConfig
 from hft_platform.alpha.evidence import MANIFEST_NAME, EvidenceWriter, GovernedRunRefused, is_sealed
 
-# Config keys left out of the config identity: the ones a rerun may differ in, defined once
-# next to ``ValidationConfig`` (``RERUN_FREE_CONFIG_KEYS``, with the reason for each) and
-# checked by ``validation._rerun_refusals`` before a rerun is allowed to start.
 VOLATILE_CONFIG_KEYS: tuple[str, ...] = RERUN_FREE_CONFIG_KEYS
 
-# Path pattern -> why the field may differ between two runs of the same inputs. A pattern
-# matches the path equal to it and every path below it (``a.b`` masks ``a.b``, ``a.b.c``,
-# ``a.b[0]``). Nothing else is masked.
 MASKED_PATHS: dict[str, str] = {
     "backtest_report.details.run_id": "a new id per run",
     "backtest_report.details.scorecard_path": "contains the run id",
@@ -70,7 +68,10 @@ class ReproduceError(RuntimeError):
 
 @dataclass(frozen=True)
 class SealedRun:
-    """One sealed ``runs/<run_id>/`` directory, read after its manifest verified."""
+    """One sealed ``runs/<run_id>/`` directory, read after its manifest verified.
+
+    ``arrays`` holds the sha256 of each ``*.npy`` present, by file name.
+    """
 
     run_id: str
     directory: Path
@@ -78,7 +79,7 @@ class SealedRun:
     stamp: dict[str, Any]
     report: dict[str, Any]
     scorecard: dict[str, Any]
-    arrays: dict[str, str]  # sha256 of each ``*.npy`` present, by file name
+    arrays: dict[str, str]
 
 
 class _Absent:
@@ -91,9 +92,6 @@ class _Absent:
 _ABSENT = _Absent()
 
 
-# --- loading ----------------------------------------------------------------------------------------------------
-
-
 def _run_directory(root: Path, run_id: str) -> Path:
     if not run_id or run_id in {".", ".."} or Path(run_id).name != run_id:
         raise ReproduceError(f"{run_id!r} is not a run id")
@@ -101,10 +99,13 @@ def _run_directory(root: Path, run_id: str) -> Path:
 
 
 def _changed_files(directory: Path) -> list[str]:
-    """Files that no longer match the manifest of the sealed ``directory``; an unreadable manifest is itself changed."""
+    """Files that no longer match the manifest of the sealed ``directory``.
+
+    An unreadable manifest (not JSON, or not the manifest's shape) is itself changed.
+    """
     try:
         return EvidenceWriter.verify(directory)
-    except (ValueError, AttributeError):  # not JSON, or not the manifest's shape
+    except (ValueError, AttributeError):
         return [MANIFEST_NAME]
 
 
@@ -177,9 +178,6 @@ def verify_all(root: Path, run_ids: Sequence[str] | None = None) -> dict[str, li
     return {directory.relative_to(root).as_posix(): _changed_files(directory) for directory in directories}
 
 
-# --- inputs -----------------------------------------------------------------------------------------------------
-
-
 def _recorded_config(stamp: Mapping[str, Any]) -> Mapping[str, Any] | None:
     invocation = stamp.get("invocation")
     config = invocation.get("config") if isinstance(invocation, Mapping) else None
@@ -187,7 +185,12 @@ def _recorded_config(stamp: Mapping[str, Any]) -> Mapping[str, Any] | None:
 
 
 def input_identity(stamp: Mapping[str, Any]) -> dict[str, Any]:
-    """What a run's result depends on, one entry per input group; ``None`` = the stamp did not record it."""
+    """What a run's result depends on, one entry per input group; ``None`` = the stamp did not record it.
+
+    The data group is the content digest (windows and row hashes), not the digest over the whole read provenance:
+    that one also covers dedup statistics of the context days, which can differ between two runs that were given
+    the same rows. The rules group is the profile's content, because its name alone does not say what the floors were.
+    """
     identity: dict[str, Any] = {}
 
     clean = stamp.get("git_commit") and stamp.get("git_dirty") is False
@@ -213,9 +216,6 @@ def input_identity(stamp: Mapping[str, Any]) -> dict[str, Any]:
     if not datasets and (reads is None or reads.get("rows_hashed") is not True):
         identity["data"] = None
     else:
-        # The content digest (windows and row hashes), not the digest over the whole read
-        # provenance: that one also covers dedup statistics of the context days, which can
-        # differ between two runs that were given the same rows.
         identity["data"] = {
             "datasets": dict(datasets),
             "data_reads_content_sha256": reads.get("content_sha256") if reads is not None else None,
@@ -226,7 +226,6 @@ def input_identity(stamp: Mapping[str, Any]) -> dict[str, Any]:
 
     recorded_profile = config.get("profile") if config is not None else None
     profile_sha256 = recorded_profile.get("sha256") if isinstance(recorded_profile, Mapping) else None
-    # The profile's content is the rule set. Its name alone does not say what the floors were.
     identity["rules"] = (
         {
             "profile": stamp.get("profile"),
@@ -254,11 +253,13 @@ def compare_inputs(original: Mapping[str, Any], rerun: Mapping[str, Any]) -> dic
     }
 
 
-# --- results ----------------------------------------------------------------------------------------------------
-
-
 def is_masked(path: str) -> bool:
-    """True when ``path`` is a masked path or lies below one."""
+    """True when ``path`` is a masked path or lies below one.
+
+    ``MASKED_PATHS`` maps a path pattern to why the field may differ between two runs of the same inputs. A pattern
+    matches the path equal to it and every path below it (``a.b`` masks ``a.b``, ``a.b.c``, ``a.b[0]``). Nothing
+    else is masked.
+    """
     return any(path == pattern or path.startswith((f"{pattern}.", f"{pattern}[")) for pattern in MASKED_PATHS)
 
 
@@ -364,11 +365,11 @@ def reproduction_event(original: SealedRun, rerun: SealedRun) -> dict[str, Any]:
     }
 
 
-# --- rerun ------------------------------------------------------------------------------------------------------
-
-
 def _default_load_profile(name: str) -> Any:
-    # Imported here: it pulls in the whole pipeline, which only a rerun needs.
+    """Load the pipeline profile called ``name``.
+
+    Imported here because it pulls in the whole pipeline, which only a rerun needs.
+    """
     from research.pipeline import _load_pipeline_profile
 
     return _load_pipeline_profile(name)
@@ -405,10 +406,12 @@ def rebuild_config(
     ``project_root``, ``experiments_dir`` and ``reproduces`` come from the arguments,
     ``run_mode`` is forced to ``governed``, and ``maker_days`` is pinned to the trading
     days the original's engine settings recorded, so the rerun reads the same days and
-    not whatever the source holds by now; engine settings without days are refused (a
-    run with no engine settings, the taker lane, has no days to pin). A field the current ``ValidationConfig``
+    not whatever the source holds by now; engine settings without days (a maker run stamped
+    before the days were recorded) are refused (a run with no engine settings, the taker lane,
+    has no days to pin). A field the current ``ValidationConfig``
     does not have means a newer version wrote the record, and a profile that loads to
     other content than the recorded sha256 is a different rule set: both are refused.
+    JSON has no tuples, so a list is restored to a tuple where the config declares one.
     """
     record = _recorded_config(stamp)
     if record is None:
@@ -432,15 +435,12 @@ def rebuild_config(
     if isinstance(days, list):
         overrides["maker_days"] = tuple(str(day) for day in days)
     elif isinstance(engine, Mapping):
-        # A maker run stamped before the days were recorded: unpinned, the rerun would read
-        # whatever the source holds today and still call itself the same evaluation.
         raise ReproduceError("the stamp records engine settings without the trading days the run used")
     tuples = _tuple_field_names(ValidationConfig)
     kwargs: dict[str, Any] = {}
     for name, value in record.items():
         if name == "profile" or name in overrides:
             continue
-        # JSON has no tuples: restore them where the config declares one.
         kwargs[name] = tuple(value) if isinstance(value, list) and name in tuples else value
     required = [
         name
@@ -470,7 +470,7 @@ def _load_recorded_profile(recorded: Any, load_profile: Callable[[str], Any] | N
 
 
 def _default_runner(config: ValidationConfig) -> Any:
-    # Imported here: heavy, and only a rerun needs it.
+    """Run the validation for ``config``; imported here because it is heavy and only a rerun needs it."""
     from hft_platform.alpha.validation import run_alpha_validation
     from research.backtest.gate_c_runtime import build_gate_c_runtime
 

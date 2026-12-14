@@ -42,8 +42,7 @@ from hft_platform.alpha.paths import RepoRootNotFoundError, repo_root
 from hft_platform.alpha.status import derive_status, effective_status, ledger_events_by_alpha, status_basis
 from research.registry import legacy_evidence, reproduce, stale_audit
 
-# ``evidence compare`` / ``evidence reproduce`` exit codes by outcome; 2 is any error.
-_OUTCOME_RC = {"REPRODUCED": 0, "NOT_REPRODUCED": 1, "INPUTS_CHANGED": 3}
+_EVIDENCE_EXIT_CODE_BY_OUTCOME = {"REPRODUCED": 0, "NOT_REPRODUCED": 1, "INPUTS_CHANGED": 3}
 _COMPARE_PATHS_SHOWN = 20
 _CLI_ERRORS = (reproduce.ReproduceError, EvidenceRootError, RepoRootNotFoundError, ValueError, OSError)
 
@@ -289,7 +288,7 @@ def _finish_comparison(root: Path, event: dict[str, Any], *, as_json: bool) -> i
         print(json.dumps({"evidence_root": str(root), **event}, indent=2, sort_keys=True))
     else:
         _print_comparison(root, event)
-    return _OUTCOME_RC[event["outcome"]]
+    return _EVIDENCE_EXIT_CODE_BY_OUTCOME[event["outcome"]]
 
 
 def cmd_evidence_compare(args: argparse.Namespace) -> int:
@@ -303,9 +302,13 @@ def cmd_evidence_compare(args: argparse.Namespace) -> int:
 
 
 def cmd_evidence_reproduce(args: argparse.Namespace) -> int:
+    """Rerun a sealed run and record the comparison; any error exits 2.
+
+    The rerun prints as it works, so its output goes to stderr: stdout carries only this command's own output
+    (``--json`` must parse).
+    """
     try:
         root = evidence_root()
-        # The rerun prints as it works; stdout carries only this command's own output (``--json`` must parse).
         with redirect_stdout(sys.stderr):
             record = reproduce.reproduce(args.run_id, root=root, project_root=repo_root())
     except _CLI_ERRORS as exc:

@@ -310,7 +310,11 @@ def _rerun_refusals(evidence: Path, config: ValidationConfig, commit: str | None
 
 
 def _rerun_config_refusals(run_id: str, stamp: dict[str, Any], config: ValidationConfig) -> list[str]:
-    """Why ``config`` is not the config the sealed run ``run_id`` recorded; empty when it is."""
+    """Why ``config`` is not the config the sealed run ``run_id`` recorded; empty when it is.
+
+    Equal profile names are not equal rules: a recorded profile without its content hash is refused, because the
+    profile may have changed.
+    """
     invocation = stamp.get("invocation")
     recorded = invocation.get("config") if isinstance(invocation, dict) else None
     if not isinstance(invocation, dict) or not isinstance(recorded, dict):
@@ -326,7 +330,6 @@ def _rerun_config_refusals(run_id: str, stamp: dict[str, Any], config: Validatio
         reasons.append(f"config differs from the one {run_id!r} recorded in: {', '.join(differing)}")
     profile = recorded.get("profile")
     if not (isinstance(profile, dict) and profile.get("sha256")):
-        # Equal names are not equal rules: without the content hash the profile may have changed.
         reasons.append(f"reproduces {run_id!r} did not record its profile's content")
     engine = invocation.get("engine")
     days = engine.get("days") if isinstance(engine, dict) else None
