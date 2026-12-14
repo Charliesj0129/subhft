@@ -39,12 +39,9 @@ from scipy.stats import t as student_t
 from hft_platform.alpha._sub_gates.common import _to_daily_series, _to_traded_daily_series
 from hft_platform.alpha.stats import sample_skew_kurtosis
 
-# One-sided confidence a FAIL must reach before it can kill.
 KILL_CONFIDENCE = 0.995
 _Z = float(norm.ppf(KILL_CONFIDENCE))
 _TRADING_DAYS_PER_YEAR = 252.0
-# Lags (trading days) of serial correlation the standard errors allow for,
-# unless the thresholds carry the profile's own block size.
 _DEFAULT_LAGS = 5
 
 ESTIMATE = "estimate"
@@ -65,8 +62,6 @@ ROBUSTNESS_GATES = frozenset(
         "gate_c.max_drawdown",
     }
 )
-# How far a Gate C core value may sit from the same quantity recomputed from
-# the daily rows and still be treated as that quantity.
 _CORE_VALUE_REL_TOL = 0.02
 
 
@@ -75,6 +70,10 @@ class _NoEvidence(Exception):
 
 
 def _lags(thresholds: Mapping[str, Any]) -> int:
+    """Trading days of serial correlation the standard errors allow for.
+
+    The profile's own block size when the thresholds carry one, else ``_DEFAULT_LAGS``.
+    """
     return max(1, int(thresholds.get("block_bootstrap_block_size_days", _DEFAULT_LAGS)))
 
 
@@ -91,6 +90,7 @@ def _t(n: int) -> float:
 
 
 def _same_quantity(recomputed: float, reported: float) -> None:
+    """Accept a Gate C core value within ``_CORE_VALUE_REL_TOL`` of the same quantity recomputed from the daily rows."""
     if not math.isclose(recomputed, reported, rel_tol=_CORE_VALUE_REL_TOL, abs_tol=1e-6):
         raise _NoEvidence(f"reported value {reported:.6g} is not what the daily rows give ({recomputed:.6g})")
 
@@ -181,9 +181,6 @@ def _day_rows(result: Any, key: str) -> tuple[np.ndarray, np.ndarray]:
     return _series(pnl[d] for d in dates), _series(count[d] for d in dates)
 
 
-# --- one evidence test per estimate gate ------------------------------------
-
-
 def _sharpe_threshold(result: Any, thresholds: Mapping[str, Any], metrics: Mapping[str, Any]) -> dict[str, Any]:
     daily = _series(_to_daily_series(result.daily_pnl))
     upper, se, _ = _sharpe_upper_annual(daily, _lags(thresholds))
@@ -261,9 +258,6 @@ def _fill_quality(result: Any, thresholds: Mapping[str, Any], metrics: Mapping[s
     if not math.isclose(ratio, reported_ppf, rel_tol=1e-6, abs_tol=1e-9):
         raise _NoEvidence("pnl_per_fill does not match the daily rows")
     return {"powered": upper < min_ppf, "upper_bound": upper, "threshold": min_ppf, "standard_error": se}
-
-
-# --- Gate C's own maker checks: same quantities, same tests -----------------
 
 
 def _core_sharpe(result: Any, thresholds: Mapping[str, Any], metrics: Mapping[str, Any]) -> dict[str, Any]:
