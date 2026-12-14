@@ -83,8 +83,8 @@ async def test_reconciliation_includes_pending_recovery_positions():
 
 
 @pytest.mark.asyncio
-async def test_reconciliation_dedupes_duplicate_code_across_broker_position_types():
-    """Duplicate Shioaji code across stock/futopt snapshots must not be summed.
+async def test_reconciliation_rejects_duplicate_code_across_broker_position_types():
+    """Duplicate Shioaji code across stock/futopt snapshots is ambiguous.
 
     AccountGateway concatenates stock_account and futopt_account positions. When
     both account facets return the same literal code, reconciliation runs at
@@ -113,9 +113,9 @@ async def test_reconciliation_dedupes_duplicate_code_across_broker_position_type
         storm_guard=StormGuard(),
     )
 
-    await service.sync_portfolio()
-
-    assert service._last_discrepancies == []
+    with pytest.raises(ValueError, match="broker position code collision"):
+        await service.sync_portfolio()
+    assert service.positions_verified_mono_ns == 0
 
 
 @pytest.mark.asyncio

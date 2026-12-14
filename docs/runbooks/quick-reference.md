@@ -168,7 +168,7 @@ docker compose logs --tail=200 hft-engine
 ```
 
 處置：
-- 檢查 `config/strategy_limits.yaml`、`config/risk.yaml`。
+- 檢查 `config/base/strategy_limits.yaml`、`config/risk.yaml`。
 - 驗證策略輸入是否超限。
 
 ## 8) 時間偏移 / 未來時間資料
@@ -294,7 +294,7 @@ HFT_ARCHIVE_RETENTION_DAYS=7 docker compose restart wal-loader
 ## 14) WAL DLQ 回補（`insert_failed_after_retries`）
 
 徵兆：
-- `.wal/dlq/` 出現大量 `*.jsonl`（代表 WAL 批次最終未成功寫入 CH）。
+- `.wal/dlq/` 可能含舊版 loader 產生的失敗批次；目前失敗批次會留在原始 WAL 重試。
 - `recorder_insert_batches_total{result=~"failed_after_retry|failed_no_client"}` 增加。
 
 快速處置：
@@ -305,7 +305,7 @@ make wal-dlq-status
 # 2) 先 dry-run 驗證（不搬檔、不寫入）
 make wal-dlq-replay-dry-run MAX_FILES=50
 
-# 3) 正式回補（可先小批）
+# 3) 先核對舊 DLQ、待處理及已封存 WAL 與 ClickHouse，確認不會重複入帳後才回補
 make wal-dlq-replay MAX_FILES=50
 
 # 4) 若有殘留 manifest 暫存檔，清理孤兒 .tmp
@@ -314,6 +314,7 @@ make wal-manifest-tmp-cleanup MIN_AGE_SECONDS=300
 
 注意：
 - `MAX_FILES` 建議先小批次（例如 50）驗證後再全量。
+- 舊版可能同時保留 WAL 和 DLQ 副本；DLQ 回補不經 WAL dedup，dry-run 不能證明不會重複。
 - `wal-dlq-replay` 成功後檔案會移至 archive；失敗檔保留於 DLQ。
 
 ## 15) Quote Schema 不符（Version Mismatch）

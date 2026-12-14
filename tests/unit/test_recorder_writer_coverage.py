@@ -7,15 +7,23 @@ _sanitize_timestamps, _sanitize_columnar, heartbeat, shutdown, get_status.
 
 import asyncio
 import warnings
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from hft_platform.recorder.writer import DataWriter
+from tests.unit.time_stub import sleepless_time
+from tests.unit.wal_timer_guard import guard_wal_timer_threads
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _wal_timer_threads_end_with_the_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    yield from guard_wal_timer_threads(monkeypatch)
 
 
 @pytest.fixture()
@@ -886,8 +894,8 @@ async def test_shutdown_without_wal_batch_writer(writer):
 
 
 @patch("hft_platform.recorder.writer.clickhouse_connect")
-@patch("hft_platform.recorder.writer.time.sleep")
-def test_connect_sets_metrics_on_success(mock_sleep, mock_ch, tmp_path):
+@patch("hft_platform.recorder.writer.time", new_callable=sleepless_time)
+def test_connect_sets_metrics_on_success(stub_time, mock_ch, tmp_path):
     mock_client = MagicMock()
     mock_ch.get_client.return_value = mock_client
 
@@ -905,8 +913,8 @@ def test_connect_sets_metrics_on_success(mock_sleep, mock_ch, tmp_path):
 
 
 @patch("hft_platform.recorder.writer.clickhouse_connect")
-@patch("hft_platform.recorder.writer.time.sleep")
-def test_connect_sets_metrics_to_zero_on_failure(mock_sleep, mock_ch, tmp_path):
+@patch("hft_platform.recorder.writer.time", new_callable=sleepless_time)
+def test_connect_sets_metrics_to_zero_on_failure(stub_time, mock_ch, tmp_path):
     mock_ch.get_client.side_effect = ConnectionError("refused")
 
     with patch.dict("os.environ", {"HFT_CLICKHOUSE_ENABLED": "1", "HFT_CH_MAX_RETRIES": "1"}):
@@ -919,8 +927,8 @@ def test_connect_sets_metrics_to_zero_on_failure(mock_sleep, mock_ch, tmp_path):
 
 
 @patch("hft_platform.recorder.writer.clickhouse_connect")
-@patch("hft_platform.recorder.writer.time.sleep")
-def test_connect_retries_with_backoff(mock_sleep, mock_ch, tmp_path):
+@patch("hft_platform.recorder.writer.time", new_callable=sleepless_time)
+def test_connect_retries_with_backoff(stub_time, mock_ch, tmp_path):
     """Connect retries on failure then succeeds."""
     mock_client = MagicMock()
     mock_ch.get_client.side_effect = [ConnectionError("fail"), mock_client]
@@ -938,8 +946,8 @@ def test_connect_retries_with_backoff(mock_sleep, mock_ch, tmp_path):
 
 
 @patch("hft_platform.recorder.writer.clickhouse_connect")
-@patch("hft_platform.recorder.writer.time.sleep")
-def test_connect_with_native_fallback(mock_sleep, mock_ch, tmp_path):
+@patch("hft_platform.recorder.writer.time", new_callable=sleepless_time)
+def test_connect_with_native_fallback(stub_time, mock_ch, tmp_path):
     """Connect falls back to HTTP when native interface not supported."""
     mock_client = MagicMock()
     mock_ch.get_client.side_effect = [Exception("unrecognized client type native"), mock_client]

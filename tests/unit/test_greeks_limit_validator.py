@@ -27,12 +27,12 @@ def test_validator_passes_when_disabled():
     assert ok is True and reason == ""
 
 
-def test_validator_passes_when_no_provider():
+def test_validator_rejects_when_no_provider():
     from hft_platform.risk.greeks_limit_validator import GreeksLimitValidator
 
     v = GreeksLimitValidator({"greeks_limits": {"enabled": True, "net_delta_lots": 10}}, None)
     ok, reason = v.check(MagicMock())
-    assert ok is True
+    assert (ok, reason) == (False, "GREEKS_UNAVAILABLE")
 
 
 def test_validator_passes_within_limits():
@@ -169,8 +169,8 @@ def test_validator_passes_theta_above_floor():
     assert reason == ""
 
 
-def test_validator_passes_when_provider_raises_exception():
-    """If simulated_greeks_after raises, validator logs warning and returns (True, '') (lines 31-33)."""
+def test_validator_rejects_when_provider_raises_exception():
+    """An unavailable snapshot cannot establish that a limit is satisfied."""
     from hft_platform.risk.greeks_limit_validator import GreeksLimitValidator
 
     provider = MagicMock()
@@ -181,5 +181,4 @@ def test_validator_passes_when_provider_raises_exception():
         provider,
     )
     ok, reason = v.check(MagicMock())
-    assert ok is True
-    assert reason == ""
+    assert (ok, reason) == (False, "GREEKS_UNAVAILABLE")

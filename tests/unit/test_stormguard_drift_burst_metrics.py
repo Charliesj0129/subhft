@@ -45,7 +45,7 @@ def test_drift_burst_metrics_exist_with_expected_types_and_labels() -> None:
 def _guard_with_mock_metrics(metrics):
     from hft_platform.risk.storm_guard import StormGuard
 
-    guard = StormGuard.__new__(StormGuard)
+    guard = StormGuard()
     guard.metrics = metrics
     return guard
 

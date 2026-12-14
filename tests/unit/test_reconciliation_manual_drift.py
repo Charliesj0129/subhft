@@ -105,8 +105,8 @@ def test_clear_symbol_positions_default_clears_all_strategies_for_symbol():
 
 
 @pytest.mark.asyncio
-async def test_auto_correct_removes_manual_phantom_without_restart(guard):
-    """End-to-end: MANUAL -1 local + broker flat should self-heal via auto-correct."""
+async def test_manual_drift_stays_held_without_independent_proof(guard):
+    """A broker-flat snapshot alone does not prove the manual close."""
     client = MagicMock()
     # Broker reports no TMFE6 position (user closed it manually).
     client.get_positions.return_value = []
@@ -135,11 +135,13 @@ async def test_auto_correct_removes_manual_phantom_without_restart(guard):
 
     # First sync: crosses broker_zero debounce (=1) and triggers HALT path.
     await svc.sync_portfolio()
-    # Second sync: streak hits auto-correct threshold and clears MANUAL entry.
+
     await svc.sync_portfolio()
 
     manual_key = f"default:{MANUAL_STRATEGY_ID}:TMFE6"
-    assert manual_key not in store.positions, "MANUAL phantom position must be cleared by auto-correct without restart"
-    # Reconciliation state should also reset.
-    assert svc._halt_triggered is False
-    assert svc._critical_drift_streak == 0
+    assert manual_key in store.positions
+    assert svc._halt_triggered is True
+    assert guard.reconciliation_hold is True
+    await svc.sync_portfolio()
+    assert svc._halt_triggered is True
+    assert guard.reconciliation_hold is True

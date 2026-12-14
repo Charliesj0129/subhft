@@ -428,7 +428,7 @@ class TestPerSymbolRateLimiter:
     def test_window_expiry_resets(self):
         rl = PerSymbolRateLimiter(soft_limit=3, hard_limit=5, window_s=1.0)
         # Insert old timestamps
-        rl._windows["2330"] = deque([timebase.now_s() - 2.0] * 5)
+        rl._windows["2330"] = deque([timebase.monotonic_ns() / 1_000_000_000 - 2.0] * 5)
         assert rl.check("2330") == PerSymbolRateResult.OK
 
     def test_per_symbol_isolation(self):

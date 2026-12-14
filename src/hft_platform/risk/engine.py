@@ -1,9 +1,11 @@
 import asyncio
 import collections
+import copy
 import dataclasses
 import os
 import threading
 import time
+from numbers import Integral
 from typing import Any
 
 import yaml
@@ -22,6 +24,7 @@ from hft_platform.contracts.strategy import (
 from hft_platform.core import timebase
 from hft_platform.core.background_tasks import spawn_retained
 from hft_platform.core.pricing import PriceScaleProvider
+from hft_platform.gateway.dedup import RefusalReleaseLedger
 from hft_platform.observability.latency import LatencyRecorder
 from hft_platform.observability.metrics import MetricsRegistry, cap_reject_reason
 from hft_platform.risk.storm_guard import StormGuard
@@ -33,9 +36,22 @@ from hft_platform.risk.validators import (
     PositionLimitValidator,
     PriceBandValidator,
     RiskValidator,
+    _reduces_with_pending,
 )
 
 logger = get_logger("risk_engine")
+_VALID_INTENT_TYPES = (IntentType.NEW, IntentType.AMEND, IntentType.CANCEL, IntentType.FORCE_FLAT)
+_VALID_SIDES = (Side.BUY, Side.SELL)
+_NO_RECOVERY_MAP = object()
+
+
+def _checked_position_qty(value: Any) -> int:
+    if type(value) is int:
+        return value
+    if isinstance(value, bool) or not isinstance(value, Integral):
+        raise TypeError("position quantity is not an integer")
+    return int(value)
+
 
 # Serialises the command-id counter when the per-engine opt-in lock (HFT_RISK_CMD_ID_LOCK) is off.
 # `+= 1` on an attribute is a read-modify-write: without the GIL two threads can take one id.
@@ -122,10 +138,17 @@ class RiskEngine:
         "_dlq_drain_interval",
         "_dlq_drain_counter",
         "_position_provider",
+        "_pending_provider",
+        "_config_reload_failed",
+        "_config_reload_lock",
+        "_config_state_lock",
+        "_config_generation",
         "_rejection_sink",
         "_greeks_validator",
+        "_greeks_provider",
         "_oq_full_consecutive",
         "_oq_full_halt_threshold",
+        "_seen_new_ledger",
         "__dict__",
     )
 
@@ -140,6 +163,7 @@ class RiskEngine:
         position_provider: Any | None = None,
         rejection_sink: asyncio.Queue | None = None,
         greeks_provider: Any | None = None,
+        pending_provider: Any | None = None,
     ):
         self.config_path = config_path
         self.intent_queue = intent_queue  # Input
@@ -158,21 +182,35 @@ class RiskEngine:
             default=default_reject_every,
         )
         self._position_provider = position_provider
+        self._pending_provider = pending_provider
+        self._config_reload_failed = False
+        self._config_reload_lock = threading.Lock()
+        self._config_state_lock = threading.Lock()
+        self._config_generation = 0
 
         # Validators — Bug 21: share position_provider so each validator can bypass
         # its gate when the order strictly reduces |net_position| (cover / exit).
         _pos_provider = self._current_strategy_symbol_net_position
         self.validators: list[RiskValidator] = [
             PriceBandValidator(self.config, price_scale_provider),
-            MaxNotionalValidator(self.config, price_scale_provider, position_provider=_pos_provider),
-            PerSymbolNotionalValidator(self.config, price_scale_provider, position_provider=_pos_provider),
+            MaxNotionalValidator(
+                self.config, price_scale_provider, position_provider=_pos_provider, pending_provider=pending_provider
+            ),
+            PerSymbolNotionalValidator(
+                self.config, price_scale_provider, position_provider=_pos_provider, pending_provider=pending_provider
+            ),
             PositionLimitValidator(
                 self.config,
                 price_scale_provider,
                 position_provider=_pos_provider,
+                pending_provider=pending_provider,
             ),
-            DailyLossLimitValidator(self.config, price_scale_provider, position_provider=_pos_provider),
-            ExpiringContractValidator(self.config, price_scale_provider, position_provider=_pos_provider),
+            DailyLossLimitValidator(
+                self.config, price_scale_provider, position_provider=_pos_provider, pending_provider=pending_provider
+            ),
+            ExpiringContractValidator(
+                self.config, price_scale_provider, position_provider=_pos_provider, pending_provider=pending_provider
+            ),
         ]
         shared_scale_cache: dict[str, int] = {}
         for validator in self.validators:
@@ -214,15 +252,26 @@ class RiskEngine:
         # Gradual queue-full degradation: STORM first, HALT after N consecutive failures
         self._oq_full_consecutive: int = 0
         self._oq_full_halt_threshold: int = int(os.getenv("HFT_ORDER_QUEUE_FULL_HALT_THRESHOLD", "3"))
-        self._greeks_validator = None
-        if greeks_provider is not None:
+        self._seen_new_ledger = RefusalReleaseLedger()
+        self._greeks_provider = greeks_provider
+        self._greeks_validator: Any | None = None
+        self._configure_greeks(self.config)
+        self.log_effective_thresholds("boot")
+
+    def _configure_greeks(self, config: dict[str, Any]) -> None:
+        enabled = bool(config.get("greeks_limits", {}).get("enabled", False))
+        if self._greeks_provider is not None or enabled:
             try:
                 from hft_platform.risk.greeks_limit_validator import GreeksLimitValidator
 
-                self._greeks_validator = GreeksLimitValidator(self.config, greeks_provider)
+                self._greeks_validator = GreeksLimitValidator(config, self._greeks_provider)
             except ImportError:
+                if enabled:
+                    raise
+                self._greeks_validator = None
                 logger.warning("greeks_limit_validator_unavailable")
-        self.log_effective_thresholds("boot")
+        else:
+            self._greeks_validator = None
 
     # Per-strategy keys a validator reads; anything else under ``strategies``
     # belongs to the strategy itself, not to the gate.
@@ -284,8 +333,8 @@ class RiskEngine:
     def _fast_path_exempt(self, intent: Any) -> bool:
         """True for an intent that bypasses FastGate.
 
-        CANCEL, FORCE_FLAT, and any order that strictly shrinks the strategy's
-        net position in the symbol: the exits the Python validators exempt.
+        CANCEL, FORCE_FLAT, and orders that shrink the strategy's net position
+        without crossing flat: the exits the Python validators exempt.
         """
         intent_type = int(getattr(intent, "intent_type", IntentType.NEW))
         if intent_type in (int(IntentType.CANCEL), int(IntentType.FORCE_FLAT)):
@@ -296,28 +345,69 @@ class RiskEngine:
             return False
         try:
             net = self._current_strategy_symbol_net_position(symbol, str(getattr(intent, "strategy_id", "")))
+            return _reduces_with_pending(net, intent, self._pending_provider)
         except Exception:  # noqa: BLE001 — unknown position: not provably reducing
             return False
-        if net == 0:
-            return False
-        signed = qty if int(getattr(intent, "side", 0)) == int(Side.BUY) else -qty
-        return abs(net + signed) < abs(net)
 
     def _current_strategy_symbol_net_position(self, symbol: str, strategy_id: str) -> int:
         provider = self._position_provider
         if provider is None:
-            return 0
+            raise RuntimeError("position provider unavailable")
         if callable(provider):
-            return int(provider(symbol, strategy_id) or 0)
+            return _checked_position_qty(provider(symbol, strategy_id))
 
-        positions = getattr(provider, "positions", {})
+        recovery = getattr(provider, "_recovery_positions", _NO_RECOVERY_MAP)
+        lock = getattr(provider, "_fill_lock", None)
+        if recovery is not _NO_RECOVERY_MAP:
+            if not isinstance(recovery, dict):
+                raise RuntimeError("recovery positions unavailable")
+
+            if lock is None or not lock.acquire(blocking=False):
+                raise RuntimeError("position snapshot unavailable")
+            try:
+                net_qty = 0
+                for pos in provider.positions.values():
+                    pos_symbol = pos.symbol
+                    if not isinstance(pos_symbol, str) or not pos_symbol:
+                        raise ValueError("position has invalid symbol")
+                    if pos_symbol != symbol:
+                        continue
+                    owner = pos.strategy_id
+                    if not isinstance(owner, str) or not owner:
+                        raise ValueError("position has invalid strategy")
+                    if owner == strategy_id:
+                        net_qty += _checked_position_qty(pos.net_qty)
+                for entry in recovery.values():
+                    if not isinstance(entry, dict):
+                        raise ValueError("invalid recovery position")
+                    entry_symbol = entry.get("symbol")
+                    if not isinstance(entry_symbol, str) or not entry_symbol:
+                        raise ValueError("recovery position has no symbol")
+                    if entry_symbol != symbol:
+                        continue
+                    owner = entry.get("strategy_id")
+                    if not isinstance(owner, str) or not owner:
+                        raise ValueError("recovery position has invalid strategy")
+                    if owner == strategy_id:
+                        net_qty += _checked_position_qty(entry["net_qty"])
+                return net_qty
+            finally:
+                lock.release()
+
+        positions = provider.positions
         net_qty = 0
         for pos in positions.values():
-            if getattr(pos, "symbol", None) != symbol:
+            pos_symbol = pos.symbol
+            if not isinstance(pos_symbol, str) or not pos_symbol:
+                raise ValueError("position has invalid symbol")
+            if pos_symbol != symbol:
                 continue
-            if getattr(pos, "strategy_id", strategy_id) != strategy_id:
+            owner = pos.strategy_id
+            if not isinstance(owner, str) or not owner:
+                raise ValueError("position has invalid strategy")
+            if owner != strategy_id:
                 continue
-            net_qty += int(getattr(pos, "net_qty", 0) or 0)
+            net_qty += _checked_position_qty(pos.net_qty)
         return net_qty
 
     @staticmethod
@@ -338,11 +428,8 @@ class RiskEngine:
     def _init_fast_gate(self) -> Any | None:
         if not self._bool_env(os.getenv("HFT_RISK_FAST_GATE", "0"), default=False):
             return None
-        try:
-            from hft_platform.risk.fast_gate import FastGate
-        except ImportError as exc:  # pragma: no cover - import/jit environment dependent
-            logger.warning("FastGate unavailable; disabling", error=str(exc))
-            return None
+
+        from hft_platform.risk.fast_gate import FastGate
 
         defaults = self.config.get("global_defaults", {})
         risk_cfg = self.config.get("risk", {})
@@ -365,18 +452,14 @@ class RiskEngine:
             )
         )
         create_shm = self._bool_env(os.getenv("HFT_RISK_FAST_GATE_CREATE_SHM", "0"), default=False)
-        try:
-            gate = FastGate(max_price=max_price_scaled, max_qty=max_qty, create_shm=create_shm, price_scale=scale)
-            logger.info(
-                "FastGate enabled",
-                max_price_scaled=max_price_scaled,
-                max_qty=max_qty,
-                create_shm=create_shm,
-            )
-            return gate
-        except (OSError, RuntimeError) as exc:  # pragma: no cover - environment dependent
-            logger.warning("FastGate init failed; disabling", error=str(exc))
-            return None
+        gate = FastGate(max_price=max_price_scaled, max_qty=max_qty, create_shm=create_shm, price_scale=scale)
+        logger.info(
+            "FastGate enabled",
+            max_price_scaled=max_price_scaled,
+            max_qty=max_qty,
+            create_shm=create_shm,
+        )
+        return gate
 
     def load_config(self) -> None:
         with open(self.config_path, "r") as f:
@@ -388,14 +471,30 @@ class RiskEngine:
         has_thresholds = getattr(sg, "config_has_thresholds", None)
         if reload_thresholds is None or has_thresholds is None:
             return
-        try:
-            if has_thresholds(self.config):
-                reload_thresholds(self.config)
-        except Exception:  # noqa: BLE001 - keep the built-in thresholds rather than fail boot
-            logger.error("stormguard_config_apply_failed", exc_info=True)
+
+        if has_thresholds(self.config):
+            reload_thresholds(self.config)
+
+    def _begin_config_reload(self) -> int | None:
+        with self._config_state_lock:
+            acquired = self._config_reload_lock.acquire(blocking=False)
+            self._config_reload_failed = True
+            self._config_generation += 1
+            return self._config_generation if acquired else None
+
+    def _finish_config_reload(self, generation: int) -> bool:
+        with self._config_state_lock:
+            if self._config_generation == generation:
+                self._config_reload_failed = False
+                return True
+            return False
 
     def reload_config(self) -> None:
         """Re-read strategy_limits.yaml and update validators with new thresholds."""
+        generation = self._begin_config_reload()
+        if generation is None:
+            logger.warning("risk_config_reload_already_running")
+            return
         try:
             old_config = self.config
             self.load_config()
@@ -409,12 +508,15 @@ class RiskEngine:
                 if old_defaults.get(key) != new_defaults.get(key):
                     changed[key] = {"old": old_defaults.get(key), "new": new_defaults.get(key)}
 
-            self.on_config_reload(new_config)
+            self._apply_config_reload(new_config)
 
             # Reload StormGuard thresholds
             if hasattr(self.storm_guard, "reload_thresholds"):
                 self.storm_guard.reload_thresholds(new_config)
             self.log_effective_thresholds("sighup")
+            if not self._finish_config_reload(generation):
+                logger.warning("risk_config_reload_superseded_retry_required")
+                return
 
             logger.info(
                 "Risk config reloaded via SIGHUP",
@@ -423,6 +525,8 @@ class RiskEngine:
             )
         except Exception as exc:
             logger.error("Risk config reload failed", error=str(exc))
+        finally:
+            self._config_reload_lock.release()
 
     def on_config_reload(self, new_config: dict[str, Any]) -> None:
         """Callback invoked by ConfigWatcher when strategy_limits.yaml changes.
@@ -430,7 +534,22 @@ class RiskEngine:
         Updates internal config and clears all validator caches so that
         subsequent checks pick up the new limits.
         """
+        generation = self._begin_config_reload()
+        if generation is None:
+            raise RuntimeError("risk config reload already running")
+        try:
+            snapshot = copy.deepcopy(new_config)
+            self._apply_config_reload(snapshot)
+            if hasattr(self.storm_guard, "reload_thresholds"):
+                self.storm_guard.reload_thresholds(snapshot)
+            if not self._finish_config_reload(generation):
+                logger.warning("risk_config_reload_superseded_retry_required")
+        finally:
+            self._config_reload_lock.release()
+
+    def _apply_config_reload(self, new_config: dict[str, Any]) -> None:
         self.config = new_config
+        self._configure_greeks(new_config)
         for v in self.validators:
             # Delegate to the validator, which rebinds config, clears caches AND
             # re-derives the scalars it snapshotted in __init__. This loop used
@@ -459,9 +578,11 @@ class RiskEngine:
 
         while self.running:
             intent_dequeued = False
+            first_sight = True
             try:
                 intent: OrderIntent = await self.intent_queue.get()
                 intent_dequeued = True
+                first_sight = self._first_sight(intent)
 
                 # TTL expiry check — reject stale intents before evaluation
                 if intent.ttl_ns > 0 and intent.timestamp_ns > 0:
@@ -476,7 +597,9 @@ class RiskEngine:
                             ttl_ms=intent.ttl_ns / 1_000_000,
                         )
                         self._emit_reject_metric(intent.strategy_id, "TTL_EXPIRED")
-                        if self._rejection_sink is not None:
+                        if self._rejection_sink is not None and self._may_send_feedback(
+                            intent, first_sight, "TTL_EXPIRED"
+                        ):
                             try:
                                 self._rejection_sink.put_nowait(
                                     RiskFeedback(
@@ -539,7 +662,9 @@ class RiskEngine:
                         except Exception:
                             pass
                         self._emit_reject_metric(intent.strategy_id, "HALT_BLOCKED_POST_APPROVE")
-                        if self._rejection_sink is not None:
+                        if self._rejection_sink is not None and self._may_send_feedback(
+                            intent, first_sight, "HALT_BLOCKED_POST_APPROVE"
+                        ):
                             try:
                                 self._rejection_sink.put_nowait(
                                     RiskFeedback(
@@ -581,7 +706,9 @@ class RiskEngine:
                     logger.warning("Order Rejected by Risk", sid=intent.strategy_id, reason=decision.reason_code)
                     self._emit_reject_metric(intent.strategy_id, decision.reason_code)
                     # In real system: Feedback to strategy via side channel
-                    if self._rejection_sink is not None:
+                    if self._rejection_sink is not None and self._may_send_feedback(
+                        intent, first_sight, decision.reason_code
+                    ):
                         try:
                             self._rejection_sink.put_nowait(
                                 RiskFeedback(
@@ -615,7 +742,9 @@ class RiskEngine:
                     self.metrics.risk_engine_error_total.labels(error_type=_cap_error_type(e)).inc()
                 except Exception:  # noqa: BLE001 — metric failure must not mask original error
                     pass
-                if self._rejection_sink is not None:
+                if self._rejection_sink is not None and self._may_send_feedback(
+                    intent, first_sight, "risk_engine_error"
+                ):
                     try:
                         self._rejection_sink.put_nowait(
                             RiskFeedback(
@@ -635,33 +764,63 @@ class RiskEngine:
                 if intent_dequeued:
                     self.intent_queue.task_done()
 
+    def _first_sight(self, intent: OrderIntent) -> bool:
+        """False for a NEW this engine already handled, True for anything else.
+
+        A strategy increments its pending counter once per NEW and
+        ``on_risk_feedback`` decrements on the feedback alone. A repeat of a NEW
+        already approved (a live order) or already fed back must therefore get no
+        rejection feedback: it would free the original order's slot, or release
+        the same slot twice. Only a NEW ever took a slot, so other intent types
+        always count as first sight.
+        """
+        if getattr(intent, "intent_type", None) != IntentType.NEW:
+            return True
+        ledger = getattr(self, "_seen_new_ledger", None)
+        if ledger is None:
+            ledger = RefusalReleaseLedger()
+            self._seen_new_ledger = ledger
+        return ledger.claim(intent.strategy_id, intent.intent_id, getattr(intent, "idempotency_key", ""))
+
+    def _may_send_feedback(self, intent: OrderIntent, first_sight: bool, reason: str) -> bool:
+        """True when a rejection of ``intent`` may be fed back to the strategy."""
+        if self._rejection_sink is None:
+            return False
+        if first_sight:
+            return True
+        logger.warning(
+            "risk_rejection_of_repeat_not_fed_back",
+            intent_id=getattr(intent, "intent_id", 0),
+            strategy_id=getattr(intent, "strategy_id", ""),
+            symbol=getattr(intent, "symbol", ""),
+            reason=reason,
+        )
+        return False
+
     def _revalidate_for_dlq(self, cmd: OrderCommand) -> bool:
         """Full risk re-validation for DLQ replay.
 
         Returns True if the command is still safe to replay, False if it should
-        be dropped.  Runs ALL validators so that price moves, accumulated daily
-        loss, notional limits, etc. are all re-checked against current state.
-        StormGuard HALT/STORM handling is done in ``_drain_order_dlq`` at the
-        batch level (Bug 25 fix there) so this method does not re-consult it.
+        be dropped. Use the complete current decision, including the reload
+        latch, fast gate, StormGuard and optional Greeks gate.
         """
         intent = cmd.intent
         # Cancel / force-flat orders are always safe to replay.
         if intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT):
             return True
 
-        for v in self.validators:
-            ok, reason = v.check(intent)
-            if not ok:
-                logger.warning(
-                    "risk_dlq_revalidation_rejected",
-                    cmd_id=cmd.cmd_id,
-                    strategy_id=intent.strategy_id,
-                    symbol=intent.symbol,
-                    reason=reason,
-                )
-                self.metrics.risk_dlq_revalidation_rejected_total.inc()
-                return False
-        return True
+        decision = self.evaluate(intent)
+        if decision.approved:
+            return True
+        logger.warning(
+            "risk_dlq_revalidation_rejected",
+            cmd_id=cmd.cmd_id,
+            strategy_id=intent.strategy_id,
+            symbol=intent.symbol,
+            reason=decision.reason_code,
+        )
+        self.metrics.risk_dlq_revalidation_rejected_total.inc()
+        return False
 
     def _send_dlq_rejection(self, cmd: OrderCommand, reason: str) -> None:
         """Send RiskFeedback for a DLQ entry that will not be retried.
@@ -703,11 +862,10 @@ class RiskEngine:
 
     def _cmd_reduces_position(self, cmd: OrderCommand) -> bool:
         """Bug 25 helper: True iff replaying this DLQ command strictly reduces
-        ``|net_position|``. Used to preserve cover orders through HALT/STORM
-        clears so a stuck short/long can still unwind.
+        ``|net_position|`` without crossing flat. Used to preserve cover orders
+        through HALT/STORM clears so a stuck short/long can still unwind.
 
-        Mirrors StormGuard._intent_reduces_position; returns False conservatively
-        when no position_provider is available.
+        Returns False conservatively when no position_provider is available.
         """
         intent = cmd.intent
         if self._position_provider is None:
@@ -725,10 +883,8 @@ class RiskEngine:
             # callable and the object shape, and is what StormGuard,
             # GatewayPolicy and every validator already use.
             current = int(self._current_strategy_symbol_net_position(intent.symbol, intent.strategy_id))
-        except (TypeError, AttributeError, ValueError):
-            # Narrowed from a bare except, and loud: a provider that cannot
-            # answer means reducing orders silently lose their protection, so
-            # it must not be invisible the way the TypeError above was.
+            return _reduces_with_pending(current, intent, self._pending_provider)
+        except Exception:
             logger.warning(
                 "cmd_reduces_position_provider_failed",
                 symbol=getattr(intent, "symbol", ""),
@@ -736,10 +892,6 @@ class RiskEngine:
                 exc_info=True,
             )
             return False
-        if current == 0:
-            return False
-        signed = int(intent.qty if intent.side == Side.BUY else -intent.qty)
-        return abs(current + signed) < abs(current)
 
     def _drain_order_dlq(self) -> None:
         """Drain stale-filtered DLQ entries back into order_queue.
@@ -855,11 +1007,40 @@ class RiskEngine:
             self.metrics.risk_dlq_drained_total.inc(drained)
 
     def evaluate(self, intent: Any) -> RiskDecision:  # noqa: C901
+        config_generation = self._config_generation
         price = getattr(intent, "price", None)
-        if price is not None and not isinstance(price, int):
+        if price is not None and (isinstance(price, bool) or not isinstance(price, int)):
             self._emit_trace("risk_reject", intent, {"stage": "type_check", "reason": "FLOAT_PRICE"})
             return self._reject(intent, "FLOAT_PRICE")
 
+        intent_type = getattr(intent, "intent_type", None)
+        if (
+            isinstance(intent_type, bool)
+            or not (isinstance(intent_type, int) or isinstance(intent_type, Integral))
+            or intent_type not in _VALID_INTENT_TYPES
+        ):
+            self._emit_trace("risk_reject", intent, {"stage": "type_check", "reason": "INVALID_INTENT_TYPE"})
+            return self._reject(intent, "INVALID_INTENT_TYPE")
+        if price is None and intent_type != IntentType.CANCEL:
+            self._emit_trace("risk_reject", intent, {"stage": "type_check", "reason": "INVALID_PRICE_TYPE"})
+            return self._reject(intent, "INVALID_PRICE_TYPE")
+        if self._config_reload_failed and intent_type not in (IntentType.CANCEL, IntentType.FORCE_FLAT):
+            self._emit_trace("risk_reject", intent, {"stage": "config", "reason": "RISK_CONFIG_RELOAD_FAILED"})
+            return self._reject(intent, "RISK_CONFIG_RELOAD_FAILED")
+        qty = getattr(intent, "qty", None)
+        if intent_type != IntentType.CANCEL and (
+            isinstance(qty, bool) or not (isinstance(qty, int) or isinstance(qty, Integral))
+        ):
+            self._emit_trace("risk_reject", intent, {"stage": "type_check", "reason": "INVALID_QTY_TYPE"})
+            return self._reject(intent, "INVALID_QTY_TYPE")
+        side = getattr(intent, "side", None)
+        if intent_type != IntentType.CANCEL and (
+            isinstance(side, bool)
+            or not (isinstance(side, int) or isinstance(side, Integral))
+            or side not in _VALID_SIDES
+        ):
+            self._emit_trace("risk_reject", intent, {"stage": "type_check", "reason": "INVALID_SIDE"})
+            return self._reject(intent, "INVALID_SIDE")
         # Exit exemptions are applied before consulting FastGate.
         fast_path_exempt = self._fast_gate is not None and self._fast_path_exempt(intent)
         if self._fast_gate is not None and not fast_path_exempt:
@@ -881,6 +1062,16 @@ class RiskEngine:
             self._emit_trace("risk_reject", intent, {"stage": "storm_guard", "reason": reason})
             return self._reject(intent, reason)
 
+        if (
+            reason in ("HALT_REDUCE_ONLY", "STORM_REDUCE_ONLY")
+            and isinstance(qty, Integral)
+            and int(qty) > 0
+            and not self._fast_path_exempt(intent)
+        ):
+            reason = "STORMGUARD_REDUCE_UNVERIFIED"
+            self._emit_trace("risk_reject", intent, {"stage": "storm_guard", "reason": reason})
+            return self._reject(intent, reason)
+
         # 2. Hard validators
         for v in self.validators:
             ok, reason = v.check(intent)
@@ -896,11 +1087,17 @@ class RiskEngine:
         # Check if DailyLossLimitValidator triggered HALT after the validator loop
         self._check_daily_loss_halt()
 
-        if self._greeks_validator is not None:
+        if self._greeks_validator is not None and intent_type not in (IntentType.CANCEL, IntentType.FORCE_FLAT):
             ok, reason = self._greeks_validator.check(intent)
             if not ok:
                 self._emit_trace("risk_reject", intent, {"stage": "greeks_limit", "reason": reason})
                 return self._reject(intent, reason)
+
+        if intent_type not in (IntentType.CANCEL, IntentType.FORCE_FLAT) and (
+            self._config_reload_failed or config_generation != self._config_generation
+        ):
+            self._emit_trace("risk_reject", intent, {"stage": "config", "reason": "RISK_CONFIG_CHANGED"})
+            return self._reject(intent, "RISK_CONFIG_CHANGED")
 
         self._emit_trace("risk_approve", intent, {"stage": "evaluate"})
         decision = RiskDecision(True, intent)

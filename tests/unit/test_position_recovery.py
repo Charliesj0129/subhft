@@ -43,6 +43,7 @@ def _taipei_clock(when: datetime):
 def _make_store():
     store = MagicMock()
     store.positions = {}
+    store.fill_generation = 0
     return store
 
 
@@ -118,6 +119,11 @@ def _write_checkpoint(path, trading_date, positions):
     from hft_platform.execution.positions import Position
 
     store = MagicMock()
+    store.snapshot_checkpoint_state.side_effect = lambda: (
+        *store.snapshot_positions_with_recovery(),
+        store._peak_equity_scaled,
+        store._total_realized_pnl_scaled,
+    )
     store.positions = {}
     store._peak_equity_scaled = 0
     store._total_realized_pnl_scaled = 0
@@ -171,7 +177,7 @@ def test_recover_dual_source_match(tmp_path):
     )
 
 
-def test_recover_minor_discrepancy_auto_corrects(tmp_path):
+def test_recover_minor_discrepancy_halts_without_proof(tmp_path):
     from hft_platform.execution.startup_recon import StartupPositionVerifier
 
     ckpt_path = str(tmp_path / "ckpt.json")
@@ -186,18 +192,9 @@ def test_recover_minor_discrepancy_auto_corrects(tmp_path):
     )
     result = asyncio.run(verifier.recover(trading_date="20260325", account_id="test"))
     assert result.source == "dual"
-    assert result.auto_corrected == 1
-    assert result.halted is False
-    # Auto-corrected to broker qty (1005) via load_recovery
-    store.load_recovery.assert_called_once_with(
-        account_id="test",
-        symbol="2330",
-        net_qty=1005,
-        avg_price_scaled=0,
-        realized_pnl_scaled=0,
-        fees_scaled=0,
-        strategy_id="",
-    )
+    assert result.auto_corrected == 0
+    assert result.halted is True
+    store.load_recovery.assert_not_called()
 
 
 def test_recover_critical_discrepancy_halts(tmp_path):
@@ -285,7 +282,7 @@ def test_recover_broker_unavailable_checkpoint_only(tmp_path):
     result = asyncio.run(verifier.recover(trading_date="20260325", account_id="test"))
     assert result.source == "checkpoint_only"
     assert result.positions_loaded == 1
-    assert result.halted is False
+    assert result.halted is True
 
 
 def test_recover_both_unavailable_halts(tmp_path):
