@@ -445,7 +445,7 @@ class AutoRecoveryCoordinator:
             return self._fail(RESULT_STRATEGY_SEED_FAILED, repr(exc), cancels, corrections)
 
         if self._hotpath is not None:
-            if not await self._hotpath.prepare_recovery():
+            if await self._hotpath.prepare_recovery() is not True:
                 return self._fail(RESULT_INTERNAL_ERROR, "hotpath_reseed_failed", cancels, corrections)
             if self._stopped:
                 return self._fail(RESULT_INTERNAL_ERROR, "recovery stopped", cancels, corrections)
@@ -657,13 +657,22 @@ class AutoRecoveryCoordinator:
             from hft_platform.hotpath.control import arm_trading
 
             state = self._hotpath.arm_state()
-            if state is None or not state[1] or not state[2]:
+            if not isinstance(state, tuple) or len(state) != 4 or state[1] is not True or state[2] is not True:
                 return self._fail(RESULT_INTERNAL_ERROR, "hotpath_waiting_for_lockstep_and_publish", cancels)
             with self._hotpath.arming_lock:
-                if self._hotpath.arm_generation != state[3] or self._hotpath._mismatch_pending:
+                if (
+                    type(state[3]) is not int
+                    or type(self._hotpath.arm_generation) is not int
+                    or self._hotpath.arm_generation != state[3]
+                    or self._hotpath._mismatch_pending is not False
+                ):
                     return self._fail(RESULT_INTERNAL_ERROR, "hotpath_arm_superseded", cancels)
-                if self._hotpath.mode == "enforce" and not arm_trading(
-                    state[0], reconciled=True, ledger_enforce=True, fresh_publish=state[1]
+                mode = self._hotpath.mode
+                if mode not in ("shadow", "enforce"):
+                    return self._fail(RESULT_INTERNAL_ERROR, "hotpath_unknown_mode", cancels)
+                if (
+                    mode == "enforce"
+                    and arm_trading(state[0], reconciled=True, ledger_enforce=True, fresh_publish=state[1]) is not True
                 ):
                     return self._fail(RESULT_INTERNAL_ERROR, "hotpath_arm_refused", cancels)
         self._guard.release_boot_recovery_hold()
