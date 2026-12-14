@@ -71,6 +71,7 @@ Evidence: status | evidence {init|import-kills|audit-stale}
 Alpha:    alpha {scaffold|search|mine|screen|validate|validate-batch|pipeline|
           batch-correlation|promote-batch} (as `hft alpha`)
 Capability: capability judge-oc --spec <yaml> --out <dir> [--workers N] [--scale F]
+Capability v2: capability judge-oc-v2-truth --spec <yaml> | judge-oc-v2 --spec <yaml> --out <dir>
 Scaffold: scaffold <alpha_id>
 Paper:    fetch-paper <arxiv_id> | search-papers <query>
 Paper-prototype: paper-to-prototype <paper_ref>
