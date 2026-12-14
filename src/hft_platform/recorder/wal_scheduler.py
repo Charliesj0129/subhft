@@ -141,14 +141,21 @@ class WALScheduler:
             except Exception as exc:
                 logger.error("WAL scheduler error", error=str(exc))
 
-            # Get adaptive interval based on market state
-            interval = self._get_check_interval()
+            # The interval is adaptive: it follows the market state. Reading it touches the calendar, so a failure
+            # here must not end the scheduler (HFT-T001) -- a dead scheduler never flushes at the close. Retry at the
+            # fixed check interval instead.
+            try:
+                self._sleep_while_running(self._get_check_interval())
+            except Exception as exc:
+                logger.error("WAL scheduler interval failed", error=str(exc), retry_s=self._check_interval_s)
+                self._sleep_while_running(max(1.0, self._check_interval_s))
 
-            # Sleep in short intervals to allow clean shutdown
-            for _ in range(int(interval)):
-                if not self._running:
-                    break
-                time.sleep(1.0)
+    def _sleep_while_running(self, seconds: float) -> None:
+        """Sleep in one-second steps so stop() is honoured within a second."""
+        for _ in range(int(seconds)):
+            if not self._running:
+                break
+            time.sleep(1.0)
 
     def _check_and_flush(self) -> None:
         """Check if we should trigger batch flush."""

@@ -23,7 +23,7 @@ import sys
 from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
-from typing import Sequence
+from typing import Iterator, Sequence
 
 # ---------------------------------------------------------------------------
 # Severity & Violation model
@@ -723,7 +723,7 @@ def check_module_level_metrics(tree: ast.Module, path: Path) -> list[Violation]:
 
 
 # ---------------------------------------------------------------------------
-# HFT-T001: thread target whose "while" loop has no broad try/except
+# HFT-T001: thread target whose "while" loop is not protected by a broad try/except
 # ---------------------------------------------------------------------------
 #
 # A background thread that dies on its first exception does so quietly: Python
@@ -736,31 +736,113 @@ def check_module_level_metrics(tree: ast.Module, path: Path) -> list[Violation]:
 # The rule is lexical, on purpose, so it can be read and reasoned about:
 #   * the thread target must be resolvable in the same module -- a local
 #     function, a module-level function, or "self.<method>" of the enclosing
-#     class (also through functools.partial). Anything else is not examined;
-#   * a "while" loop in that function is protected when a "try" whose handler
-#     catches Exception, BaseException or everything (bare "except:") encloses
-#     the loop, or sits anywhere inside the loop body. A handler whose body
-#     contains a top-level "raise" does not count: it passes the error on.
+#     class, also through functools.partial, or through a lambda with no
+#     parameters whose whole body is one call to such a function
+#     (lambda: self._run()). Anything else is not examined;
+#   * every "while" loop in that function must be protected. A loop is protected
+#     when all the work in its body runs inside a guard: a try located inside the
+#     loop body whose first broad handler (Exception, BaseException, bare
+#     "except:") keeps the loop going. "Work" is every call that is not a wait, a
+#     queue fetch, a log line, a clock read or a trivial builtin
+#     (_INERT_CALL_NAMES). Where the guard sits does not matter (directly in the
+#     body, or under an "if" or "with"); that no work sits outside one does:
+#     a call before or after the try, in a condition, or in the try's
+#     else/finally is exposed and one error from it ends the thread;
+#   * a handler keeps the loop going unless it can end the thread: it leaves the
+#     loop on every path (break, return or raise as the last step of each branch)
+#     or it can raise at all. A try AROUND the loop (try: while ...: except
+#     Exception: log) is therefore not protection: the first error is logged and
+#     the thread is gone, with its running flag still set unless a finally
+#     clears it. That is the 2026-12-13 symptom;
+#   * a loop inside a guard is covered by it. A loop outside any guard is
+#     checked, and reported, on its own;
 #   * nested functions and classes are separate scopes and are not entered.
 #
-# Known limits (a presence check, not a coverage proof): a broad try that covers
-# only part of the loop body still counts, "for" loops and threading.Thread
-# subclasses ("run" methods) are not examined, and a target that only calls the
-# loop from another function is not followed. Those need review, not a rule.
+# A conditional "raise" in a handler ("give up after N consecutive errors") is a
+# deliberate shutdown path at best, and a lexical rule cannot tell deliberate
+# from forgotten. It does not count as protection. Such a function is accepted
+# only through an _HFT_T001_EXEMPT entry whose reason says what bounds the raise
+# and what the finally clears, so the decision is written down where a reviewer
+# reads it, and test_discipline_thread_loops.py fails when the entry goes stale.
+#
+# Known limits (a presence check, not a coverage proof): calls are matched by
+# name, so a method called "wait" that does real work counts as a wait; what a
+# handler does is not examined, and a guard's else and finally are examined only
+# for work (they run outside its try); loop conditions are not examined; "for"
+# loops and threading.Thread subclasses ("run" methods) are not examined; a
+# target that only calls the loop from another function is followed only through
+# the lambda form above. Those need review, not a rule.
 
 _BROAD_EXCEPTION_NAMES = frozenset({"Exception", "BaseException"})
 _TRY_NODES = tuple(t for t in (ast.Try, getattr(ast, "TryStar", None)) if t is not None)
 _FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
+_SCOPE_NODES = (*_FUNCTION_NODES, ast.ClassDef)
+
+# Calls that are not "work" for HFT-T001, matched by name whatever the receiver: a wait or a queue fetch that paces
+# the loop, a clock read, a log line, a trivial builtin. A loop may make these outside its guard.
+_INERT_CALL_NAMES = frozenset(
+    {
+        "sleep", "wait", "is_set", "clear", "get", "get_nowait", "popleft",
+        "monotonic", "monotonic_ns", "perf_counter", "time", "time_ns",
+        "debug", "info", "warning", "warn", "error", "exception", "critical",
+        "len", "range", "min", "max", "abs", "isinstance", "bool",
+    }
+)
 
 # (path under src/, qualified function name) -> reason. An exemption is a claim
 # a reviewer can check; test_discipline_thread_loops.py fails when an entry no
 # longer matches a real hit, so this table cannot quietly outlive its code.
 _HFT_T001_EXEMPT: dict[tuple[str, str], str] = {
-    ("hft_platform/recorder/writer.py", "DataWriter._start_heartbeat_thread._heartbeat_loop"): (
-        "try/finally clears _heartbeat_running on any exit, so the flag cannot outlive the thread, and "
-        "_do_heartbeat_check catches its own errors. Residual gap: an error from _schedule_reconnect or "
-        "the metrics call still ends the heartbeat. Follow-up: recorder/ is not feed_adapter/, so it "
-        "was not changed here."
+    # -- the thread ends on an error on purpose, and says so ----------------------------------------------------
+    ("hft_platform/feed_adapter/shioaji/quote_runtime.py", "QuoteRuntime.start_quote_watchdog._watch"): (
+        "Bounded, deliberate shutdown: the handler counts errors with a decay and re-raises only after "
+        "_WATCHDOG_MAX_CONSECUTIVE_ERRORS of them inside the decay window; the finally then clears "
+        "_quote_watchdog_running and the shioaji_thread_alive{thread=quote_watchdog} gauge, which the "
+        "ShioajiWatchdogThreadDown alert reads. An isolated error does not end the thread."
+    ),
+    ("hft_platform/services/loop_watchdog.py", "LoopStallWatchdog._run"): (
+        "Deliberate fail-closed exit: if check_once() itself raises, the handler dispatches on_stall (the "
+        "production default hard-exits the process so the restart policy recovers the engine) and returns. A "
+        "watchdog that can no longer observe the event loop must not keep running silently."
+    ),
+    ("hft_platform/services/_md_sharded.py", "ShardedMDPipeline._run_worker"): (
+        "A worker crash is the designed outcome: the BaseException handler _worker_crashed() records it, stops "
+        "admission (_admitting = False) and reports to the event loop through on_crash, whose handler "
+        "(_md_shard_on_crash) logs md_worker_crash_fail_closed, triggers a StormGuard HALT and fails the crash "
+        "future. A worker that kept running after an error would hide that."
+    ),
+    # -- the thread ends on an error, but a finally clears its flag and gauge and something restarts it ----------
+    ("hft_platform/feed_adapter/shioaji/quote_runtime.py", "QuoteRuntime.start_callback_retry._retry_loop"): (
+        "A retry loop that ends on an error by design: the finally clears _callbacks_retrying and the "
+        "callback_retry liveness gauge on any exit, so a dead thread cannot read alive, and the next "
+        "_ensure_callbacks call (session refresh, reconnect and the quote watchdog all make it) starts a new "
+        "one while callbacks are unregistered."
+    ),
+    ("hft_platform/feed_adapter/shioaji/quote_runtime.py", "QuoteRuntime.start_event_callback_retry._retry_loop"): (
+        "A retry loop that ends on an error by design: the finally clears _event_callback_retrying and the "
+        "event_callback_retry liveness gauge on any exit, so a dead thread cannot read alive, and the next "
+        "_ensure_callbacks call (session refresh, reconnect and the quote watchdog all make it) starts a new "
+        "one while the event callback is unregistered."
+    ),
+    # -- guarded, but the rule cannot see it --------------------------------------------------------------------
+    ("hft_platform/services/bootstrap.py", "SystemBootstrapper._start_lease_refresh_thread._refresh_loop"): (
+        "The Redis work sits inside a try/except Exception that logs, counts a lease-refresh error and keeps "
+        "looping; the only call outside it is float(interval_s) on an int the thread computed, which the rule "
+        "cannot tell from risky work. The return inside the try is the lease-lost halt, taken after "
+        "on_lease_lost has run. services/ is outside the scope of this change."
+    ),
+    ("hft_platform/monitor/_redis_publish.py", "MonitorLivePublisher._run"): (
+        "The publish path is guarded; the only call outside a guard is _maybe_heartbeat() in the queue.Empty "
+        "branch, which reads one monotonic clock and catches its own errors. Residual: the publish handler's "
+        "self._client.close() is unguarded. monitor/ is outside the scope of this change."
+    ),
+    # -- a real gap, left open on purpose ----------------------------------------------------------------------
+    ("hft_platform/feed_adapter/shioaji/quote_runtime.py", "QuoteRuntime.start_sub_retry_thread._retry_loop"): (
+        "KNOWN GAP, not fixed: the retry pass has no guard, so an error out of it (subscribe, queue drain) ends "
+        "the thread with _sub_retry_running and the sub_retry gauge still set, and start_sub_retry_thread then "
+        "refuses to start another; no alert reads that gauge. Not trivially safe to wrap: the pass pops a symbol "
+        "before it subscribes, and the exit path clears the flag under _sub_retry_lock to avoid a lost wake-up, "
+        "so a plain finally would race a new worker. Follow-up: guard the pass and re-append the popped symbol."
     ),
 }
 
@@ -781,17 +863,93 @@ def _is_broad_exception_type(node: ast.expr | None) -> bool:
     return False
 
 
-def _try_has_broad_handler(node: ast.AST) -> bool:
-    """True if a try statement has a handler that absorbs any Exception."""
-    if not isinstance(node, _TRY_NODES):
+def _walk_scope(stmts: list[ast.stmt]) -> Iterator[ast.AST]:
+    """Every node under stmts without entering a nested function, lambda or class."""
+    stack: list[ast.AST] = list(stmts)
+    while stack:
+        node = stack.pop()
+        yield node
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, (*_SCOPE_NODES, ast.Lambda)):
+                stack.append(child)
+
+
+def _leaves_on_every_path(stmts: list[ast.stmt], breaks_leave: bool) -> bool:
+    """True if every path through stmts ends in return, raise or (when it leaves our loop) break."""
+    for stmt in stmts:
+        if isinstance(stmt, (ast.Return, ast.Raise)):
+            return True
+        if isinstance(stmt, ast.Break):
+            return breaks_leave
+        if isinstance(stmt, ast.Continue):
+            return False
+        if isinstance(stmt, ast.If):
+            if _leaves_on_every_path(stmt.body, breaks_leave) and _leaves_on_every_path(stmt.orelse, breaks_leave):
+                return True
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            if _leaves_on_every_path(stmt.body, breaks_leave):
+                return True
+        elif isinstance(stmt, _TRY_NODES):
+            if _leaves_on_every_path(stmt.finalbody, breaks_leave):
+                return True
+            if _leaves_on_every_path([*stmt.body, *stmt.orelse], breaks_leave) and all(
+                _leaves_on_every_path(handler.body, breaks_leave) for handler in stmt.handlers
+            ):
+                return True
+    return False
+
+
+def _handler_keeps_looping(handler: ast.ExceptHandler, breaks_leave: bool) -> bool:
+    """A broad handler that neither can raise nor leaves the loop on every path."""
+    if any(isinstance(node, ast.Raise) for node in _walk_scope(handler.body)):
         return False
-    for handler in node.handlers:
-        if not _is_broad_exception_type(handler.type):
+    return not _leaves_on_every_path(handler.body, breaks_leave)
+
+
+def _is_guard(stmt: ast.stmt, breaks_leave: bool) -> bool:
+    """A try whose first broad handler absorbs an Exception and lets the loop run on."""
+    if not isinstance(stmt, _TRY_NODES):
+        return False
+    broad = next((h for h in stmt.handlers if _is_broad_exception_type(h.type)), None)
+    return broad is not None and _handler_keeps_looping(broad, breaks_leave)
+
+
+def _is_inert_call(call: ast.Call) -> bool:
+    func = call.func
+    if isinstance(func, ast.Name):
+        return func.id in _INERT_CALL_NAMES
+    return isinstance(func, ast.Attribute) and func.attr in _INERT_CALL_NAMES
+
+
+def _statement_calls(stmt: ast.stmt) -> Iterator[ast.Call]:
+    """Calls in the statement's own expressions: an if's test, a with's items, an assignment's value.
+
+    The statements nested in its body, else, finally, handlers and cases are separate statements.
+    """
+    for name, value in ast.iter_fields(stmt):
+        if name in {"body", "orelse", "finalbody", "handlers", "cases"}:
             continue
-        # "except Exception: ...; raise" ends the thread just the same.
-        if any(isinstance(stmt, ast.Raise) for stmt in handler.body):
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, ast.AST) and not isinstance(item, ast.stmt):
+                yield from (node for node in ast.walk(item) if isinstance(node, ast.Call))
+
+
+def _has_exposed_work(stmts: list[ast.stmt], breaks_leave: bool) -> bool:
+    """True if a call that is work runs outside every guard in stmts (see the block comment above)."""
+    for stmt in stmts:
+        if isinstance(stmt, _SCOPE_NODES):
             continue
-        return True
+        if _is_guard(stmt, breaks_leave):
+            # The try body is covered; its else and finally run outside the handlers' reach.
+            if _has_exposed_work(stmt.orelse, breaks_leave) or _has_exposed_work(stmt.finalbody, breaks_leave):
+                return True
+            continue
+        if any(not _is_inert_call(call) for call in _statement_calls(stmt)):
+            return True
+        # A break inside a nested loop leaves that loop, not the one being checked.
+        inner_breaks_leave = False if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)) else breaks_leave
+        if any(_has_exposed_work(child, inner_breaks_leave) for child in _child_statement_lists(stmt)):
+            return True
     return False
 
 
@@ -809,39 +967,33 @@ def _child_statement_lists(stmt: ast.stmt) -> list[list[ast.stmt]]:
     return lists
 
 
-def _loop_body_has_broad_try(loop: ast.While) -> bool:
-    stack: list[ast.stmt] = list(loop.body)
-    while stack:
-        stmt = stack.pop()
-        if isinstance(stmt, (*_FUNCTION_NODES, ast.ClassDef)):
-            continue
-        if _try_has_broad_handler(stmt):
-            return True
-        for stmts in _child_statement_lists(stmt):
-            stack.extend(stmts)
-    return False
-
-
 def _unguarded_while_loops(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.While]:
+    """The while loops of a thread target whose work is not covered by a guard inside the loop."""
     found: list[ast.While] = []
 
-    def visit(stmts: list[ast.stmt], guarded: bool) -> None:
+    def visit(stmts: list[ast.stmt], in_while: bool, nearest_is_while: bool, covered: bool) -> None:
         for stmt in stmts:
-            if isinstance(stmt, (*_FUNCTION_NODES, ast.ClassDef)):
+            if isinstance(stmt, _SCOPE_NODES):
                 continue
-            if isinstance(stmt, _TRY_NODES):
-                visit(stmt.body, guarded or _try_has_broad_handler(stmt))
+            if isinstance(stmt, ast.While):
+                if not covered and _has_exposed_work(stmt.body, True):
+                    found.append(stmt)
+                visit(stmt.body, True, True, covered)
+                visit(stmt.orelse, in_while, nearest_is_while, covered)
+                continue
+            if _is_guard(stmt, nearest_is_while):
+                # Only a guard inside a while body keeps the thread alive past an error in its try body.
+                visit(stmt.body, in_while, nearest_is_while, covered or in_while)
                 for handler in stmt.handlers:
-                    visit(handler.body, guarded)
-                visit(stmt.orelse, guarded)
-                visit(stmt.finalbody, guarded)
+                    visit(handler.body, in_while, nearest_is_while, covered)
+                visit(stmt.orelse, in_while, nearest_is_while, covered)
+                visit(stmt.finalbody, in_while, nearest_is_while, covered)
                 continue
-            if isinstance(stmt, ast.While) and not guarded and not _loop_body_has_broad_try(stmt):
-                found.append(stmt)
+            child_nearest = False if isinstance(stmt, (ast.For, ast.AsyncFor)) else nearest_is_while
             for child in _child_statement_lists(stmt):
-                visit(child, guarded)
+                visit(child, in_while, child_nearest, covered)
 
-    visit(func.body, False)
+    visit(func.body, False, False, False)
     return found
 
 
@@ -908,6 +1060,15 @@ class _ThreadTargetFinder(ast.NodeVisitor):
     def _resolve(self, target: ast.expr) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
         if isinstance(target, ast.Call) and self._is_partial(target.func) and target.args:
             return self._resolve(target.args[0])
+        if isinstance(target, ast.Lambda):
+            # lambda: self._run() -- follow it into the one function it calls. A lambda with parameters may
+            # shadow the names it calls through, and one that does more than make a single call is not a
+            # plain forwarder; neither is followed.
+            params = target.args
+            has_params = params.posonlyargs or params.args or params.vararg or params.kwonlyargs or params.kwarg
+            if not has_params and isinstance(target.body, ast.Call):
+                return self._resolve(target.body.func)
+            return None
         if isinstance(target, ast.Name):
             for scope in reversed(self.scopes):
                 if isinstance(scope, ast.ClassDef):
@@ -995,7 +1156,7 @@ def unguarded_thread_loops(tree: ast.Module, path: Path) -> list[tuple[str, ast.
 
 
 def check_thread_loop_guard(tree: ast.Module, path: Path) -> list[Violation]:
-    """HFT-T001: a threading.Thread target's "while" loop has no broad try/except.
+    """HFT-T001: a threading.Thread target's "while" loop is not protected by a broad try/except inside it.
 
     One uncaught exception ends the thread, and any "running" flag or liveness
     gauge set before the loop keeps claiming it is alive. See the block comment
@@ -1009,9 +1170,11 @@ def check_thread_loop_guard(tree: ast.Module, path: Path) -> list[Violation]:
             severity=Severity.HIGH,
             rule_id="HFT-T001",
             message=(
-                f"thread target '{qualname}' (Thread started at line {call.lineno}) has a while loop "
-                "with no try/except Exception inside or around it; one exception ends the thread "
-                "while its running flag and liveness gauge keep claiming it is alive"
+                f"thread target '{qualname}' (Thread started at line {call.lineno}) has a while loop whose "
+                "work is not all inside a try/except Exception, located in the loop, that keeps it looping "
+                "(a try around the loop, a handler that breaks, returns or can raise, and work beside the try do "
+                "not count); one exception ends the thread while its running flag and liveness gauge keep "
+                "claiming it is alive"
             ),
         )
         for qualname, call, loop in unguarded_thread_loops(tree, path)

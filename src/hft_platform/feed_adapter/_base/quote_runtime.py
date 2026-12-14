@@ -168,14 +168,19 @@ class BaseQuoteWatchdog:
         try:
             while self._running:
                 time.sleep(self._check_interval_s)
-                if not self._running:
-                    break
-                last = self._last_data_ts
-                if last <= 0:
-                    continue
-                gap = time.monotonic() - last
-                if gap >= self._timeout_s:
-                    self._handle_stall(gap)
+                # One bad pass (an on_stall callback that raises) must not end the watchdog
+                # (HFT-T001): the outer handler below only logs the death of a thread that is already gone.
+                try:
+                    if not self._running:
+                        break
+                    last = self._last_data_ts
+                    if last <= 0:
+                        continue
+                    gap = time.monotonic() - last
+                    if gap >= self._timeout_s:
+                        self._handle_stall(gap)
+                except Exception as exc:
+                    logger.error("quote_watchdog_iteration_failed", error=str(exc), exc_info=True)
         except Exception as exc:
             logger.error("quote_watchdog_crashed", error=str(exc))
         finally:

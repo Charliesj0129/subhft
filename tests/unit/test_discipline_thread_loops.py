@@ -6,10 +6,14 @@ liveness gauge set before the loop keeps claiming it is alive. THESHOW
 2026-12-13: shioaji-contract-refresh died on shioaji.AuthError while
 _contract_refresh_running and shioaji_thread_alive stayed True.
 
-The rule is lexical. It resolves a threading.Thread(target=...) to a function
-in the same module and flags a while loop in that function that has no
-try/except Exception (or BaseException, or a bare except) around it or inside
-its body. It is a presence check, not a coverage proof.
+The rule is lexical. It resolves a threading.Thread(target=...) -- a function, a
+method, a functools.partial, or a lambda that does nothing but call one of those
+-- to a function in the same module and flags a while loop in that function
+unless the loop body is protected: its work runs inside a try with a broad
+handler (Exception, BaseException or a bare except) that sits inside the loop
+and keeps it looping. A try around the loop, a handler that leaves the loop on
+every path, and a handler that can re-raise all end the thread on an error and
+so do not protect it.
 """
 
 from __future__ import annotations
@@ -82,7 +86,7 @@ def test_method_target_with_an_unguarded_loop_is_rejected(tmp_path):
 
 
 def test_module_level_function_target_is_rejected(tmp_path):
-    src = "import threading\n\ndef _loop():\n    while True:\n        pass\n\nt = threading.Thread(target=_loop)\n"
+    src = "import threading\n\ndef _loop():\n    while True:\n        work()\n\nt = threading.Thread(target=_loop)\n"
     assert _lines(_t001(tmp_path, src)) == [4]
 
 
@@ -93,7 +97,7 @@ def test_from_import_of_thread_is_recognised(tmp_path):
         "def start():\n"
         "    def _loop():\n"
         "        while True:\n"
-        "            pass\n"
+        "            work()\n"
         "    Thread(target=_loop).start()\n"
     )
     assert _lines(_t001(tmp_path, src)) == [5]
@@ -106,7 +110,7 @@ def test_aliased_threading_module_is_recognised(tmp_path):
         "def start():\n"
         "    def _loop():\n"
         "        while True:\n"
-        "            pass\n"
+        "            work()\n"
         "    th.Thread(target=_loop).start()\n"
     )
     assert _lines(_t001(tmp_path, src)) == [5]
@@ -119,7 +123,7 @@ def test_positional_target_is_recognised(tmp_path):
         "def start():\n"
         "    def _loop():\n"
         "        while True:\n"
-        "            pass\n"
+        "            work()\n"
         "    threading.Thread(None, _loop).start()\n"
     )
     assert _lines(_t001(tmp_path, src)) == [5]
@@ -135,7 +139,7 @@ def test_partial_wrapped_target_is_followed(tmp_path, partial):
         "def start():\n"
         "    def _loop(n):\n"
         "        while True:\n"
-        "            pass\n"
+        "            work()\n"
         f"    threading.Thread(target={partial}(_loop, 1)).start()\n"
     )
     assert _lines(_t001(tmp_path, src)) == [7]
@@ -149,7 +153,7 @@ def test_a_narrow_except_does_not_protect_the_loop(tmp_path):
         "    def _loop():\n"
         "        while True:\n"
         "            try:\n"
-        "                q.get()\n"
+        "                q.work()\n"
         "            except KeyError:\n"
         "                continue\n"
         "    threading.Thread(target=_loop).start()\n"
@@ -280,6 +284,324 @@ def test_one_target_started_twice_is_reported_once(tmp_path):
     assert _lines(_t001(tmp_path, src)) == [5]
 
 
+# A try AROUND the loop ends the thread on the first error ------------------------
+
+
+def test_a_broad_try_around_the_loop_does_not_protect_it(tmp_path):
+    """The incident's shape: the first error is logged, the thread ends, nothing clears the running flag."""
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        try:\n"
+        "            while s.on:\n"
+        "                s.tick()\n"
+        "        except Exception:\n"
+        "            s.log()\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [6]
+
+
+def test_a_try_finally_around_the_loop_does_not_protect_it_either(tmp_path):
+    """A finally that clears the flag makes the death visible; the thread is still gone after one error."""
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        try:\n"
+        "            while s.on:\n"
+        "                s.tick()\n"
+        "        except Exception:\n"
+        "            s.log()\n"
+        "        finally:\n"
+        "            s.on = False\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [6]
+
+
+# A handler that leaves the loop on every path -------------------------------------
+
+
+@pytest.mark.parametrize(
+    "handler_body",
+    [
+        ["break"],
+        ["return"],
+        ["s.log()", "break"],
+        ["s.log()", "return"],
+        ["if s.fatal:", "    break", "else:", "    return"],
+        ["try:", "    s.cleanup()", "finally:", "    break"],
+    ],
+    ids=["break", "return", "log-break", "log-return", "if-else-both-leave", "finally-leaves"],
+)
+def test_a_handler_that_leaves_the_loop_on_every_path_does_not_protect_it(tmp_path, handler_body):
+    """The thread ends on the first error and its running flag is still set."""
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            try:\n"
+        "                s.tick()\n"
+        "            except Exception:\n"
+        + "".join(f"                {line}\n" for line in handler_body)
+        + "    threading.Thread(target=_loop).start()\n"
+    )
+    found = _t001(tmp_path, src)
+    assert _lines(found) == [5]
+    assert "start._loop" in found[0].message
+
+
+# A handler that can re-raise -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "handler_body",
+    [
+        ["if s.errors > 5:", "    raise"],
+        ["s.log()", "if s.errors > 5:", "    raise RuntimeError('give up')"],
+        ["if s.fatal:", "    s.log()", "else:", "    raise"],
+        ["with s.lock:", "    raise"],
+    ],
+    ids=["if-raise", "if-raise-new-error", "else-raise", "with-raise"],
+)
+def test_a_handler_that_can_reraise_does_not_protect_the_loop(tmp_path, handler_body):
+    """Only a top-level raise used to count; any path that can raise ends the thread."""
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            try:\n"
+        "                s.tick()\n"
+        "            except Exception:\n"
+        + "".join(f"                {line}\n" for line in handler_body)
+        + "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [5]
+
+
+def test_the_quote_watchdog_shape_with_a_conditional_raise_is_rejected_until_exempted(tmp_path, monkeypatch):
+    """Give up after N errors is a deliberate shutdown path, but it has to be written down.
+
+    The rule cannot tell "deliberate, and a finally clears the flag and the liveness gauge"
+    from "forgotten", so a function that can end on an error is accepted only through an
+    _HFT_T001_EXEMPT entry whose reason says which it is.
+    """
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        try:\n"
+        "            while s.on:\n"
+        "                try:\n"
+        "                    s.tick()\n"
+        "                except Exception:\n"
+        "                    s.errors += 1\n"
+        "                    if s.errors > 5:\n"
+        "                        raise\n"
+        "        finally:\n"
+        "            s.on = False\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [6]
+    reason = "gives up after five consecutive errors; the finally clears the flag and the liveness gauge, which an alert reads"
+    monkeypatch.setitem(cd._HFT_T001_EXEMPT, ("hft_platform/feed_adapter/example.py", "start._loop"), reason)
+    assert _t001(tmp_path, src) == []
+
+
+# A try that covers only part of the loop's work ------------------------------------
+
+
+def test_work_after_the_guarded_try_is_not_covered(tmp_path):
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            try:\n"
+        "                s.first()\n"
+        "            except Exception:\n"
+        "                s.log()\n"
+        "            s.second()\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [5]
+
+
+def test_work_before_the_guarded_try_is_not_covered(tmp_path):
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            s.prepare()\n"
+        "            try:\n"
+        "                s.tick()\n"
+        "            except Exception:\n"
+        "                s.log()\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [5]
+
+
+def test_a_try_that_wraps_something_trivial_does_not_protect_the_work_beside_it(tmp_path):
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            try:\n"
+        "                s.flag = 1\n"
+        "            except Exception:\n"
+        "                s.log()\n"
+        "            s.tick()\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [5]
+
+
+def test_a_guarded_try_nested_beside_work_in_an_if_is_not_covered(tmp_path):
+    """The options-refresh loop's old shape: the try guards one call of the block, not the block."""
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            if s.due:\n"
+        "                try:\n"
+        "                    s.refresh()\n"
+        "                except Exception:\n"
+        "                    s.log()\n"
+        "                s.report()\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [5]
+
+
+def test_a_call_in_the_condition_of_an_if_around_the_guard_is_not_covered(tmp_path):
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            if s.due():\n"
+        "                try:\n"
+        "                    s.tick()\n"
+        "                except Exception:\n"
+        "                    s.log()\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [5]
+
+
+@pytest.mark.parametrize("tail", ["else:\n                s.after()", "finally:\n                s.after()"])
+def test_work_in_the_else_or_finally_of_the_guarded_try_is_not_covered(tmp_path, tail):
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            try:\n"
+        "                s.tick()\n"
+        "            except Exception:\n"
+        "                s.log()\n"
+        f"            {tail}\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [5]
+
+
+def test_an_inner_loop_outside_the_guard_is_reported_with_the_outer_one(tmp_path):
+    src = (
+        "import threading\n"
+        "import time\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            time.sleep(1)\n"
+        "            while s.more:\n"
+        "                s.tick()\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [6, 8]
+
+
+# A lambda target is followed into the function it calls ----------------------------
+
+
+def test_a_lambda_calling_a_method_is_followed_into_it(tmp_path):
+    src = (
+        "import threading\n"
+        "\n"
+        "class Poller:\n"
+        "    def start(self):\n"
+        "        self._t = threading.Thread(target=lambda: self._run())\n"
+        "        self._t.start()\n"
+        "\n"
+        "    def _run(self):\n"
+        "        while self._on:\n"
+        "            self.poll()\n"
+    )
+    found = _t001(tmp_path, src)
+    assert _lines(found) == [9]
+    assert "Poller._run" in found[0].message
+
+
+@pytest.mark.parametrize("call", ["_loop()", "_loop(1, key=2)"])
+def test_a_lambda_calling_a_module_function_is_followed_into_it(tmp_path, call):
+    src = (
+        "import threading\n"
+        "\n"
+        "def _loop(*args, **kwargs):\n"
+        "    while True:\n"
+        "        work()\n"
+        "\n"
+        f"t = threading.Thread(target=lambda: {call})\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [4]
+
+
+def test_a_lambda_calling_a_local_function_is_followed_into_it(tmp_path):
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            s.tick()\n"
+        "    threading.Thread(target=lambda: _loop()).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [5]
+
+
+def test_a_lambda_given_as_the_positional_target_is_followed(tmp_path):
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            s.tick()\n"
+        "    threading.Thread(None, lambda: _loop()).start()\n"
+    )
+    assert _lines(_t001(tmp_path, src)) == [5]
+
+
 def test_the_rule_is_blocking():
     assert "HFT-T001" in cd._BLOCKING_RULES
     violation = cd.Violation("f.py", 1, cd.Severity.HIGH, "HFT-T001", "m")
@@ -307,7 +629,8 @@ def test_a_broad_try_inside_the_loop_body_is_accepted(tmp_path):
     assert _t001(tmp_path, src) == []
 
 
-def test_a_broad_try_around_the_loop_is_accepted(tmp_path):
+def test_a_guard_inside_the_loop_inside_a_try_finally_is_accepted(tmp_path):
+    """The contract-refresh shape: the finally reports the thread's end, the inner guard keeps it looping."""
     src = (
         "import threading\n"
         "\n"
@@ -315,9 +638,10 @@ def test_a_broad_try_around_the_loop_is_accepted(tmp_path):
         "    def _loop():\n"
         "        try:\n"
         "            while s.on:\n"
-        "                s.tick()\n"
-        "        except Exception:\n"
-        "            s.log()\n"
+        "                try:\n"
+        "                    s.tick()\n"
+        "                except Exception:\n"
+        "                    s.log()\n"
         "        finally:\n"
         "            s.on = False\n"
         "    threading.Thread(target=_loop).start()\n"
@@ -352,8 +676,116 @@ def test_every_spelling_of_a_broad_handler_is_accepted(tmp_path, handler):
     assert _t001(tmp_path, src) == []
 
 
-def test_a_handler_that_reraises_only_conditionally_is_accepted(tmp_path):
-    """The Shioaji quote watchdog's shape: count errors, give up after N."""
+def test_a_broad_try_nested_in_an_if_with_an_inert_condition_is_accepted(tmp_path):
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            if s.due:\n"
+        "                try:\n"
+        "                    s.tick()\n"
+        "                except Exception:\n"
+        "                    s.log()\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _t001(tmp_path, src) == []
+
+
+def test_pacing_logging_and_flag_checks_beside_the_guard_are_accepted(tmp_path):
+    """Waits, log calls and "should I stop" checks are not work the rule asks a try to cover."""
+    src = (
+        "import threading\n"
+        "import time\n"
+        "\n"
+        "def start(s, logger):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            time.sleep(1.0)\n"
+        "            s._stop.wait(0.5)\n"
+        "            if not s.on or s._stop.is_set():\n"
+        "                break\n"
+        "            started = time.monotonic()\n"
+        "            logger.info('tick')\n"
+        "            try:\n"
+        "                s.tick()\n"
+        "            except Exception:\n"
+        "                s.log()\n"
+        "            s.last = started\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _t001(tmp_path, src) == []
+
+
+def test_a_queue_consumer_with_a_narrow_fetch_and_a_guarded_handler_is_accepted(tmp_path):
+    src = (
+        "import queue\n"
+        "import threading\n"
+        "\n"
+        "def start(s, q):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            try:\n"
+        "                item = q.get(timeout=0.5)\n"
+        "            except queue.Empty:\n"
+        "                continue\n"
+        "            try:\n"
+        "                s.handle(item)\n"
+        "            except Exception:\n"
+        "                s.log()\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _t001(tmp_path, src) == []
+
+
+def test_every_statement_in_a_with_around_the_guard_may_be_inert(tmp_path):
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            with s.lock:\n"
+        "                try:\n"
+        "                    s.tick()\n"
+        "                except Exception:\n"
+        "                    s.log()\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _t001(tmp_path, src) == []
+
+
+def test_an_inner_loop_inside_the_guard_is_covered_by_it(tmp_path):
+    src = (
+        "import threading\n"
+        "\n"
+        "def start(s):\n"
+        "    def _loop():\n"
+        "        while s.on:\n"
+        "            try:\n"
+        "                while s.more:\n"
+        "                    s.tick()\n"
+        "            except Exception:\n"
+        "                s.log()\n"
+        "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _t001(tmp_path, src) == []
+
+
+@pytest.mark.parametrize(
+    "handler_body",
+    [
+        ["s.log()"],
+        ["s.log()", "continue"],
+        ["if s.stopping:", "    break"],
+        ["if s.stopping:", "    return"],
+        ["for _ in s.items:", "    break"],
+    ],
+    ids=["log", "log-continue", "conditional-break", "conditional-return", "break-of-an-inner-loop"],
+)
+def test_a_handler_that_keeps_the_loop_going_on_some_path_is_accepted(tmp_path, handler_body):
+    """A conditional exit is the loop's own stop logic; only "always leaves" and "can raise" end the thread."""
     src = (
         "import threading\n"
         "\n"
@@ -363,28 +795,46 @@ def test_a_handler_that_reraises_only_conditionally_is_accepted(tmp_path):
         "            try:\n"
         "                s.tick()\n"
         "            except Exception:\n"
-        "                s.errors += 1\n"
-        "                if s.errors > 5:\n"
-        "                    raise\n"
+        "                pass\n"
         "    threading.Thread(target=_loop).start()\n"
+    ).replace(
+        "                pass\n",
+        "".join(f"                {line}\n" for line in handler_body),
     )
     assert _t001(tmp_path, src) == []
 
 
-def test_a_broad_try_nested_in_an_if_inside_the_loop_is_accepted(tmp_path):
-    """Documented limit: the rule checks presence, not that the try covers every statement."""
+def test_a_break_that_only_leaves_an_inner_for_loop_does_not_end_the_thread(tmp_path):
     src = (
         "import threading\n"
         "\n"
         "def start(s):\n"
         "    def _loop():\n"
         "        while s.on:\n"
-        "            if s.due():\n"
+        "            for item in s.items:\n"
         "                try:\n"
-        "                    s.tick()\n"
+        "                    item.run()\n"
         "                except Exception:\n"
-        "                    s.log()\n"
+        "                    break\n"
         "    threading.Thread(target=_loop).start()\n"
+    )
+    assert _t001(tmp_path, src) == []
+
+
+def test_a_guarded_loop_reached_through_a_lambda_is_accepted(tmp_path):
+    src = (
+        "import threading\n"
+        "\n"
+        "class Poller:\n"
+        "    def start(self):\n"
+        "        self._t = threading.Thread(target=lambda: self._run())\n"
+        "\n"
+        "    def _run(self):\n"
+        "        while self._on:\n"
+        "            try:\n"
+        "                self.poll()\n"
+        "            except Exception:\n"
+        "                self.log()\n"
     )
     assert _t001(tmp_path, src) == []
 
@@ -434,7 +884,15 @@ def test_a_function_that_is_not_a_thread_target_is_accepted(tmp_path):
 
 @pytest.mark.parametrize(
     "target",
-    ["obj.method", "lambda: None", "imported_fn", "self._client._loop"],
+    [
+        "obj.method",
+        "lambda: None",
+        "imported_fn",
+        "self._client._loop",
+        "lambda: obj.method()",
+        "lambda: imported_fn()",
+        "lambda: (obj.pre(), self.run())",
+    ],
 )
 def test_an_unresolvable_target_is_not_examined(tmp_path, target):
     src = (
@@ -455,7 +913,7 @@ def test_a_thread_class_from_another_module_is_ignored(tmp_path):
         "def start():\n"
         "    def _loop():\n"
         "        while True:\n"
-        "            pass\n"
+        "            work()\n"
         "    Thread(target=_loop).start()\n"
     )
     assert _t001(tmp_path, src) == []
@@ -469,7 +927,7 @@ def test_a_loop_in_a_nested_function_of_the_target_is_a_separate_scope(tmp_path)
         "    def _loop():\n"
         "        def helper():\n"
         "            while True:\n"
-        "                pass\n"
+        "                work()\n"
         "        s.helper = helper\n"
         "    threading.Thread(target=_loop).start()\n"
     )
@@ -496,7 +954,7 @@ def test_test_files_are_not_examined(tmp_path):
         "def start():\n"
         "    def _loop():\n"
         "        while True:\n"
-        "            pass\n"
+        "            work()\n"
         "    threading.Thread(target=_loop).start()\n"
     )
     assert _t001(tmp_path, src, rel="src/hft_platform/feed_adapter/test_example.py") == []
@@ -509,7 +967,7 @@ def test_files_outside_the_platform_package_are_not_examined(tmp_path):
         "def start():\n"
         "    def _loop():\n"
         "        while True:\n"
-        "            pass\n"
+        "            work()\n"
         "    threading.Thread(target=_loop).start()\n"
     )
     assert _t001(tmp_path, src, rel="research/example.py") == []

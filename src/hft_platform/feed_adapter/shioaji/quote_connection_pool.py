@@ -2326,15 +2326,21 @@ class QuoteConnectionPool:
             while not self._refresh_stop_event.is_set():
                 # Sleep in short increments via event wait for responsive shutdown
                 self._refresh_stop_event.wait(timeout=60)
-                if self._refresh_stop_event.is_set():
-                    break
-                if time.monotonic() >= next_check:
-                    try:
-                        self.refresh_options_symbols()
-                    except Exception as exc:
-                        logger.warning("options_refresh_failed", error=str(exc))
-                    self._report_chain_coverage_safely()
-                    next_check = time.monotonic() + interval_s
+                # One bad pass must not end the thread (HFT-T001). The inner handler keeps a failed refresh from
+                # skipping the coverage report; this one catches whatever else escapes, and the pass is retried
+                # on the next wake-up because next_check was not advanced.
+                try:
+                    if self._refresh_stop_event.is_set():
+                        break
+                    if time.monotonic() >= next_check:
+                        try:
+                            self.refresh_options_symbols()
+                        except Exception as exc:
+                            logger.warning("options_refresh_failed", error=str(exc))
+                        self._report_chain_coverage_safely()
+                        next_check = time.monotonic() + interval_s
+                except Exception as exc:
+                    logger.warning("options_refresh_loop_failed", error=str(exc), exc_info=True)
 
         t = threading.Thread(target=_loop, name="options-expiry-refresh", daemon=True)
         t.start()

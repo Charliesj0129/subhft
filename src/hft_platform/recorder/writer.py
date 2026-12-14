@@ -610,20 +610,31 @@ class DataWriter:
             try:
                 while self._heartbeat_running and self.connected:
                     time.sleep(self._heartbeat_interval_s)
-                    if not self._heartbeat_running:
-                        break
-                    ok = self._do_heartbeat_check()
-                    self._last_heartbeat_ts = timebase.now_s()
-                    self._last_heartbeat_ok = ok
-                    if not ok:
-                        logger.error("ClickHouse heartbeat failed, marking connection as stale")
-                        with self._ch_heartbeat_lock:
-                            self.connected = False
-                            self.ch_client = None
-                        if self.metrics:
-                            self.metrics.clickhouse_connection_health.set(0)
-                        self._schedule_reconnect("heartbeat_failed")
-                        break
+                    # One bad pass must not end the heartbeat (HFT-T001): an error out of the metrics call or
+                    # _schedule_reconnect used to. A pass that already marked the connection stale ends the loop
+                    # through "self.connected" below; any other error is logged and the next pass runs.
+                    try:
+                        if not self._heartbeat_running:
+                            break
+                        ok = self._do_heartbeat_check()
+                        self._last_heartbeat_ts = timebase.now_s()
+                        self._last_heartbeat_ok = ok
+                        if not ok:
+                            logger.error("ClickHouse heartbeat failed, marking connection as stale")
+                            with self._ch_heartbeat_lock:
+                                self.connected = False
+                                self.ch_client = None
+                            if self.metrics:
+                                self.metrics.clickhouse_connection_health.set(0)
+                            self._schedule_reconnect("heartbeat_failed")
+                            break
+                    except Exception as exc:
+                        logger.error(
+                            "clickhouse_heartbeat_iteration_failed",
+                            error_type=type(exc).__name__,
+                            error=str(exc),
+                            exc_info=True,
+                        )
             finally:
                 self._heartbeat_running = False
 
