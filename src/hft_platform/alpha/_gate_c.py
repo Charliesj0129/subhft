@@ -494,8 +494,8 @@ def _threshold_check(name: str, value: Any, threshold: float, *, at_least: bool)
 def _drawdown_check(max_drawdown: Any, threshold: float) -> dict:
     """``gate_c.max_drawdown``: the engine's drawdown share of peak against the profile's ceiling.
 
-    ``inf`` is what ``drawdown_share_of_peak`` reports for a run that fell and was never above
-    zero (ADR-010). That is a result, and it fails; it is not a missing value.
+    ``inf`` is what ``drawdown_share_of_peak`` reports for a run that was never above zero
+    (ADR-010). That is a result, and it fails; it is not a missing value.
     """
     name = "gate_c.max_drawdown"
     try:
@@ -507,7 +507,7 @@ def _drawdown_check(max_drawdown: Any, threshold: float) -> dict:
             name,
             Outcome.FAIL,
             metrics={"value": None, "threshold": float(threshold), "unbounded": True},
-            details="equity never above zero; drawdown unbounded as a share of peak",
+            details="equity never above zero; no peak to take a drawdown share of",
         )
     return _threshold_check(name, max_drawdown, threshold, at_least=False)
 
