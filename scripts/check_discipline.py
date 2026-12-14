@@ -418,7 +418,7 @@ _MONEY_FIELD_PATTERNS: tuple[str, ...] = (
     "premium",
 )
 
-# Domains where money values must be Decimal/scaled-int per CLAUDE.md Law 4.
+# Domains where money values must be scaled-int (Law 4).
 _MONEY_DOMAIN_PARTS = frozenset({"contracts", "order", "execution", "risk"})
 
 # Files exempt from HFT-P004. Scenario / what-if simulation code legitimately
@@ -468,7 +468,7 @@ def check_no_float_money(tree: ast.Module, path: Path) -> list[Violation]:
     """HFT-P004: float annotation on money-related field in price-precision domains.
 
     Enforces CLAUDE.md Law 4 (Precision): never use float for prices, balances,
-    fees, P&L, or notionals. Use Decimal or scaled int (x10000).
+    fees, P&L, or notionals. Use scaled int (x10000).
 
     Scope: contracts/, order/, execution/, risk/ (excluding stress_test.py).
     """
@@ -497,7 +497,7 @@ def check_no_float_money(tree: ast.Module, path: Path) -> list[Violation]:
                     line=node.lineno,
                     severity=Severity.HIGH,
                     rule_id="HFT-P004",
-                    message=f"'{name}: float' violates Law 4 (Precision); use Decimal or scaled int x10000",
+                    message=f"'{name}: float' violates Law 4 (Precision); use scaled int x10000",
                 ))
 
         # Function parameter annotations:  def buy(price: float, ...)
@@ -517,7 +517,7 @@ def check_no_float_money(tree: ast.Module, path: Path) -> list[Violation]:
                             rule_id="HFT-P004",
                             message=(
                                 f"parameter '{arg.arg}: float' violates Law 4 (Precision); "
-                                "use Decimal or scaled int x10000"
+                                "use scaled int x10000"
                             ),
                         ))
 
@@ -557,6 +557,171 @@ def check_file_size(tree: ast.Module, path: Path) -> list[Violation]:
         )]
     return []
 
+_BROKER_SDKS = ("shioaji", "fubon_neo")
+
+
+def check_broker_sdk_imports(tree: ast.Module, path: Path) -> list[Violation]:
+    """HFT-A004: broker SDK imported outside feed_adapter/ (platform code uses BrokerProtocol)."""
+    if "feed_adapter" in path.parts or _is_test_file(path) or "hft_platform" not in path.parts:
+        return []
+    violations: list[Violation] = []
+    for node in ast.walk(tree):
+        names: list[str] = []
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            names = [node.module]
+        for name in names:
+            if name.split(".", 1)[0] in _BROKER_SDKS:
+                violations.append(Violation(
+                    file=str(path),
+                    line=node.lineno,
+                    severity=Severity.HIGH,
+                    rule_id="HFT-A004",
+                    message=f"broker SDK '{name}' imported outside feed_adapter/; use BrokerProtocol",
+                ))
+    return violations
+
+
+def check_hot_path_decimal(tree: ast.Module, path: Path) -> list[Violation]:
+    """HFT-P005: Decimal constructed on the hot path (Law 4: scaled int, not Decimal).
+
+    Annotations and isinstance checks are allowed; building a Decimal is the
+    per-tick allocation and slow arithmetic the law forbids.
+    """
+    if not _is_hot_path(path) or _is_test_file(path):
+        return []
+    violations: list[Violation] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        is_decimal = (isinstance(f, ast.Name) and f.id == "Decimal") or (
+            isinstance(f, ast.Attribute) and f.attr == "Decimal" and isinstance(f.value, ast.Name)
+            and f.value.id == "decimal"
+        )
+        if is_decimal:
+            violations.append(Violation(
+                file=str(path),
+                line=node.lineno,
+                severity=Severity.HIGH,
+                rule_id="HFT-P005",
+                message="Decimal(...) on hot path; use scaled int x10000 (core/pricing.py at the boundary)",
+            ))
+    return violations
+
+
+_PROMETHEUS_MODULES = frozenset({"prometheus_client", "prometheus_client.metrics", "prometheus_client.core"})
+_PROMETHEUS_COLLECTORS = frozenset({"Counter", "Gauge", "Histogram", "Summary", "Info", "Enum"})
+_PROMETHEUS_ORIGINS = frozenset(f"{mod}.{name}" for mod in _PROMETHEUS_MODULES for name in _PROMETHEUS_COLLECTORS)
+
+
+class _ImportTimeCollectorFinder(ast.NodeVisitor):
+    """Collect Prometheus collector constructions that run when a module is imported.
+
+    Walks in source order, tracking what each name was imported from, so
+    ``collections.Counter`` is told apart from ``prometheus_client.Counter`` by
+    import origin and not by spelling. Function and lambda bodies are not entered
+    (they run on call, after ``MetricsRegistry`` exists); their decorators and
+    default values are, because those run at definition time. Class bodies, which
+    run at import, are entered.
+    """
+
+    def __init__(self) -> None:
+        self.origins: dict[str, str] = {}
+        self.found: list[tuple[int, str]] = []
+
+    def _origin(self, node: ast.expr) -> str | None:
+        if isinstance(node, ast.Name):
+            return self.origins.get(node.id)
+        if isinstance(node, ast.Attribute):
+            base = self._origin(node.value)
+            return None if base is None else f"{base}.{node.attr}"
+        return None
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            if alias.asname:
+                self.origins[alias.asname] = alias.name
+            else:
+                top = alias.name.split(".", 1)[0]
+                self.origins[top] = top
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        module = "." * node.level + (node.module or "")
+        for alias in node.names:
+            if alias.name == "*":
+                if module in _PROMETHEUS_MODULES:
+                    for collector in _PROMETHEUS_COLLECTORS:
+                        self.origins[collector] = f"{module}.{collector}"
+                continue
+            self.origins[alias.asname or alias.name] = f"{module}.{alias.name}"
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.visit(node.value)
+        origin = self._origin(node.value)
+        if origin is None:
+            return
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                self.origins[target.id] = origin
+
+    def visit_Call(self, node: ast.Call) -> None:
+        origin = self._origin(node.func)
+        if origin in _PROMETHEUS_ORIGINS:
+            self.found.append((node.lineno, origin.rsplit(".", 1)[1]))
+        self.generic_visit(node)
+
+    def _visit_definition_time_parts(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> None:
+        if not isinstance(node, ast.Lambda):
+            for decorator in node.decorator_list:
+                self.visit(decorator)
+        for default in node.args.defaults:
+            self.visit(default)
+        for kw_default in node.args.kw_defaults:
+            if kw_default is not None:
+                self.visit(kw_default)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._visit_definition_time_parts(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._visit_definition_time_parts(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._visit_definition_time_parts(node)
+
+
+def check_module_level_metrics(tree: ast.Module, path: Path) -> list[Violation]:
+    """HFT-O001: Prometheus collector constructed at import time under src/hft_platform.
+
+    ``MetricsRegistry.__init__`` unregisters every non-default collector from the
+    default registry. A Counter/Gauge built at module level (or in a class body) in
+    a module imported before that registry exists keeps counting in-process but is
+    never exported, so every alert over it reads an empty series. Declare the
+    collector in ``MetricsRegistry._init_collectors`` and use
+    ``MetricsRegistry.get().<name>`` at the call site. Constructing one inside a
+    function or method body is allowed.
+    """
+    if "hft_platform" not in path.parts or _is_test_file(path):
+        return []
+    finder = _ImportTimeCollectorFinder()
+    finder.visit(tree)
+    return [
+        Violation(
+            file=str(path),
+            line=lineno,
+            severity=Severity.HIGH,
+            rule_id="HFT-O001",
+            message=(
+                f"module-level Prometheus {collector}(...) is unregistered by MetricsRegistry and never exported; "
+                "declare it in MetricsRegistry._init_collectors and use MetricsRegistry.get().<name>"
+            ),
+        )
+        for lineno, collector in finder.found
+    ]
+
+
 ALL_CHECKS = [
     check_silent_except,
     check_pytest_in_sys_modules,
@@ -565,6 +730,9 @@ ALL_CHECKS = [
     check_no_float_money,
     check_except_without_reraise,
     check_file_size,
+    check_broker_sdk_imports,
+    check_hot_path_decimal,
+    check_module_level_metrics,
 ]
 
 
@@ -654,8 +822,9 @@ def print_report(
 # D-rules (D001/D002/D003) are reported but non-blocking in default mode.
 # Only architecture (A*) and performance (P*) rules cause CI failure.
 _BLOCKING_RULES = frozenset({
-    "HFT-A001", "HFT-A002", "HFT-A003",
-    "HFT-P001", "HFT-P002", "HFT-P003", "HFT-P004",
+    "HFT-A001", "HFT-A002", "HFT-A003", "HFT-A004",
+    "HFT-P001", "HFT-P002", "HFT-P003", "HFT-P004", "HFT-P005",
+    "HFT-O001",
 })
 
 

@@ -11,7 +11,8 @@ import pytest
 
 from hft_platform.contracts.constants import MANUAL_STRATEGY_ID
 from hft_platform.execution.positions import Position, PositionStore
-from hft_platform.execution.startup_recon import StartupPositionVerifier, startup_recon_status
+from hft_platform.execution.startup_recon import StartupPositionVerifier
+from hft_platform.observability.metrics import MetricsRegistry
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -72,7 +73,7 @@ async def test_matching_positions() -> None:
 
     assert result == []
     assert verifier.status == 1
-    assert startup_recon_status._value.get() == 1
+    assert MetricsRegistry.get().startup_recon_status._value.get() == 1
 
 
 @pytest.mark.asyncio
@@ -95,7 +96,7 @@ async def test_mismatch_detected() -> None:
     assert result[0].broker_qty == 200
     assert result[0].diff == -50
     assert verifier.status == 2
-    assert startup_recon_status._value.get() == 2
+    assert MetricsRegistry.get().startup_recon_status._value.get() == 2
 
 
 @pytest.mark.asyncio
@@ -249,7 +250,7 @@ async def test_broker_unavailable_non_blocking() -> None:
 
     assert result == []
     assert verifier.status == 3
-    assert startup_recon_status._value.get() == 3
+    assert MetricsRegistry.get().startup_recon_status._value.get() == 3
 
 
 @pytest.mark.asyncio

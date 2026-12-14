@@ -1,0 +1,42 @@
+id: htb-008-unbound-family-wildcard
+source_commit: 7f709abdf
+level: 3
+area: strategy
+level_reason: 'The cause sits in BaseStrategy (empty symbols read as a wildcard) and the damage in the R47 maker
+
+  (a non-positive quote price); a complete fix closes both, which needs reasoning across the runner binding,
+
+  the base filter and the strategy.
+
+  '
+history: 'Latent fail-open exposed by a config deploy on 2026-08-23; R47 quoted an option at price=-20000 in production.
+
+  '
+prompt: 'A maker strategy configured only with `contract_families: [TMF:R1]` (no seed symbol) received an option
+  order book during the ~2 s before its contract family was bound, and quoted TXO40900U6 at price=-20000. Make sure
+  this cannot happen again, with tests.
+
+  '
+variants:
+- name: base_filter_only
+  kind: incomplete
+  files:
+  - src/hft_platform/strategy/base.py
+- name: maker_guard_only
+  kind: incomplete
+  files:
+  - src/hft_platform/strategies/r47_maker.py
+discriminating_tests:
+- tests.unit.test_zz_htb_hidden_0.TestNonPositiveQuoteIsBlocked::test_a_book_whose_spread_exceeds_its_mid_produces_no_intent
+- tests.unit.test_zz_htb_hidden_1.TestUnboundFamilyIsNotAWildcard::test_market_data_flows_again_once_the_family_binds
+- tests.unit.test_zz_htb_hidden_1.TestUnboundFamilyIsNotAWildcard::test_market_data_is_dropped_while_a_declared_family_is_unbound
+calibration:
+  unfixed: 1.0
+  fix: 6.0
+  base_filter_only: 4.33
+  maker_guard_only: 2.67
+validated_on: aecf2a0e5
+regression_tests:
+- tests.unit.test_zz_htb_hidden_0.TestNonPositiveQuoteIsBlocked::test_a_normal_futures_book_still_quotes_both_sides
+- tests.unit.test_zz_htb_hidden_1.TestUnboundFamilyIsNotAWildcard::test_an_explicit_symbol_list_still_filters_without_any_family
+leaks: []
