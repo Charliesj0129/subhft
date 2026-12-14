@@ -204,7 +204,13 @@ def _invoke_sub_gates_with_verdict(  # noqa: C901 - branchy dispatch; refactor t
         if profile is not None and entry["name"] in blocking_names:
             blocking_seen.append(str(entry["name"]))
 
-    core = list(core_checks or [])
+    core = [dict(c) for c in (core_checks or [])]
+    for check in core:
+        if check.get("outcome") == Outcome.FAIL.value and "powered" not in check:
+            evidence = assess_fail(str(check.get("name", "")), result, eval_thresholds, check.get("metrics"))
+            if evidence is not None:
+                check["powered"] = bool(evidence["powered"])
+                check["evidence"] = evidence
     core_blocking = {str(c["name"]) for c in core if c.get("blocking", True)}
     verdict = derive_verdict(
         [*advisory, *core],
