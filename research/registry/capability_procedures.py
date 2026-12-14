@@ -16,7 +16,6 @@ from hft_platform.alpha.outcomes import Verdict
 from research.registry.capability_streams import OUTCOMES, SpecV2, Stream, window_payload
 from research.registry.capability_worlds import SpecError
 
-# payload -> (advisory entries, verdict value such as "PASS", failing blocking gates)
 JudgeFn = Callable[[dict[str, Any]], tuple[list[dict[str, Any]], str, Sequence[str]]]
 Procedure = Callable[["ProjectView"], str]
 
@@ -46,7 +45,8 @@ class Project:
     """One candidate: its stream, the horizon, the day it was registered and a judge-result memo.
 
     The memo (keyed by (first_day, last_day)) is shared by every procedure scored on the project, so a
-    window judged twice is one judge call.
+    window judged twice is one judge call. ``judge_fn`` maps a payload to (advisory entries, verdict value such
+    as "PASS", failing blocking gates).
     """
 
     def __init__(
@@ -198,12 +198,13 @@ def protocol_procedures(spec: SpecV2) -> dict[str, Procedure]:
     return {"confirmed_pass": confirmed_pass(spec.sequential_days)} if spec.sequential_days else {}
 
 
-# Look days of the sealed evaluation contract v2 (docs/research): every 20 trading days from 60, and the horizon.
 SEALED_LOOK_DAYS = (60, 80, 100, 120, 140, 160, 180, 200, 220, 240, 250)
 
 
 def sealed_procedure(name: str) -> Procedure:
     """Entry point of the sealed evaluation contract v2: the named procedure on ``SEALED_LOOK_DAYS``.
+
+    ``SEALED_LOOK_DAYS`` are the contract's look days (docs/research): every 20 trading days from 60, and the horizon.
 
     The returned callable needs only the view the contract describes (``registered_day``,
     ``judge(last_day, first_day=1)``, ``payload(last_day, first_day=1)``); it does not need this module's

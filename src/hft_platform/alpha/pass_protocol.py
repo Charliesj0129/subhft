@@ -25,8 +25,9 @@ must carry the whole bar: evidence from before registration may be all luck.
 Known limits, by design (ADR-008):
 
 * the persistence test is run at every look after the provisional PASS, each
-  time at ``PERSISTENCE_CONFIDENCE``; that level is per look, not for the
-  whole sequence;
+  time at ``PERSISTENCE_CONFIDENCE``, the one-sided level of a KILL and for
+  the same reason (a candidate is looked at more than once); that level is per
+  look, not for the whole sequence;
 * when nothing existed at registration (``registered_day == 0``) the days
   after the provisional PASS need a positive mean, not the judge's whole bar;
 * a loss that has not happened inside the sample cannot be seen by any rule
@@ -54,14 +55,9 @@ from hft_platform.alpha._sub_gates.power import mean_standard_error
 from hft_platform.alpha.outcomes import Verdict
 
 PASS_PROTOCOL_VERSION = "v1"
-# One-sided confidence, per look, that the days after a provisional PASS must reach for
-# "mean daily net PnL > 0". Same level and same reason as a KILL: a candidate is looked at more than once.
 PERSISTENCE_CONFIDENCE = 0.995
-# Fewest days after a provisional PASS on which persistence is tested.
 MIN_PERSISTENCE_DAYS = 40
-# The most recent days of the persistence window must have a positive mean on their own.
 RECENT_DAYS = 40
-# Fewest lags (trading days) of serial correlation the standard error allows for; more on longer windows.
 MIN_LAGS = 5
 
 
@@ -129,7 +125,10 @@ def fresh_window(state: ProtocolState, day: int) -> tuple[int, int] | None:
 
 
 def persistence_lags(n_days: int) -> int:
-    """Lags of serial correlation allowed for on a window of ``n_days`` days: max(MIN_LAGS, sqrt(n))."""
+    """Lags (trading days) of serial correlation the standard error allows for on a window of ``n_days`` days.
+
+    At least ``MIN_LAGS``, and more on longer windows: max(MIN_LAGS, sqrt(n)).
+    """
     return max(MIN_LAGS, int(round(math.sqrt(max(0, int(n_days))))))
 
 
