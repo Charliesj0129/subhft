@@ -17,6 +17,10 @@ can open. It does not have to be a paper.
     lineage: it says what the alpha was derived from, and does not by itself
     say where the idea came from.
 
+``PRIMARY_KINDS`` (paper and doc) are the kinds that do say where the idea came from. ``DOC_SUFFIXES`` limit a
+``doc:`` reference to written material, not code, configuration or data. ``DOC_ROOTS`` are where research material
+lives: agent rules, test notes and build files are not research sources.
+
 Anything else does not resolve. Nothing here reads the network.
 """
 
@@ -36,11 +40,8 @@ PAPER = "paper"
 DOC = "doc"
 ALPHA = "alpha"
 SCHEMES = (PAPER, DOC, ALPHA)
-# A source of one of these kinds says where the idea came from.
 PRIMARY_KINDS = frozenset({PAPER, DOC})
-# What a ``doc:`` reference may point at: written material, not code, configuration or data.
 DOC_SUFFIXES = frozenset({".md", ".rst", ".txt", ".pdf", ".ipynb"})
-# Where research material lives. Agent rules, test notes and build files are not research sources.
 DOC_ROOTS = ("docs", "research", "outputs")
 _ALPHA_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 _PACKAGE_FILES = ("impl.py", "manifest.yaml")
@@ -48,13 +49,20 @@ _PACKAGE_FILES = ("impl.py", "manifest.yaml")
 
 @dataclass(frozen=True, slots=True)
 class SourceResolution:
-    ref: str  # as the manifest wrote it
-    kind: str  # paper | doc | alpha
+    """What one reference resolved to.
+
+    ``ref`` is the reference as the manifest wrote it; ``kind`` is paper, doc or alpha; ``target`` is the index key,
+    repo-relative path or alpha id; ``reason`` says why it did not resolve; ``sha256`` is the content hash of the doc
+    cited; ``mapped`` is whether the paper's index row lists this alpha.
+    """
+
+    ref: str
+    kind: str
     resolved: bool
-    target: str | None = None  # index key, repo-relative path or alpha id
-    reason: str = ""  # why it did not resolve
-    sha256: str | None = None  # doc: content hash of the file cited
-    mapped: bool | None = None  # paper: the index row lists this alpha
+    target: str | None = None
+    reason: str = ""
+    sha256: str | None = None
+    mapped: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -69,10 +77,12 @@ def split_ref(ref: str) -> tuple[str, str]:
 
 
 def git_tracks(root: Path, relative: str) -> bool:
-    """Whether git tracks ``relative`` in the repository at ``root`` (False when git cannot say)."""
+    """Whether git tracks ``relative`` in the repository at ``root`` (False when git cannot say).
+
+    The path goes to git with ``--literal-pathspecs``: it names one file, and "*" in it is not a pattern.
+    """
     try:
         done = subprocess.run(  # noqa: S603 -- fixed argv, no shell
-            # --literal-pathspecs: the path names one file; "*" in it is not a pattern.
             ["git", "--literal-pathspecs", "-C", str(root), "ls-files", "--error-unmatch", "--", relative],  # noqa: S607 -- git resolved from PATH, argv fixed
             capture_output=True,
             check=False,
@@ -84,9 +94,13 @@ def git_tracks(root: Path, relative: str) -> bool:
 
 
 def _resolve_paper(ref: str, value: str, alpha_id: str, index: Mapping[str, Any]) -> SourceResolution:
+    """Resolve a paper reference against the index; a reference that names no paper does not resolve.
+
+    A row without an arxiv id must not answer for a reference that names nothing.
+    """
     key: str | None = None
     row: Any = None
-    if not value:  # a row without an arxiv id must not answer for a reference that names nothing
+    if not value:
         return SourceResolution(ref, PAPER, False, reason="the reference names no paper")
     if value in index and isinstance(index[value], dict):
         key, row = value, index[value]
@@ -103,6 +117,10 @@ def _resolve_paper(ref: str, value: str, alpha_id: str, index: Mapping[str, Any]
 
 
 def _resolve_doc(ref: str, value: str, root: Path | None, is_tracked: Callable[[Path, str], bool]) -> SourceResolution:
+    """Resolve a document reference to a tracked, non-empty file under ``DOC_ROOTS`` that is not in an alpha package.
+
+    The path is checked as written and as resolved: a package directory that is a link elsewhere is still the package.
+    """
     if root is None:
         return SourceResolution(ref, DOC, False, reason="no repository root to resolve the path against")
     if not value or Path(value).is_absolute():
@@ -112,7 +130,6 @@ def _resolve_doc(ref: str, value: str, root: Path | None, is_tracked: Callable[[
     if not path.is_relative_to(base):
         return SourceResolution(ref, DOC, False, reason="path leaves the repository")
     relative = path.relative_to(base).as_posix()
-    # As written and as resolved: a package directory that is a link elsewhere is still the package.
     written = Path(os.path.normpath(value)).parts
     if _inside_alpha_package(written) or _inside_alpha_package(path.relative_to(base).parts):
         return SourceResolution(

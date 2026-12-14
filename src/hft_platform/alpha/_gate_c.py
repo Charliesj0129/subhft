@@ -605,7 +605,10 @@ def _invalid_run_report(
 
 
 def _must_record_reads(config: ValidationConfig) -> bool:
-    """A governed run, or one that enforces data governance, must be able to say what it read."""
+    """A governed run, or one that enforces data governance, must be able to say what it read.
+
+    The maker lane's data is reproducible only if every window it read is recorded with a hash of its rows (ADR-011).
+    """
     return bool(getattr(config, "enforce_data_governance", False)) or (
         RunMode(getattr(config, "run_mode", RunMode.EXPLORATORY.value)) is RunMode.GOVERNED
     )
@@ -763,6 +766,11 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
     experiments_base: Path,
     runtime: GateCRuntime | None = None,
 ) -> tuple[GateReport, str, str, str, str]:
+    """Gate C: the offline backtest of ``alpha`` in its lane, maker or taker.
+
+    The maker lane never opens the ``--data`` files, so their sidecar says nothing about the data the run read
+    (ADR-011): the scorecard's data level stays unknown rather than borrowed.
+    """
     _ensure_project_root_on_path(root)
     from hft_platform.alpha.experiments import ExperimentTracker
 
@@ -872,8 +880,6 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
                 dates=run_days,
                 pipeline_mode="strict",
             )
-        # ADR-011: where data governance is enforced, the maker lane's data is reproducible only if
-        # every window it read is recorded with a hash of its rows.
         if _must_record_reads(config):
             reads = data_reads_record(getattr(ck_source, "reads", None) or ())
             if reads["rows_hashed"] is not True:
@@ -955,8 +961,6 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
         latest_signals = getattr(tracker, "latest_signals_by_alpha", None)
         pool_signals = latest_signals() if callable(latest_signals) else {}
         pool_signals = {k: v for k, v in dict(pool_signals).items() if str(k) != str(alpha_id)}
-        # ADR-011: the maker lane never opens the --data files, so their sidecar says nothing about
-        # the data this run read. The scorecard's data level stays unknown rather than borrowed.
         data_meta_path = None
         # MakerEngine has no OOS split and writes a constant sharpe_oos; record
         # it as not measured instead of as a zero Sharpe.

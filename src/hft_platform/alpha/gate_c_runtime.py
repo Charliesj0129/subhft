@@ -9,7 +9,12 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class GateCMakerRuntime:
-    """Research implementations loaded only for the Gate C maker lane."""
+    """Research implementations loaded only for the Gate C maker lane.
+
+    ``strategy_fields`` are the names a strategy can read off one event of this lane's data source (ADR-011).
+    Gate A checks a maker manifest's ``data_fields`` against them. Empty: the lane does not say, and Gate A judges
+    the ``--data`` files as before.
+    """
 
     load_cost_profile: Callable[[str], Any]
     queue_depletion_fill: type[Any]
@@ -19,9 +24,6 @@ class GateCMakerRuntime:
     # (instrument, ck_source) -> the rolled schedule for a ``<ROOT>_frontmonth``
     # instrument (ADR-004). None: this runtime cannot run a rolled series.
     rolled_schedule: Callable[[str, Any], Any] | None = None
-    # The names a strategy can read off one event of this lane's data source (ADR-011). Gate A
-    # checks a maker manifest's ``data_fields`` against them. Empty: the lane does not say, and
-    # Gate A judges the ``--data`` files as before.
     strategy_fields: tuple[str, ...] = ()
 
 
