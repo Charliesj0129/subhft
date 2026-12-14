@@ -265,7 +265,7 @@ def _validate(
             profile=loaded_profile,
             run_mode=(RunMode.GOVERNED if strict_mode else RunMode.EXPLORATORY).value,
         ),
-        gate_c_runtime=build_gate_c_runtime()
+        gate_c_runtime=build_gate_c_runtime(),
     )
 
 
@@ -379,6 +379,9 @@ def _run_pipeline(args: argparse.Namespace, *, mode: str) -> int:
     skip_gate_b_tests = bool(getattr(args, "skip_gate_b_tests", False)) if not strict_mode else False
     no_promote = bool(getattr(args, "no_promote", False)) if not strict_mode else False
     force_promote = bool(getattr(args, "force_promote", False)) if not strict_mode else False
+    # Strict only: measure and seal, never promote. Unlike --no-promote (triage) it does not make
+    # the flow "passed" on its own and it still records a KILL.
+    validate_only = bool(getattr(args, "validate_only", False)) if strict_mode else False
     loaded_profile = _apply_validation_profile(args, strict_mode=strict_mode, notes=notes)
     if strict_mode:
         try:
@@ -432,6 +435,8 @@ def _run_pipeline(args: argparse.Namespace, *, mode: str) -> int:
             alpha_id=args.alpha_id, project_root=root, scorecard_path=validation.scorecard_path
         ):
             notes.append("Gate C verdict is KILL; recorded in the kill ledger.")
+    elif validate_only:
+        notes.append("Promotion step skipped by --validate-only; the result is not promotable.")
     else:
         try:
             promotion = _promote(
@@ -457,7 +462,7 @@ def _run_pipeline(args: argparse.Namespace, *, mode: str) -> int:
     flow_pass = gate_pass and index_rc == 0
     if not validation.passed:
         notes.append("Validation did not pass Gate A/B/C.")
-    if (not no_promote) and (not promotion_passed):
+    if (not no_promote) and (not validate_only) and (not promotion_passed):
         notes.append("Promotion not approved (Gate D/E failed or force not enabled).")
 
     promotable = strict_mode and flow_pass
@@ -482,7 +487,9 @@ def _run_pipeline(args: argparse.Namespace, *, mode: str) -> int:
     print(f"[research.pipeline] report: {report_path}")
     print(f"[research.pipeline] mode={mode} passed={flow_pass} promotable={promotable}")
 
-    if flow_pass or allow_gate_fail:
+    # A validate-only run that reached PASS did what it was asked; it is still reported as
+    # passed=False and promotable=False, because the flow stopped before promotion.
+    if flow_pass or allow_gate_fail or (validate_only and bool(validation.passed)):
         return 0
     return 2
 

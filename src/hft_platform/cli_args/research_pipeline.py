@@ -168,6 +168,15 @@ def add_common_research_pipeline_args(
         ),
     )
 
+    if strict:
+        cmd.add_argument(
+            "--validate-only",
+            action="store_true",
+            help=(
+                "Stop after validation: Gates A-C run governed and are sealed, the promotion step never runs "
+                "and the result is not promotable. A KILL verdict is still recorded."
+            ),
+        )
     if not strict:
         cmd.add_argument("--skip-gate-b-tests", action="store_true")
         cmd.add_argument("--no-promote", action="store_true", help="Stop after validation and skip promotion.")
