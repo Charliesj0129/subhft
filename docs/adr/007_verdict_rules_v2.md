@@ -111,5 +111,38 @@ The spec's truth label for the knife-edge class `above_bar_sr4` is INCONCLUSIVE 
 at 20,000 days (its winning-day share sits on the 60% floor), so it stays outside the
 "meets the bar" targets, as it did under v1.
 
-### Sealed set
-(appended after the sealed evaluation)
+The v2 run was repeated on a clean tree at `8fb47d9dd` with a different worker count:
+`summary.json` and `worlds.csv` are byte-identical to the first v2 run.
+
+### Sealed set (authored by Codex, `~/hft_research_sealed/judge_oc`, commitment written before the candidate was scored)
+45,000 judged submissions per run; 3 no-edge, 3 sub-bar, 3 meets-bar and 2 pathological
+families the builder has not seen. Same scope limits as the dev set. Baseline `00f8e5153`
+(two runs, equal apart from time fields); candidate `8fb47d9dd` (submission 1 of 3).
+
+| Target (pre-registered in the contract) | Bound | Rules v1 | Rules v2 |
+|---|---|---|---|
+| S-A no-edge world passes, one submission | <= 1% | 2327/9000 (25.9%), not met | 2327/9000 (25.9%), not met |
+| S-B best of 100 no-edge variants passes | <= 5% | 783/1500 (52.2%), not met | 783/1500 (52.2%), not met |
+| S-C meets-bar world passes at 120 days | >= 80% | 2785/3000 (92.8%), met | 2785/3000 (92.8%), met |
+| S-D meets-bar world is killed | <= 1% | 900/9000 (10.0%), not met | 21/9000 (0.23%), met |
+| S-E pathological no-edge world passes | <= 1% | 950/3000 (31.7%), not met | 950/3000 (31.7%), not met |
+| S-F no-edge world is killed at 250 days | >= 80% | 2392/3000 (79.7%), not met | 1871/3000 (62.4%), not met |
+| S-G no-edge project ever passes over 11 looks | <= 1% | 459/1500 (30.6%), not met | 470/1500 (31.3%), not met |
+| S-H meets-bar project is ever killed over 11 looks | <= 1% | 309/1500 (20.6%), not met | 8/1500 (0.53%, upper bound 1.05%), not met |
+
+Both invariants hold in both runs. The builder wrote its predictions before the candidate run
+(PASS-side counts unchanged, S-D and S-H near zero, S-F lower, S-G higher); all held.
+
+Reading:
+- v2 does what it was built for. Over 11 looks a meets-bar project ends in PASS 1488 times
+  out of 1500 (1191 under v1) and is killed 8 times (309 under v1). S-H misses its ceiling by
+  the interval's upper bound.
+- v2 costs kill power (S-F), and more looks let more sub-bar projects through: a real edge
+  below the bar ends in PASS in 509 of 1500 projects, against 321 under v1.
+- The PASS side fails on worlds the builder did not design, under both rule sets: a quarter of
+  no-edge worlds pass on one honest submission. The dev set (5/9000) did not show this. The
+  author states, in counts only, that in 1 of the 3 no-edge families the absence of edge lies
+  mostly outside what a sample of the judged length shows; the other 2 are detectable in
+  principle. v2 does not change any PASS condition and cannot address this.
+- Verdict: v2 is an improvement on the KILL side only. The judge as a whole meets 2 of 8
+  sealed targets (1 of 8 under v1) and is not fit to certify a PASS on unseen worlds.
