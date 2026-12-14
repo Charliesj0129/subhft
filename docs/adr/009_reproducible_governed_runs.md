@@ -1,0 +1,119 @@
+# ADR-009: a governed run can be run again, and the rerun is not new evidence
+
+## Status
+Proposed (2026-11-15). Builds on ADR-005 sections 5 and 6. Changes no gate threshold, floor,
+profile, verdict rule or status rule. No governed run has been made or reproduced with it yet
+(see "Not done").
+
+## Context
+ADR-005 gave every run a RunStamp and sealed governed runs under an evidence root. The stamp
+identified a run; it could not be used to run it again, and nothing compared two runs:
+
+- the maker lane reads ClickHouse. The stamp hashed the `--data` files, which that lane never
+  reads, and recorded neither which windows were read nor what the rows were;
+- the maker lane's config hash was the empty string;
+- no run kept its resolved `ValidationConfig`;
+- a maker run reads "every day the source holds" at the moment it starts, so the same command
+  a day later is a different run;
+- `EvidenceWriter.verify` existed but no command called it, and there was no rerun or compare
+  command;
+- a strict pipeline run that reached PASS always went on to promotion, so there was no way to
+  make a governed measurement without that step.
+
+"Reproducible" was therefore a property nobody could check.
+
+## Decision
+
+### 1. The stamp records what a rerun needs
+`run_stamp.v1` gains three optional parts. `None` means "not recorded", as everywhere in the
+stamp.
+
+- `invocation`: the resolved `ValidationConfig` (`config_record`; the profile by name and a
+  sha256 of its loaded content), the command line with the checkout and home directory
+  replaced, and the engine settings actually used.
+- `data_reads`: the governed reader's provenance of every database window read, each with
+  `rows_sha256` (a hash of the rows handed to the engine), and two digests:
+  `content_sha256` over `(symbol, start_ns, end_ns, rows_sha256)` is the data identity;
+  `sha256` over the whole provenance also covers dedup statistics of the context days and can
+  differ between two runs that were given the same rows.
+- `lock_sha256`: the checkout's `uv.lock` (what the lockfile asks for, not what is installed).
+
+The maker lane hashes the settings it hands to `MakerEngine` (instrument, fill and cost model
+with their numbers, latency profile by name and value, roll protocol, the trading days run)
+into the run's config hash. The strategy's parameters and engine defaults are code and are
+covered by the module hashes.
+
+### 2. A maker run fixes its trading days before it runs
+The lane lists the days first, records them in the engine settings and passes them to the
+engine. `ValidationConfig.maker_days` pins them; a pinned day the source no longer holds makes
+the run INVALID. A rerun pins the days of the run it repeats.
+
+### 3. A rerun is the same look, not a new one
+`ValidationConfig.reproduces` names the sealed run a rerun repeats. Such a run:
+
+- is refused unless the named run is a sealed run of the same alpha, is not itself a rerun, and
+  ran on the commit the checkout is on. A run on other code is a new evaluation and goes
+  through the pipeline;
+- is sealed, and its manifests carry the link;
+- appends **no verdict event**. Alpha status derives from the latest verdict event, so a
+  rerun's events would move a status (GATE_D back to GATE_C) or kill it for good without new
+  evidence. Review finding, reproduced with `derive_status`;
+- has its holdout read recorded with the link and counted under `prior_reruns`, not as a new
+  look at the holdout.
+
+What the rerun found goes to `ledger/reproductions.jsonl`, one event per comparison:
+
+| outcome | meaning |
+|---|---|
+| `REPRODUCED` | same recorded inputs, every compared result field equal |
+| `NOT_REPRODUCED` | same recorded inputs, a result field differs: the run depends on something the stamp does not record |
+| `INPUTS_CHANGED` | code, config, data, libraries or rules differ; the comparison says nothing about reproducibility |
+
+The event lists the input groups that differ and those a stamp did not record (never counted as
+"the same"), both stored Gate C verdicts, and the differing fields. No status rule reads it.
+
+### 4. Commands
+- `python -m research evidence verify [RUN_ID ...]`: every sealed directory against its manifest.
+- `python -m research evidence compare RUN_A RUN_B`: inputs, then every result field. Writes
+  nothing.
+- `python -m research evidence reproduce RUN_ID`: verify the seal, rebuild the config from the
+  stamp, rerun governed on the same commit and clean tree, compare, append the event.
+- `python -m research run ... --validate-only` (strict only): Gates A-C governed and sealed, no
+  promotion step, `promotable=False`; a KILL is still recorded.
+
+### 5. What may differ between two runs of the same inputs
+`MASKED_PATHS` in `research/registry/reproduce.py` lists every result field the comparison
+skips, each with its reason: the run id and the two paths that contain it, the holdout access
+counts, and `scorecard.correlation_pool_max` (depends on the other runs in the evidence root).
+Results are compared exactly, floats included. A field that turns out to be volatile is added
+there with a reason in a reviewed change; it is not tolerated silently.
+
+## Consequences
+- A sealed result can be checked by rerunning it, and "it did not reproduce" becomes a recorded
+  finding with the fields that differ.
+- Cost: hashing rows adds about 0.7 s per 500,000 rows (about 100 s on a 150-day maker run);
+  `meta.json` grows by roughly 0.5-1 KB per window read.
+- A run made before this change records no invocation and cannot be rerun mechanically; the
+  command says so and writes nothing.
+
+## Known limits
+- Exact comparison will flag last-digit float differences across machines or library builds as
+  `NOT_REPRODUCED` or `INPUTS_CHANGED`. That is intended for now: no tolerance has been
+  justified by a measurement.
+- `rows_sha256` hashes values as JSON; a database client that returns another type for a
+  column changes the hash although the values did not.
+- The recorded config keeps the paths the run was given (a rerun needs them); they are
+  absolute. This matters if the evidence root is ever published.
+- Not covered by any identity: environment variables (the ClickHouse endpoint) and untracked
+  or ignored files a strategy might read. The content hashes say what the endpoint returned.
+- A maker run started during a session reads a partial trading day. The pinned days and the
+  content hash make a later rerun report `INPUTS_CHANGED`; nothing stops the first run.
+- The taker lane records its invocation and file hashes; its engine settings are not recorded
+  separately (its config hash already existed).
+
+## Not done
+- No governed run has been made with this code and none reproduced: local ClickHouse needs a
+  credential this work was not given. Until one run is reproduced on real data, the mask list
+  is a guess and the claim "governed runs are reproducible" is unverified.
+- `evidence reproduce` is not part of CI and no schedule reruns sealed runs.
+- ADR-005 section 5 still describes the stamp without the three parts; this ADR is the record.
