@@ -24,7 +24,8 @@ so the run cannot be reproduced mechanically):
     every window a run read from a database instead of a file, with a sha256
     of the rows the engine was given (``data_reads_record``);
 ``lock_sha256``
-    sha256 of ``uv.lock``, the full library set behind ``engine_versions``.
+    sha256 of the checkout's ``uv.lock``: the library set the lockfile asks
+    for, not a proof of what is installed.
 """
 
 from __future__ import annotations
@@ -173,28 +174,49 @@ def config_record(config: Any) -> dict[str, Any]:
 
     Every dataclass field is kept by name. ``profile`` (an object) becomes its
     name and a sha256 of its loaded content, so a rerun can load the profile
-    by name and prove it is the same one.
+    by name and prove it is the same one; a profile that is not a dataclass
+    has no stable content to hash and gets ``sha256: None`` (not recorded).
+    Values JSON cannot hold (a ``Path``) are written as their ``str``.
     """
     record: dict[str, Any] = {}
     for field in dataclasses.fields(config):
-        value = getattr(config, field.name)
-        if field.name == "profile":
-            continue
-        record[field.name] = list(value) if isinstance(value, tuple) else value
+        if field.name != "profile":
+            record[field.name] = getattr(config, field.name)
+    record = json.loads(json.dumps(record, default=str))
     profile = getattr(config, "profile", None)
     if profile is None:
         record["profile"] = None
     else:
         is_instance = dataclasses.is_dataclass(profile) and not isinstance(profile, type)
-        content = dataclasses.asdict(profile) if is_instance else repr(profile)
-        record["profile"] = {"name": getattr(profile, "name", None), "sha256": canonical_sha256(content)}
+        digest = canonical_sha256(dataclasses.asdict(profile)) if is_instance else None
+        record["profile"] = {"name": getattr(profile, "name", None), "sha256": digest}
     return record
 
 
+def _portable_argv(root: Path | None) -> list[str]:
+    """The command line with the checkout and the home directory replaced by ``<repo>`` and ``~``."""
+    swaps = [(str(root), "<repo>")] if root is not None else []
+    swaps.append((str(Path.home()), "~"))
+    out: list[str] = []
+    for arg in sys.argv:
+        text = str(arg)
+        for prefix, token in swaps:
+            text = text.replace(prefix, token)
+        out.append(text)
+    return out
+
+
 def invocation_record(config: Any, *, engine: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """What a rerun needs: the resolved config, the command line and the engine settings used."""
+    """What a rerun needs: the resolved config, the command line and the engine settings used.
+
+    ``config`` keeps the paths the run was given (a rerun needs them); ``argv`` is informational.
+    """
+    try:
+        root: Path | None = repo_root()
+    except RepoRootNotFoundError:
+        root = None
     return {
-        "argv": [str(arg) for arg in sys.argv],
+        "argv": _portable_argv(root),
         "config": config_record(config),
         "engine": dict(engine) if engine is not None else None,
     }
@@ -204,15 +226,25 @@ def data_reads_record(reads: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     """The database windows a run read, in read order, and one sha256 over all of them.
 
     Each read is the reader's own provenance mapping and should carry
-    ``rows_sha256`` (content of the rows handed to the engine); ``rows_hashed``
-    says whether every read does, so a digest over reads without content
-    hashes is not mistaken for a content identity.
+    ``rows_sha256`` (content of the rows handed to the engine). Two digests:
+
+    ``content_sha256``
+        over ``(symbol, start_ns, end_ns, rows_sha256)`` of every read: which
+        windows were read and what was in them. This is the data identity.
+        ``None`` unless every read carries ``rows_sha256`` (``rows_hashed``).
+    ``sha256``
+        over the whole provenance of every read. It also covers statistics
+        that describe more than the window (dedup counts over the context
+        days), so it can differ between two runs that were given the same rows.
     """
     listed = [dict(read) for read in reads]
+    hashed = bool(listed) and all(read.get("rows_sha256") for read in listed)
+    content = [[r.get("symbol"), r.get("start_ns"), r.get("end_ns"), r.get("rows_sha256")] for r in listed]
     return {
         "n_reads": len(listed),
         "rows_out": sum(int(read.get("rows_out") or 0) for read in listed),
-        "rows_hashed": bool(listed) and all(read.get("rows_sha256") for read in listed),
+        "rows_hashed": hashed,
+        "content_sha256": canonical_sha256(content) if hashed else None,
         "sha256": canonical_sha256(listed),
         "reads": listed,
     }

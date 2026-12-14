@@ -72,6 +72,10 @@ class ValidationConfig:
     # run_id of the sealed run this one repeats (``evidence reproduce``). A rerun is the
     # same look at the same data, not new evidence; its ledger events carry the link.
     reproduces: str | None = None
+    # Trading days (ISO dates) the maker lane runs on; None = every day the source holds
+    # when the run starts. A rerun pins the days of the run it repeats; a pinned day the
+    # source no longer holds makes the run INVALID.
+    maker_days: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)

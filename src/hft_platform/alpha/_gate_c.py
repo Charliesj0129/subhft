@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from dataclasses import asdict, is_dataclass, replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import structlog
 
+from hft_platform.alpha._gate_c_stamp import _maker_engine_settings, _pinned_days, _run_stamp
 from hft_platform.alpha._param_opt import (
     _evaluate_parameter_robustness,
     _evaluate_stress_backtest,
@@ -29,7 +30,6 @@ from hft_platform.alpha._validation_types import GateReport, ValidationConfig
 from hft_platform.alpha.evidence import canonical_sha256
 from hft_platform.alpha.gate_c_runtime import GateCRuntime, GateCRuntimeMissingError
 from hft_platform.alpha.outcomes import Outcome, Verdict, VerdictResult, check_entry, derive_verdict
-from hft_platform.alpha.provenance import build_run_stamp, data_reads_record, invocation_record
 from hft_platform.alpha.stats import benjamini_hochberg
 
 logger = structlog.get_logger("alpha.gate_c")
@@ -419,47 +419,6 @@ def _merge_profile_thresholds(base: dict, profile: Any | None, *, strategy_type:
                 value = min(current, value)
         merged[key] = value
     return merged
-
-
-def _run_stamp(
-    data_paths: list[str],
-    config_hash: str,
-    config: ValidationConfig,
-    *,
-    calibration: str | None = None,
-    protocol_sha256: str | None = None,
-    engine: dict[str, Any] | None = None,
-    data_reads: Any = None,
-) -> dict[str, Any]:
-    """The run's stamp. ``engine`` is the engine settings actually used; ``data_reads`` the reader's
-    provenance of every database window read (None when the engine read files only)."""
-    profile = getattr(config, "profile", None)
-    return build_run_stamp(
-        data_paths=data_paths,
-        config_hash=config_hash,
-        profile=getattr(profile, "name", None),
-        mode=str(getattr(config, "run_mode", "exploratory")),
-        protocol_sha256=protocol_sha256,
-        calibration=calibration,
-        invocation=invocation_record(config, engine=engine) if is_dataclass(config) else None,
-        data_reads=data_reads_record(data_reads) if data_reads is not None else None,
-    )
-
-
-def _maker_engine_settings(
-    *, instrument: str, fill_model: Any, queue_fraction: float, cost_model: Any, latency_profile: str, roll: Any
-) -> dict[str, Any]:
-    """Every setting the maker lane hands its engine, as plain values. Its hash is the run's config hash."""
-    return {
-        "engine": "maker_engine",
-        "instrument": instrument,
-        "pipeline_mode": "strict",
-        "fill_model": str(getattr(fill_model, "label", fill_model)),
-        "queue_fraction": float(queue_fraction),
-        "cost_model": str(getattr(cost_model, "label", cost_model)),
-        "latency_profile": str(latency_profile),
-        "roll": roll,
-    }
 
 
 _ROLLED_SUFFIX = "_frontmonth"
@@ -874,6 +833,24 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             latency_profile=latency_profile,
         )
 
+        # The trading days are fixed before the engine runs and recorded with the run, so a
+        # rerun can be given the same days (config.maker_days) instead of whatever the source
+        # holds by then. A pinned day the source does not hold makes the run INVALID.
+        if schedule is not None:
+            available = [day.trading_day.isoformat() for day in schedule.days]
+        else:
+            available = list(ck_source.available_dates(instrument))
+        run_days, missing_days = _pinned_days(config, available)
+        if missing_days:
+            return _maker_error_report(
+                "gate_c.maker_days", "pinned_days_missing", instrument=instrument, missing=missing_days[:20]
+            )
+        if getattr(config, "maker_days", None) is not None and not run_days:
+            return _maker_error_report("gate_c.maker_days", "pinned_days_empty", instrument=instrument)
+        if schedule is not None and len(run_days) != len(available):
+            keep = set(run_days)
+            schedule = replace(schedule, days=tuple(d for d in schedule.days if d.trading_day.isoformat() in keep))
+
         if schedule is not None:
             # A scheduled segment without events (a missing month) would
             # shrink the series to fewer contracts, so it is INVALID too.
@@ -887,6 +864,7 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             result = engine.run(
                 strategy=maker_strategy,
                 instrument=instrument,
+                dates=run_days,
                 pipeline_mode="strict",
             )
         roll = _roll_details(schedule)
@@ -897,7 +875,9 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             queue_fraction=qf,
             cost_model=cost,
             latency_profile=latency_profile_name,
+            latency=latency_profile,
             roll=roll,
+            days=run_days,
         )
         maker_config_hash = canonical_sha256(engine_settings)
 

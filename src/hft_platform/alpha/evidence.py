@@ -329,6 +329,9 @@ class EvidenceWriter:
             raise ValueError(f"reproduction outcome {event['outcome']!r} is not one of {REPRODUCTION_OUTCOMES}")
         if event["original_run_id"] == event["rerun_run_id"]:
             raise ValueError("a run cannot reproduce itself")
+        reserved = sorted(k for k in ("schema", "event_id", "recorded_at") if k in event)
+        if reserved:
+            raise ValueError(f"reproduction event sets reserved field(s) {', '.join(reserved)}")
         record = {
             "schema": REPRODUCTION_SCHEMA,
             "event_id": uuid4().hex,
@@ -381,13 +384,18 @@ class EvidenceWriter:
         yield from _read_jsonl(self.root / STALE_RELPATH, STALE_MARK_SCHEMA)
 
     def record_holdout_access(
-        self, *, holdout_key: str, alpha_id: str, run_id: str | None, mode: RunMode
+        self, *, holdout_key: str, alpha_id: str, run_id: str | None, mode: RunMode, reproduces: str | None = None
     ) -> dict[str, Any]:
         """Record one read of the holdout ``holdout_key`` and say how often it was read before.
 
         Every run that scores a holdout is recorded, exploratory ones too: a
         peek is a read. The result flags reuse (``reused``: this alpha read
         the same holdout before); it never changes a verdict.
+
+        ``reproduces`` marks the read of a rerun (same commit, same holdout,
+        the run it repeats named). It is recorded like any read but is the
+        same look repeated, so it is counted under ``prior_reruns`` and not
+        under ``prior_reads`` / ``reused``.
         """
         if not holdout_key or not alpha_id:
             raise ValueError("holdout access needs holdout_key and alpha_id")
@@ -403,13 +411,17 @@ class EvidenceWriter:
                 "run_id": run_id,
                 "mode": RunMode(mode).value,
             }
+            if reproduces:
+                record["reproduces"] = str(reproduces)
             _append_whole(fd, _compact(record), path)
-        same_alpha = [r for r in prior if r.get("alpha_id") == alpha_id]
+        looks = [r for r in prior if not r.get("reproduces")]
+        same_alpha = [r for r in looks if r.get("alpha_id") == alpha_id]
         return {
             "recorded": True,
             "holdout_key": holdout_key,
             "prior_reads": len(same_alpha),
-            "prior_reads_any_alpha": len(prior),
+            "prior_reads_any_alpha": len(looks),
+            "prior_reruns": len(prior) - len(looks),
             "prior_run_ids": [r.get("run_id") for r in same_alpha][-5:],
             "reused": bool(same_alpha),
         }
