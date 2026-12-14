@@ -54,6 +54,7 @@ from prometheus_client import REGISTRY, Counter, Gauge
 from structlog import get_logger
 
 from hft_platform.contracts.constants import MANUAL_STRATEGY_ID
+from hft_platform.contracts.execution import require_open_orders
 from hft_platform.execution.reconciliation import ReconciliationService, _extract_positions_error
 
 logger = get_logger("auto_recovery")
@@ -387,6 +388,8 @@ class AutoRecoveryCoordinator:
 
     async def run_attempt(self) -> AttemptResult:
         """One full pass; arms only when every check passes, otherwise keeps HALT."""
+        if self._stopped:
+            return self._fail(RESULT_INTERNAL_ERROR, "recovery stopped", 0)
         self.attempts += 1
         self.metrics.state.set(STATE_RECOVERING)
         if self._order_mode == "live" and broker_session_is_mock(self._client):
@@ -395,7 +398,7 @@ class AutoRecoveryCoordinator:
         if lister is None:
             return self._fail(RESULT_OPEN_ORDERS_UNSUPPORTED, type(self._client).__name__, 0)
         try:
-            working = list(await self._call(lister))
+            working = require_open_orders(await self._call(lister))
         except Exception as exc:
             return self._fail(RESULT_BROKER_QUERY_FAILED, f"list_open_orders: {exc!r}", 0)
 
@@ -424,15 +427,39 @@ class AutoRecoveryCoordinator:
         if mismatch:
             return self._fail(RESULT_VERIFY_MISMATCH, mismatch, cancels, corrections)
 
+        return await self._prepare_and_arm(lister, confirm, generation, cancels, corrections)
+
+    async def _prepare_and_arm(
+        self,
+        lister: Callable[[], Any],
+        confirmed: BrokerSnapshot,
+        generation: int,
+        cancels: int,
+        corrections: list[dict[str, Any]],
+    ) -> AttemptResult:
+        """Recheck the confirmed book after any asynchronous strategy preparation."""
+        latest = confirmed
         try:
-            self.seed_strategies(confirm)
+            self.seed_strategies(confirmed)
         except Exception as exc:
             return self._fail(RESULT_STRATEGY_SEED_FAILED, repr(exc), cancels, corrections)
 
-        if self._hotpath is not None and not await self._hotpath.prepare_recovery():
-            return self._fail(RESULT_INTERNAL_ERROR, "hotpath_reseed_failed", cancels, corrections)
+        if self._hotpath is not None:
+            if await self._hotpath.prepare_recovery() is not True:
+                return self._fail(RESULT_INTERNAL_ERROR, "hotpath_reseed_failed", cancels, corrections)
+            if self._stopped:
+                return self._fail(RESULT_INTERNAL_ERROR, "recovery stopped", cancels, corrections)
+            try:
+                latest = await self._snapshot(lister)
+            except _BrokerQueryError as exc:
+                return self._fail(RESULT_BROKER_QUERY_FAILED, str(exc), cancels, corrections)
 
-        return self._arm(cancels, corrections, confirm)
+        # Strategy seeding and asynchronous preparation can invalidate the
+        # snapshot. Do not release the boot hold on a superseded generation.
+        mismatch = self._verify(confirmed, latest, generation)
+        if mismatch:
+            return self._fail(RESULT_VERIFY_MISMATCH, mismatch, cancels, corrections)
+        return self._arm(cancels, corrections, latest)
 
     def _open_order_lister(self) -> Callable[[], Any] | None:
         """The client's ``list_open_orders`` when its class defines one, else None."""
@@ -461,13 +488,16 @@ class AutoRecoveryCoordinator:
 
     async def _snapshot(self, lister: Callable[[], Any]) -> BrokerSnapshot:
         try:
-            orders = list(await self._call(lister))
+            orders = require_open_orders(await self._call(lister))
             raw_positions = await self._call(self._client.get_positions)
         except Exception as exc:
             raise _BrokerQueryError(f"broker snapshot failed: {exc!r}") from exc
         if raw_positions is None or _extract_positions_error(self._client):
             raise _BrokerQueryError("broker position snapshot unavailable or incomplete")
-        broker_map = ReconciliationService._build_broker_map(raw_positions)
+        try:
+            broker_map = ReconciliationService._build_broker_map(raw_positions)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise _BrokerQueryError("malformed broker positions") from exc
         return BrokerSnapshot(
             open_orders=tuple(sorted(_order_identity(t) for t in orders)),
             positions=tuple(sorted((sym, int(qty)) for sym, qty in broker_map.items() if int(qty) != 0)),
@@ -495,7 +525,8 @@ class AutoRecoveryCoordinator:
         if self._exec_backlog is None:
             return 0
         try:
-            return max(0, int(self._exec_backlog()))
+            backlog = self._exec_backlog()
+            return backlog if type(backlog) is int and backlog >= 0 else 1
         except Exception:
             return 1
 
@@ -561,6 +592,8 @@ class AutoRecoveryCoordinator:
 
     def _verify(self, final: BrokerSnapshot, confirm: BrokerSnapshot, generation: int) -> str:
         """Empty when every arming condition holds, else the first one that failed."""
+        if self._stopped:
+            return "recovery stopped"
         if confirm.open_orders:
             return f"working orders reappeared: {len(confirm.open_orders)}"
         if not confirm.same_book(final):
@@ -624,13 +657,22 @@ class AutoRecoveryCoordinator:
             from hft_platform.hotpath.control import arm_trading
 
             state = self._hotpath.arm_state()
-            if state is None or not state[1] or not state[2]:
+            if not isinstance(state, tuple) or len(state) != 4 or state[1] is not True or state[2] is not True:
                 return self._fail(RESULT_INTERNAL_ERROR, "hotpath_waiting_for_lockstep_and_publish", cancels)
             with self._hotpath.arming_lock:
-                if self._hotpath.arm_generation != state[3] or self._hotpath._mismatch_pending:
+                if (
+                    type(state[3]) is not int
+                    or type(self._hotpath.arm_generation) is not int
+                    or self._hotpath.arm_generation != state[3]
+                    or self._hotpath._mismatch_pending is not False
+                ):
                     return self._fail(RESULT_INTERNAL_ERROR, "hotpath_arm_superseded", cancels)
-                if self._hotpath.mode == "enforce" and not arm_trading(
-                    state[0], reconciled=True, ledger_enforce=True, fresh_publish=state[1]
+                mode = self._hotpath.mode
+                if mode not in ("shadow", "enforce"):
+                    return self._fail(RESULT_INTERNAL_ERROR, "hotpath_unknown_mode", cancels)
+                if (
+                    mode == "enforce"
+                    and arm_trading(state[0], reconciled=True, ledger_enforce=True, fresh_publish=state[1]) is not True
                 ):
                     return self._fail(RESULT_INTERNAL_ERROR, "hotpath_arm_refused", cancels)
         self._guard.release_boot_recovery_hold()
@@ -645,7 +687,7 @@ class AutoRecoveryCoordinator:
             attempt=self.attempts,
             cancels_issued=cancels,
             corrections=len(corrections),
-            broker_positions=dict(snapshot.positions),
+            broker_position_count=len(snapshot.positions),
             positions_comparable=self.positions_comparable,
         )
         if self._on_armed is not None:

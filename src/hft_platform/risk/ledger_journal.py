@@ -49,6 +49,7 @@ from typing import Any, Final
 import msgspec
 import structlog
 
+from hft_platform.core.write_all import write_all
 from hft_platform.observability.metrics import get_metrics
 from hft_platform.risk.pending_exposure import PendingExposureLedger
 
@@ -228,6 +229,7 @@ class LedgerJournal:
         path: str | os.PathLike[str],
         *,
         durability: str = DURABILITY_FSYNC,
+        exclusive: bool = False,
         capacity: int = 4096,
         on_batch: Callable[[int, int], None] | None = None,
     ) -> None:
@@ -253,19 +255,24 @@ class LedgerJournal:
         self._slots: list[dict[str, Any] | None] = [None] * size
         self._tail = 0
         self._head = 0
-        scan = read_journal(self._path)
+        scan = JournalScan((), 0, False, 0) if exclusive else read_journal(self._path)
         self.torn_tail_discarded = scan.torn_tail
-        created = not os.path.exists(self._path)
-        self._fd = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
-        if scan.torn_tail:
-            os.ftruncate(self._fd, scan.valid_end)
-            os.fsync(self._fd)
-        if created:
-            directory = os.open(os.path.dirname(os.path.abspath(self._path)), os.O_RDONLY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+        created = exclusive or not os.path.exists(self._path)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC
+        self._fd = os.open(self._path, flags | os.O_EXCL if exclusive else flags, 0o600)
+        try:
+            if scan.torn_tail:
+                os.ftruncate(self._fd, scan.valid_end)
+                os.fsync(self._fd)
+            if created:
+                directory = os.open(os.path.dirname(os.path.abspath(self._path)), os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+        except BaseException:
+            os.close(self._fd)
+            raise
         self._next_seq = scan.last_seq + 1
         self._durable_seq = scan.last_seq
         self._written_seq = scan.last_seq
@@ -314,7 +321,11 @@ class LedgerJournal:
             raise JournalError("journal closed")
         self._loop = asyncio.get_running_loop()
         self._thread = threading.Thread(target=self._run, name="ledger-journal-writer", daemon=True)
-        self._thread.start()
+        try:
+            self._thread.start()
+        except BaseException:
+            self._thread = None
+            raise
 
     def append(self, record: dict[str, Any]) -> int:
         """Queue one ledger record and return its sequence. Never blocks.
@@ -327,7 +338,7 @@ class LedgerJournal:
         if self._stopping:
             raise JournalFailedError("stopping")
         seq = record.get("seq") if type(record) is dict else None
-        if seq != self._next_seq:
+        if type(seq) is not int or seq != self._next_seq:
             self._fail("out_of_sequence", None)
             raise JournalFailedError("out_of_sequence")
         tail = self._tail
@@ -415,6 +426,12 @@ class LedgerJournal:
             self._publish_failure()
 
     def _run(self) -> None:
+        try:
+            self._drain()
+        except Exception as exc:
+            self._fail("writer_error", exc)
+
+    def _drain(self) -> None:
         encoder = msgspec.json.Encoder()
         wake = self._wake
         slots = self._slots
@@ -441,13 +458,11 @@ class LedgerJournal:
             except (TypeError, ValueError, msgspec.EncodeError) as exc:
                 self._fail("encode_error", exc)
                 return
-            buffer = memoryview(b"".join(parts))
+            buffer = b"".join(parts)
             stage = "write_error"
             started = time.perf_counter_ns()
             try:
-                while buffer:
-                    written = _write(self._fd, buffer)
-                    buffer = buffer[written:]
+                write_all(self._fd, buffer, _write)
                 if fsync:
                     stage = "fsync_error"
                     _fdatasync(self._fd)
@@ -469,5 +484,5 @@ class LedgerJournal:
                 try:
                     loop.call_soon_threadsafe(self._publish, seq)
                 except RuntimeError:
-                    logger.error("ledger_journal_loop_closed", durable_seq=seq)
+                    self._fail("loop_closed", None)
                     return

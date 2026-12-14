@@ -688,3 +688,87 @@ def test_loop_abort_relay_delivers_the_record_through_call_soon_threadsafe() -> 
     assert len(calls) == 1
     assert calls[0][0] == handled.append
     assert calls[0][1] is record
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("idle", V_IDLE),
+        ("short", V_BAD_RING),
+        ("halt", V_ABORT_HALT),
+        ("expired", V_ABORT_DEADLINE),
+        ("legacy", cc.V_ABORT_GATE),
+        ("closed", cc.V_ABORT_GATE),
+        ("open", V_GO),
+        ("other", V_GO),
+        ("plain", V_GO),
+    ],
+)
+def test_reference_verdict_matches_compiled_consumer(monkeypatch, case, expected):
+    from hft_platform.hotpath.dispatch_control import DC_WIDTH, DG_ALL, publish_dispatch_control
+
+    gate = np.zeros(DC_WIDTH, dtype=np.int64)
+    if case == "open":
+        publish_dispatch_control(gate, 1, 5, NOW + 100, DG_ALL)
+    if case == "plain":
+        gate = None
+
+    def run(take):
+        rig = Rig()
+        if case != "idle":
+            rig.publish(
+                kind=L.OP_CANCEL_SIDE if case == "other" else L.OP_NEW,
+                deadline=NOW - 1 if case == "expired" else NOW + 1,
+                sg=SG_HALT if case == "halt" else SG_NORMAL,
+            )
+        rig.ring.slots[0, L.CMD_DISPATCH_EPOCH] = 5
+        width = L.CMD_TAKE_TSC + 1 if case == "legacy" else L.CMD_WIDTH
+        out = np.zeros(1 if case == "short" else width, dtype=np.int64)
+        result = take(rig.ring.slots[:, :width].copy(), rig.ring.cursors, rig.ring.mask, out, rig.ctl, rig.clk, 1, gate)
+        assert rig.drained() == (case != "short")
+        return result
+
+    assert run(take_checked) == expected
+    ticks = iter([0, 0, 1])
+    monkeypatch.setattr(cc, "INTRINSIC_TSC", lambda: next(ticks))
+    monkeypatch.setattr(cc, "INTRINSIC_RELAX", lambda: None)
+    assert run(take_checked.py_func) == expected
+
+
+def test_loop_settlement_distinguishes_cancel_and_failure():
+    from concurrent.futures import Future
+
+    dispatch = LoopDispatcher(None, None)
+    cancelled = Future()
+    cancelled.cancel()
+    dispatch._settled(cancelled)
+    assert dispatch.adapter_errors == 0
+    failed = Future()
+    failed.set_exception(RuntimeError("adapter failure"))
+    dispatch._settled(failed)
+    assert dispatch.adapter_errors == 1
+
+
+def test_legacy_width_observer_and_optional_feedback():
+    observed = []
+    rig = Rig(observer=lambda row, verdict: observed.append(verdict), push_feedback=None)
+    rig.publish(sg=SG_HALT)
+    rig.consumer._stamped = False
+    assert rig.consumer.step() == V_ABORT_HALT
+    rig.consumer._feedback(0, 0, 1)
+    assert observed == [V_ABORT_HALT]
+    assert not rig.feedback and not rig.reserved()[0]
+
+
+def test_consumer_bad_ring_and_stop_timeout():
+    from unittest.mock import MagicMock
+
+    rig = Rig()
+    rig.publish()
+    rig.consumer._row = np.zeros(1, dtype=np.int64)
+    rig.consumer._run()
+    assert not rig.drained() and not rig.dispatch.calls
+    rig.consumer._thread = MagicMock()
+    rig.consumer._thread.is_alive.return_value = True
+    with pytest.raises(RuntimeError, match="did not stop"):
+        rig.consumer.stop(timeout_ns=0)

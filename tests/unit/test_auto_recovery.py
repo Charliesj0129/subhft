@@ -623,3 +623,271 @@ def test_enabled_flag_defaults_on(monkeypatch: pytest.MonkeyPatch, value: str | 
         monkeypatch.setenv("HFT_AUTO_RECOVERY_ENABLED", value)
 
     assert auto_recovery_enabled() is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("malformed", [{}, "", (), None])
+@pytest.mark.parametrize("call_number", [1, 2, 5])
+async def test_non_list_open_orders_never_prove_a_flat_book(guard, malformed, call_number):
+    class Broker(FakeBroker):
+        def list_open_orders(self):
+            self.list_calls += 1
+            return malformed if self.list_calls == call_number else []
+
+    broker = Broker()
+    coordinator = _coordinator(broker, PositionStore(), guard, FakeTime(), order_mode="disabled")
+    result = await coordinator.run_attempt()
+    assert result.result == RESULT_BROKER_QUERY_FAILED
+    assert not result.armed and _held(guard)
+    assert broker.cancelled == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backlog", [False, -1, "0", 0.5, None])
+async def test_untrusted_backlog_cannot_clear_boot_hold(guard, backlog):
+    coordinator = _coordinator(
+        FakeBroker(), PositionStore(), guard, FakeTime(), order_mode="disabled", exec_backlog=lambda: backlog
+    )
+    result = await coordinator.run_attempt()
+    assert result.result == RESULT_EXEC_BACKLOG
+    assert not result.armed and _held(guard)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["stop", "backlog", "fill", "order", "position", "query", "unchanged"])
+async def test_recovery_rechecks_hold_after_async_preparation(guard, change):
+    from unittest.mock import MagicMock
+
+    pending = []
+    store = PositionStore()
+    broker = FakeBroker()
+    coordinator = _coordinator(
+        broker, store, guard, FakeTime(), order_mode="disabled", exec_backlog=lambda: len(pending)
+    )
+
+    async def prepare():
+        if change == "stop":
+            coordinator.stop()
+        elif change == "backlog":
+            pending.append("synthetic")
+        elif change == "order":
+            broker.open.append(Trade("returned"))
+        elif change == "position":
+            broker.positions["TEST"] = 2
+        elif change == "query":
+            broker.list_error = RuntimeError("synthetic")
+        elif change == "fill":
+            store.on_fill(_fill("s", "TEST", Side.BUY, 1))
+        return True
+
+    hotpath = MagicMock()
+    hotpath.prepare_recovery = prepare
+    hotpath.arm_generation = 1
+    hotpath._mismatch_pending = False
+    hotpath.mode = "shadow"
+    hotpath.arm_state.return_value = (None, True, True, 1)
+    coordinator._hotpath = hotpath
+    result = await coordinator.run_attempt()
+    if change == "unchanged":
+        assert result.armed and not _held(guard)
+        hotpath.arm_state.assert_called_once()
+    else:
+        assert not result.armed and _held(guard)
+        hotpath.arm_state.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_invalid_position_snapshot_reports_query_failure_without_correction(guard):
+    class Broker(FakeBroker):
+        def get_positions(self):
+            return [{"code": "TEST", "quantity": 1.5}]
+
+    store = PositionStore()
+    store.on_fill(_fill("s", "TEST", Side.BUY, 1))
+    coordinator = _coordinator(Broker(), store, guard, FakeTime(), order_mode="disabled")
+    result = await coordinator.run_attempt()
+    assert result.result == RESULT_BROKER_QUERY_FAILED
+    assert not result.armed and _held(guard)
+    assert store.net_qty_for_symbol("TEST", "s") == 1
+
+
+@pytest.mark.asyncio
+async def test_stopped_coordinator_never_starts_another_query(guard):
+    broker = FakeBroker()
+    coordinator = _coordinator(broker, PositionStore(), guard, FakeTime(), order_mode="disabled")
+    coordinator.stop()
+    assert not (await coordinator.run()).armed
+    assert not (await coordinator.run_attempt()).armed
+    assert broker.list_calls == 0
+    assert _held(guard)
+
+
+@pytest.mark.asyncio
+async def test_fill_during_store_seed_keeps_boot_hold(guard, monkeypatch):
+    from hft_platform.execution.auto_recovery import RESULT_FILL_DURING_SEED
+
+    store = PositionStore()
+    coordinator = _coordinator(FakeBroker(), store, guard, FakeTime(), order_mode="disabled")
+
+    def concurrent_fill(snapshot):
+        store.on_fill(_fill("s", "TEST", Side.BUY, 1))
+        return []
+
+    monkeypatch.setattr(coordinator, "seed_store", concurrent_fill)
+    result = await coordinator.run_attempt()
+    assert result.result == RESULT_FILL_DURING_SEED
+    assert not result.armed and _held(guard)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fresh,ready,generation,pending,prepared",
+    [
+        (True, 1, 1, False, True),
+        (True, "false", 1, False, True),
+        (1, True, 1, False, True),
+        (True, True, True, False, True),
+        (True, True, 2, False, True),
+        (True, True, 1, True, True),
+        (True, True, 1, None, True),
+        (True, True, 1, False, False),
+        (True, True, 1, False, "false"),
+        (True, True, 1, False, True),
+    ],
+)
+async def test_recovery_demands_explicit_hotpath_evidence(
+    guard, monkeypatch, fresh, ready, generation, pending, prepared
+):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from hft_platform.hotpath import control
+
+    coordinator = _coordinator(FakeBroker(), PositionStore(), guard, FakeTime(), order_mode="disabled")
+    hotpath = MagicMock()
+    hotpath.prepare_recovery = AsyncMock(return_value=prepared)
+    hotpath.arm_generation = 1
+    hotpath._mismatch_pending = pending
+    hotpath.mode = "enforce"
+    hotpath.arm_state.return_value = (None, fresh, ready, generation)
+    coordinator._hotpath = hotpath
+    refused = MagicMock(return_value=False)
+    monkeypatch.setattr(control, "arm_trading", refused)
+    result = await coordinator.run_attempt()
+    assert not result.armed and _held(guard)
+    if (
+        all(x is True for x in (fresh, ready, prepared))
+        and type(generation) is int
+        and generation == 1
+        and pending is False
+    ):
+        refused.assert_called_once()
+        assert result.detail == "hotpath_arm_refused"
+    else:
+        refused.assert_not_called()
+
+
+def test_recovery_clamps_negative_delays_and_detects_session_uncertainty(monkeypatch):
+    from types import SimpleNamespace
+
+    from hft_platform.execution.auto_recovery import _order_identity
+
+    monkeypatch.setenv("HFT_AUTO_RECOVERY_POLL_MS", "-1")
+    assert AutoRecoveryConfig.from_env().poll_interval_ms == 10
+    assert broker_session_is_mock(SimpleNamespace(is_mock=True, api=object()))
+
+    class Unavailable:
+        @property
+        def api(self):
+            raise RuntimeError("unavailable")
+
+    assert broker_session_is_mock(Unavailable())
+    anonymous = object()
+    assert _order_identity(anonymous) == _order_identity(anonymous)
+    assert _order_identity(anonymous) != _order_identity(object())
+    assert _order_identity(SimpleNamespace(order_no="late")) == "order_no:late"
+
+
+@pytest.mark.asyncio
+async def test_attempt_cancellation_propagates_but_crash_holds_and_retries(guard, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from hft_platform.execution import auto_recovery as recovery
+
+    coordinator = _coordinator(FakeBroker(), PositionStore(), guard, FakeTime(), order_mode="disabled")
+    attempt = AsyncMock(side_effect=[RuntimeError("failure"), asyncio.CancelledError()])
+    monkeypatch.setattr(coordinator, "run_attempt", attempt)
+    with pytest.raises(asyncio.CancelledError):
+        await coordinator.run()
+    assert attempt.await_count == 2 and coordinator.consecutive_failures == 1
+    assert _held(guard) and not coordinator._running
+    logger = Mock()
+    monkeypatch.setattr(recovery, "logger", logger)
+    task = asyncio.get_running_loop().create_future()
+    task.set_exception(RuntimeError("failed escalation"))
+    recovery._log_escalation_end(task)
+    logger.critical.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_observation_and_seed_failures_retain_hold(guard, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from hft_platform.execution.auto_recovery import RESULT_STRATEGY_SEED_FAILED
+
+    failure = Mock(side_effect=RuntimeError("unavailable"))
+    store = PositionStore()
+    coordinator = _coordinator(FakeBroker(), store, guard, FakeTime(), order_mode="disabled", exec_backlog=failure)
+    assert (await coordinator.run_attempt()).result == RESULT_EXEC_BACKLOG
+    assert _held(guard)
+    coordinator._exec_backlog = lambda: 0
+    coordinator._strategies = lambda: [object(), Strategy("")]
+    flat = SimpleNamespace(net_qty=0, symbol="TEST")
+    monkeypatch.setattr(store, "snapshot_open_positions", lambda: {"flat": flat})
+    empty = BrokerSnapshot((), (), 0)
+    assert coordinator.local_position_map() == {}
+    assert coordinator.seed_strategies(empty) == 0
+    flat.net_qty = 1
+    assert coordinator._verify(empty, empty, store.fill_generation) == "store does not match broker after seeding"
+    flat.net_qty = 0
+    coordinator._strategies = failure
+    assert (await coordinator.run_attempt()).result == RESULT_STRATEGY_SEED_FAILED
+    assert _held(guard)
+    coordinator.stop()
+    assert coordinator._verify(empty, empty, store.fill_generation) == "recovery stopped"
+
+
+@pytest.mark.asyncio
+async def test_notification_failure_does_not_repeat_verified_recovery(guard):
+    from unittest.mock import Mock
+
+    notify = Mock(side_effect=RuntimeError("notification failed"))
+    coordinator = _coordinator(FakeBroker(), PositionStore(), guard, FakeTime(), order_mode="disabled", on_armed=notify)
+    assert (await coordinator.run_attempt()).armed
+    assert not _held(guard)
+    notify.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,ack", [("unknown", True), ("enforce", 1), ("enforce", "false"), ("enforce", True)])
+async def test_only_known_mode_and_positive_ack_can_release_hold(guard, monkeypatch, mode, ack):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from hft_platform.hotpath import control
+
+    coordinator = _coordinator(FakeBroker(), PositionStore(), guard, FakeTime(), order_mode="disabled")
+    hotpath = MagicMock()
+    hotpath.prepare_recovery = AsyncMock(return_value=True)
+    hotpath.arm_generation = 1
+    hotpath._mismatch_pending = False
+    hotpath.mode = mode
+    hotpath.arm_state.return_value = (None, True, True, 1)
+    coordinator._hotpath = hotpath
+    acknowledge = MagicMock(return_value=ack)
+    monkeypatch.setattr(control, "arm_trading", acknowledge)
+    result = await coordinator.run_attempt()
+    expected = mode == "enforce" and ack is True
+    assert result.armed is expected
+    assert _held(guard) is not expected
+    assert acknowledge.call_count == int(mode == "enforce")

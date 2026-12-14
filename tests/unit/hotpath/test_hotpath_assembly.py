@@ -164,6 +164,9 @@ class FakeConsumer:
 
 
 class FakeJournal:
+    def attach_full_flag(self, flag, index):
+        flag[index] = 1
+
     def __init__(self, calls: Calls, ring_path: str, segment_dir: str, epoch: int) -> None:
         self.calls = calls
         self.ring_path = ring_path
@@ -613,3 +616,23 @@ def test_shutdown_leaves_no_live_hotpath_threads(tmp_path: Any, real_env: None) 
     assert _live_hotpath_threads() == set()
     assert assembly.stack is None and assembly.journal is None
     assert client.mock_calls == []
+
+
+def test_full_journal_blocks_arming_on_initial_build_and_roll(tmp_path):
+    from hft_platform.hotpath.control import arm_trading
+    from hft_platform.hotpath.risk import K_JOURNAL_FULL, K_TRADING_ENABLED
+
+    calls = Calls()
+    assembly, resolver = _fake_assembly(tmp_path, calls, MODE_ENFORCE)
+    try:
+        for index, ref in enumerate((DEC, JAN), start=1):
+            _bind(resolver, ref, index)
+            assembly.reconcile()
+            ctl = assembly.stack.engine.ctl
+            assert ctl[K_JOURNAL_FULL] == 1
+            assert not arm_trading(ctl, reconciled=True, ledger_enforce=True, fresh_publish=True)
+            assert ctl[K_TRADING_ENABLED] == 0
+            ctl[K_JOURNAL_FULL] = 0
+            assert arm_trading(ctl, reconciled=True, ledger_enforce=True, fresh_publish=True)
+    finally:
+        assembly.stop()

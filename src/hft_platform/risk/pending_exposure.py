@@ -944,6 +944,14 @@ class PendingExposureLedger:
             raise ExposureLimitError("order has no complete unsent reservation")
         self._admissible(key, order.w, account_limit, strategy_limit, reduce_only, order.w)
 
+    def revalidate_marked(self, key: OrderKey, account_limit: int, strategy_limit: int, reduce_only: bool) -> None:
+        """Recheck the send owner after its durability wait, without issuing a second permit."""
+        key = self._key(key)
+        order = self._order(key)
+        if order.state != "send_uncertain" or order.w != order.q or order.c or order.amend_target:
+            raise ExposureLimitError("send reservation changed")
+        self._admissible(key, order.w, account_limit, strategy_limit, reduce_only, order.w)
+
     def amend_reserve(
         self, key: OrderKey, new_qty: int, account_limit: int, strategy_limit: int, reduce_only: bool = False
     ) -> dict[str, Any]:
@@ -1272,8 +1280,8 @@ class PendingExposureLedger:
         incident = self.seq + 1
         self._add_incident(incident, scope, "orphan")
         self._orphans[deal_id] = (incident, account, symbol, qty)
-        if deal_id not in self.deals:
-            self._deal_slots += 1
+        # Known deals returned above. Each new orphan owns exactly one slot.
+        self._deal_slots += 1
         return self._record("orphan", account, symbol, deal_id, qty)
 
     def resolve_orphan(self, incident_id: int, deal_id: str) -> dict[str, Any]:

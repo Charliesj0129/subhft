@@ -74,9 +74,11 @@ import numpy as np
 import structlog
 from numba import njit
 
+from hft_platform.core.write_all import write_all
 from hft_platform.hotpath._intrinsics import fence_release, load_acquire, rdtsc, store_release
 from hft_platform.hotpath.ledger import ledger_checksum
 from hft_platform.hotpath.risk import R_JOURNAL_FULL as R_JOURNAL_FULL
+from hft_platform.ipc import SHM_ROOT
 from hft_platform.observability.metrics import get_metrics
 from hft_platform.risk.ledger_journal import JournalCorruptError, JournalError
 
@@ -123,7 +125,7 @@ J_RELEASED: Final = 32
 J_FULL: Final = 48
 J_REFUSED: Final = 56
 
-DEFAULT_SHM_DIR: Final = "/dev/shm"
+DEFAULT_SHM_DIR: Final = os.fspath(SHM_ROOT)
 SEGMENT_SUBDIR: Final = "hotpath_journal"
 DEFAULT_CHECKPOINT_EVERY: Final = 256
 
@@ -531,9 +533,10 @@ class HotpathJournal:
         """
         if flag.dtype != np.int64 or flag.ndim != 1 or not 0 <= index < flag.shape[0]:
             raise ValueError("full flag must be a 1-d int64 array and index inside it")
-        self._full_flag = flag
-        self._full_index = index
-        self._publish_full(1 if self.drainer_error is not None or self.ctl[J_FULL] else 0)
+        with self._lock:
+            self._full_flag = flag
+            self._full_index = index
+            self._publish_full(1 if self.drainer_error is not None or self.ctl[J_FULL] else 0)
 
     def _publish_full(self, value: int) -> None:
         flag = self._full_flag
@@ -627,12 +630,17 @@ class HotpathJournal:
     def _open_segment(self, first_seq: int) -> None:
         if self._seg_fd >= 0:
             os.close(self._seg_fd)
+            self._seg_fd = -1
         path = os.path.join(self.segment_dir, _segment_name(self.epoch, first_seq))
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND | os.O_CLOEXEC, 0o600)
-        os.write(fd, _segment_header(self.epoch, first_seq))
-        if self.fsync:
-            _fdatasync(fd)
-            _fsync_dir(self.segment_dir)
+        try:
+            write_all(fd, _segment_header(self.epoch, first_seq), os.write)
+            if self.fsync:
+                _fdatasync(fd)
+                _fsync_dir(self.segment_dir)
+        except BaseException:
+            os.close(fd)
+            raise
         self._seg_fd = fd
         self._seg_count = 0
 
@@ -668,9 +676,7 @@ class HotpathJournal:
                 payload = rows[first:end].tobytes()
             else:
                 payload = rows[first:].tobytes() + rows[: end - self.capacity].tobytes()
-            view = memoryview(payload)
-            while view:
-                view = view[os.write(self._seg_fd, view) :]
+            write_all(self._seg_fd, payload, os.write)
             self._seg_count += take
             written += take
         if self.fsync:
@@ -704,15 +710,18 @@ class HotpathJournal:
                     refused - self._reported_refused
                 )
             self._reported_refused = refused
-        if full and int(self.ctl[J_NEXT]) - 1 - self._drained <= self.capacity // 2:
-            self.ctl[J_FULL] = 0
-            self._publish_full(0)
-            full = False
-        if self._was_full and not full:
-            self._was_full = False
+        can_clear = full and int(self.ctl[J_NEXT]) - 1 - self._drained <= self.capacity // 2
+        if self._was_full and (not full or can_clear):
+            # Finish reporting before publishing availability. Metrics and
+            # logging can block and must stay outside the producer lock.
             logger.info("hotpath_journal_full_cleared", path=self.ring_path, drained=self._drained)
             if metrics is not None:
                 metrics.circuit_breaker_state.labels(component=METRIC_COMPONENT).set(0)
+            self._was_full = False
+        if can_clear:
+            with self._lock:
+                self._publish_full(0)
+                store_release_py(self.ctl, J_FULL, 0)
 
     def _run(self) -> None:
         try:
@@ -721,13 +730,17 @@ class HotpathJournal:
                 self._update_full()
                 if drained == 0:
                     self._stop.wait(self.idle_wait_s)
-        except OSError as exc:
-            self.drainer_error = exc
-            self._publish_full(1)
-            logger.error("hotpath_journal_drainer_failed", error=type(exc).__name__, drained=self._drained)
-            metrics = get_metrics()
-            if metrics is not None:
-                metrics.circuit_breaker_state.labels(component=METRIC_COMPONENT).set(1)
+        except Exception as exc:
+            with self._lock:
+                self.ctl[J_FULL] = 1
+                self._publish_full(1)
+            try:
+                logger.error("hotpath_journal_drainer_failed", error=type(exc).__name__, drained=self._drained)
+                metrics = get_metrics()
+                if metrics is not None:
+                    metrics.circuit_breaker_state.labels(component=METRIC_COMPONENT).set(1)
+            finally:
+                self.drainer_error = exc
 
 
 def store_release_py(arr: np.ndarray, index: int, value: int) -> None:

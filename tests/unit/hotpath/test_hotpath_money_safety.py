@@ -209,9 +209,20 @@ def test_risk_check_never_decides_on_a_torn_row_under_concurrent_rewrites(compil
     _decide_many(ctl, rk, 1, np.zeros(64, dtype=np.int64), np.zeros(1, dtype=np.int64))
     _rewrite_rows(rk, np.ones(1, dtype=np.int64))
     flips = [0]
-    writer = threading.Thread(target=lambda: flips.__setitem__(0, _rewrite_rows(rk, stop)))
+    # The fixture starts with a legal row. A reader which beats the
+    # writer to the CPU can legitimately approve on that initial row.
+    assert _decide(ctl, rk)[0] == R.R_OK
+    ready = threading.Event()
+
+    def publish_and_rewrite():
+        R.rk_write_row(rk, 0, 100, BIG, BIG, 1, 2**62, 2**62)
+        ready.set()
+        flips[0] = _rewrite_rows(rk, stop)
+
+    writer = threading.Thread(target=publish_and_rewrite)
     writer.start()
     try:
+        assert ready.wait(5), "writer failed to publish its first rejecting row"
         _decide_many(ctl, rk, 3_000_000, counts, stop)
     finally:
         stop[0] = 1

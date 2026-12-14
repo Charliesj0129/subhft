@@ -231,6 +231,7 @@ files = [
     "src/hft_platform/feed_adapter/lob_engine.py",
     "src/hft_platform/risk",
     "src/hft_platform/observability/metrics.py",
+    "src/hft_platform/observability/metric_write.py",
     "src/hft_platform/config/loader.py",
     "src/hft_platform/alpha",
     "src/hft_platform/gateway",

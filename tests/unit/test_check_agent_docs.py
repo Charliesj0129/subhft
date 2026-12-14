@@ -21,7 +21,8 @@ def _make_repo(tmp_path: Path) -> Path:
     (tmp_path / ".agent/skills/demo-skill").mkdir(parents=True)
     (tmp_path / ".agent/memory").mkdir()
     (tmp_path / "docs").mkdir()
-    (tmp_path / "CLAUDE.md").write_text("Read `docs/guide.md` first.\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text("# Project rules\n", encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text("@AGENTS.md\nRead `docs/guide.md` first.\n", encoding="utf-8")
     (tmp_path / "docs/guide.md").write_text("guide\n", encoding="utf-8")
     _write_skill(tmp_path, "demo-skill")
     (tmp_path / ".claude").mkdir()
@@ -45,7 +46,7 @@ def test_consistent_repo_passes(tmp_path: Path) -> None:
 
 def test_missing_referenced_path_fails_gate(tmp_path: Path, capsys) -> None:
     root = _make_repo(tmp_path)
-    (root / "CLAUDE.md").write_text("See `docs/gone.md` for details.\n", encoding="utf-8")
+    (root / "AGENTS.md").write_text("See `docs/gone.md` for details.\n", encoding="utf-8")
 
     assert _run(root) == 1
     assert "`docs/gone.md` does not exist" in capsys.readouterr().out
@@ -53,14 +54,14 @@ def test_missing_referenced_path_fails_gate(tmp_path: Path, capsys) -> None:
 
 def test_accepts_existing_path_referenced_with_line_number_suffix(tmp_path: Path) -> None:
     root = _make_repo(tmp_path)
-    (root / "CLAUDE.md").write_text("Fixed at `docs/guide.md:7` earlier.\n", encoding="utf-8")
+    (root / "AGENTS.md").write_text("Fixed at `docs/guide.md:7` earlier.\n", encoding="utf-8")
 
     assert _run(root) == 0
 
 
 def test_globs_placeholders_and_code_tokens_are_not_path_claims(tmp_path: Path) -> None:
     root = _make_repo(tmp_path)
-    (root / "CLAUDE.md").write_text(
+    (root / "AGENTS.md").write_text(
         "Never mutate `research/experiments/**`; config in `config/<broker>.yaml`;\n"
         "avoid `datetime.now()`; flow is `OrderIntent -> RiskDecision`.\n",
         encoding="utf-8",
@@ -151,7 +152,7 @@ def test_readme_listing_missing_memory_file_fails(tmp_path: Path, capsys) -> Non
 
 def test_known_drift_baseline_tolerates_finding(tmp_path: Path, capsys) -> None:
     root = _make_repo(tmp_path)
-    (root / "CLAUDE.md").write_text("See `docs/gone.md`.\n", encoding="utf-8")
+    (root / "AGENTS.md").write_text("See `docs/gone.md`.\n", encoding="utf-8")
     (root / ".agent/agent-docs-known-drift.txt").write_text("# tolerated\npath docs/gone.md\n", encoding="utf-8")
 
     assert _run(root) == 0

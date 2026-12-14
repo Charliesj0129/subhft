@@ -16,11 +16,11 @@ def test_wal_corruption_counter_increments_after_successful_quarantine(tmp_path)
     assert counter._value.get() == 1
 
 
-def test_wal_corruption_counter_does_not_increment_when_move_fails(tmp_path):
+def test_wal_corruption_counter_counts_a_file_it_could_not_move(tmp_path):
     loader = WALLoaderService(wal_dir=str(tmp_path))
     counter = Counter("wal_corrupt_files_total", "quarantined", registry=CollectorRegistry())
     loader.metrics = type("Metrics", (), {"wal_corrupt_files_total": counter})()
 
     loader._quarantine_corrupt_file(str(tmp_path / "missing"), "missing", "invalid JSON")
 
-    assert counter._value.get() == 0
+    assert counter._value.get() == 1

@@ -32,6 +32,8 @@ MARKER = {"id": "d1", "allowed": ["src/foo/*.py", "tests/unit/test_foo.py"], "or
 
 
 def _setup_delegation(tmp_path: Path) -> None:
+    # Keep project_root() local even when the temporary directory is inside another repository.
+    (tmp_path / ".git").mkdir()
     rt = tmp_path / ".agent/runtime"
     rt.mkdir(parents=True)
     (rt / "active-packet.json").write_text(json.dumps(MARKER))
@@ -205,7 +207,6 @@ def test_commit_audit_silent_when_head_matches_allowlist(tmp_path):
 
 
 def test_scope_guard_blocks_subagent_write_issued_from_a_subdirectory(tmp_path):
-    (tmp_path / ".git").mkdir()
     _setup_delegation(tmp_path)
     sub = tmp_path / "tests"
     sub.mkdir()
@@ -220,7 +221,6 @@ def test_scope_guard_blocks_subagent_write_issued_from_a_subdirectory(tmp_path):
 
 
 def test_scope_guard_allows_listed_path_given_relative_to_a_subdirectory(tmp_path):
-    (tmp_path / ".git").mkdir()
     _setup_delegation(tmp_path)
     sub = tmp_path / "tests"
     sub.mkdir()

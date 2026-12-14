@@ -1,0 +1,482 @@
+# promtool unit tests for the recorder, WAL and storage-health alerts that had no case at all.
+#
+# Run:  docker run --rm --entrypoint promtool -v "$PWD:/w:ro" -w /w \
+#         prom/prometheus:v2.55.1 test rules config/monitoring/alerts/recording_storage_test.yaml
+# (v2.55.1 is the version docker-compose.yml runs; rules_test.yaml carries the same header.)
+#
+# Cost: promtool evaluates every rule of rule_files at every evaluation_interval step (1m here) up to
+# the largest eval_time of each group, whatever the series hold, so each group stops at the first
+# eval_time that proves its case. The group's interval only spaces the input samples; it is 1m
+# everywhere because a longer one than Prometheus's 5m lookback lets the series go stale between samples
+# and nothing fires. Evaluation is therefore a 1m grid: a rule with for: 30s or 1m is pending at the
+# first step the condition is true and fires at the next, and that pending step is the "just before for"
+# case.
+#
+# Every alert pairs the positive control (the failure it was written for fires with the exact labels and
+# rendered annotations promtool produces) with a quiet case (the condition absent, or present for less
+# than for:). Input series are the ones the code exports, with the job/instance labels
+# config/monitoring/prometheus.yml gives them: the wal_* series come from job "wal-loader", the node
+# ones from job "node", the rest from job "hft-engine".
+#
+# WALCorruptionDetected: wal_corrupt_files_total had no writer until 2026-12-14 (quarantine_corrupt_file now counts
+# each corrupt file), so the alert could not fire before then.
+
+rule_files:
+  - rules.yaml
+  - slo_recording_rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # ── WALReplayBacklogStalled ─────────────────────────────────────────────────────────────────────
+  # wal_backlog_files > 0 and increase(wal_replay_throughput_rows_total[15m]) == 0, for 15m.
+  # The first increase() exists at t=1m (two samples), so the alert is pending from 1m and fires at 16m.
+  - interval: 1m
+    name: wal replay backlog stalled fires once the stall has lasted for 15m
+    input_series:
+      - series: 'wal_backlog_files{job="wal-loader", instance="wal-loader:9090"}'
+        values: "3+0x20"
+      - series: 'wal_replay_throughput_rows_total{job="wal-loader", instance="wal-loader:9090"}'
+        values: "0+0x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: WALReplayBacklogStalled
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: WALReplayBacklogStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: wal-loader
+              instance: wal-loader:9090
+            exp_annotations:
+              summary: "WAL backlog is not draining"
+              description: |
+                3 WAL file(s) are queued and no rows have been replayed in
+                15m. ClickHouse ingestion has stopped while the durability path keeps
+                writing. Check the wal-loader container and ClickHouse health before
+                the disk fills.
+
+  # A stall that ends before 15m (replay resumes at 10m) never fires.
+  - interval: 1m
+    name: wal replay backlog stalled stays quiet when replay resumes inside for
+    input_series:
+      - series: 'wal_backlog_files{job="wal-loader", instance="wal-loader:9090"}'
+        values: "3+0x30"
+      - series: 'wal_replay_throughput_rows_total{job="wal-loader", instance="wal-loader:9090"}'
+        values: "0+0x9 100+100x30"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: WALReplayBacklogStalled
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: WALReplayBacklogStalled
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: WALReplayBacklogStalled
+        exp_alerts: []
+
+  # A drained backlog is not a stall, however flat the replay counter is.
+  - interval: 1m
+    name: wal replay backlog stalled stays quiet with an empty backlog
+    input_series:
+      - series: 'wal_backlog_files{job="wal-loader", instance="wal-loader:9090"}'
+        values: "0+0x30"
+      - series: 'wal_replay_throughput_rows_total{job="wal-loader", instance="wal-loader:9090"}'
+        values: "500+0x30"
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: WALReplayBacklogStalled
+        exp_alerts: []
+
+  # ── increase() > 0, for 0s: a counter that was flat, then moved ────────────────────────────────
+  # Quiet before the step (a non-zero but static counter is a past failure, not a new one); firing at
+  # the step. The range of increase() is closed at both ends, so the step shows at the eval_time it
+  # lands on.
+
+  # RecorderFailure: increase(recorder_failures_total[5m]) > 0
+  - interval: 1m
+    name: recorder failure fires on a new write failure and not on a static count
+    input_series:
+      - series: 'recorder_failures_total{job="hft-engine", instance="hft-engine:9090"}'
+        values: "4+0x4 5+0x20"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RecorderFailure
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: RecorderFailure
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: hft-engine
+              instance: hft-engine:9090
+            exp_annotations:
+              summary: "Recorder Write Failed"
+              description: "ClickHouse ingestion failing."
+              runbook_url: "docs/runbooks/RecorderFailure.md"
+      - eval_time: 12m
+        alertname: RecorderFailure
+        exp_alerts: []
+
+  # RecorderReinjectCircuitBreakerOpen: increase(recorder_reinject_circuit_breaker_drops_total[5m]) > 0
+  - interval: 1m
+    name: recorder reinject circuit breaker fires when rows are dropped and not before
+    input_series:
+      - series: 'recorder_reinject_circuit_breaker_drops_total{job="hft-engine", instance="hft-engine:9090", table="market_data"}'
+        values: "0+0x4 250+0x20"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RecorderReinjectCircuitBreakerOpen
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: RecorderReinjectCircuitBreakerOpen
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: hft-engine
+              instance: hft-engine:9090
+              table: market_data
+            exp_annotations:
+              summary: "Recorder reinject circuit breaker open — PERMANENT DATA LOSS"
+              description: "Both ClickHouse and WAL have failed repeatedly. Rows are being permanently dropped."
+
+  # RecorderExecDropsDetected: increase(recorder_exec_drops_total[5m]) > 0
+  - interval: 1m
+    name: recorder exec drops fires when a fill is dropped and not before
+    input_series:
+      - series: 'recorder_exec_drops_total{job="hft-engine", instance="hft-engine:9090", topic="fills"}'
+        values: "0+0x4 1+0x20"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RecorderExecDropsDetected
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: RecorderExecDropsDetected
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: hft-engine
+              instance: hft-engine:9090
+              topic: fills
+            exp_annotations:
+              summary: "Execution event recording drops detected"
+              description: "Fill/order events are being dropped from the recorder queue."
+
+  # RecorderExecWalFallbackFailure: increase(recorder_exec_wal_fallback_failure_total[5m]) > 0
+  - interval: 1m
+    name: recorder exec wal fallback failure fires on a failed fallback write and not before
+    input_series:
+      - series: 'recorder_exec_wal_fallback_failure_total{job="hft-engine", instance="hft-engine:9090", topic="orders"}'
+        values: "2+0x4 3+0x20"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RecorderExecWalFallbackFailure
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: RecorderExecWalFallbackFailure
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: hft-engine
+              instance: hft-engine:9090
+              topic: orders
+            exp_annotations:
+              summary: "Execution WAL fallback failure — data loss risk"
+              description: "WAL fallback for execution events has failed."
+
+  # ── gauge thresholds, for 0s ────────────────────────────────────────────────────────────────────
+  # PipelineDataLoss: pipeline_health_state >= 3. CRITICAL (2) is the boundary just below.
+  - interval: 1m
+    name: pipeline data loss fires at state 3 and not at critical
+    input_series:
+      - series: 'pipeline_health_state{job="hft-engine", instance="hft-engine:9090"}'
+        values: "2+0x2 3+0x10"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PipelineDataLoss
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: PipelineDataLoss
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: hft-engine
+              instance: hft-engine:9090
+            exp_annotations:
+              summary: "Recorder pipeline DATA_LOSS — both ClickHouse and WAL failed"
+              description: "pipeline_health_state has reached DATA_LOSS (3). Market data is being dropped with no persistence path available."
+
+  # RecorderSchemaInitFailed: recorder_schema_init_failed == 1. The writer sets 0 on success.
+  - interval: 1m
+    name: recorder schema init failed fires when the gauge turns 1 and not while it is 0
+    input_series:
+      - series: 'recorder_schema_init_failed{job="hft-engine", instance="hft-engine:9090"}'
+        values: "0+0x2 1+0x10"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RecorderSchemaInitFailed
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RecorderSchemaInitFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: hft-engine
+              instance: hft-engine:9090
+            exp_annotations:
+              summary: "Recorder schema initialization failed — WAL-only mode"
+              description: "ClickHouse schema migration failed at startup. All data is going to WAL with no ClickHouse persistence path."
+
+  # SSDReallocatedSectorsHigh: smartmon_reallocated_sectors > 100 (strict), from the smart_check.sh textfile.
+  - interval: 1m
+    name: ssd reallocated sectors fires above 100 and not at 100
+    input_series:
+      - series: 'smartmon_reallocated_sectors{job="node", instance="172.18.0.1:9100", device="/dev/sda"}'
+        values: "100+0x2 150+0x10"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SSDReallocatedSectorsHigh
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: SSDReallocatedSectorsHigh
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: node
+              instance: 172.18.0.1:9100
+              device: /dev/sda
+            exp_annotations:
+              summary: "SSD has >100 reallocated sectors"
+              description: "Device /dev/sda has 150 reallocated sectors. Disk replacement recommended."
+
+  # ── gauge thresholds with a short for: ──────────────────────────────────────────────────────────
+  # The condition starts at t=1m (sample 0 is healthy), so the first step is pending and the second fires.
+
+  # HostDiskSpaceCritical: avail / size < 0.10 for 1m.
+  - interval: 1m
+    name: host disk space critical fires below 10 percent free once for has elapsed
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node", instance="172.18.0.1:9100", mountpoint="/", device="/dev/sda1", fstype="ext4"}'
+        values: "53687091200+0x0 5368709120+0x10"
+      - series: 'node_filesystem_size_bytes{job="node", instance="172.18.0.1:9100", mountpoint="/", device="/dev/sda1", fstype="ext4"}'
+        values: "107374182400+0x11"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HostDiskSpaceCritical
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: HostDiskSpaceCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: node
+              instance: 172.18.0.1:9100
+              mountpoint: /
+              device: /dev/sda1
+              fstype: ext4
+            exp_annotations:
+              summary: "Root filesystem < 10% free"
+              description: "Host 172.18.0.1:9100 root partition has less than 10% disk space available."
+              runbook_url: "docs/runbooks/HostDiskSpaceCritical.md"
+
+  # Quiet: a one-sample dip under 10% (t=1m) that ends before the step (2m) that would fire (disk-a), and
+  # exactly 10% free, which is not below it (disk-b).
+  - interval: 1m
+    name: host disk space critical stays quiet on a short dip and at exactly 10 percent
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node", instance="disk-a:9100", mountpoint="/", device="/dev/sda1", fstype="ext4"}'
+        values: "53687091200+0x0 5368709120+0x0 53687091200+0x10"
+      - series: 'node_filesystem_size_bytes{job="node", instance="disk-a:9100", mountpoint="/", device="/dev/sda1", fstype="ext4"}'
+        values: "107374182400+0x12"
+      - series: 'node_filesystem_avail_bytes{job="node", instance="disk-b:9100", mountpoint="/", device="/dev/sda1", fstype="ext4"}'
+        values: "10737418240+0x12"
+      - series: 'node_filesystem_size_bytes{job="node", instance="disk-b:9100", mountpoint="/", device="/dev/sda1", fstype="ext4"}'
+        values: "107374182400+0x12"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HostDiskSpaceCritical
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: HostDiskSpaceCritical
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: HostDiskSpaceCritical
+        exp_alerts: []
+
+  # ClickHouseConnectionDown: clickhouse_connection_health == 0 for 2m. Down from t=1m: pending at 1m
+  # and 2m, firing at 3m.
+  - interval: 1m
+    name: clickhouse connection down fires after 2m of failed heartbeats
+    input_series:
+      - series: 'clickhouse_connection_health{job="hft-engine", instance="hft-engine:9090"}'
+        values: "1+0x0 0+0x10"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ClickHouseConnectionDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ClickHouseConnectionDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: hft-engine
+              instance: hft-engine:9090
+            exp_annotations:
+              summary: "ClickHouse connection down"
+              description: "ClickHouse heartbeat failed for >2m. Engine may be falling back to WAL-only writes."
+              runbook_url: "docs/runbooks/ClickHouseConnectionDown.md"
+
+  # Down at t=1m and 2m, recovered at 3m: the step (3m) that would have fired is quiet.
+  - interval: 1m
+    name: clickhouse connection down stays quiet when the heartbeat recovers inside for
+    input_series:
+      - series: 'clickhouse_connection_health{job="hft-engine", instance="hft-engine:9090"}'
+        values: "1+0x0 0+0x1 1+0x10"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ClickHouseConnectionDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ClickHouseConnectionDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ClickHouseConnectionDown
+        exp_alerts: []
+
+  # WALDiskPressureCritical: disk_pressure_level >= 2 for 30s. 0=ok 1=warn 2=critical 3=halt.
+  - interval: 1m
+    name: wal disk pressure critical fires at level 2 once for has elapsed
+    input_series:
+      - series: 'disk_pressure_level{job="hft-engine", instance="hft-engine:9090"}'
+        values: "1+0x0 2+0x10"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WALDiskPressureCritical
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WALDiskPressureCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: hft-engine
+              instance: hft-engine:9090
+            exp_annotations:
+              summary: "WAL disk pressure critical"
+              description: "WAL disk pressure at CRITICAL or HALT level. Data may be dropped."
+              runbook_url: "docs/runbooks/WALDiskPressureCritical.md"
+
+  # Level 1 (warn) never fires, and a one-sample excursion to 2 (t=1m) ends before the step (2m) that would fire.
+  - interval: 1m
+    name: wal disk pressure critical stays quiet at warn and on a short excursion
+    input_series:
+      - series: 'disk_pressure_level{job="hft-engine", instance="hft-engine:9090"}'
+        values: "1+0x0 2+0x0 1+0x10"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WALDiskPressureCritical
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WALDiskPressureCritical
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: WALDiskPressureCritical
+        exp_alerts: []
+
+  # WALDiskCircuitBreakerActive: max(wal_disk_circuit_breaker_active) > 0 for 1m. max() drops every label
+  # but the rule's own, so one tripped writer among two is enough and only severity is left.
+  - interval: 1m
+    name: wal disk circuit breaker fires when one writer is tripped for 1m
+    input_series:
+      - series: 'wal_disk_circuit_breaker_active{job="hft-engine", instance="hft-engine:9090", writer="wal"}'
+        values: "0+0x11"
+      - series: 'wal_disk_circuit_breaker_active{job="hft-engine", instance="hft-engine:9090", writer="wal_batch"}'
+        values: "0+0x0 1+0x10"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WALDiskCircuitBreakerActive
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WALDiskCircuitBreakerActive
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "WAL writer free-space circuit breaker tripped"
+              description: "A WAL writer tripped its free-space circuit breaker (HFT_WAL_DISK_MIN_MB). Check wal_disk_available_mb — this is free disk, not WAL directory size."
+              runbook_url: "docs/runbooks/WALDiskPressureCritical.md"
+
+  # Tripped for one sample (t=1m), reset before the step (2m) that would fire.
+  - interval: 1m
+    name: wal disk circuit breaker stays quiet when the breaker resets inside for
+    input_series:
+      - series: 'wal_disk_circuit_breaker_active{job="hft-engine", instance="hft-engine:9090", writer="wal_batch"}'
+        values: "0+0x0 1+0x0 0+0x10"
+      - series: 'wal_disk_circuit_breaker_active{job="hft-engine", instance="hft-engine:9090", writer="wal"}'
+        values: "0+0x12"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WALDiskCircuitBreakerActive
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WALDiskCircuitBreakerActive
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: WALDiskCircuitBreakerActive
+        exp_alerts: []
+
+  # ── BackupNotRunning ────────────────────────────────────────────────────────────────────────────
+  # hft_backup_cron_last_run_timestamp_seconds{job="node"} < time() - 302400, for 1h. The rule only sees
+  # the lag time() - timestamp, and promtool's clock starts at 0, so a real 3.5 days of clock would cost
+  # 5,110 evaluation steps (rules_test.yaml's BackupStale group pays that). Instead the stale host's
+  # timestamp is frozen at -300000 s (before the epoch), which puts the 302400 s threshold at t=2400 s:
+  # lag 302400 s at t=40m is not stale (strict <), lag 302460 s at t=41m is, so the alert is pending from
+  # 41m and fires at 101m. The healthy host stamps its run every minute (value == time()), never lags and
+  # must not appear. Rendered, the frozen stamp is 1969-12-28 12:40:00.
+  - interval: 1m
+    name: backup not running fires 1h after the run timestamp falls 3.5 days behind
+    input_series:
+      - series: 'hft_backup_cron_last_run_timestamp_seconds{job="node", instance="172.18.0.1:9100"}'
+        values: "-300000+0x110"
+      - series: 'hft_backup_cron_last_run_timestamp_seconds{job="node", instance="backup-ok:9100"}'
+        values: "0+60x110"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: BackupNotRunning
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: BackupNotRunning
+        exp_alerts: []
+      - eval_time: 101m
+        alertname: BackupNotRunning
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: node
+              instance: 172.18.0.1:9100
+            exp_annotations:
+              summary: "The daily ClickHouse backup cron has not run for >3.5 days"
+              description: "Last run finished 1969-12-28 12:40:00 +0000 UTC. Check the host crontab (30 14 * * 1-5)."
+
+  # ── WALCorruptionDetected ───────────────────────────────────────────────────────────────────────────────────────────
+  # increase(wal_corrupt_files_total[1h]) > 0, for 0s. The unlabelled counter is exported at 0 from start-up, so the
+  # first corrupt file is a visible 0 -> 1 step.
+  - interval: 1m
+    name: wal corruption fires on the first quarantined file
+    input_series:
+      - series: 'wal_corrupt_files_total{job="wal-loader", instance="wal-loader:9090"}'
+        values: "0 0 1 1"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WALCorruptionDetected
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WALCorruptionDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              job: "wal-loader"
+              instance: "wal-loader:9090"
+            exp_annotations:
+              summary: "Corrupt WAL files detected"
+              description: "1 corrupt WAL file(s) quarantined since this loader started; inspect the quarantine before restarting it."

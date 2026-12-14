@@ -1461,3 +1461,128 @@ def test_parallel_apply_incidents_stay_frozen_until_both_outcomes_known() -> Non
     assert not book.frozen("a", "X")
     assert book.position("a", "s", "X") == 2
     assert book.sums("a", "s", "X", "BUY") == (0, 0)
+
+
+def test_fifo_drains_full_chunk_and_open_tail():
+    from hft_platform.risk import pending_exposure as pe
+
+    rows = [("date", str(i)) for i in range(pe.FIFO_CHUNK + 1)]
+    fifo = pe._ChunkedFifo(rows)
+    assert [fifo.popleft() for _ in rows] == rows
+    assert not fifo
+    with pytest.raises(ExposureError, match="handoff"):
+        pe._restore_values(iter([object()]))
+
+
+@pytest.mark.parametrize("field,value", [("v", 1), ("capacities", []), ("seq", -1)])
+def test_checksum_valid_but_invalid_checkpoint(field, value):
+    from hashlib import sha256
+
+    snapshot = ledger().snapshot()
+    if field == "v":
+        snapshot[field] = value
+    else:
+        snapshot["state"][field] = value
+        snapshot["sha256"] = sha256(
+            json.dumps(snapshot["state"], sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+    with pytest.raises(ExposureError, match="checkpoint"):
+        PendingExposureLedger.replay([], snapshot=snapshot)
+
+
+@pytest.mark.parametrize(
+    "operation,reason",
+    [
+        (lambda b, k: b.settle_external((), 1), "identity"),
+        (lambda b, k: b.observe_position("", "s", "X", 0), "observed position"),
+        (lambda b, k: b.settle_external(k, 6), "contradictory"),
+        (lambda b, k: b._change(k, -6, 0), "underflow"),
+        (lambda b, k: b.revalidate_marked(k, 10, 10, False), "reservation changed"),
+        (lambda b, k: b.amend_reserve(k, 0, 10, 10), "invalid amend"),
+        (lambda b, k: b.amend_confirm(k, 4, 1), "confirmation"),
+        (lambda b, k: b.ack(k, "alias"), "dated broker alias"),
+        (lambda b, k: b.complete_recovery(), "not active"),
+    ],
+)
+def test_contradictory_exposure_inputs(operation, reason):
+    book = ledger()
+    key, _ = admit_key(book, order("one"), 5, 10, 10)
+    with pytest.raises(ExposureError, match=reason):
+        operation(book, key)
+
+
+@pytest.mark.parametrize("observe", [False, True])
+def test_account_position_capacity(observe):
+    book = ledger(bucket_capacity=1)
+    with pytest.raises(ExposureError, match="position capacity"):
+        (book.observe_position if observe else book.set_position)("b", "s", "X", 1)
+
+
+@pytest.mark.parametrize("mode", ["observe", "settle", "apply"])
+def test_incomplete_apply_cannot_mix_sources(mode):
+    book = ledger()
+    key, _ = admit_key(book, order("one"), 5, 10, 10)
+    book.observe_deal(key, "d", 2)
+    begin = book.begin_apply(key, "d")
+    with pytest.raises(ExposureError, match="unfinished apply|mixed with ledger|exceeds unbooked"):
+        if mode == "observe":
+            book.observe_position("a", "s", "X", 2)
+        elif mode == "settle":
+            book.settle_external(key, 2)
+        else:
+            book.orders[key].u = 1
+            book.finish_apply(key, "d", begin["seq"])
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_amend_release_cannot_exceed_remaining_working(confirm):
+    book = ledger()
+    key, _ = admit_key(book, order("one"), 5, 10, 10)
+    qty = 3 if confirm else 7
+    amend = book.amend_reserve(key, qty, 10, 10)
+    book.orders[key].w = 1
+    with pytest.raises(ExposureError, match="amend exceeds working"):
+        if confirm:
+            book.amend_confirm(key, qty, amend["seq"])
+        else:
+            book.amend_reject(key, amend["seq"])
+
+
+def test_repeat_alias_with_new_cumulative_and_reclaimed_settlement():
+    book = ledger(order_capacity=1)
+    key, _ = admit_key(book, order("one"), 5, 10, 10)
+    book.ack(key, "alias", 0, "day")
+    book.ack(key, "alias", 1, "day")
+    assert book.orders[key].aliases == [("day", "alias")]
+    book.observe_deal(key, "d", 1)
+    begin = book.begin_apply(key, "d")
+    book.finish_apply(key, "d", begin["seq"])
+    book.terminal(key, 1)
+    book.admit(order("next"), 1, 10, 10)
+    assert book.settle_external(key, 1) is None
+
+
+def test_existing_deal_orphan_resolution_and_alias_capacity():
+    book = ledger(incident_capacity=1)
+    key, _ = admit_key(book, order("one"), 5, 10, 10)
+    book.observe_deal(key, "d", 2)
+    assert book.orphan("a", "X", "d", 2) is None
+    incident = book.orphan("a", "X", "other", 1)
+    book.observe_deal(key, "other", 1)
+    assert book.resolve_orphan(incident["seq"], "other")
+    book.alias_report("day", "one", "a", "X")
+    with pytest.raises(ExposureError, match="incident capacity"):
+        book.alias_report("day", "two", "a", "X")
+
+
+def test_orphan_resolution_rechecks_attribution_after_observation():
+    book = ledger()
+    key, _ = admit_key(book, order("pending"), 5, 10, 10)
+    incident = book.orphan("a", "X", "deal", 2)["seq"]
+    book.observe_deal(key, "deal", 2)
+    # Simulate inconsistent restored state after the initial attribution check.
+    book.deals["deal"].qty = 3
+    with pytest.raises(ExposureError, match="orphan attribution mismatch"):
+        book.resolve_orphan(incident, "deal")
+    assert book.orders[key].unresolved_orphans == 1
+    assert book.sums("a", "s", "X", "BUY") == (3, 2)

@@ -12,6 +12,7 @@ from typing import Any, Callable
 from structlog import get_logger
 
 from hft_platform.contracts.strategy import IntentType, OrderIntent, Side, StormGuardState
+from hft_platform.core import timebase
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.risk.drift_burst_detector import DriftBurstDetector
 
@@ -254,6 +255,8 @@ class StormGuard:
         # state lock and flushed via ``_emit_pending_transition`` afterwards
         # so Prometheus metric / audit locks never nest with ``_state_lock``.
         "_pending_transition_emit",
+        "_trace_sampler",
+        "_transition_seq",
         "_transition_emit_lock",
         # H1: dispatch tickets recorded across ``begin_dispatch`` /
         # ``end_dispatch``. ``trigger_halt`` flips ``halted`` on every
@@ -297,6 +300,10 @@ class StormGuard:
         position_provider: Callable[[str, str], int] | None = None,
     ):
         self.state = StormGuardState.NORMAL
+        from hft_platform.diagnostics.trace import get_trace_sampler
+
+        self._trace_sampler = get_trace_sampler()
+        self._transition_seq = 0
         self._state_sink: Callable[[int], None] | None = None
         self._state_subscribers: tuple[Callable[[int], None], ...] = ()
         self._exempt_subscribers: tuple[tuple[Any, Any], ...] = ()
@@ -902,7 +909,7 @@ class StormGuard:
                 elif self.state >= StormGuardState.STORM:
                     cooldown_s_for_log = self._storm_cooldown_s
                     cooldown_ok = (now - self._storm_entry_ts) >= self._storm_cooldown_s
-                elif self.state >= StormGuardState.WARM:
+                else:  # Only WARM can de-escalate below STORM.
                     cooldown_s_for_log = self._warm_cooldown_s
                     # If ``_warm_entry_ts`` is 0.0 (never set, e.g. legacy state
                     # restored before P4), treat as immediate cooldown elapsed
@@ -910,9 +917,6 @@ class StormGuard:
                     # forever; new WARM entries always set the timestamp so
                     # this only matters during the upgrade window.
                     cooldown_ok = self._warm_entry_ts == 0.0 or (now - self._warm_entry_ts) >= self._warm_cooldown_s
-                else:
-                    cooldown_s_for_log = 0.0
-                    cooldown_ok = True
 
                 if cooldown_ok:
                     self._de_escalate_count += 1
@@ -1153,12 +1157,16 @@ class StormGuard:
             sink(int(new_state))
 
         # P1 fix: record intent to emit metrics/audit OUTSIDE the lock.
+        self._transition_seq += 1
+        transition_ts_ns = timebase.now_ns()
         self._pending_transition_emit.append(
             {
                 "old_state_int": old_state_int,
                 "new_state_int": int(new_state),
                 "old_name": old_name,
                 "new_name": new_state.name,
+                "transition_ts_ns": transition_ts_ns,
+                "trace_id": f"stormguard:{transition_ts_ns}:{self._transition_seq}",
                 "reason": reason,
             }
         )
@@ -1228,6 +1236,11 @@ class StormGuard:
         for entry in pending:
             new_state_int = entry["new_state_int"]
             old_state_int = entry["old_state_int"]
+            if StormGuardState.HALT in (new_state_int, old_state_int):
+                try:
+                    self._trace_sampler.emit_always(stage="halt_change", trace_id=entry["trace_id"], payload=entry)
+                except Exception as exc:
+                    logger.warning("stormguard_trace_emit_failed", stage="halt_change", error_type=type(exc).__name__)
             direction = "escalation" if new_state_int > old_state_int else "de_escalation"
 
             try:

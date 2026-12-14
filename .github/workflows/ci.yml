@@ -675,17 +675,23 @@ jobs:
       - name: Run pip-audit
         run: make security-audit
 
+      # Every scanner runs even when an earlier one failed: a red pip-audit used to
+      # skip bandit, which let B608 findings land on main unseen. The job still fails
+      # if any scanner fails.
       - name: Code security scan (bandit)
+        if: ${{ !cancelled() }}
         # Fail-closed at -ll (medium+). B608 SQL-string findings carry
         # `# nosec B608` annotations after upstream input validation.
-        run: uv run bandit -r src/hft_platform/ -c pyproject.toml -ll -q
+        run: make bandit
 
       - name: Secret scanning (gitleaks)
+        if: ${{ !cancelled() }}
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7  # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: License compliance check
+        if: ${{ !cancelled() }}
         run: uv run pip-licenses --format=markdown --fail-on="GPL-2.0-only;GPL-2.0-or-later;GPL-3.0-only;GPL-3.0-or-later"
 
       - name: Security Summary

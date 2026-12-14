@@ -59,6 +59,7 @@ import structlog
 import yaml
 
 from hft_platform.core import timebase
+from hft_platform.ipc import SHM_ROOT
 
 logger = structlog.get_logger(__name__)
 
@@ -69,7 +70,7 @@ MODES = (MODE_OFF, MODE_SHADOW, MODE_ENFORCE)
 ENV_MODE = "HFT_HOTPATH_MODE"
 DEFAULT_CONFIG_PATH = "config/live/hotpath.yaml"
 DEFAULT_STRATEGIES_PATH = "config/live/strategies.yaml"
-DEFAULT_RING_DIR = "/dev/shm/hft_hotpath"
+DEFAULT_RING_DIR = os.fspath(SHM_ROOT / "hft_hotpath")
 DEFAULT_SEGMENT_DIR = ".state/hotpath_journal"
 LIVE_LOOP_ID = "r47_tmf_v1"
 R47_STRATEGY_ID = "R47_MAKER_TMF"
@@ -842,9 +843,10 @@ class HotpathAssembly:
 
     @_shadow_guarded()
     def on_order_terminal(self, event: Any, target: int) -> None:
+        from hft_platform.contracts.execution import is_order_terminal
         from hft_platform.hotpath import layout as L
 
-        if event.strategy_id != self.strategy_id or int(event.status) < 3:
+        if event.strategy_id != self.strategy_id or not is_order_terminal(event):
             return
         key = str(event.order_id)
         if key in self._terminal_seen:
@@ -1129,7 +1131,7 @@ class HotpathAssembly:
             self._mismatch("dispatch_error")
 
     async def _dispatch_on_loop(self, command: Any, generation: int) -> None:
-        from hft_platform.hotpath.risk import K_SG_STATE, K_TRADING_ENABLED
+        from hft_platform.hotpath.risk import K_INGRESS_FAULT, K_JOURNAL_FULL, K_SG_STATE, K_TRADING_ENABLED
 
         stack = self.stack
         if (
@@ -1137,6 +1139,8 @@ class HotpathAssembly:
             or self._mismatch_pending
             or stack is None
             or generation != self.arm_generation
+            or int(stack.engine.ctl[K_JOURNAL_FULL]) != 0
+            or int(stack.engine.ctl[K_INGRESS_FAULT]) != 0
             or int(stack.engine.ctl[K_TRADING_ENABLED]) != 1
             or not 0 <= int(stack.engine.ctl[K_SG_STATE]) < 3
         ):
@@ -1273,7 +1277,10 @@ class HotpathAssembly:
                 comparator = LockstepComparator(self._mismatch, self.config.lockstep_rearm_n)
             kwargs, dispatcher, aborts, others = self._consumer_kwargs(symbols, engine)
             consumer = self._consumer_factory(engine, **kwargs)
+            from hft_platform.hotpath.risk import K_JOURNAL_FULL
+
             self._ensure_journal()
+            self.journal.attach_full_flag(engine.ctl, K_JOURNAL_FULL)
             if self.config.drive == "thread":
                 engine.start(cpu=self.config.kernel_cpu)
             consumer.start()

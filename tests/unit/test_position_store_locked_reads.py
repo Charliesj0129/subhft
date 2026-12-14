@@ -15,8 +15,9 @@ reader holds the lock, so the fill cannot finish until the read is over.
 
 from __future__ import annotations
 
+import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -29,6 +30,26 @@ from hft_platform.execution.positions import PositionStore
 #: reader never lets it finish, so this is also the per-test cost of the fix.
 _FILL_WAIT_S = 0.05
 _THREAD_JOIN_S = 5.0
+
+_GROW_FILLS = 400
+_SWITCH_INTERVAL_S = 1e-5
+_MAX_READS = 20_000
+
+
+@pytest.fixture()
+def frequent_thread_switches() -> Iterator[None]:
+    """Ask the interpreter to hand the GIL over every few microseconds.
+
+    The default 5 ms slice lets a short writer finish between two reader
+    iterations, so a stress test can pass an unlocked reader. A short slice
+    makes a switch inside an iteration the common case instead of the lucky one.
+    """
+    previous = sys.getswitchinterval()
+    sys.setswitchinterval(_SWITCH_INTERVAL_S)
+    try:
+        yield
+    finally:
+        sys.setswitchinterval(previous)
 
 
 @pytest.fixture()
@@ -222,36 +243,47 @@ class TestReadersAreSerialisedAgainstFills:
 
 
 class TestReadersUnderSustainedFills:
-    def test_readers_do_not_raise_while_a_worker_grows_the_book(self, store: PositionStore) -> None:
+    def test_readers_do_not_raise_while_a_worker_grows_the_book(
+        self, store: PositionStore, frequent_thread_switches: None
+    ) -> None:
         """Bounded stress: many fills on distinct symbols against both readers.
 
         Complements the deterministic test above; on its own it only fails when
         the scheduler lands a switch inside an iteration.
+
+        The work is fixed, not timed. The writer applies exactly ``_GROW_FILLS``
+        fills and every one must land; the reader reads at least once and then
+        until the writer is done (or ``_MAX_READS``), so the test costs the same
+        under load and under coverage tracing. ``on_fill`` re-sums the book on
+        every opening fill, so the writer's cost grows with the square of the
+        fill count; a count in the thousands outran the 10 s CI timeout.
         """
         _seed_book(store)
-        stop = threading.Event()
+        reader_started = threading.Event()
+        writer_done = threading.Event()
         writer_errors: list[BaseException] = []
         applied = 0
 
         def _writer() -> None:
             nonlocal applied
             try:
-                for i in range(3000):
-                    if stop.is_set():
-                        break
+                if not reader_started.wait(_THREAD_JOIN_S):
+                    raise TimeoutError("reader never started")
+                for i in range(_GROW_FILLS):
                     store.on_fill(_fill(f"GROW{i}", Side.BUY, 1, 1_000_000, "strat1", f"grow-{i}"))
                     applied += 1
             except BaseException as exc:
                 writer_errors.append(exc)
             finally:
-                stop.set()
+                writer_done.set()
 
         worker = threading.Thread(target=_writer, daemon=True)
         reader_errors: list[BaseException] = []
         reads = 0
         worker.start()
         try:
-            while not stop.is_set() and reads < 20_000:
+            reader_started.set()
+            while True:
                 try:
                     store.net_qty_for_symbol("S1")
                     store.mark_to_market(_MIDS)
@@ -259,15 +291,16 @@ class TestReadersUnderSustainedFills:
                     reader_errors.append(exc)
                     break
                 reads += 1
+                if writer_done.is_set() or reads >= _MAX_READS:
+                    break
         finally:
-            stop.set()
             worker.join(_THREAD_JOIN_S)
 
         assert reader_errors == [], f"reader raced the fill worker after {reads} reads: {reader_errors!r}"
         assert writer_errors == []
         assert reads > 0
-        assert applied > 0
         assert not worker.is_alive()
+        assert applied == _GROW_FILLS
 
 
 class TestReadersKeepTheirValues:

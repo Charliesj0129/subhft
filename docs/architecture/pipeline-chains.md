@@ -8,8 +8,10 @@ This document traces each runtime pipeline chain end-to-end, identifying exact f
 
 `risk/admission.py` owns the shared pending-exposure admission used by the risk,
 gateway and order/execution paths when `HFT_PENDING_LEDGER=enforce`. Its Python
-backend is `risk/pending_exposure.py`; `hotpath/ledger.py` remains a standalone
-compiled port, without a runtime arena attached to `HotPathEngine`.
+backend is `risk/pending_exposure.py`. Before starting order services,
+`HFTSystem.run` checks that every participant shares the same owner and starts
+a per-boot [admission journal](../modules/pending-exposure-ledger.md).
+The compiled `hotpath/ledger.py` still runs separately from `HotPathEngine`.
 
 ## Optional compiled R47 control path
 
@@ -259,6 +261,7 @@ strategy.handle_event() → List[OrderIntent]
 | 5b | `SharedAdmission.admit()` | `risk/admission.py` | OrderCommand → reserve or refuse | `HFT_PENDING_LEDGER=enforce` only; one object for both paths (gateway gets `risk_engine.admission`); DLQ replay calls `revalidate()` excluding the own reservation; a dropped DLQ entry or a `NOT_SENT` outcome calls `release()` |
 | 6 | `order_queue.put_nowait()` | — | OrderCommand | `asyncio.Queue` (no gateway; the gateway awaits `execute_with_outcome()` directly) |
 | 7 | `OrderAdapter.execute()` | `order/adapter.py` | OrderCommand → `_api_queue`, or False | The single order gate on both paths |
+| 7b | `SharedAdmission.authorize_send()` | `risk/admission.py` | Reserved NEW → single attempt | After API capacity becomes available, await durable `mark_sent` and recheck command identity, account, limits, position, HALT, deadline and order mode. Cancellation during confirmation releases the uncalled order. |
 | 8 | `_dispatch_to_api()` | `order/adapter.py` | → `broker.place_order()` | Thread pool via `asyncio.to_thread()` |
 
 ### Strategy Dispatch Details
