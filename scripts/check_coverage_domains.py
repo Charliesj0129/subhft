@@ -78,6 +78,7 @@ CRITICAL_FILES = frozenset(
         "gateway/dedup.py",
         "gateway/exposure.py",
         "execution/normalizer.py",
+        "execution/auto_recovery.py",
         "execution/fill_validation.py",
         "observability/metric_write.py",
     }

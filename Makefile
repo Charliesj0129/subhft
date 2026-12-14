@@ -179,7 +179,8 @@ harness-check: agent-docs-check suppressions-check p0-evidence-check ## Agent ha
 		tests/unit/test_required_tests.py tests/unit/test_unit01_causal_trace.py \
 		tests/unit/test_unit03_snapshot_integrity.py tests/unit/test_unit03_corrupt_dedup_snapshot.py \
 		tests/unit/test_bootstrap_coverage.py::TestGatewayServiceWiring::test_gateway_enabled_creates_gateway_service \
-		tests/unit/test_cancel_before_deal.py tests/unit/test_auto_recovery.py tests/unit/test_unit04_execution_boundaries.py tests/unit/test_unit04_metric_scope.py \
+		tests/unit/test_cancel_before_deal.py tests/unit/test_auto_recovery.py tests/unit/test_p0_third_review_fixes.py tests/unit/test_p0_fourth_review_fixes.py \
+		tests/unit/test_unit04_execution_boundaries.py tests/unit/test_unit04_metric_scope.py \
 		tests/unit/test_admission_release_hooks.py tests/unit/test_reconciliation_latch_ends_when_books_agree.py \
 		tests/unit/test_unit08_latch_integrity.py tests/unit/test_unit08_kill_switch_release.py tests/unit/test_unit08_manual_latch_generation.py \
 		tests/unit/test_unit08_latch_unreadable.py tests/unit/test_unit08_unreadable_release.py \
