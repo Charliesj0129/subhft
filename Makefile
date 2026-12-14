@@ -166,7 +166,7 @@ ci-parity-check: ## Every make target CI runs on a pull request is reached by pr
 	$(PY) scripts/check_ci_local_parity.py
 
 harness-check: agent-docs-check suppressions-check ci-parity-check comment-ratchet-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), CI-parity of pr-ready, comment ratchet
-	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_ci_local_parity.py tests/unit/test_comment_ratchet.py tests/unit/test_comment_feedback_hook.py tests/unit/test_ratchet_baselines.py
+	tests=$$($(PY) scripts/harness_tests.py) && uv run pytest --no-cov -q -p no:cacheprovider $$tests
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
 	$(PY) scripts/audit_broad_except.py
