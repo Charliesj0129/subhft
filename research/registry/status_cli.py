@@ -15,6 +15,17 @@ evidence import-kills
     ``audit.alpha_kill_ledger``, whose rows expire after 365 days) into
     ``legacy/kills.jsonl``. They never derive a status: they predate verdict
     rules v1, and the old Gate D wrote kills a correct run would not have.
+evidence verify [RUN_ID ...]
+    Check every sealed directory under ``runs/`` and ``validations/`` (or only
+    the named runs) against its manifest. rc 1 when a file changed, 2 on error.
+evidence compare RUN_A RUN_B
+    Compare two sealed runs: the input groups that differ, then every result
+    field. Writes nothing. rc 0 REPRODUCED, 1 NOT_REPRODUCED, 3 INPUTS_CHANGED,
+    2 on error.
+evidence reproduce RUN_ID
+    Rerun a sealed run from the invocation its stamp recorded, on the commit it
+    used, and append the comparison to ``ledger/reproductions.jsonl``. Same rc
+    as ``compare``.
 """
 
 from __future__ import annotations
@@ -27,8 +38,14 @@ from pathlib import Path
 from typing import Any
 
 from hft_platform.alpha.evidence import EvidenceRootError, EvidenceWriter, evidence_root, init_root
+from hft_platform.alpha.paths import RepoRootNotFoundError, repo_root
 from hft_platform.alpha.status import derive_status, effective_status, ledger_events_by_alpha, status_basis
-from research.registry import legacy_evidence, stale_audit
+from research.registry import legacy_evidence, reproduce, stale_audit
+
+# ``evidence compare`` / ``evidence reproduce`` exit codes by outcome; 2 is any error.
+_OUTCOME_RC = {"REPRODUCED": 0, "NOT_REPRODUCED": 1, "INPUTS_CHANGED": 3}
+_COMPARE_PATHS_SHOWN = 20
+_CLI_ERRORS = (reproduce.ReproduceError, EvidenceRootError, RepoRootNotFoundError, ValueError, OSError)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -52,6 +69,18 @@ def _parser() -> argparse.ArgumentParser:
     stale = ev_sub.add_parser("audit-stale", help="Mark runs a registered defect affects (ledger/stale.jsonl)")
     stale.add_argument("--dry-run", action="store_true", help="Count what would be marked; write nothing")
     stale.add_argument("--json", action="store_true", help="Print the marks as JSON")
+    verify = ev_sub.add_parser("verify", help="Check sealed evidence directories against their manifests")
+    verify.add_argument(
+        "run_ids", nargs="*", metavar="RUN_ID", help="Check only these runs (default: every sealed dir)"
+    )
+    verify.add_argument("--json", action="store_true", help="Print the result as JSON")
+    compare = ev_sub.add_parser("compare", help="Compare two sealed runs; writes nothing")
+    compare.add_argument("run_a", metavar="RUN_A", help="The original run")
+    compare.add_argument("run_b", metavar="RUN_B", help="The run compared with it")
+    compare.add_argument("--json", action="store_true", help="Print the comparison as JSON")
+    repro = ev_sub.add_parser("reproduce", help="Rerun a sealed run and record whether it reproduced")
+    repro.add_argument("run_id", metavar="RUN_ID", help="The sealed run to rerun")
+    repro.add_argument("--json", action="store_true", help="Print the ledger record as JSON")
     return parser
 
 
@@ -217,12 +246,91 @@ def cmd_audit_stale(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_evidence_verify(args: argparse.Namespace) -> int:
+    try:
+        root = evidence_root()
+        results = reproduce.verify_all(root, args.run_ids or None)
+    except _CLI_ERRORS as exc:
+        print(f"Cannot verify the evidence: {exc}", file=sys.stderr)
+        return 2
+    changed = {directory: files for directory, files in results.items() if files}
+    if args.json:
+        payload = {"evidence_root": str(root), "checked": len(results), "changed": len(changed), "directories": results}
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 1 if changed else 0
+    print(f"evidence root: {root}")
+    for directory, files in results.items():
+        print(f"CHANGED {directory}: {', '.join(files)}" if files else f"OK {directory}")
+    print(f"checked {len(results)} sealed directories, {len(changed)} changed")
+    return 1 if changed else 0
+
+
+def _print_comparison(root: Path, event: dict[str, Any]) -> None:
+    changed = event["inputs_changed"]
+    unrecorded = event["inputs_unrecorded"]
+    print(f"evidence root: {root}")
+    print(f"original: {event['original_run_id']} ({event['alpha_id']})")
+    print(f"rerun: {event['rerun_run_id']}")
+    print(f"outcome: {event['outcome']}")
+    print("inputs changed: " + (", ".join(changed) if changed else "none"))
+    print("inputs unrecorded: " + (", ".join(unrecorded) if unrecorded else "none"))
+    print(
+        f"compared {event['n_compared']} fields: {event['n_differences']} differences, "
+        f"{len(event['masked_differences'])} masked differences"
+    )
+    for diff in event["differences"][:_COMPARE_PATHS_SHOWN]:
+        print(f"  {diff['path']}: {diff['original']} -> {diff['rerun']}")
+    if event["n_differences"] > _COMPARE_PATHS_SHOWN:
+        print(f"  ... {event['n_differences'] - _COMPARE_PATHS_SHOWN} more")
+
+
+def _finish_comparison(root: Path, event: dict[str, Any], *, as_json: bool) -> int:
+    if as_json:
+        print(json.dumps({"evidence_root": str(root), **event}, indent=2, sort_keys=True))
+    else:
+        _print_comparison(root, event)
+    return _OUTCOME_RC[event["outcome"]]
+
+
+def cmd_evidence_compare(args: argparse.Namespace) -> int:
+    try:
+        root = evidence_root()
+        event = reproduce.reproduction_event(reproduce.load_run(root, args.run_a), reproduce.load_run(root, args.run_b))
+    except _CLI_ERRORS as exc:
+        print(f"Cannot compare the runs: {exc}", file=sys.stderr)
+        return 2
+    return _finish_comparison(root, event, as_json=args.json)
+
+
+def cmd_evidence_reproduce(args: argparse.Namespace) -> int:
+    try:
+        root = evidence_root()
+        # The rerun prints as it works; stdout carries only this command's own output (``--json`` must parse).
+        with redirect_stdout(sys.stderr):
+            record = reproduce.reproduce(args.run_id, root=root, project_root=repo_root())
+    except _CLI_ERRORS as exc:
+        print(f"Cannot reproduce the run: {exc}", file=sys.stderr)
+        return 2
+    rc = _finish_comparison(root, record, as_json=args.json)
+    if not args.json:
+        print(f"recorded: {record['event_id']} in ledger/reproductions.jsonl")
+    return rc
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
     if args.command == "status":
         return cmd_status(args)
-    if args.evidence_command == "init":
-        return cmd_evidence_init(args)
-    if args.evidence_command == "audit-stale":
-        return cmd_audit_stale(args)
-    return cmd_import_kills(args)
+    commands = {
+        "init": cmd_evidence_init,
+        "import-kills": cmd_import_kills,
+        "audit-stale": cmd_audit_stale,
+        "verify": cmd_evidence_verify,
+        "compare": cmd_evidence_compare,
+        "reproduce": cmd_evidence_reproduce,
+    }
+    command = commands.get(args.evidence_command)
+    if command is None:
+        parser.error(f"unknown evidence command: {args.evidence_command}")
+    return command(args)
