@@ -91,9 +91,11 @@ class PoolSpec:
 
 @dataclass(frozen=True)
 class CaseSpec:
+    """One pathological case of the spec; ``kind`` is one of ``_CASE_KINDS``."""
+
     name: str
     base_family: str
-    kind: str  # one of _CASE_KINDS
+    kind: str
     value: float
     within_days: int | None = None
 
@@ -157,9 +159,6 @@ class Stream:
         lo = int(ends[first0 - 1]) if first0 > 0 else 0
         hi = int(ends[last0_exclusive - 1])
         return Stream(counts=self.counts[first0:last0_exclusive], pnl=self.pnl[lo:hi], loss_onset_day=None)
-
-
-# --------------------------------------------------------------------------- spec loading
 
 
 def _req(body: Any, key: str, where: str) -> Any:
@@ -398,9 +397,6 @@ def load_spec_v2(path: str | Path) -> SpecV2:  # noqa: C901 - one flat validatio
     )
 
 
-# --------------------------------------------------------------------------- generator
-
-
 def draw_stream(family: FamilySpec, days: int, rng: np.random.Generator, default_df: float) -> Stream:  # noqa: C901
     """One whole stream of ``days`` days. The draw order from ``rng`` is part of the contract:
 
@@ -473,9 +469,6 @@ def reference_stream(spec: SpecV2, family: str, k: int) -> Stream:
     return draw_stream(spec.families[family], spec.reference_days, rng, spec.student_t_df)
 
 
-# --------------------------------------------------------------------------- selection
-
-
 def daily_sharpe(stream: Stream, days: int) -> float:
     """Mean / sample sd (ddof=1) of daily net PnL over the first ``days`` days; 0.0 when the sd is 0."""
     daily = stream.daily_pnl()[:days]
@@ -493,19 +486,19 @@ def pool_family(pool: PoolSpec, variant: int) -> str:
 
 
 def selected_stream(spec: SpecV2, pool_name: str, discovery_days: int, index: int) -> tuple[Stream, int]:
-    """Best of ``n_variants`` concealed variants by discovery-window Sharpe: (winner's whole stream, variant)."""
+    """Best of ``n_variants`` concealed variants by discovery-window Sharpe: (winner's whole stream, variant).
+
+    The comparison is strict, so the lowest variant index wins a tie.
+    """
     pool, best, best_sharpe, best_variant = spec.pools[pool_name], None, -math.inf, 0
     for v in range(spec.n_variants):
         rng = world_rng(spec.seed, "selected", pool_name, discovery_days, index, v)
         stream = draw_stream(spec.families[pool_family(pool, v)], spec.horizon_days, rng, spec.student_t_df)
         sharpe = daily_sharpe(stream, discovery_days)
-        if best is None or sharpe > best_sharpe:  # strict: the lowest index wins a tie
+        if best is None or sharpe > best_sharpe:
             best, best_sharpe, best_variant = stream, sharpe, v
     assert best is not None
     return best, best_variant
-
-
-# --------------------------------------------------------------------------- pathological cases
 
 
 def smooth_marks(stream: Stream, window: int) -> Stream:
@@ -556,9 +549,6 @@ def pathological_stream(spec: SpecV2, case_name: str, index: int) -> Stream:
     return base.slice_days(start, start + spec.horizon_days)
 
 
-# --------------------------------------------------------------------------- window payload
-
-
 def window_payload(stream: Stream, first_day: int, last_day: int, cost: float, label: str) -> dict[str, Any]:
     """Result payload of days first_day..last_day (1-based, inclusive) with their TRUE calendar dates."""
     ends = np.cumsum(stream.counts)
@@ -569,9 +559,6 @@ def window_payload(stream: Stream, first_day: int, last_day: int, cost: float, l
     for row, date in zip(payload["daily_pnl"], calendar(last_day)[first_day - 1 :], strict=True):
         row["date"] = date
     return payload
-
-
-# --------------------------------------------------------------------------- truth file
 
 
 def read_truth(spec: SpecV2) -> dict[str, str]:

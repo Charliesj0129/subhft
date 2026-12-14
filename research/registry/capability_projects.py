@@ -70,7 +70,6 @@ CSV_COLUMNS = (
     "registered_day",
     "failing",
 )
-# The spec header's "What it does not measure" bullets.
 LIMITATIONS_V2 = (
     "the backtest engines, the data pipeline, costs or fills: worlds are generated at the round-trip level, "
     "after any simulator",
@@ -82,16 +81,17 @@ LIMITATIONS_V2 = (
 _STATE: dict[str, Any] = {}
 
 
-# --------------------------------------------------------------------------- worker side
-
-
 def _profile_file(spec: SpecV2) -> Path:
     p = Path(spec.profile)
     return p if p.is_absolute() else REPO_ROOT / p
 
 
 def _init_worker(spec_path: str, spec_sha: str, silence_logs: bool, names: tuple[str, ...]) -> None:
-    if silence_logs:  # per-call structlog noise; worker processes only
+    """Load the spec in one pool worker.
+
+    ``silence_logs`` mutes the per-call structlog noise, in worker processes only.
+    """
+    if silence_logs:
         structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.CRITICAL))
     spec = load_spec_v2(spec_path)
     if spec.sha256 != spec_sha:
@@ -216,9 +216,6 @@ def _map_tasks(spec_path: Path, spec: SpecV2, tasks: list[tuple[Any, ...]], work
         max_workers=n_workers, initializer=_init_worker, initargs=(*init_args, True, names)
     ) as pool:
         return n_workers, list(pool.map(_run_task, tasks, chunksize=1))
-
-
-# --------------------------------------------------------------------------- groups and aggregation
 
 
 def project_groups(spec: SpecV2, labels: dict[str, str]) -> dict[tuple[str, str], str]:
@@ -399,9 +396,6 @@ def summarize(
             n: summarize_procedure(spec, by_proc[n], by_proc, n_invalid, totals["n_calls"]) for n in names
         },
     }
-
-
-# --------------------------------------------------------------------------- output
 
 
 def _sort_key(r: dict[str, Any]) -> tuple[Any, ...]:
