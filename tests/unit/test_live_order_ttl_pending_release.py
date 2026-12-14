@@ -305,19 +305,36 @@ async def test_a_successful_dispatch_registers_the_intent_for_release(tmp_config
 
 
 @pytest.mark.asyncio
-async def test_the_sidecar_is_bounded_by_the_live_order_cap(tmp_config):
-    """``live_orders`` is hard-capped at ``_live_orders_max_size``. A sidecar
-    that is not evicted alongside it is an unbounded map on the order path."""
+async def test_the_sidecar_keeps_every_live_order_over_the_cap_and_new_orders_are_refused(tmp_config):
+    """The sidecar grows with ``live_orders`` and both stop at ``_live_orders_max_size``
+    because a NEW at capacity is refused at the gate. The sweep never evicts a live
+    order to get under the cap: its entry is the handle a cancel needs."""
+    from hft_platform.order.dispatch_outcome import DispatchOutcome
+
     adapter = _adapter(tmp_config)
-    adapter.set_rejection_sink(asyncio.Queue(maxsize=512))
+    sink: asyncio.Queue = asyncio.Queue(maxsize=512)
+    adapter.set_rejection_sink(sink)
     adapter._live_orders_max_size = 3
     for i in range(6):
         _register_live(adapter, _intent(intent_id=i), age_s=0)
     _arm_sweep(adapter)
 
-    await adapter.sweep_stale_live_orders()
+    evicted = await adapter.sweep_stale_live_orders()
 
-    assert len(adapter._live_order_intents) <= 3
+    assert evicted == 0
+    assert len(adapter._live_order_intents) == 6
+    assert len(adapter.live_orders) == 6
+    assert _drain(sink) == []
+
+    new_order = OrderCommand(
+        cmd_id=7,
+        intent=_intent(intent_id=7),
+        deadline_ns=time.time_ns() + 1_000_000_000,
+        storm_guard_state=0,
+    )
+    assert await adapter.execute_with_outcome(new_order) is DispatchOutcome.NOT_SENT
+    assert [(f.intent_id, f.reason_code) for f in _drain(sink)] == [(7, "live_order_capacity")]
+    assert len(adapter._live_order_intents) == 6
 
 
 # --------------------------------------------------------------------------- #

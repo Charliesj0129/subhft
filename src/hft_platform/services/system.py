@@ -1879,10 +1879,11 @@ class HFTSystem:
             from hft_platform.execution.fill_dlq import get_orphaned_fill_dlq
 
             dlq = get_orphaned_fill_dlq()
-            dlq_count = dlq.count
-            dlq.drain()
-            results["fill_dlq"] = f"drained {dlq_count} entries"
-            logger.info("graceful_reset: fill DLQ drained", count=dlq_count)
+            drained = dlq.drain()
+            held = dlq.pending_reconciliation_count
+            results["fill_dlq"] = f"drained {len(drained)} entries"
+            results["fill_dlq_held"] = f"{held} held for reconciliation"
+            logger.info("graceful_reset: fill DLQ drained", count=len(drained), held=held)
         except Exception as exc:
             results["fill_dlq"] = f"error: {exc}"
 

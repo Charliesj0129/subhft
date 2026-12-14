@@ -12,7 +12,7 @@ import hft_platform.execution.startup_recon as startup_recon_module
 from hft_platform.contracts.constants import MANUAL_STRATEGY_ID
 from hft_platform.execution.checkpoint import PositionCheckpointWriter
 from hft_platform.execution.positions import Position, PositionStore
-from hft_platform.execution.startup_recon import StartupPositionVerifier, startup_recon_status
+from hft_platform.execution.startup_recon import StartupPositionVerifier
 
 TRADING_DATE = "20260105"
 
@@ -309,7 +309,9 @@ def test_distribute_correction_preserves_the_checkpoint_account_and_strategy_of_
     assert merged["ACC:S1:TMFK6"]["avg_price_scaled"] == 200_000_000
 
 
-def test_recover_broker_only_skips_symbols_the_broker_reports_flat():
+def test_recover_broker_only_skips_symbols_the_broker_reports_flat(monkeypatch):
+    statuses: list[int] = []
+    monkeypatch.setattr(startup_recon_module, "_set_recon_status", statuses.append)
     store = PositionStore()
     verifier = StartupPositionVerifier(MagicMock(), store, checkpoint_path="unused.json")
 
@@ -318,7 +320,7 @@ def test_recover_broker_only_skips_symbols_the_broker_reports_flat():
     assert result.source == "broker_only"
     assert result.positions_loaded == 1
     assert set(store._recovery_positions) == {f"ACC:{MANUAL_STRATEGY_ID}:TMFJ6"}
-    assert startup_recon_status._value.get() == 1
+    assert statuses[-1:] == [1]
 
 
 def test_recover_checkpoint_only_skips_flat_entries_but_keeps_realized_pnl_of_a_named_strategy():

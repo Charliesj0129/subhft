@@ -1,8 +1,11 @@
 import asyncio
 import os
 import unittest
+from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from hft_platform.recorder.worker import (
     FILL_COLUMNS,
@@ -19,6 +22,12 @@ from hft_platform.recorder.worker import (
     _extract_pnl_snapshot_values,
     _values_to_dict,
 )
+from tests.unit.wal_timer_guard import guard_wal_timer_threads
+
+
+@pytest.fixture(autouse=True)
+def _wal_timer_threads_end_with_the_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    yield from guard_wal_timer_threads(monkeypatch)
 
 
 class TestRecorderService(unittest.IsolatedAsyncioTestCase):

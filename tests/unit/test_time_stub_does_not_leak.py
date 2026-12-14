@@ -12,11 +12,12 @@ and they never reproduce in isolation.
 
 from __future__ import annotations
 
+import threading
 import time
 from unittest.mock import patch
 
 from hft_platform.feed_adapter.fubon import session_runtime
-from tests.unit.time_stub import sleepless_time
+from tests.unit.time_stub import sleepless_in_this_thread, sleepless_time
 
 
 class TestTheOldSpellingLeaks:
@@ -67,3 +68,38 @@ class TestTheStubStaysInsideItsModule:
 
             assert isinstance(first, int)
             assert second >= first
+
+
+class TestSleeplessInThisThread:
+    def test_the_calling_threads_sleep_is_faked(self) -> None:
+        with sleepless_in_this_thread() as recorded:
+            started = time.perf_counter()
+            time.sleep(5)
+
+            assert time.perf_counter() - started < 1.0
+            recorded.assert_called_once_with(5)
+
+    def test_another_thread_keeps_the_real_sleep(self) -> None:
+        elapsed: list[float] = []
+
+        def nap() -> None:
+            started = time.perf_counter()
+            time.sleep(0.03)
+            elapsed.append(time.perf_counter() - started)
+
+        with sleepless_in_this_thread() as recorded:
+            worker = threading.Thread(target=nap)
+            worker.start()
+            worker.join(timeout=2.0)
+
+            assert not worker.is_alive()
+            assert recorded.call_count == 0
+        assert elapsed and elapsed[0] >= 0.025
+
+    def test_the_process_wide_sleep_is_restored_on_exit(self) -> None:
+        real_sleep = time.sleep
+
+        with sleepless_in_this_thread():
+            assert time.sleep is not real_sleep
+
+        assert time.sleep is real_sleep

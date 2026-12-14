@@ -170,7 +170,7 @@ rsync -avz --progress ${REMOTE_USER}@${REMOTE_IP}:${REMOTE_PROJECT_PATH}/exports
   severity: warning
 
 - alert: ClickHouseSystemLogSizeCritical
-  expr: sum by (table) (clickhouse_table_parts_bytes{database="system", table=~"trace_log|text_log|..."}) > 10 * 1024^3
+  expr: max by (table) (clickhouse_table_parts_bytes{database="system", table=~"trace_log|text_log|..."}) > 10 * 1024^3
   severity: warning
 ```
 

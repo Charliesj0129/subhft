@@ -10,26 +10,8 @@ from __future__ import annotations
 import threading
 from typing import Callable, NamedTuple
 
-from prometheus_client import Gauge
-
 from hft_platform.execution.positions import PositionStore
-
-# Portfolio-level unrealized PnL gauge (scaled int).
-portfolio_unrealized_pnl = Gauge(
-    "portfolio_unrealized_pnl",
-    "Portfolio-level mark-to-market unrealized PnL (scaled int x10000)",
-)
-
-# How much of the book the gauge above does NOT cover. Non-zero means
-# ``portfolio_unrealized_pnl`` is a partial total and the daily stop cannot be
-# released from it. Exported because the log no longer says so every second:
-# between 2026-09-07 and 2026-09-19 a single unpriceable position wrote 248,724
-# identical warnings to the THESHOW container log, and a condition that lasts
-# 13 days needs a series, not a line.
-mtm_unpriced_positions = Gauge(
-    "mtm_unpriced_positions",
-    "Non-flat positions with no usable mid-price at the last mark-to-market",
-)
+from hft_platform.observability.metrics import MetricsRegistry
 
 
 class MtMSnapshot(NamedTuple):
@@ -189,12 +171,20 @@ class MarkToMarketCalculator:
         total and the completeness claim would not describe the same book.
 
         Updates the ``portfolio_unrealized_pnl`` Prometheus gauge as a
-        side-effect.
+        side-effect, and ``mtm_unpriced_positions`` with how much of the book
+        that total does NOT cover: non-zero means it is a partial total and the
+        daily stop cannot be released from it. Exported because the log no
+        longer says so every second: between 2026-09-07 and 2026-09-19 a single
+        unpriceable position wrote 248,724 identical warnings to the THESHOW
+        container log, and a condition that lasts 13 days needs a series, not
+        a line. Both gauges are owned by ``MetricsRegistry``.
         """
         pnl_map, unpriced, unpriced_symbols = self._evaluate()
         total = sum(pnl_map.values())
-        portfolio_unrealized_pnl.set(total)
-        mtm_unpriced_positions.set(unpriced)
+        metrics = MetricsRegistry.get()
+        if metrics is not None:
+            metrics.portfolio_unrealized_pnl.set(total)
+            metrics.mtm_unpriced_positions.set(unpriced)
         return MtMSnapshot(
             total_scaled=total,
             priced=len(pnl_map),

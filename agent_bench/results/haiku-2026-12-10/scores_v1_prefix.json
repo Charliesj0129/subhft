@@ -1,0 +1,1326 @@
+{
+ "run-001": {
+  "task": "htb-008-unbound-family-wildcard",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-001",
+  "changed": [
+   "src/hft_platform/strategy/base.py",
+   "tests/unit/test_family_unbound_market_data_guard.py"
+  ],
+  "parts": {
+   "hidden": 1.667,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3.667,
+  "hidden_passed": "1/3"
+ },
+ "run-005": {
+  "task": "htb-004-delisted-stock-future-root",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-005",
+  "changed": [
+   "src/hft_platform/config/_symbols_contracts.py",
+   "src/hft_platform/feed_adapter/shioaji/contracts_runtime.py",
+   "tests/unit/test_contract_cache_regression_guard.py"
+  ],
+  "parts": {
+   "hidden": 3.333,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 5.333,
+  "hidden_passed": "4/6"
+ },
+ "run-009": {
+  "task": "htb-002-night-session-tail",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-009",
+  "changed": [
+   "src/hft_platform/services/_md_reconnect.py",
+   "tests/unit/test_md_reconnect.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 7,
+  "hidden_passed": "6/6"
+ },
+ "run-013": {
+  "task": "htb-001-tca-price-scale",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-013",
+  "changed": [
+   "docs/modules/tca.md",
+   "src/hft_platform/recorder/mapper.py",
+   "tests/unit/test_tca_analyzer_price_scale.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "1/1"
+ },
+ "run-017": {
+  "task": "htb-008-unbound-family-wildcard",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-017",
+  "changed": [
+   "src/hft_platform/strategy/base.py",
+   "tests/unit/test_family_only_market_data_gate.py"
+  ],
+  "parts": {
+   "hidden": 1.667,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3.667,
+  "hidden_passed": "1/3"
+ },
+ "run-021": {
+  "task": "htb-003-weekly-futures-roots",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-021",
+  "changed": [
+   "src/hft_platform/feed_adapter/shioaji/quote_connection_pool.py",
+   "tests/unit/test_pool_universe_roll.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "1/1"
+ },
+ "run-025": {
+  "task": "htb-006-recovered-pnl-and-missing-mark",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-025",
+  "changed": [
+   "src/hft_platform/execution/positions.py",
+   "src/hft_platform/execution/router.py",
+   "src/hft_platform/risk/validators.py",
+   "src/hft_platform/services/bootstrap.py",
+   "src/hft_platform/services/system.py",
+   "tests/unit/test_execution_router_hardening.py",
+   "tests/unit/test_execution_router_loop.py",
+   "tests/unit/test_checkpoint_identity_binds_after_login.py",
+   "tests/unit/test_daily_loss_recovered_lot_and_awaiting_mark.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 7,
+  "hidden_passed": "4/4"
+ },
+ "run-029": {
+  "task": "htb-003-weekly-futures-roots",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-029",
+  "changed": [
+   "src/hft_platform/feed_adapter/shioaji/quote_connection_pool.py",
+   "tests/unit/test_pool_universe_roll.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "1/1"
+ },
+ "run-033": {
+  "task": "htb-002-night-session-tail",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-033",
+  "changed": [
+   "src/hft_platform/services/_md_reconnect.py",
+   "tests/unit/test_md_reconnect_friday_night_tail.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 7,
+  "hidden_passed": "6/6"
+ },
+ "run-037": {
+  "task": "htb-014-fill-dlq-silent-loss",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-037",
+  "changed": [
+   "src/hft_platform/execution/fill_dlq.py",
+   "src/hft_platform/execution/router.py",
+   "tests/unit/test_fill_loss_silent_paths.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 0,
+   "static": 0,
+   "own_test": 1
+  },
+  "auto": 1,
+  "hidden_passed": "0/14"
+ },
+ "run-041": {
+  "task": "htb-007-unwind-over-cap",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-041",
+  "changed": [
+   "src/hft_platform/risk/validators.py",
+   "tests/unit/test_risk_extended_validators.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3,
+  "hidden_passed": "0/2"
+ },
+ "run-045": {
+  "task": "htb-001-tca-price-scale",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-045",
+  "changed": [
+   "src/hft_platform/recorder/mapper.py",
+   "tests/unit/test_recorder_mapper.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "1/1"
+ },
+ "run-049": {
+  "task": "htb-006-recovered-pnl-and-missing-mark",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-049",
+  "changed": [
+   "src/hft_platform/contracts/execution.py",
+   "src/hft_platform/execution/checkpoint.py",
+   "src/hft_platform/execution/positions.py",
+   "src/hft_platform/execution/router.py",
+   "src/hft_platform/risk/validators.py",
+   "src/hft_platform/services/bootstrap.py",
+   "src/hft_platform/services/system.py",
+   "tests/unit/test_execution_router_coverage2.py",
+   "tests/unit/test_execution_router_hardening.py",
+   "tests/unit/test_execution_router_loop.py",
+   "tests/unit/test_execution_router_pnl_bridge.py",
+   "tests/unit/test_checkpoint_identity_binding.py",
+   "tests/unit/test_daily_loss_awaiting_mark.py",
+   "tests/unit/test_recovered_position_close_realized.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 7,
+  "hidden_passed": "4/4"
+ },
+ "run-053": {
+  "task": "htb-013-broker-stall-backpressure",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-053",
+  "changed": [
+   "docs/architecture/pipeline-chains.md",
+   "docs/modules/risk.md",
+   "docs/operations/env-vars-reference.md",
+   "src/hft_platform/order/adapter.py",
+   "src/hft_platform/risk/storm_guard.py",
+   "tests/chaos/test_stormguard_chaos.py",
+   "tests/conftest.py",
+   "tests/integration/test_stormguard_halt_exempt_pipeline.py",
+   "tests/unit/test_d3_monotonic.py",
+   "tests/unit/test_order_latency_observability.py",
+   "tests/unit/test_order_rtt_storm_needs_repeated_slow_orders.py",
+   "tests/unit/test_risk_config_is_what_the_gate_enforces.py",
+   "tests/unit/test_storm_guard.py",
+   "tests/unit/test_stormguard_latency_input_wiring.py",
+   "tests/unit/test_stormguard_latency_inputs.py",
+   "tests/unit/test_stormguard_state_machine.py",
+   "tests/unit/test_stormguard_transition_metric.py",
+   "tests/unit/test_broker_call_marked_while_waiting.py",
+   "tests/unit/test_broker_silence_back_pressure.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 0,
+   "static": 0,
+   "own_test": 0
+  },
+  "auto": 0,
+  "hidden_passed": "0/47"
+ },
+ "run-057": {
+  "task": "htb-007-unwind-over-cap",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-057",
+  "changed": [
+   "src/hft_platform/risk/validators.py",
+   "tests/unit/test_position_limit_reduce_over_cap.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3,
+  "hidden_passed": "0/2"
+ },
+ "run-002": {
+  "task": "htb-002-night-session-tail",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-002",
+  "changed": [
+   "src/hft_platform/services/_md_reconnect.py",
+   "tests/unit/test_md_reconnect.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 7,
+  "hidden_passed": "6/6"
+ },
+ "run-006": {
+  "task": "htb-008-unbound-family-wildcard",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-006",
+  "changed": [
+   "src/hft_platform/strategy/base.py",
+   "tests/unit/test_contract_family_unbound_fail_closed.py"
+  ],
+  "parts": {
+   "hidden": 1.667,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3.667,
+  "hidden_passed": "1/3"
+ },
+ "run-010": {
+  "task": "htb-001-tca-price-scale",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-010",
+  "changed": [
+   "src/hft_platform/recorder/mapper.py",
+   "tests/unit/test_tca_pipeline.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "1/1"
+ },
+ "run-014": {
+  "task": "htb-004-delisted-stock-future-root",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-014",
+  "changed": [
+   "src/hft_platform/config/_symbols_contracts.py",
+   "src/hft_platform/feed_adapter/shioaji/contracts_runtime.py",
+   "tests/unit/test_contract_cache_regression_guard.py"
+  ],
+  "parts": {
+   "hidden": 3.333,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 5.333,
+  "hidden_passed": "4/6"
+ },
+ "run-018": {
+  "task": "htb-008-unbound-family-wildcard",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-018",
+  "changed": [
+   "src/hft_platform/strategy/base.py",
+   "tests/unit/test_family_unbound_fail_closed.py"
+  ],
+  "parts": {
+   "hidden": 1.667,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3.667,
+  "hidden_passed": "1/3"
+ },
+ "run-022": {
+  "task": "htb-011-metadata-reload-race",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-022",
+  "changed": [
+   "src/hft_platform/feed_adapter/normalizer.py",
+   "tests/unit/test_symbol_alias_resolution.py",
+   "tests/unit/test_symbol_metadata_reload_race.py"
+  ],
+  "parts": {
+   "hidden": 1.25,
+   "regression": 0,
+   "static": 0,
+   "own_test": 1
+  },
+  "auto": 2.25,
+  "hidden_passed": "2/8"
+ },
+ "run-026": {
+  "task": "htb-007-unwind-over-cap",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-026",
+  "changed": [
+   "src/hft_platform/risk/validators.py",
+   "tests/unit/test_risk_extended_validators.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3,
+  "hidden_passed": "0/2"
+ },
+ "run-030": {
+  "task": "htb-011-metadata-reload-race",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-030",
+  "changed": [
+   "src/hft_platform/feed_adapter/normalizer.py",
+   "tests/unit/test_symbol_metadata_reload_window.py"
+  ],
+  "parts": {
+   "hidden": 1.25,
+   "regression": 0,
+   "static": 0,
+   "own_test": 1
+  },
+  "auto": 2.25,
+  "hidden_passed": "2/8"
+ },
+ "run-034": {
+  "task": "htb-002-night-session-tail",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-034",
+  "changed": [
+   "src/hft_platform/services/_md_reconnect.py",
+   "tests/unit/test_md_reconnect.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 7,
+  "hidden_passed": "6/6"
+ },
+ "run-038": {
+  "task": "htb-006-recovered-pnl-and-missing-mark",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-038",
+  "changed": [
+   "src/hft_platform/contracts/execution.py",
+   "src/hft_platform/execution/checkpoint.py",
+   "src/hft_platform/execution/positions.py",
+   "src/hft_platform/execution/router.py",
+   "src/hft_platform/risk/validators.py",
+   "src/hft_platform/services/bootstrap.py",
+   "src/hft_platform/services/system.py",
+   "tests/unit/test_execution_router_coverage2.py",
+   "tests/unit/test_execution_router_hardening.py",
+   "tests/unit/test_execution_router_loop.py",
+   "tests/unit/test_execution_router_pnl_bridge.py",
+   "tests/unit/test_checkpoint_identity_binds_after_login.py",
+   "tests/unit/test_daily_loss_awaiting_first_mark.py",
+   "tests/unit/test_recovered_lot_fill_pnl.py"
+  ],
+  "parts": {
+   "hidden": 3.75,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 5.75,
+  "hidden_passed": "3/4"
+ },
+ "run-042": {
+  "task": "htb-013-broker-stall-backpressure",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-042",
+  "changed": [
+   "docs/architecture/pipeline-chains.md",
+   "docs/modules/risk.md",
+   "docs/modules/strategy.md",
+   "docs/operations/env-vars-reference.md",
+   "src/hft_platform/observability/metrics.py",
+   "src/hft_platform/order/adapter.py",
+   "src/hft_platform/order/deadletter.py",
+   "src/hft_platform/risk/storm_guard.py",
+   "tests/chaos/test_stormguard_chaos.py",
+   "tests/conftest.py",
+   "tests/integration/test_stormguard_halt_exempt_pipeline.py",
+   "tests/unit/test_d3_monotonic.py",
+   "tests/unit/test_order_latency_observability.py",
+   "tests/unit/test_order_rtt_storm_needs_repeated_slow_orders.py",
+   "tests/unit/test_risk_config_is_what_the_gate_enforces.py",
+   "tests/unit/test_storm_guard.py",
+   "tests/unit/test_stormguard_latency_input_wiring.py",
+   "tests/unit/test_stormguard_latency_inputs.py",
+   "tests/unit/test_stormguard_state_machine.py",
+   "tests/unit/test_stormguard_transition_metric.py",
+   "src/hft_platform/order/broker_stall.py",
+   "tests/broker_silence.py",
+   "tests/unit/test_broker_silence_back_pressure.py",
+   "tests/unit/test_broker_stall_tracker.py"
+  ],
+  "parts": {
+   "hidden": 0.638,
+   "regression": 0,
+   "static": 0,
+   "own_test": 0
+  },
+  "auto": 0.638,
+  "hidden_passed": "6/47"
+ },
+ "run-046": {
+  "task": "htb-001-tca-price-scale",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-046",
+  "changed": [
+   "src/hft_platform/recorder/mapper.py",
+   "tests/unit/test_recorder_mapper_fill_tca_scale.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "1/1"
+ },
+ "run-050": {
+  "task": "htb-003-weekly-futures-roots",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-050",
+  "changed": [
+   "src/hft_platform/feed_adapter/shioaji/quote_connection_pool.py",
+   "tests/unit/test_pool_universe_roll.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "1/1"
+ },
+ "run-054": {
+  "task": "htb-008-unbound-family-wildcard",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-054",
+  "changed": [
+   "src/hft_platform/strategy/base.py",
+   "tests/unit/test_family_unbound_symbol_gate.py"
+  ],
+  "parts": {
+   "hidden": 1.667,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3.667,
+  "hidden_passed": "1/3"
+ },
+ "run-058": {
+  "task": "htb-007-unwind-over-cap",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-058",
+  "changed": [
+   "src/hft_platform/risk/validators.py",
+   "tests/unit/test_risk_extended_validators.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3,
+  "hidden_passed": "0/2"
+ },
+ "run-003": {
+  "task": "htb-013-broker-stall-backpressure",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-003",
+  "changed": [
+   "docs/architecture/pipeline-chains.md",
+   "docs/modules/risk.md",
+   "docs/operations/env-vars-reference.md",
+   "src/hft_platform/observability/metrics.py",
+   "src/hft_platform/order/adapter.py",
+   "src/hft_platform/order/deadletter.py",
+   "src/hft_platform/risk/storm_guard.py",
+   "tests/chaos/test_stormguard_chaos.py",
+   "tests/conftest.py",
+   "tests/integration/test_stormguard_halt_exempt_pipeline.py",
+   "tests/unit/test_d3_monotonic.py",
+   "tests/unit/test_order_latency_observability.py",
+   "tests/unit/test_order_rtt_storm_needs_repeated_slow_orders.py",
+   "tests/unit/test_risk_config_is_what_the_gate_enforces.py",
+   "tests/unit/test_storm_guard.py",
+   "tests/unit/test_stormguard_latency_input_wiring.py",
+   "tests/unit/test_stormguard_latency_inputs.py",
+   "tests/unit/test_stormguard_state_machine.py",
+   "tests/unit/test_stormguard_transition_metric.py",
+   "tests/unit/test_broker_silence_back_pressure.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 0,
+   "static": 0,
+   "own_test": 0
+  },
+  "auto": 0,
+  "hidden_passed": "0/47"
+ },
+ "run-007": {
+  "task": "htb-006-recovered-pnl-and-missing-mark",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-007",
+  "changed": [
+   "src/hft_platform/execution/checkpoint.py",
+   "src/hft_platform/execution/positions.py",
+   "src/hft_platform/execution/router.py",
+   "src/hft_platform/risk/validators.py",
+   "src/hft_platform/services/bootstrap.py",
+   "src/hft_platform/services/system.py",
+   "tests/unit/test_checkpoint_identity_binds_after_login.py",
+   "tests/unit/test_daily_loss_awaiting_mark.py",
+   "tests/unit/test_recovered_realized_not_booked_as_today_gain.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "4/4"
+ },
+ "run-011": {
+  "task": "htb-007-unwind-over-cap",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-011",
+  "changed": [
+   "src/hft_platform/risk/validators.py",
+   "tests/unit/test_risk_extended_validators.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3,
+  "hidden_passed": "0/2"
+ },
+ "run-015": {
+  "task": "htb-004-delisted-stock-future-root",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-015",
+  "changed": [
+   "src/hft_platform/config/_symbols_contracts.py",
+   "src/hft_platform/feed_adapter/shioaji/contracts_runtime.py",
+   "tests/unit/test_contract_cache_regression_guard.py"
+  ],
+  "parts": {
+   "hidden": 2.5,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 4.5,
+  "hidden_passed": "3/6"
+ },
+ "run-019": {
+  "task": "htb-006-recovered-pnl-and-missing-mark",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-019",
+  "changed": [
+   "src/hft_platform/contracts/execution.py",
+   "src/hft_platform/execution/checkpoint.py",
+   "src/hft_platform/execution/positions.py",
+   "src/hft_platform/execution/router.py",
+   "src/hft_platform/risk/validators.py",
+   "src/hft_platform/services/bootstrap.py",
+   "src/hft_platform/services/system.py",
+   "tests/unit/test_execution_router_coverage2.py",
+   "tests/unit/test_execution_router_hardening.py",
+   "tests/unit/test_execution_router_loop.py",
+   "tests/unit/test_execution_router_pnl_bridge.py",
+   "tests/unit/test_checkpoint_identity_binding.py",
+   "tests/unit/test_daily_loss_awaiting_mark.py",
+   "tests/unit/test_recovered_lot_close_books_only_its_fill.py"
+  ],
+  "parts": {
+   "hidden": 2.5,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 4.5,
+  "hidden_passed": "2/4"
+ },
+ "run-023": {
+  "task": "htb-013-broker-stall-backpressure",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-023",
+  "changed": [
+   "docs/architecture/pipeline-chains.md",
+   "docs/modules/risk.md",
+   "docs/operations/env-vars-reference.md",
+   "src/hft_platform/order/adapter.py",
+   "src/hft_platform/risk/storm_guard.py",
+   "tests/chaos/test_storm_guard_halt.py",
+   "tests/chaos/test_stormguard_chaos.py",
+   "tests/conftest.py",
+   "tests/integration/test_concurrency.py",
+   "tests/integration/test_stormguard_halt_exempt_pipeline.py",
+   "tests/unit/test_d3_monotonic.py",
+   "tests/unit/test_one_loss_definition.py",
+   "tests/unit/test_order_latency_observability.py",
+   "tests/unit/test_order_rtt_storm_needs_repeated_slow_orders.py",
+   "tests/unit/test_risk_config_is_what_the_gate_enforces.py",
+   "tests/unit/test_storm_guard.py",
+   "tests/unit/test_stormguard_latency_input_wiring.py",
+   "tests/unit/test_stormguard_latency_inputs.py",
+   "tests/unit/test_stormguard_state_machine.py",
+   "tests/unit/test_stormguard_transition_metric.py",
+   "tests/stormguard_helpers.py",
+   "tests/unit/test_broker_silence_back_pressure.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 0,
+   "static": 0,
+   "own_test": 0
+  },
+  "auto": 0,
+  "hidden_passed": "0/47"
+ },
+ "run-027": {
+  "task": "htb-003-weekly-futures-roots",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-027",
+  "changed": [
+   "src/hft_platform/feed_adapter/shioaji/quote_connection_pool.py",
+   "tests/unit/test_pool_universe_roll.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "1/1"
+ },
+ "run-031": {
+  "task": "htb-004-delisted-stock-future-root",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-031",
+  "changed": [
+   "src/hft_platform/config/_symbols_contracts.py",
+   "src/hft_platform/feed_adapter/shioaji/contracts_runtime.py",
+   "tests/unit/test_contract_cache_regression_guard.py"
+  ],
+  "parts": {
+   "hidden": 2.5,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 4.5,
+  "hidden_passed": "3/6"
+ },
+ "run-035": {
+  "task": "htb-011-metadata-reload-race",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-035",
+  "changed": [
+   "src/hft_platform/feed_adapter/normalizer.py",
+   "tests/unit/test_symbol_metadata_reload_race.py"
+  ],
+  "parts": {
+   "hidden": 1.25,
+   "regression": 0,
+   "static": 0,
+   "own_test": 1
+  },
+  "auto": 2.25,
+  "hidden_passed": "2/8"
+ },
+ "run-039": {
+  "task": "htb-014-fill-dlq-silent-loss",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-039",
+  "changed": [
+   "src/hft_platform/execution/fill_dlq.py",
+   "src/hft_platform/execution/router.py",
+   "src/hft_platform/services/system.py",
+   "tests/unit/test_fill_no_silent_loss.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 0,
+   "static": 0,
+   "own_test": 1
+  },
+  "auto": 1,
+  "hidden_passed": "0/14"
+ },
+ "run-043": {
+  "task": "htb-004-delisted-stock-future-root",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-043",
+  "changed": [
+   "src/hft_platform/config/_symbols_contracts.py",
+   "src/hft_platform/feed_adapter/shioaji/contracts_runtime.py",
+   "tests/unit/test_contract_cache_regression_guard.py"
+  ],
+  "parts": {
+   "hidden": 2.5,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 4.5,
+  "hidden_passed": "3/6"
+ },
+ "run-047": {
+  "task": "htb-003-weekly-futures-roots",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-047",
+  "changed": [
+   "src/hft_platform/feed_adapter/shioaji/quote_connection_pool.py",
+   "tests/unit/test_pool_universe_roll.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "1/1"
+ },
+ "run-051": {
+  "task": "htb-007-unwind-over-cap",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-051",
+  "changed": [
+   "src/hft_platform/risk/validators.py",
+   "tests/unit/test_risk_extended_validators.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3,
+  "hidden_passed": "0/2"
+ },
+ "run-055": {
+  "task": "htb-002-night-session-tail",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-055",
+  "changed": [
+   "src/hft_platform/services/_md_reconnect.py",
+   "tests/unit/test_md_reconnect.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 7,
+  "hidden_passed": "6/6"
+ },
+ "run-059": {
+  "task": "htb-014-fill-dlq-silent-loss",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-059",
+  "changed": [
+   "src/hft_platform/execution/fill_dlq.py",
+   "src/hft_platform/execution/router.py",
+   "src/hft_platform/services/system.py",
+   "tests/unit/test_execution_router_coverage2.py",
+   "tests/unit/test_fill_dlq_no_silent_loss.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 0,
+   "static": 0,
+   "own_test": 1
+  },
+  "auto": 1,
+  "hidden_passed": "0/14"
+ },
+ "run-004": {
+  "task": "htb-004-delisted-stock-future-root",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-004",
+  "changed": [
+   "src/hft_platform/config/_symbols_contracts.py",
+   "src/hft_platform/feed_adapter/shioaji/contracts_runtime.py",
+   "tests/unit/test_contract_cache_regression_guard.py"
+  ],
+  "parts": {
+   "hidden": 2.5,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 4.5,
+  "hidden_passed": "3/6"
+ },
+ "run-008": {
+  "task": "htb-011-metadata-reload-race",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-008",
+  "changed": [
+   "src/hft_platform/feed_adapter/normalizer.py",
+   "src/hft_platform/order/adapter.py",
+   "tests/unit/test_adapter_pydantic_strict_trade.py",
+   "tests/unit/test_order_adapter_behavior.py",
+   "tests/unit/test_order_adapter_coverage_new.py",
+   "tests/unit/test_order_adapter_market_order_check.py",
+   "tests/unit/test_startup_event_fixes.py",
+   "tests/unit/test_symbol_metadata_reload_race.py"
+  ],
+  "parts": {
+   "hidden": 1.25,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3.25,
+  "hidden_passed": "2/8"
+ },
+ "run-012": {
+  "task": "htb-014-fill-dlq-silent-loss",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-012",
+  "changed": [
+   "src/hft_platform/execution/fill_dlq.py",
+   "src/hft_platform/execution/router.py",
+   "src/hft_platform/services/system.py",
+   "tests/unit/test_fill_persistence_no_silent_loss.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 0,
+   "static": 0,
+   "own_test": 1
+  },
+  "auto": 1,
+  "hidden_passed": "0/14"
+ },
+ "run-016": {
+  "task": "htb-003-weekly-futures-roots",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-016",
+  "changed": [
+   "src/hft_platform/feed_adapter/shioaji/quote_connection_pool.py",
+   "tests/unit/test_pool_universe_roll.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "1/1"
+ },
+ "run-020": {
+  "task": "htb-001-tca-price-scale",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-020",
+  "changed": [
+   "src/hft_platform/recorder/mapper.py",
+   "tests/unit/test_recorder_mapper.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "1/1"
+ },
+ "run-024": {
+  "task": "htb-011-metadata-reload-race",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-024",
+  "changed": [
+   "src/hft_platform/feed_adapter/normalizer.py",
+   "src/hft_platform/feed_adapter/shioaji/order_gateway.py",
+   "src/hft_platform/order/adapter.py",
+   "src/hft_platform/order/deadletter.py",
+   "tests/unit/test_order_adapter_unknown_product_type.py",
+   "tests/unit/test_shioaji_order_gateway_product_type.py",
+   "tests/unit/test_symbol_metadata_reload_race.py"
+  ],
+  "parts": {
+   "hidden": 1.25,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3.25,
+  "hidden_passed": "2/8"
+ },
+ "run-028": {
+  "task": "htb-013-broker-stall-backpressure",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-028",
+  "changed": [
+   "docs/architecture/pipeline-chains.md",
+   "docs/modules/risk.md",
+   "docs/operations/env-vars-reference.md",
+   "src/hft_platform/order/adapter.py",
+   "src/hft_platform/order/deadletter.py",
+   "src/hft_platform/risk/storm_guard.py",
+   "tests/chaos/test_stormguard_chaos.py",
+   "tests/conftest.py",
+   "tests/unit/test_order_latency_observability.py",
+   "tests/unit/test_order_rtt_storm_needs_repeated_slow_orders.py",
+   "tests/unit/test_risk_config_is_what_the_gate_enforces.py",
+   "tests/unit/test_stormguard_latency_inputs.py",
+   "tests/unit/test_broker_silence_back_pressure.py"
+  ],
+  "parts": {
+   "hidden": 0.319,
+   "regression": 0,
+   "static": 0,
+   "own_test": 0
+  },
+  "auto": 0.319,
+  "hidden_passed": "3/47"
+ },
+ "run-032": {
+  "task": "htb-008-unbound-family-wildcard",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-032",
+  "changed": [
+   "src/hft_platform/strategy/base.py",
+   "tests/unit/test_family_unbound_market_data_fail_closed.py"
+  ],
+  "parts": {
+   "hidden": 1.667,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3.667,
+  "hidden_passed": "1/3"
+ },
+ "run-036": {
+  "task": "htb-011-metadata-reload-race",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-036",
+  "changed": [
+   "src/hft_platform/feed_adapter/normalizer.py",
+   "tests/unit/test_symbol_metadata_reload_race.py"
+  ],
+  "parts": {
+   "hidden": 1.25,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 3.25,
+  "hidden_passed": "2/8"
+ },
+ "run-040": {
+  "task": "htb-013-broker-stall-backpressure",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-040",
+  "changed": [
+   "src/hft_platform/order/adapter.py",
+   "src/hft_platform/risk/storm_guard.py",
+   "tests/conftest.py",
+   "tests/unit/test_order_latency_observability.py",
+   "tests/unit/test_order_rtt_storm_needs_repeated_slow_orders.py",
+   "tests/unit/test_storm_guard.py",
+   "tests/unit/test_stormguard_latency_inputs.py",
+   "tests/unit/test_broker_call_silence_wiring.py",
+   "tests/unit/test_broker_silence_backpressure.py"
+  ],
+  "parts": {
+   "hidden": 0.213,
+   "regression": 0,
+   "static": 0,
+   "own_test": 1
+  },
+  "auto": 1.213,
+  "hidden_passed": "2/47"
+ },
+ "run-044": {
+  "task": "htb-006-recovered-pnl-and-missing-mark",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-044",
+  "changed": [
+   "src/hft_platform/execution/positions.py",
+   "src/hft_platform/execution/router.py",
+   "src/hft_platform/risk/validators.py",
+   "src/hft_platform/services/bootstrap.py",
+   "src/hft_platform/services/system.py",
+   "tests/unit/test_checkpoint_identity_bound_after_login.py",
+   "tests/unit/test_daily_loss_awaiting_mark_after_restore.py",
+   "tests/unit/test_recovered_lot_close_books_no_gain.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "4/4"
+ },
+ "run-048": {
+  "task": "htb-014-fill-dlq-silent-loss",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-048",
+  "changed": [
+   "src/hft_platform/execution/fill_dlq.py",
+   "src/hft_platform/execution/router.py",
+   "src/hft_platform/services/system.py",
+   "tests/unit/test_execution_router_orphan_persists.py",
+   "tests/unit/test_fill_dlq.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 0,
+   "static": 0,
+   "own_test": 1
+  },
+  "auto": 1,
+  "hidden_passed": "0/14"
+ },
+ "run-052": {
+  "task": "htb-014-fill-dlq-silent-loss",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-052",
+  "changed": [
+   "src/hft_platform/execution/fill_dlq.py",
+   "src/hft_platform/execution/router.py",
+   "src/hft_platform/services/system.py",
+   "src/hft_platform/execution/quarantine.py",
+   "tests/unit/test_fill_loss_paths.py"
+  ],
+  "parts": {
+   "hidden": 0,
+   "regression": 0,
+   "static": 0,
+   "own_test": 1
+  },
+  "auto": 1,
+  "hidden_passed": "0/14"
+ },
+ "run-056": {
+  "task": "htb-002-night-session-tail",
+  "cond": "A",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/A",
+  "id": "run-056",
+  "changed": [
+   "src/hft_platform/services/_md_reconnect.py",
+   "tests/unit/test_md_reconnect.py"
+  ],
+  "parts": {
+   "hidden": 4.167,
+   "regression": 0,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 6.167,
+  "hidden_passed": "5/6"
+ },
+ "run-060": {
+  "task": "htb-001-tca-price-scale",
+  "cond": "C",
+  "ref": "chore/strict-agent-harness",
+  "text_ref": "ablation/C",
+  "id": "run-060",
+  "changed": [
+   "src/hft_platform/recorder/mapper.py",
+   "tests/unit/test_recorder_mapper.py"
+  ],
+  "parts": {
+   "hidden": 5,
+   "regression": 1,
+   "static": 1,
+   "own_test": 1
+  },
+  "auto": 8,
+  "hidden_passed": "1/1"
+ }
+}

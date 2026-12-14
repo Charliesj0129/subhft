@@ -31,7 +31,7 @@ from hft_platform.gateway.channel import (
     LocalIntentChannel,
     TypedIntentEnvelope,
 )
-from hft_platform.gateway.dedup import IdempotencyStore
+from hft_platform.gateway.dedup import IdempotencyStore, RefusalReleaseLedger
 from hft_platform.gateway.exposure import ExposureKey, ExposureLimitError, ExposureStore
 from hft_platform.gateway.policy import GatewayPolicy
 from hft_platform.observability.metrics import cap_reject_reason
@@ -111,6 +111,8 @@ class GatewayService:
         self._storm_guard = storm_guard
         self._policy = policy
         self._rejection_sink: asyncio.Queue | None = rejection_sink
+        dedup_window = getattr(dedup_store, "window_size", None)
+        self._capacity_refusal_ledger = RefusalReleaseLedger(dedup_window if isinstance(dedup_window, int) else None)
         # Wire channel TTL expiry callback so strategy gets RiskFeedback
         # even when the envelope is dropped at the channel level (Bug #5b).
         if hasattr(channel, "set_on_ttl_expired"):
@@ -717,9 +719,17 @@ class GatewayService:
         is the exposure store, not the refusal text. A key whose committed
         record was evicted from the window can still own a live reservation;
         that order's slot belongs to the live order, so no feedback is sent.
+
+        The same intent processed again is refused again but releases nothing:
+        the strategy decrements on the feedback alone, so a second one would
+        free a slot that belongs to another live order.
         """
         has_order = getattr(self._exposure, "has_order", None)
         if callable(has_order) and has_order(key):
+            return
+        if not self._capacity_refusal_ledger.claim(
+            str(getattr(intent, "strategy_id", "")), int(getattr(intent, "intent_id", 0)), key
+        ):
             return
         self._send_rejection_feedback(intent, "DEDUP_CAPACITY")
 

@@ -13,6 +13,16 @@ from hft_platform.feed_adapter.shioaji.session_runtime import (
     SessionStateSnapshot,
 )
 from tests.unit.shioaji_contracts_helper import mark_contracts_loaded
+from tests.unit.time_stub import sleepless_time
+
+SESSION_RUNTIME_TIME = "hft_platform.feed_adapter.shioaji.session_runtime.time"
+
+
+def stub_session_sleep(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Replace ``time`` inside session_runtime only and return its ``sleep`` mock."""
+    stub_time = sleepless_time()
+    monkeypatch.setattr(SESSION_RUNTIME_TIME, stub_time)
+    return stub_time.sleep
 
 
 def make_mock_client(**overrides):
@@ -148,7 +158,7 @@ class TestLoginWithRetry:
             "status_code=451 Too Many Connections",
             False,
         )
-        monkeypatch.setattr("hft_platform.feed_adapter.shioaji.session_runtime.time.sleep", MagicMock())
+        stub_session_sleep(monkeypatch)
 
         rt = SessionRuntime(client)
         result = rt.login_with_retry()
@@ -172,8 +182,7 @@ class TestLoginConnectionLimitBackoff:
         return SessionRuntime(client)
 
     def test_connlimit_failure_backs_off_then_retries(self, monkeypatch):
-        sleep_mock = MagicMock()
-        monkeypatch.setattr("hft_platform.feed_adapter.shioaji.session_runtime.time.sleep", sleep_mock)
+        sleep_mock = stub_session_sleep(monkeypatch)
         rt = self._rt_with_error(self._CONNLIMIT)
         with patch.object(SessionRuntime, "login_with_retry", side_effect=[False, True]) as lwr:
             assert rt.login(api_key="k", secret_key="s") is True
@@ -181,8 +190,7 @@ class TestLoginConnectionLimitBackoff:
         sleep_mock.assert_called_once_with(75.0)
 
     def test_non_connlimit_failure_fails_without_backoff(self, monkeypatch):
-        sleep_mock = MagicMock()
-        monkeypatch.setattr("hft_platform.feed_adapter.shioaji.session_runtime.time.sleep", sleep_mock)
+        sleep_mock = stub_session_sleep(monkeypatch)
         rt = self._rt_with_error("invalid credentials")
         with patch.object(SessionRuntime, "login_with_retry", side_effect=[False]) as lwr:
             assert rt.login() is False
@@ -190,8 +198,7 @@ class TestLoginConnectionLimitBackoff:
         sleep_mock.assert_not_called()
 
     def test_connlimit_retries_exhausted_fail_closed(self, monkeypatch):
-        sleep_mock = MagicMock()
-        monkeypatch.setattr("hft_platform.feed_adapter.shioaji.session_runtime.time.sleep", sleep_mock)
+        sleep_mock = stub_session_sleep(monkeypatch)
         rt = self._rt_with_error(self._CONNLIMIT)
         with patch.object(SessionRuntime, "login_with_retry", side_effect=[False, False, False]) as lwr:
             assert rt.login() is False
@@ -200,8 +207,7 @@ class TestLoginConnectionLimitBackoff:
 
     def test_backoff_disabled_with_zero_retries(self, monkeypatch):
         monkeypatch.setenv("HFT_LOGIN_CONNLIMIT_RETRIES", "0")
-        sleep_mock = MagicMock()
-        monkeypatch.setattr("hft_platform.feed_adapter.shioaji.session_runtime.time.sleep", sleep_mock)
+        sleep_mock = stub_session_sleep(monkeypatch)
         rt = self._rt_with_error(self._CONNLIMIT)
         with patch.object(SessionRuntime, "login_with_retry", side_effect=[False]) as lwr:
             assert rt.login() is False
@@ -210,8 +216,7 @@ class TestLoginConnectionLimitBackoff:
 
     def test_backoff_seconds_env_override(self, monkeypatch):
         monkeypatch.setenv("HFT_LOGIN_CONNLIMIT_BACKOFF_S", "5")
-        sleep_mock = MagicMock()
-        monkeypatch.setattr("hft_platform.feed_adapter.shioaji.session_runtime.time.sleep", sleep_mock)
+        sleep_mock = stub_session_sleep(monkeypatch)
         rt = self._rt_with_error(self._CONNLIMIT)
         with patch.object(SessionRuntime, "login_with_retry", side_effect=[False, True]):
             assert rt.login() is True
@@ -270,7 +275,7 @@ class TestRetriedLoginStillAwaitsContracts:
         monkeypatch.setenv("SHIOAJI_API_KEY", "k")
         monkeypatch.setenv("SHIOAJI_SECRET_KEY", "s")
         monkeypatch.delenv("SHIOAJI_CA_PASSWORD", raising=False)
-        monkeypatch.setattr("hft_platform.feed_adapter.shioaji.session_runtime.time.sleep", MagicMock())
+        stub_session_sleep(monkeypatch)
 
         client = make_mock_client(fetch_contract=True)
         client._safe_call_with_timeout.side_effect = [
@@ -290,7 +295,7 @@ class TestRetriedLoginStillAwaitsContracts:
         monkeypatch.setenv("SHIOAJI_API_KEY", "k")
         monkeypatch.setenv("SHIOAJI_SECRET_KEY", "s")
         monkeypatch.delenv("SHIOAJI_CA_PASSWORD", raising=False)
-        monkeypatch.setattr("hft_platform.feed_adapter.shioaji.session_runtime.time.sleep", MagicMock())
+        stub_session_sleep(monkeypatch)
 
         client = make_mock_client(fetch_contract=True)
         client._safe_call_with_timeout.side_effect = [
@@ -422,7 +427,7 @@ class TestLoginLadderReportsWhatActuallyHappened:
 
     def test_a_genuine_exhaustion_still_reports_an_error(self, monkeypatch):
         """The error is not removed, only made true."""
-        monkeypatch.setattr("hft_platform.feed_adapter.shioaji.session_runtime.time.sleep", MagicMock())
+        stub_session_sleep(monkeypatch)
         rt, _client = self._runtime_failing_with("invalid credentials", retry_max=1)
         with patch("hft_platform.feed_adapter.shioaji.session_runtime.logger") as log:
             assert rt.login_with_retry(api_key="k", secret_key="s") is False
