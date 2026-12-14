@@ -33,7 +33,7 @@ _ALPHA_ID = "c_new_maker"
 _DOC = "docs/research/desk_note.md"
 _UNTRACKED = "docs/research/untracked_note.md"
 _EMPTY = "docs/research/empty_note.md"
-_LANE_FIELDS = ("exch_ts", "bid_price", "ask_price", "bid_qty", "ask_qty", "mid_price", "spread_pts")
+_LANE_FIELDS = ("exch_ts", "bid_price", "ask_price", "bid_qty", "ask_qty", "scale", "mid_price", "spread_pts")
 
 
 @pytest.fixture
@@ -53,6 +53,11 @@ def repo(tmp_path: Path) -> Path:
     for package in ("research/alphas/c_parent", f"research/alphas/{_ALPHA_ID}", "research/archive/batch1/c_old"):
         (root / package).mkdir(parents=True)
         (root / package / "manifest.yaml").write_text("alpha_id: x\n", encoding="utf-8")
+        (root / package / "README.md").write_text("# notes kept with the package\n", encoding="utf-8")
+    (root / "research" / "alphas" / "helper_dir").mkdir()  # a directory that is not an alpha package
+    (root / "research" / "alphas" / "helper_dir" / "util.py").write_text("X = 1\n", encoding="utf-8")
+    for path in ("pyproject.toml", ".gitignore", "research/tool.py", "docs/research/xy.md"):
+        (root / path).write_text("content\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(root)], check=True)  # noqa: S603, S607 -- test fixture
     subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)  # noqa: S603, S607 -- test fixture
     (root / _UNTRACKED).write_text("written after the add\n", encoding="utf-8")
@@ -148,7 +153,14 @@ def test_doc_resolves_to_a_tracked_file_and_records_its_content_hash(repo: Path)
         ("doc:docs/research/no_such_note.md", "no such file"),
         (f"doc:{_EMPTY}", "empty"),
         (f"doc:{_UNTRACKED}", "not tracked"),
-        ("doc:docs/research", "no such file"),  # a directory is not a document
+        ("doc:docs/research", "not a document"),  # a directory
+        ("doc:pyproject.toml", "not a document"),
+        ("doc:.gitignore", "not a document"),
+        ("doc:research/tool.py", "not a document"),
+        (f"doc:research/alphas/{_ALPHA_ID}/README.md", "alpha package"),  # the alpha's own files
+        (f"doc:research/alphas/{_ALPHA_ID}/manifest.yaml", "alpha package"),
+        ("doc:research/alphas/c_parent/README.md", "alpha package"),  # another alpha is cited as alpha:
+        ("doc:research/archive/batch1/c_old/README.md", "alpha package"),
         ("doc:", "path inside the repository"),
         ("doc:../outside.md", "leaves the repository"),
     ],
@@ -177,6 +189,25 @@ def test_doc_that_is_a_link_to_a_file_outside_the_repository_is_unresolved(repo:
     assert "leaves the repository" in source.reason
 
 
+def test_doc_whose_name_is_a_pattern_matching_a_tracked_file_is_not_tracked_itself(repo: Path) -> None:
+    """``x*.md`` is an untracked file here; as a git pattern it would match the tracked ``xy.md``."""
+    (repo / "docs" / "research" / "x*.md").write_text("never added\n", encoding="utf-8")
+    assert git_tracks(repo, "docs/research/xy.md") is True
+    assert git_tracks(repo, "docs/research/x*.md") is False
+    (source,) = _resolve(repo, "doc:docs/research/x*.md")
+    assert not source.resolved
+    assert "not tracked" in source.reason
+
+
+@pytest.mark.parametrize("ref", ["paper:", "paper: ", ""])
+def test_paper_reference_that_names_nothing_is_unresolved(repo: Path, ref: str) -> None:
+    """Review finding: a row without an arxiv id answered for the empty value."""
+    index = {"001": {"ref": "001", "alphas": [_ALPHA_ID]}, "002": {"ref": "002", "arxiv_id": "", "alphas": []}}
+    (source,) = resolve_sources([ref], alpha_id=_ALPHA_ID, root=repo, paper_index=index)
+    assert not source.resolved
+    assert source.target is None
+
+
 def test_git_tracks_says_no_when_the_directory_is_not_a_repository(tmp_path: Path) -> None:
     (tmp_path / "note.md").write_text("x\n", encoding="utf-8")
     assert git_tracks(tmp_path, "note.md") is False
@@ -198,6 +229,11 @@ def test_alpha_resolves_to_a_package_under_alphas_or_an_archive_batch(repo: Path
         (f"alpha:{_ALPHA_ID}", "its own source"),
         ("alpha:../knowledge", "not an alpha id"),
         ("alpha:", "not an alpha id"),
+        ("alpha:*", "not an alpha id"),
+        ("alpha:c_*", "not an alpha id"),
+        ("alpha:[c]_old", "not an alpha id"),
+        ("alpha:_templates", "not an alpha id"),
+        ("alpha:helper_dir", "no such alpha package"),  # a directory without impl.py or manifest.yaml
     ],
 )
 def test_alpha_that_is_missing_or_is_the_alpha_itself_is_unresolved(repo: Path, ref: str, reason: str) -> None:
@@ -246,6 +282,34 @@ def test_gate_a_fails_an_alpha_that_cites_only_its_lineage(repo: Path) -> None:
     result = _sources(repo, "alpha:c_parent")
     assert result["unresolved_paper_refs"] == []
     assert result["no_primary_source"] is True
+    assert result["passed"] is False
+
+
+@pytest.mark.parametrize("refs", [("alpha:c_parent",), ("alpha:c_parent", "alpha:c_old")])
+def test_gate_a_fails_lineage_alone_when_only_the_index_link_is_required(repo: Path, refs: tuple[str, ...]) -> None:
+    """Review finding: the primary-source rule was tied to ``require_paper_refs``."""
+    result = _sources(repo, *refs, require_paper_refs=False, require_paper_index_link=True)
+    assert result["no_primary_source"] is True
+    assert result["passed"] is False
+
+
+def test_gate_a_fails_a_paper_reference_that_names_nothing(repo: Path) -> None:
+    result = _sources(repo, "paper:")
+    assert result["unresolved_paper_refs"] == ["paper:"]
+    assert result["passed"] is False
+
+
+@pytest.mark.parametrize("ref", [f"doc:research/alphas/{_ALPHA_ID}/README.md", "doc:pyproject.toml", "doc:.gitignore"])
+def test_gate_a_fails_an_alpha_citing_its_own_package_or_a_file_that_is_not_a_document(repo: Path, ref: str) -> None:
+    result = _sources(repo, ref, require_paper_index_link=True)
+    assert result["unresolved_paper_refs"] == [ref]
+    assert result["passed"] is False
+
+
+def test_gate_a_with_references_required_resolves_them_without_the_index_link(repo: Path) -> None:
+    """Stricter than before ADR-011: an unresolved bare name used to pass when only references were required."""
+    result = _sources(repo, "r47_maker_strategy", require_paper_index_link=False)
+    assert result["unresolved_paper_refs"] == ["r47_maker_strategy"]
     assert result["passed"] is False
 
 
@@ -333,10 +397,28 @@ def test_lane_source_fields_are_absent_when_the_lane_reads_the_data_files(manife
     assert _lane_source_fields(manifest, runtime) is None
 
 
-def test_the_research_maker_runtime_declares_what_a_tick_hands_a_strategy() -> None:
+def test_the_research_maker_runtime_declares_what_the_engine_hands_a_strategy() -> None:
     from research.backtest.gate_c_runtime import _build_maker_runtime
+    from research.backtest.maker_engine import TickData
 
     fields = set(_build_maker_runtime().strategy_fields)
-    assert {"exch_ts", "bid_price", "ask_price", "bid_qty", "ask_qty", "trade_price", "trade_volume"} <= fields
-    assert {"mid_price", "spread_pts"} <= fields  # properties of the event
-    assert "trade_direction" not in fields  # the reader hands no aggressor side
+    assert fields == {"exch_ts", "bid_price", "ask_price", "bid_qty", "ask_qty", "scale", "mid_price", "spread_pts"}
+    assert all(hasattr(TickData, name) or name in TickData.__dataclass_fields__ for name in fields)
+    # Trades go to the fill model, never to the strategy; the reader hands no aggressor side.
+    assert fields.isdisjoint({"trade_price", "trade_volume", "is_trade", "trade_direction"})
+
+
+def test_gate_a_fails_a_maker_manifest_that_declares_trade_fields_the_engine_never_hands_over(repo: Path) -> None:
+    """Review finding: the lane declared every field of the event type, trade fields included."""
+    from research.backtest.gate_c_runtime import _build_maker_runtime
+
+    manifest = _manifest(data_fields=("bid_price", "ask_price", "trade_price", "trade_volume"))
+    report = run_gate_a(
+        manifest,
+        [],
+        config=_strict(require_paper_refs=False),
+        root=repo,
+        lane_source_fields=_build_maker_runtime().strategy_fields,
+    )
+    assert report.passed is False
+    assert report.details["missing_fields_by_path"] == {LANE_SOURCE: ["trade_price", "trade_volume"]}

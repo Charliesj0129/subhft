@@ -110,7 +110,7 @@ def run_gate_a(
         if require_paper_index_link:
             unmapped_paper_refs = [s.ref for s in sources if s.resolved and s.kind == PAPER and not s.mapped]
         # Lineage alone (``alpha:``) does not say where the idea came from.
-        no_primary_source = bool(require_paper_refs) and not has_primary_source(sources)
+        no_primary_source = not has_primary_source(sources)
     paper_governance_passed = (
         not paper_ref_missing and not unresolved_paper_refs and not unmapped_paper_refs and not no_primary_source
     )
