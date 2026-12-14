@@ -152,14 +152,21 @@ agent-docs-check: ## Verify agent governing docs match the tree (paths, skill in
 suppressions-check: ## No new reasonless noqa/type-ignore in src (ratchet: scripts/suppression_baseline.json)
 	$(PY) scripts/check_suppressions.py
 
+comment-ratchet-check: ## No new '#' comment lines in Python source (ratchet: scripts/comment_baseline.json)
+	$(PY) scripts/check_comment_ratchet.py
+
+.PHONY: ratchet-baselines-check
+ratchet-baselines-check: ## No ratchet baseline entry rises (BASE_REF=origin/main; default: merge-base of HEAD and origin/main; scripts/ratchet_baselines.toml)
+	$(PY) scripts/check_ratchet_baselines.py $(if $(BASE_REF),--base-ref $(BASE_REF))
+
 commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
 	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
 
 ci-parity-check: ## Every make target CI runs on a pull request is reached by pr-ready, or allowlisted with a reason (scripts/ci_local_parity_allowlist.toml)
 	$(PY) scripts/check_ci_local_parity.py
 
-harness-check: agent-docs-check suppressions-check ci-parity-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), CI-parity of pr-ready
-	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_ci_local_parity.py
+harness-check: agent-docs-check suppressions-check ci-parity-check comment-ratchet-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), CI-parity of pr-ready, comment ratchet
+	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_ci_local_parity.py tests/unit/test_comment_ratchet.py tests/unit/test_comment_feedback_hook.py tests/unit/test_ratchet_baselines.py
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
 	$(PY) scripts/audit_broad_except.py
@@ -173,7 +180,7 @@ git-bundle-backup: ## Verified git bundle backup to DEST (existing dir OUTSIDE t
 	@test -n "$(DEST)" || { echo "DEST=<existing dir outside the repo> is required"; exit 2; }
 	$(PY) scripts/git_bundle_backup.py --dest "$(DEST)"
 
-check: lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ## Run all code quality checks
+check: lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check ## Run all code quality checks
 
 # ============================================================================
 # Benchmarks
@@ -261,7 +268,7 @@ clean-all: clean ## Clean everything
 # CI Simulation
 # ============================================================================
 
-ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check bandit coverage ## Run full CI pipeline locally
+ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check bandit coverage ## Run full CI pipeline locally
 
 .PHONY: test-unit-ci coverage-branch-gate coverage-domain coverage-markdown test-integration-ci test-clickhouse-writer-smoke
 .PHONY: perf-gate-default perf-gate-recorder-io perf-gate-risk-heavy
