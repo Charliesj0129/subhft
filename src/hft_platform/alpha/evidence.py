@@ -13,7 +13,12 @@ both outside the checkout:
     for runs that a registered defect affects (they flag evidence, never
     derive a status); ``ledger/holdout_access.jsonl``, every read of an
     out-of-sample holdout by any run, governed or exploratory (a second read
-    is flagged, never gated); ``protocols/``, pre-registrations.
+    is flagged, never gated); ``ledger/reproductions.jsonl``, one event per
+    rerun of a sealed run compared with it (they say whether a result could
+    be reproduced, never derive a status; the outcome is one of ``REPRODUCTION_OUTCOMES``: REPRODUCED, same inputs
+    and same results; NOT_REPRODUCED, same inputs and a result differs, so the run depends on something the stamp
+    does not record; INPUTS_CHANGED, code, data, config or libraries differ, so the comparison says nothing about
+    reproducibility); ``protocols/``, pre-registrations.
 ``$HFT_RESEARCH_DATA_ROOT`` (default ``~/hft_research_data``)
     datasets; not in git.
 
@@ -28,7 +33,6 @@ relative value is refused: it would resolve against the cwd.
 from __future__ import annotations
 
 import fcntl
-import hashlib
 import json
 import os
 import subprocess
@@ -41,6 +45,7 @@ from typing import Any
 from uuid import uuid4
 
 from hft_platform.alpha.paths import RepoRootNotFoundError, repo_root
+from hft_platform.alpha.provenance import canonical_sha256 as canonical_sha256
 from hft_platform.alpha.provenance import file_sha256
 from hft_platform.core import timebase
 
@@ -59,9 +64,13 @@ STALE_RELPATH = "ledger/stale.jsonl"
 STALE_MARK_SCHEMA = "stale_mark.v1"
 HOLDOUT_ACCESS_RELPATH = "ledger/holdout_access.jsonl"
 HOLDOUT_ACCESS_SCHEMA = "holdout_access.v1"
+REPRODUCTIONS_RELPATH = "ledger/reproductions.jsonl"
+REPRODUCTION_SCHEMA = "reproduction_event.v1"
+REPRODUCTION_OUTCOMES = ("REPRODUCED", "NOT_REPRODUCED", "INPUTS_CHANGED")
 ROOT_LAYOUT = ("runs", "validations", "ledger", "legacy", "protocols")
 
 _REQUIRED_EVENT_FIELDS = ("alpha_id", "stage", "passed")
+_REQUIRED_REPRODUCTION_FIELDS = ("alpha_id", "original_run_id", "rerun_run_id", "outcome")
 
 
 class RunMode(StrEnum):
@@ -138,12 +147,6 @@ def require_governed(*, git_commit: str | None, git_dirty: bool | None, profile_
     if reasons:
         raise GovernedRunRefused(reasons)
     return evidence_root(required=True)
-
-
-def canonical_sha256(payload: Any) -> str:
-    """sha256 of ``payload`` as sorted, compact JSON."""
-    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-    return hashlib.sha256(blob).hexdigest()
 
 
 def _now_iso() -> str:
@@ -232,6 +235,63 @@ def is_sealed(directory: str | Path) -> bool:
     return (Path(directory) / MANIFEST_NAME).is_file()
 
 
+def stamp_rerun_link(stamp: Any) -> str | None:
+    """The run id a RunStamp's recorded config says the run repeats (ADR-009); None for a run of its own."""
+    invocation = stamp.get("invocation") if isinstance(stamp, Mapping) else None
+    config = invocation.get("config") if isinstance(invocation, Mapping) else None
+    link = config.get("reproduces") if isinstance(config, Mapping) else None
+    return str(link) if link else None
+
+
+def _read_sealed_object(path: Path, what: str) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{what} {path} cannot be read: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"{what} {path} is not a JSON object")
+    return payload
+
+
+def rerun_link(directory: str | Path) -> str | None:
+    """The run id a sealed ``directory`` says it repeats (ADR-009); None for a run of its own or an unsealed one.
+
+    The link is written twice: in the manifest, and in the run stamp inside ``meta.json``, which the
+    manifest's hashes cover. Either one makes the directory a rerun, so taking the manifest's copy out
+    does not turn a rerun into a run of its own. A validation directory has no run meta, so it is not a rerun.
+    A manifest or a sealed meta that cannot be read raises ``ValueError``: "not a rerun" must not be the answer
+    by default.
+    """
+    manifest_path = Path(directory) / MANIFEST_NAME
+    if not manifest_path.is_file():
+        return None
+    link = _read_sealed_object(manifest_path, "evidence manifest").get("reproduces")
+    if link:
+        return str(link)
+    meta_path = Path(directory) / "meta.json"
+    if not meta_path.is_file():
+        return None
+    return stamp_rerun_link(_read_sealed_object(meta_path, "sealed run meta").get("run_stamp"))
+
+
+def rerun_refusal(scorecard_path: str | Path) -> str | None:
+    """Why a scorecard is not promotable as a run of its own (ADR-009); None when it is.
+
+    A rerun carries no verdict event, so a promotion event or a kill on its run id would rest on a run
+    that was never an evaluation.
+    """
+    path = Path(scorecard_path)
+    try:
+        link = rerun_link(path.parent)
+    except ValueError as exc:
+        return str(exc)
+    if not link:
+        return None
+    return (
+        f"scorecard {path} belongs to a rerun of run {link!r}; a rerun is not new evidence. Promote the run it repeats."
+    )
+
+
 class EvidenceWriter:
     """Seals evidence directories and appends verdict events under one evidence root."""
 
@@ -312,6 +372,38 @@ class EvidenceWriter:
         """The ledger's events in order; a malformed line raises ``ValueError``."""
         yield from _read_jsonl(self.ledger_path, VERDICT_EVENT_SCHEMA)
 
+    def append_reproduction(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """Append one reproduction event (a rerun compared with the sealed run it repeats) and return it.
+
+        The event names both runs and one of ``REPRODUCTION_OUTCOMES``. It
+        records whether a result could be reproduced; the status rules never
+        read it.
+        """
+        missing = [k for k in _REQUIRED_REPRODUCTION_FIELDS if not event.get(k)]
+        if missing:
+            raise ValueError(f"reproduction event lacks {', '.join(missing)}")
+        if event["outcome"] not in REPRODUCTION_OUTCOMES:
+            raise ValueError(f"reproduction outcome {event['outcome']!r} is not one of {REPRODUCTION_OUTCOMES}")
+        if event["original_run_id"] == event["rerun_run_id"]:
+            raise ValueError("a run cannot reproduce itself")
+        reserved = sorted(k for k in ("schema", "event_id", "recorded_at") if k in event)
+        if reserved:
+            raise ValueError(f"reproduction event sets reserved field(s) {', '.join(reserved)}")
+        record = {
+            "schema": REPRODUCTION_SCHEMA,
+            "event_id": uuid4().hex,
+            "recorded_at": _now_iso(),
+            **dict(event),
+        }
+        path = self.root / REPRODUCTIONS_RELPATH
+        with _locked(path) as fd:
+            _append_whole(fd, _compact(record), path)
+        return record
+
+    def read_reproductions(self) -> Iterator[dict[str, Any]]:
+        """The reproduction events in order; a malformed line raises ``ValueError``."""
+        yield from _read_jsonl(self.root / REPRODUCTIONS_RELPATH, REPRODUCTION_SCHEMA)
+
     def append_legacy_kills(self, kills: Iterable[Mapping[str, Any]]) -> int:
         """Archive pre-ledger kills under ``legacy/kills.jsonl``; return how many were new.
 
@@ -349,20 +441,30 @@ class EvidenceWriter:
         yield from _read_jsonl(self.root / STALE_RELPATH, STALE_MARK_SCHEMA)
 
     def record_holdout_access(
-        self, *, holdout_key: str, alpha_id: str, run_id: str | None, mode: RunMode
+        self, *, holdout_key: str, alpha_id: str, run_id: str | None, mode: RunMode, reproduces: str | None = None
     ) -> dict[str, Any]:
         """Record one read of the holdout ``holdout_key`` and say how often it was read before.
 
         Every run that scores a holdout is recorded, exploratory ones too: a
         peek is a read. The result flags reuse (``reused``: this alpha read
         the same holdout before); it never changes a verdict.
+
+        ``reproduces`` names the run a rerun repeats. Its read is the same
+        look repeated only when that run itself read this holdout (an earlier
+        record of ``holdout_key`` by that run, not itself a repeat): then it
+        is counted under ``prior_reruns`` and not under ``prior_reads`` /
+        ``reused``. A read of a holdout the named run never read is a new
+        look whatever it calls itself; it is recorded with ``new_look`` and
+        counted like any other read. ``repeat_of_recorded_read`` in the
+        result says which of the two this read was (``None`` without a link).
         """
         if not holdout_key or not alpha_id:
             raise ValueError("holdout access needs holdout_key and alpha_id")
         path = self.root / HOLDOUT_ACCESS_RELPATH
         with _locked(path) as fd:
             prior = [r for r in _read_jsonl(path, HOLDOUT_ACCESS_SCHEMA) if r.get("holdout_key") == holdout_key]
-            record = {
+            looks = [r for r in prior if not _is_repeat_read(r)]
+            record: dict[str, Any] = {
                 "schema": HOLDOUT_ACCESS_SCHEMA,
                 "access_id": uuid4().hex,
                 "recorded_at": _now_iso(),
@@ -371,15 +473,23 @@ class EvidenceWriter:
                 "run_id": run_id,
                 "mode": RunMode(mode).value,
             }
+            repeat: bool | None = None
+            if reproduces:
+                record["reproduces"] = str(reproduces)
+                repeat = any(r.get("run_id") == str(reproduces) for r in looks)
+                if not repeat:
+                    record["new_look"] = True
             _append_whole(fd, _compact(record), path)
-        same_alpha = [r for r in prior if r.get("alpha_id") == alpha_id]
+        same_alpha = [r for r in looks if r.get("alpha_id") == alpha_id]
         return {
             "recorded": True,
             "holdout_key": holdout_key,
             "prior_reads": len(same_alpha),
-            "prior_reads_any_alpha": len(prior),
+            "prior_reads_any_alpha": len(looks),
+            "prior_reruns": len(prior) - len(looks),
             "prior_run_ids": [r.get("run_id") for r in same_alpha][-5:],
             "reused": bool(same_alpha),
+            "repeat_of_recorded_read": repeat,
         }
 
     def read_holdout_accesses(self) -> Iterator[dict[str, Any]]:
@@ -399,6 +509,11 @@ class EvidenceWriter:
                 _append_whole(fd, _compact({"schema": schema, stamp: _now_iso(), **dict(record)}), path)
                 added += 1
         return added
+
+
+def _is_repeat_read(record: Mapping[str, Any]) -> bool:
+    """True for the holdout read of a rerun that repeated a read its original made."""
+    return bool(record.get("reproduces")) and not record.get("new_look")
 
 
 def record_exploratory_holdout_access(

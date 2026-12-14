@@ -20,6 +20,7 @@ from uuid import uuid4
 import numpy as np
 from structlog import get_logger
 
+from hft_platform.alpha.evidence import stamp_rerun_link
 from hft_platform.alpha.paths import repo_path
 from hft_platform.alpha.provenance import build_run_stamp
 from hft_platform.core import timebase
@@ -86,6 +87,11 @@ class ExperimentRun:
     research_decision: dict[str, Any] = field(default_factory=dict)
     # RunStamp (``alpha.provenance``); empty for runs logged before it existed.
     run_stamp: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def reproduces(self) -> str | None:
+        """The sealed run this one repeats (ADR-009), from the config its stamp recorded; None for a run of its own."""
+        return stamp_rerun_link(self.run_stamp)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -201,7 +207,15 @@ class ExperimentTracker:
         meta_path.write_text(json.dumps(meta.to_dict(), indent=2, sort_keys=True))
         return meta_path
 
-    def list_runs(self, alpha_id: str | None = None) -> list[ExperimentRun]:
+    def list_runs(self, alpha_id: str | None = None, *, include_reruns: bool = False) -> list[ExperimentRun]:
+        """The logged runs, newest first.
+
+        A rerun (ADR-009) repeats a sealed run to check it; it is not new
+        evidence and carries no verdict event, so it is left out unless
+        ``include_reruns`` is set. Everything that picks "the alpha's latest
+        run" (promotion, the correlation pool, paper-trade selection) must
+        not land on one.
+        """
         rows: list[ExperimentRun] = []
         for meta_path in sorted(self.runs_dir.glob("*/meta.json")):
             try:
@@ -212,6 +226,8 @@ class ExperimentTracker:
                 continue
             if alpha_id and row.alpha_id != alpha_id:
                 continue
+            if row.reproduces and not include_reruns:
+                continue
             rows.append(row)
         rows.sort(key=lambda item: item.timestamp, reverse=True)
         return rows
@@ -219,7 +235,7 @@ class ExperimentTracker:
     def compare(self, run_ids: list[str]) -> list[dict[str, Any]]:
         target = set(run_ids)
         out: list[dict[str, Any]] = []
-        for row in self.list_runs():
+        for row in self.list_runs(include_reruns=True):
             if row.run_id not in target:
                 continue
             item = {
@@ -1055,7 +1071,7 @@ def gc_experiment_runs(
     import shutil
 
     tracker = ExperimentTracker(base_dir=base_dir)
-    runs = tracker.list_runs()
+    runs = tracker.list_runs(include_reruns=True)
     cutoff = datetime.fromtimestamp(timebase.now_s(), tz=UTC) - timedelta(days=max(0, int(older_than_days)))
 
     promoted_run_ids: set[str] = set()
