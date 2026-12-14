@@ -652,3 +652,250 @@ def test_cli_entry_registers_v2_subcommands_in_usage_and_dispatches(tiny, tmp_pa
     assert "judge-oc-v2" in entry._USAGE and "judge-oc-v2-truth" in entry._USAGE
     monkeypatch.setattr(sys, "argv", ["research", "capability", *_argv(tiny, REPO_ROOT / "capability_v2_never")])
     assert entry.main() == 2
+
+
+# ------------------------------------------------------------------ confirmed_pass (PASS protocol v1)
+
+_LOOKS = (60, 80, 100, 120, 140)
+_CALENDAR = calendar(400)
+
+
+def _window_of(payload: dict) -> tuple[int, int]:
+    first = _CALENDAR.index(payload["daily_pnl"][0]["date"]) + 1
+    return first, first + payload["n_trading_days"] - 1
+
+
+def _rule(whole, fresh="PASS"):
+    """Verdict by window: ``whole`` (a verdict, or a function of the last day) for windows starting at day 1."""
+
+    def rule(first: int, last: int) -> str:
+        if first == 1:
+            return whole(last) if callable(whole) else whole
+        return fresh
+
+    return rule
+
+
+def _daily_project(values, rule, registered_day: int = 0) -> procs.Project:
+    """One trip per day, so the payload's daily pnl is ``values``; the judge is scripted by window."""
+    pnl = np.asarray(values, dtype=np.float64)
+    stream = cs.Stream(counts=np.ones(len(pnl), dtype=np.int64), pnl=pnl)
+
+    def judge(payload):
+        return [{"name": "g"}], rule(*_window_of(payload)), ()
+
+    return procs.Project(stream, len(pnl), judge, registered_day=registered_day)
+
+
+def _edge_after(n: int, head: int, tail_mean: float, seed: int = 11) -> np.ndarray:
+    """``n`` daily values of unit noise whose days after ``head`` have mean ``tail_mean``."""
+    values = np.random.default_rng(seed).normal(0.0, 1.0, n)
+    values[head:] += tail_mean
+    return values
+
+
+def _run(days, project: procs.Project) -> procs.Outcome:
+    return procs.run_procedure("confirmed_pass", procs.confirmed_pass(days), project)
+
+
+def _fresh_keys(project: procs.Project) -> set[tuple[int, int]]:
+    return {key for key in project.memo if key[0] != 1}
+
+
+@pytest.mark.parametrize("verdict", ["INCONCLUSIVE", "NEEDS-MORE-DAYS"])
+def test_confirmed_pass_is_open_when_the_whole_sample_never_passes(verdict):
+    project = _daily_project(_edge_after(140, 0, 1.0), _rule(verdict))
+    out = _run(_LOOKS, project)
+    assert (out.outcome, out.decision_day) == ("OPEN", None)
+    assert set(project.memo) == {(1, day) for day in _LOOKS}
+
+
+@pytest.mark.parametrize("pass_before_kill", [False, True])
+def test_confirmed_pass_kills_at_the_first_whole_sample_kill_and_stops_looking(pass_before_kill):
+    first = "PASS" if pass_before_kill else "INCONCLUSIVE"
+    rule = _rule(lambda last: {60: first, 80: "KILL", 100: "PASS"}.get(last, "PASS"))
+    project = _daily_project(_edge_after(140, 60, 1.0), rule)
+    out = _run(_LOOKS, project)
+    assert (out.outcome, out.decision_day) == ("KILL", 80)
+    assert set(project.memo) == {(1, 60), (1, 80)}
+
+
+@pytest.mark.parametrize("registered_day", [0, 60])
+@pytest.mark.parametrize("days", [(60,), (60, 80), (60, 99)])
+def test_confirmed_pass_is_not_pass_at_the_first_whole_pass_or_before_the_persistence_window_opens(
+    days, registered_day
+):
+    project = _daily_project(_edge_after(140, 60, 1.0), _rule("PASS"), registered_day=registered_day)
+    out = _run(days, project)
+    assert (out.outcome, out.decision_day) == ("OPEN", None)
+
+
+@pytest.mark.parametrize(("days", "outcome"), [((60, 99), "OPEN"), ((60, 100), "PASS")])
+def test_confirmed_pass_needs_the_persistence_window_to_hold_the_minimum_days(days, outcome):
+    out = _run(days, _daily_project(_edge_after(140, 60, 1.0), _rule("PASS")))
+    assert out.outcome == outcome
+
+
+def test_confirmed_pass_with_nothing_registered_passes_at_the_first_look_after_the_persistence_window_opens():
+    project = _daily_project(_edge_after(140, 60, 1.0), _rule("PASS"))
+    out = _run(_LOOKS, project)
+    assert (out.outcome, out.decision_day) == ("PASS", 100)
+    assert set(project.memo) == {(1, 60), (1, 80), (1, 100)}  # no fresh window is ever judged at registered_day 0
+
+
+@pytest.mark.parametrize("tail_mean", [0.0, -0.5])
+def test_confirmed_pass_stays_open_when_days_after_the_provisional_look_have_no_positive_edge(tail_mean):
+    project = _daily_project(_edge_after(140, 60, tail_mean), _rule("PASS"))
+    out = _run(_LOOKS, project)
+    assert (out.outcome, out.decision_day) == ("OPEN", None)
+    assert set(project.memo) == {(1, day) for day in _LOOKS}
+
+
+@pytest.mark.parametrize(
+    ("fresh", "outcome", "day", "fresh_windows"),
+    [
+        ("PASS", "PASS", 100, {(61, 100)}),
+        ("NEEDS-MORE-DAYS", "OPEN", None, {(61, 100), (61, 120), (61, 140)}),
+        ("INCONCLUSIVE", "OPEN", None, {(61, 100), (61, 120), (61, 140)}),
+    ],
+)
+def test_confirmed_pass_after_registration_needs_the_fresh_window_to_pass(fresh, outcome, day, fresh_windows):
+    project = _daily_project(_edge_after(140, 60, 1.0), _rule("PASS", fresh), registered_day=60)
+    out = _run(_LOOKS, project)
+    assert (out.outcome, out.decision_day) == (outcome, day)
+    assert _fresh_keys(project) == fresh_windows  # none at day 80: the persistence window is not open yet
+
+
+def test_confirmed_pass_judges_the_fresh_window_only_where_whole_sample_passed():
+    rule = _rule(lambda last: "INCONCLUSIVE" if last == 100 else "PASS")
+    project = _daily_project(_edge_after(140, 60, 1.0), rule, registered_day=60)
+    out = _run(_LOOKS, project)
+    assert (out.outcome, out.decision_day) == ("PASS", 120)
+    assert _fresh_keys(project) == {(61, 120)}
+
+
+def test_confirmed_pass_judges_the_fresh_window_only_where_persistence_passed():
+    project = _daily_project(_edge_after(140, 60, -0.5), _rule("PASS"), registered_day=60)
+    out = _run(_LOOKS, project)
+    assert (out.outcome, out.decision_day) == ("OPEN", None)
+    assert _fresh_keys(project) == set()
+
+
+def test_confirmed_pass_fresh_window_starts_after_registration_while_persistence_starts_after_the_provisional_look():
+    rule = _rule(lambda last: "PASS" if last >= 100 else "INCONCLUSIVE")
+    project = _daily_project(_edge_after(140, 100, 1.0), rule, registered_day=60)
+    out = _run(_LOOKS, project)
+    assert (out.outcome, out.decision_day) == ("PASS", 140)
+    assert _fresh_keys(project) == {(61, 140)}
+
+
+def test_confirmed_pass_skips_looks_before_the_registration_day():
+    days = (60, 80, 100, 120, 140, 160)
+    project = _daily_project(_edge_after(160, 120, 1.0), _rule("PASS"), registered_day=120)
+    out = _run(days, project)
+    assert (out.outcome, out.decision_day) == ("PASS", 160)
+    assert set(project.memo) == {(1, 120), (1, 140), (1, 160), (121, 160)}
+    assert min(last for _, last in project.memo) >= 120
+
+
+@pytest.mark.parametrize(("registered_day", "calls"), [(0, 3), (60, 4)])
+def test_confirmed_pass_decision_day_is_the_confirming_look_not_the_last_listed_look(registered_day, calls):
+    project = _daily_project(_edge_after(140, 60, 1.0), _rule("PASS"), registered_day=registered_day)
+    out = _run(_LOOKS, project)
+    assert (out.outcome, out.decision_day) == ("PASS", 100) and out.decision_day != _LOOKS[-1]
+    assert out.n_calls == calls == len(project.memo)
+
+
+def test_confirmed_pass_is_open_on_an_invalid_whole_sample_verdict_and_keeps_it_in_the_memo():
+    project = _daily_project(_edge_after(140, 60, 1.0), _rule(lambda last: "INVALID" if last == 80 else "PASS"))
+    out = _run(_LOOKS, project)
+    assert (out.outcome, out.decision_day) == ("OPEN", None)
+    assert project.memo[(1, 80)].verdict == "INVALID" and (1, 100) not in project.memo
+
+
+def test_confirmed_pass_is_open_on_an_invalid_fresh_verdict_and_keeps_it_in_the_memo():
+    project = _daily_project(_edge_after(140, 60, 1.0), _rule("PASS", fresh="INVALID"), registered_day=60)
+    out = _run(_LOOKS, project)
+    assert (out.outcome, out.decision_day) == ("OPEN", None)
+    assert project.memo[(61, 100)].verdict == "INVALID" and (1, 120) not in project.memo
+
+
+# ------------------------------------------------------------------ resolving and sealing the protocol procedure
+
+
+def test_resolve_procedures_without_names_returns_only_baselines_and_names_resolve_confirmed_pass(spec):
+    assert list(procs.resolve_procedures(spec, None)) == list(procs.baseline_procedures(spec))
+    assert "confirmed_pass" not in procs.resolve_procedures(spec, None)
+    assert list(procs.protocol_procedures(spec)) == ["confirmed_pass"]
+    resolved = procs.resolve_procedures(spec, ["confirmed_pass", "single_look@60"])
+    assert list(resolved) == ["confirmed_pass", "single_look@60"]
+
+
+def test_confirmed_pass_resolved_from_a_spec_runs_on_the_spec_sequential_days(spec):
+    short = dataclasses.replace(spec, sequential_days=_LOOKS)
+    procedure = procs.resolve_procedures(short, ["confirmed_pass"])["confirmed_pass"]
+    out = procs.run_procedure("confirmed_pass", procedure, _daily_project(_edge_after(140, 60, 1.0), _rule("PASS")))
+    assert (out.outcome, out.decision_day) == ("PASS", 100)
+    no_looks = dataclasses.replace(spec, sequential_days=())
+    assert procs.protocol_procedures(no_looks) == {}
+    with pytest.raises(SpecError):
+        procs.resolve_procedures(no_looks, ["confirmed_pass"])
+
+
+@dataclasses.dataclass
+class _Judged:
+    verdict: str
+
+
+class _DuckView:
+    """Only what the sealed contract describes: registered_day, judge(last_day, first_day=1), payload(...)."""
+
+    def __init__(self, registered_day: int, daily, verdict_of) -> None:
+        self.registered_day = registered_day
+        self.horizon_days = len(daily)
+        self._daily, self._verdict_of = daily, verdict_of
+        self.judged: list[tuple[int, int]] = []
+
+    def judge(self, last_day: int, first_day: int = 1) -> _Judged:
+        self.judged.append((first_day, last_day))
+        return _Judged(self._verdict_of(first_day, last_day))
+
+    def payload(self, last_day: int, first_day: int = 1) -> dict:
+        return {"daily_pnl": [{"pnl_pts": float(v)} for v in self._daily[first_day - 1 : last_day]]}
+
+
+def test_sealed_look_days_are_every_twenty_days_from_sixty_and_the_horizon():
+    assert procs.SEALED_LOOK_DAYS == (60, 80, 100, 120, 140, 160, 180, 200, 220, 240, 250)
+
+
+def test_sealed_confirmed_pass_runs_on_a_duck_typed_view_with_nothing_registered():
+    view = _DuckView(0, _edge_after(250, 60, 1.0), lambda first, last: "PASS")
+    assert procs.sealed_procedure("confirmed_pass")(view) == "PASS"  # type: ignore[arg-type]
+    assert view.judged == [(1, 60), (1, 80), (1, 100)]
+
+
+def test_sealed_confirmed_pass_starts_at_the_registration_day_and_needs_the_fresh_window():
+    view = _DuckView(120, _edge_after(250, 120, 1.0), lambda first, last: "PASS")
+    assert procs.sealed_procedure("confirmed_pass")(view) == "PASS"  # type: ignore[arg-type]
+    assert view.judged == [(1, 120), (1, 140), (1, 160), (121, 160)]
+    stalled = _DuckView(120, _edge_after(250, 120, 1.0), lambda first, last: "PASS" if first == 1 else "INCONCLUSIVE")
+    assert procs.sealed_procedure("confirmed_pass")(stalled) == "OPEN"  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("verdict_of", "outcome", "looked"),
+    [
+        (lambda first, last: "PASS" if last == 80 else "INCONCLUSIVE", "PASS", [60, 80]),
+        (lambda first, last: "KILL" if last == 100 else "INCONCLUSIVE", "KILL", [60, 80, 100]),
+        (lambda first, last: "NEEDS-MORE-DAYS", "OPEN", list(procs.SEALED_LOOK_DAYS)),
+    ],
+)
+def test_sealed_sequential_looks_stops_at_the_first_decision_on_the_sealed_days(verdict_of, outcome, looked):
+    view = _DuckView(0, np.zeros(250), verdict_of)
+    assert procs.sealed_procedure("sequential_looks")(view) == outcome  # type: ignore[arg-type]
+    assert view.judged == [(1, day) for day in looked]
+
+
+def test_sealed_procedure_refuses_an_unknown_name():
+    with pytest.raises(SpecError, match="unknown sealed procedure"):
+        procs.sealed_procedure("single_look@60")
