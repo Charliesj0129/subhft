@@ -546,9 +546,3 @@ def quarantine_corrupt_file(svc: Any, fpath: str, fname: str, reason: str) -> No
             file=fname,
             error=str(e),
         )
-    else:
-        if svc.metrics:
-            try:
-                svc.metrics.wal_corrupt_files_total.inc()
-            except Exception as e:
-                logger.error("Failed to record corrupt WAL metric", error=str(e))
