@@ -607,12 +607,15 @@ class DataWriter:
         )
 
         def _heartbeat_loop() -> None:
+            """Probe ClickHouse every interval until stopped or the connection is marked stale.
+
+            One bad pass must not end the heartbeat (HFT-T001): an error out of the metrics call or
+            _schedule_reconnect used to. A pass that already marked the connection stale ends the loop
+            through self.connected; any other error is logged and the next pass runs.
+            """
             try:
                 while self._heartbeat_running and self.connected:
                     time.sleep(self._heartbeat_interval_s)
-                    # One bad pass must not end the heartbeat (HFT-T001): an error out of the metrics call or
-                    # _schedule_reconnect used to. A pass that already marked the connection stale ends the loop
-                    # through "self.connected" below; any other error is logged and the next pass runs.
                     try:
                         if not self._heartbeat_running:
                             break

@@ -2313,6 +2313,12 @@ class QuoteConnectionPool:
         self._refresh_stop_event.clear()
 
         def _loop() -> None:
+            """Refresh the options chain every interval_s; one bad pass must not end the thread (HFT-T001).
+
+            The inner handler keeps a failed refresh from skipping the coverage report; the outer one catches
+            whatever else escapes, and the pass is retried on the next wake-up because next_check was not
+            advanced.
+            """
             # Initial refresh on startup — wait for login to complete
             if self._refresh_stop_event.wait(timeout=30):
                 return  # stop requested during initial wait
@@ -2326,9 +2332,6 @@ class QuoteConnectionPool:
             while not self._refresh_stop_event.is_set():
                 # Sleep in short increments via event wait for responsive shutdown
                 self._refresh_stop_event.wait(timeout=60)
-                # One bad pass must not end the thread (HFT-T001). The inner handler keeps a failed refresh from
-                # skipping the coverage report; this one catches whatever else escapes, and the pass is retried
-                # on the next wake-up because next_check was not advanced.
                 try:
                     if self._refresh_stop_event.is_set():
                         break

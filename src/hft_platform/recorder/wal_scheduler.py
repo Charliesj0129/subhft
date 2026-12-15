@@ -133,7 +133,9 @@ class WALScheduler:
     def _schedule_loop(self) -> None:
         """Main scheduling loop - check periodically for market close.
 
-        Uses adaptive intervals to reduce CPU usage during non-trading hours.
+        Uses adaptive intervals to reduce CPU usage during non-trading hours. Reading the interval touches
+        the calendar, so a failure there must not end the scheduler (HFT-T001): a dead scheduler never
+        flushes at the close. The loop retries at the fixed check interval instead.
         """
         while self._running:
             try:
@@ -141,9 +143,6 @@ class WALScheduler:
             except Exception as exc:
                 logger.error("WAL scheduler error", error=str(exc))
 
-            # The interval is adaptive: it follows the market state. Reading it touches the calendar, so a failure
-            # here must not end the scheduler (HFT-T001) -- a dead scheduler never flushes at the close. Retry at the
-            # fixed check interval instead.
             try:
                 self._sleep_while_running(self._get_check_interval())
             except Exception as exc:

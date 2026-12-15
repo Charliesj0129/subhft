@@ -164,12 +164,14 @@ class BaseQuoteWatchdog:
     # ------------------------------------------------------------------ #
 
     def _watch_loop(self) -> None:
-        """Background loop that checks for data freshness."""
+        """Background loop that checks for data freshness.
+
+        One bad pass (an on_stall callback that raises) is logged and the loop goes on (HFT-T001); the outer
+        handler only reports the death of a thread that is already gone.
+        """
         try:
             while self._running:
                 time.sleep(self._check_interval_s)
-                # One bad pass (an on_stall callback that raises) must not end the watchdog
-                # (HFT-T001): the outer handler below only logs the death of a thread that is already gone.
                 try:
                     if not self._running:
                         break

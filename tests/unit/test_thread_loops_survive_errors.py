@@ -18,11 +18,6 @@ from hft_platform.recorder.writer import DataWriter
 _WAIT_S = 5.0
 
 
-def _fast_sleep(_seconds: float) -> None:
-    """Stands in for time.sleep: yields the GIL without waiting out a one-second step."""
-    threading.Event().wait(0.001)
-
-
 # --------------------------------------------------------------------------- #
 # BaseQuoteWatchdog                                                            #
 # --------------------------------------------------------------------------- #
@@ -115,16 +110,15 @@ def test_a_reconnect_that_cannot_be_scheduled_is_logged_not_raised_out_of_the_he
 
 
 def test_wal_scheduler_survives_a_failing_interval_read(monkeypatch):
-    monkeypatch.setattr("hft_platform.recorder.wal_scheduler.time.sleep", _fast_sleep)
+    """The scheduler thread is stepped one pass at a time: each pass ends in a sleep the test releases."""
     scheduler = WALScheduler(MagicMock())
     checks: list[int] = []
-    third_check = threading.Event()
-    intervals = iter([RuntimeError("calendar unreadable"), 1.0, 1.0, 1.0])
+    pass_ended = threading.Semaphore(0)
+    next_pass = threading.Semaphore(0)
+    intervals = iter([RuntimeError("calendar unreadable"), 1.0, 1.0])
 
     def check_and_flush() -> None:
         checks.append(1)
-        if len(checks) >= 3:
-            third_check.set()
 
     def get_check_interval() -> float:
         value = next(intervals, 1.0)
@@ -132,16 +126,27 @@ def test_wal_scheduler_survives_a_failing_interval_read(monkeypatch):
             raise value
         return value
 
-    scheduler._check_and_flush = check_and_flush  # type: ignore[method-assign]
-    scheduler._get_check_interval = get_check_interval  # type: ignore[method-assign]
+    def sleep_until_next_pass(_seconds: float) -> None:
+        pass_ended.release()
+        next_pass.acquire(timeout=_WAIT_S)
+
+    monkeypatch.setattr(scheduler, "_check_and_flush", check_and_flush)
+    monkeypatch.setattr(scheduler, "_get_check_interval", get_check_interval)
+    monkeypatch.setattr(scheduler, "_sleep_while_running", sleep_until_next_pass)
     scheduler.start()
     thread = scheduler._thread
     assert thread is not None
     try:
-        assert third_check.wait(timeout=_WAIT_S), "the scheduler ended after its first failing interval read"
+        for finished in (1, 2, 3):
+            assert pass_ended.acquire(timeout=_WAIT_S), f"the scheduler ended before pass {finished} was over"
+            if finished < 3:
+                next_pass.release()
+        assert len(checks) == 3
         assert thread.is_alive()
         assert scheduler.running is True
     finally:
+        scheduler._running = False
+        next_pass.release()
         scheduler.stop()
     assert not thread.is_alive()
 

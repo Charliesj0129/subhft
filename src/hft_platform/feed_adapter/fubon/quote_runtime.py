@@ -643,12 +643,14 @@ class FubonQuoteRuntime:
         self.log.info("Starting Fubon quote watchdog", timeout_s=timeout_s)
 
         def _watch() -> None:
+            """Warn when no data arrives within timeout_s; one bad iteration is logged and the loop goes on.
+
+            An uncaught error here used to leave the runtime with no "no data" warning until the next
+            restart (HFT-T001).
+            """
             # Bound to the generation it was started in: stop() may not outlast a sleeping
             # thread (its join times out), and a restart sets _running again, so without the
             # generation check the old thread would keep running next to the new one.
-            #
-            # One bad iteration must not end the thread either: an uncaught error here left the
-            # runtime with no "no data" warning until the next restart (HFT-T001).
             while self._running:
                 time.sleep(timeout_s)
                 try:

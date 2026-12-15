@@ -984,6 +984,12 @@ class ContractsRuntime:
         }
 
     def refresh_contracts_and_symbols(self) -> None:
+        """Run one refresh pass unless another holds the refresh lock; the lock is released on every exit.
+
+        Nothing may sit between hold.acquire() and the try that releases it. A pass that raised anywhere
+        after taking the lock used to leave it held for good (the release lived in a finally much further
+        down), and every later pass then logged contract_refresh_skipped_locked forever (THESHOW 2026-12-13).
+        """
         if not self._client.api:
             return
         hold = _LockHold(self._client._contract_refresh_lock)
@@ -997,9 +1003,6 @@ class ContractsRuntime:
                 logger.debug("operation_fallback", error=str(exc))
                 pass
             return
-        # Nothing may sit between the acquire above and this try. A pass that raised anywhere after taking the
-        # lock used to leave it held for good (the release lived in a finally much further down), and every
-        # later pass then logged contract_refresh_skipped_locked forever. THESHOW 2026-12-13.
         try:
             self._refresh_holding_lock(hold)
         finally:
@@ -1724,17 +1727,18 @@ class ContractsRuntime:
         self.write_refresh_status(result="thread_started")
 
         def _refresh_loop() -> None:
-            # One bad pass must not end this thread, and if the thread does end,
-            # the running flag and the liveness gauge must say so. Nothing restarts
-            # it: ``start_contract_refresh_thread`` returns early while the flag is
-            # set. On THESHOW 2026-12-13 a logged-out ``api.Contracts`` read raised
-            # ``shioaji.AuthError`` out of the first scheduled pass; the thread
-            # died ("Exception in thread shioaji-contract-refresh") and the flag
-            # and gauge stayed True -- a dead thread reporting alive.
-            #
-            # The handlers below are inside the loop on purpose: HFT-T001
-            # (scripts/check_discipline.py) rejects a thread-target loop with no
-            # broad try/except in or around it.
+            """Poll for the next scheduled refresh; one bad pass must not end this thread.
+
+            If the thread does end, the running flag and the liveness gauge must say so. Nothing restarts it:
+            ``start_contract_refresh_thread`` returns early while the flag is set. On THESHOW 2026-12-13 a
+            logged-out ``api.Contracts`` read raised ``shioaji.AuthError`` out of the first scheduled pass; the
+            thread died ("Exception in thread shioaji-contract-refresh") and the flag and gauge stayed True,
+            a dead thread reporting alive. The handlers are inside the loop on purpose: HFT-T001
+            (scripts/check_discipline.py) rejects a thread-target loop with no broad try/except in it.
+
+            A failing pass waits out the interval like a passing one; retrying every poll would hammer a
+            broken session.
+            """
             try:
                 try:
                     if self.is_contract_cache_stale():
@@ -1753,8 +1757,6 @@ class ContractsRuntime:
                             try:
                                 self.refresh_contracts_and_symbols()
                             finally:
-                                # A failing pass waits out the interval like a passing
-                                # one; retrying every poll would hammer a broken session.
                                 next_refresh = time.monotonic() + self._client._contract_refresh_s
                     except Exception as exc:
                         self._record_refresh_loop_failure("scheduled", exc)
