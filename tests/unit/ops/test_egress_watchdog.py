@@ -117,3 +117,47 @@ def test_send_error_output_never_contains_the_token(tmp_path, capsys, monkeypatc
     out = capsys.readouterr().out
     assert "SECRET123" not in out
     assert "page=error:OSError" in out
+
+
+def test_read_credentials_reads_the_hft_prefixed_names_production_uses(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("HFT_TELEGRAM_BOT_TOKEN=tok\nHFT_TELEGRAM_CHAT_ID=42\n")
+    assert wd.read_credentials(str(env)) == {"TELEGRAM_BOT_TOKEN": "tok", "TELEGRAM_CHAT_ID": "42"}
+
+
+def test_the_hft_prefixed_name_wins_over_the_unprefixed_fallback(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("TELEGRAM_BOT_TOKEN=old\nHFT_TELEGRAM_BOT_TOKEN=new\nTELEGRAM_CHAT_ID=1\nHFT_TELEGRAM_CHAT_ID=\n")
+    assert wd.read_credentials(str(env)) == {"TELEGRAM_BOT_TOKEN": "new", "TELEGRAM_CHAT_ID": "1"}
+
+
+def test_hft_prefixed_credentials_reach_the_telegram_request(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("HFT_TELEGRAM_BOT_TOKEN=tok\nHFT_TELEGRAM_CHAT_ID=42\n")
+    requests: list[tuple[str, str]] = []
+
+    class _Conn:
+        def __init__(self, host, timeout):
+            assert host == "api.telegram.org"
+
+        def request(self, method, path, body, headers):
+            requests.append((path, body))
+
+        def getresponse(self):
+            return type("R", (), {"status": 200})()
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(wd.http.client, "HTTPSConnection", _Conn)
+    wd.telegram_sender(str(env))("hello")
+    assert requests == [("/bottok/sendMessage", "chat_id=42&text=hello")]
+
+
+def test_missing_credentials_name_both_accepted_keys_without_any_value(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("UNRELATED=x\n")
+    with pytest.raises(RuntimeError) as err:
+        wd.telegram_sender(str(env))("hello")
+    assert "HFT_TELEGRAM_BOT_TOKEN/TELEGRAM_BOT_TOKEN" in str(err.value)
+    assert "HFT_TELEGRAM_CHAT_ID/TELEGRAM_CHAT_ID" in str(err.value)

@@ -7,7 +7,8 @@ for ~32 h. This script runs outside Docker, so it can still reach Telegram when 
 Pages once when egress is lost, again every --repeat-s while it stays lost, and once when it recovers.
 Only a proven loss (host connects, container does not) pages; a check that could not run does not.
 
-Credentials: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are read from --env-file at send time and are
+Credentials: HFT_TELEGRAM_BOT_TOKEN and HFT_TELEGRAM_CHAT_ID (fallback: the unprefixed names) are read from
+--env-file at send time and are
 never printed or logged: a send error reports only its exception type, because the request path holds the token.
 
 Cron (host, every 5 min):
@@ -49,27 +50,42 @@ DEFAULT_STATE_FILE = "~/.egress_watchdog_state.json"
 DEFAULT_REPEAT_S = 3600.0
 TELEGRAM_HOST = "api.telegram.org"
 CRED_KEYS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")
+CRED_ENV_NAMES: Dict[str, Sequence[str]] = {
+    "TELEGRAM_BOT_TOKEN": ("HFT_TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_TOKEN"),
+    "TELEGRAM_CHAT_ID": ("HFT_TELEGRAM_CHAT_ID", "TELEGRAM_CHAT_ID"),
+}
 
 
 def read_credentials(env_file: str) -> Dict[str, str]:
-    """Return only the Telegram keys from a KEY=VALUE env file; every other line is ignored."""
-    creds: Dict[str, str] = {}
+    """Return the bot token and chat id from a KEY=VALUE env file, keyed TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID.
+
+    The production env file names them HFT_TELEGRAM_BOT_TOKEN / HFT_TELEGRAM_CHAT_ID (the names hft-bot reads);
+    the unprefixed names are a fallback. The HFT_ name wins when both are set. Every other line is ignored.
+    """
+    found: Dict[str, str] = {}
+    wanted = {name for names in CRED_ENV_NAMES.values() for name in names}
     for raw in Path(os.path.expanduser(env_file)).read_text(encoding="utf-8").splitlines():
         line = raw.strip()
         if line.startswith("export "):
             line = line[len("export ") :].strip()
         key, sep, value = line.partition("=")
-        if sep and key.strip() in CRED_KEYS:
-            creds[key.strip()] = value.strip().strip("'\"")
+        if sep and key.strip() in wanted:
+            found[key.strip()] = value.strip().strip("'\"")
+    creds: Dict[str, str] = {}
+    for canonical, names in CRED_ENV_NAMES.items():
+        for name in names:
+            if found.get(name):
+                creds[canonical] = found[name]
+                break
     return creds
 
 
 def telegram_sender(env_file: str, timeout_s: float = 10.0) -> Sender:
     def send(text: str) -> None:
         creds = read_credentials(env_file)
-        missing = [k for k in CRED_KEYS if not creds.get(k)]
+        missing = ["/".join(CRED_ENV_NAMES[k]) for k in CRED_KEYS if not creds.get(k)]
         if missing:
-            raise RuntimeError("missing %s in env file" % ",".join(missing))
+            raise RuntimeError("missing %s in env file" % ", ".join(missing))
         path = "/bot%s/sendMessage" % creds["TELEGRAM_BOT_TOKEN"]
         body = urllib.parse.urlencode({"chat_id": creds["TELEGRAM_CHAT_ID"], "text": text})
         conn = http.client.HTTPSConnection(TELEGRAM_HOST, timeout=timeout_s)
