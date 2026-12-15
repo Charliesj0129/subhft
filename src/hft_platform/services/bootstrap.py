@@ -481,6 +481,21 @@ class SystemBootstrapper:
         config = load_hotpath_config()
         if config.mode == HOTPATH_OFF:
             return None
+        if resolve_order_mode() == "disabled":
+            # The quote-only plane never starts the StrategyRunner, so the lockstep has no Python side:
+            # every kernel decision ages out and logs missing_decision once a second, forever.
+            if config.mode == "enforce":
+                from hft_platform.hotpath.assembly import HotpathBootRefused
+
+                raise HotpathBootRefused(
+                    "hotpath.mode=enforce refuses HFT_ORDER_MODE=disabled: no StrategyRunner runs to pair decisions"
+                )
+            logger.warning(
+                "hotpath_skipped_orders_disabled",
+                mode=config.mode,
+                consequence="no hot-path stack; the quote tap stays off while orders are disabled",
+            )
+            return None
         md_workers = md_workers_from_env()
         if md_workers >= 1:
             if config.mode == "enforce":
