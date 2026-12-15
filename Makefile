@@ -154,11 +154,16 @@ suppressions-check: ## No new reasonless noqa/type-ignore in src (ratchet: scrip
 commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
 	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
 
+.PHONY: hotpath-profile-check
+hotpath-profile-check: ## Refuse hot-path shadow/enforce in any shipped profile that cannot pair the R47 lockstep
+	$(PY) scripts/check_hotpath_profiles.py
+	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/hotpath/test_hotpath_profile_guard.py
+
 .PHONY: p0-evidence-check
 p0-evidence-check: ## Verify P0 targets, status columns and command inputs
 	$(PY) scripts/check_p0_evidence.py
 
-harness-check: agent-docs-check suppressions-check p0-evidence-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
+harness-check: agent-docs-check suppressions-check p0-evidence-check hotpath-profile-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
 	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_p0_evidence.py
 	uv run pytest --no-cov -q -p no:cacheprovider \
 		tests/unit/test_shared_admission.py tests/unit/test_admission_journal.py tests/unit/test_admission_release_adapter.py \

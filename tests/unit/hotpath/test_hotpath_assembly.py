@@ -293,7 +293,8 @@ def test_shadow_still_builds_when_md_is_not_sharded(monkeypatch: pytest.MonkeyPa
     sentinel = object()
     builder = MagicMock(return_value=sentinel)
     with patch.object(asm, "build_hotpath_assembly", builder):
-        result = SystemBootstrapper({})._wire_hotpath(MagicMock(), MagicMock(), MagicMock(), MagicMock())
+        runner = SimpleNamespace(strategies=[_strategy()])
+        result = SystemBootstrapper({})._wire_hotpath(runner, MagicMock(), MagicMock(), MagicMock())
     assert result is sentinel
     builder.assert_called_once()
 

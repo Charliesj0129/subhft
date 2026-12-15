@@ -13,6 +13,11 @@ script = "scripts/check_agent_docs.py"
 ci = true
 via = "harness-check"
 
+[gate.hotpath-profile-check]
+script = "scripts/check_hotpath_profiles.py"
+ci = true
+via = "harness-check"
+
 [gate.p0-evidence-check]
 script = "scripts/check_p0_evidence.py"
 ci = true

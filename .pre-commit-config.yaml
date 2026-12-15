@@ -20,6 +20,12 @@ repos:
         language: system
         types: [python]
         pass_filenames: true
+      - id: hotpath-profile-check
+        name: Hot-path profiles pair the R47 lockstep
+        entry: uv run python scripts/check_hotpath_profiles.py
+        language: system
+        pass_filenames: false
+        files: '^(config/live/|config/env/|docker-compose[^/]*\.ya?ml$|src/hft_platform/hotpath/profile_guard\.py$|scripts/check_hotpath_profiles\.py$)'
       - id: conventional-commit
         name: Conventional commit subject
         entry: uv run python scripts/check_commit_msg.py
@@ -27,7 +33,8 @@ repos:
         stages: [commit-msg]
       - id: conflict-markers
         name: Detect conflict markers (AWG-03)
-        entry: bash -c 'grep -rn "<<<<<<< \|=======\|>>>>>>> " "$@" && echo "BLOCKED: conflict markers found" && exit 1 || exit 0'
+        entry: >-
+          bash -c 'grep -HnE -- "^((<{7}|={7}|>{7})([[:space:]]|$)|[|]{7} )" "$@"; rc=$?; if [ "$rc" -eq 0 ]; then echo "BLOCKED: conflict markers found"; exit 1; fi; [ "$rc" -eq 1 ]' conflict-markers
         language: system
         types_or: [python, markdown, yaml]
         pass_filenames: true
