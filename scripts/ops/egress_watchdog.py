@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Out-of-band container egress watchdog: runs from host cron and pages Telegram over the HOST network.
 
 Why it exists: on 2026-12-13 an nftables "flush ruleset" wiped Docker's NAT rules. Every container lost
@@ -9,7 +8,7 @@ Pages once when egress is lost, again every --repeat-s while it stays lost, and 
 Only a proven loss (host connects, container does not) pages; a check that could not run does not.
 
 Credentials: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are read from --env-file at send time and are
-never printed or logged (an error reports only its exception type, since the API URL holds the token).
+never printed or logged: a send error reports only its exception type, because the request path holds the token.
 
 Cron (host, every 5 min):
   */5 * * * * python3 ~/subhft/scripts/ops/egress_watchdog.py >> ~/egress_watchdog.log 2>&1
@@ -140,10 +139,11 @@ def run_once(
             send(message)
             state["last_sent"] = now
             sent = "ok"
-        except Exception as exc:  # report the type only: the request URL holds the bot token
+        except Exception as exc:
             sent = "error:%s" % type(exc).__name__
             if failing:
-                state["state"] = prev.get("state", "ok")  # retry the page on the next run
+                unsent_loss_keeps_previous_state_so_next_run_retries = prev.get("state", "ok")
+                state["state"] = unsent_loss_keeps_previous_state_so_next_run_retries
     save_state(state_file, state)
     print("%s egress_watchdog %s page=%s" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), statuses, sent))
     return 1 if failing else 0

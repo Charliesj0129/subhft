@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Read-only host preflight: lost Docker container egress, and the nftables flush hazard.
 
 Runs ON the production host. It needs no sudo, uses only the standard library, and is
@@ -65,19 +64,15 @@ DEFAULT_NFTABLES_CONF = "/etc/nftables.conf"
 DOCKER_UNIT = "docker.service"
 NFTABLES_UNIT = "nftables.service"
 
-# Returncodes the runner invents when there is no real process exit status.
 RC_TIMEOUT = 124
 RC_NOT_RUNNABLE = 127
-
-# docker exec starts a process inside the container and python3 has to boot before it connects.
-EXEC_OVERHEAD_S = 15.0
+DOCKER_EXEC_AND_PYTHON_BOOT_OVERHEAD_S = 15.0
+EXEC_OVERHEAD_S = DOCKER_EXEC_AND_PYTHON_BOOT_OVERHEAD_S
 DOCKER_PS_TIMEOUT_S = 15.0
 SYSTEMCTL_TIMEOUT_S = 10.0
 
 EGRESS_LOST_MESSAGE = "container egress lost (docker NAT rules missing?)"
 
-# One probe, run verbatim on the host and inside each container, so both sides measure the same thing.
-# It prints a marker line: a missing marker means the probe itself did not run (not "no egress").
 PROBE_SOURCE = (
     "import socket, sys\n"
     "host, port, timeout = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])\n"
@@ -207,7 +202,6 @@ class Report:
         return "\n".join(lines) + "\n"
 
 
-# --- (a) container egress ------------------------------------------------------------------------
 
 
 def _last_line(text: str) -> str:
@@ -276,7 +270,6 @@ def check_egress(run: Runner, containers: Sequence[str], host: str, port: int, t
     return checks
 
 
-# --- (b) nftables flush hazard ---------------------------------------------------------------------
 
 
 def has_uncommented_flush_ruleset(text: str) -> bool:
@@ -332,14 +325,16 @@ def check_nftables(run: Runner, read_text: FileReader, conf_path: str) -> Check:
     return Check(name, STATUS_OK, "%s has no uncommented 'flush ruleset'" % conf_path, states)
 
 
-# --- driver ----------------------------------------------------------------------------------------
 
 
 def _isolated(names: Sequence[str], func: Callable[[], List[Check]]) -> List[Check]:
-    """Run one check; an unexpected error becomes 'could not check' for the names it owned."""
+    """Run one check; an unexpected error becomes 'could not check' for the names it owned.
+
+    Fail closed: a crashed check must read neither as a pass nor as a proven FAIL.
+    """
     try:
         return func()
-    except Exception as exc:  # fail closed: a crashed check must not read as a pass, nor as a FAIL
+    except Exception as exc:
         message = "check crashed: %s: %s" % (type(exc).__name__, exc)
         return [Check(name, STATUS_UNKNOWN, message) for name in names]
 
