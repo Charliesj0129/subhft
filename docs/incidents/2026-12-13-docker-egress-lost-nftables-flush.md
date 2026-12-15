@@ -42,3 +42,9 @@ exercises container egress, and none looks at host firewall services.
 - The alert path still depends on the egress it reports on; an out-of-band page for "hft-bot
   cannot reach Telegram" is not built.
 - A `flush ruleset` inside an `include`d nftables file is not seen by check (b).
+
+## Out-of-band page (added 2026-12-15)
+
+`scripts/ops/egress_watchdog.py` runs from host cron every 5 min, outside Docker, and pages Telegram over the
+host network when a container loses egress (once on loss, hourly while lost, once on recovery). It reuses the
+preflight's egress probe and reads only `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` from the env file at send time.
