@@ -496,6 +496,7 @@ class SystemBootstrapper:
             from hft_platform.hotpath.assembly import HotpathBootRefused
 
             raise HotpathBootRefused("hotpath.mode=enforce refuses Fubon: compiled order dispatch is not ported")
+        self._refuse_unpaired_hotpath(config.mode, strategy_runner)
         from hft_platform.hotpath.assembly import build_hotpath_assembly
 
         return build_hotpath_assembly(
@@ -506,6 +507,29 @@ class SystemBootstrapper:
             order_client=order_client,
             config=config,
         )
+
+    def _refuse_unpaired_hotpath(self, mode: str, strategy_runner: Any) -> None:
+        """Refuse boot when no running Python R47 strategy can pair with the kernel's lockstep decisions.
+
+        Covers HFT_ORDER_MODE=disabled (the quote-only plane never starts the StrategyRunner) and a runner
+        that holds no R47_MAKER_TMF; see hft_platform.hotpath.profile_guard.
+        """
+        from hft_platform.hotpath.assembly import HotpathBootRefused
+        from hft_platform.hotpath.profile_guard import hotpath_profile_problems
+
+        strategies = list(getattr(strategy_runner, "strategies", None) or ())
+        problems = hotpath_profile_problems(
+            hotpath_mode=mode,
+            order_mode=resolve_order_mode(),
+            strategy_ids=[
+                str(getattr(s, "strategy_id", ""))
+                for s in strategies
+                if getattr(s, "strategy_id", None) != "R47_MAKER_TMF" or getattr(s, "contract_families", None)
+            ],
+        )
+        if problems:
+            logger.critical("hotpath_unpaired_refused", mode=mode, problems=problems)
+            raise HotpathBootRefused(f"hotpath.mode={mode} refused: " + "; ".join(problems))
 
     def _wire_hotpath_ingress(self, md_client: Any, md_service: Any, broker_id: str) -> None:
         if self.hotpath_assembly is not None:
