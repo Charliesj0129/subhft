@@ -12,6 +12,13 @@ permissions:
   pull-requests: read
   contents: read
 
+# GitHub's default for a step with no shell is `bash -e {0}`, which has no pipefail: in
+# `a | b` a failing `a` is invisible. scripts/check_workflow_pipefail.py (make
+# workflow-pipefail-check) rejects any run step that pipes without pipefail.
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
 jobs:
   code-quality:
     name: Code Quality Checks
@@ -42,7 +49,7 @@ jobs:
         run: |
           PR_BODY="$(gh pr view "$PR_NUMBER" --json body --jq '.body')"
           for section in "## Summary" "## Test Plan" "## AI Participation"; do
-            if ! printf '%s\n' "$PR_BODY" | grep -Fq "$section"; then
+            if ! grep -Fq "$section" <<<"$PR_BODY"; then
               echo "::error::Missing required PR section: $section"
               exit 1
             fi

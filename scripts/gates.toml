@@ -20,6 +20,12 @@ ci = true
 via = "harness-check"
 tests = ["tests/unit/test_check_agent_docs_absent_text.py"]
 
+[gate.workflow-pipefail-check]
+script = "scripts/check_workflow_pipefail.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/test_check_workflow_pipefail.py"]
+
 [gate.arch-gate]
 script = "scripts/arch_conformance_gate.py"
 ci = true
