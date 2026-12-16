@@ -17,6 +17,13 @@ permissions:
   contents: read
   pull-requests: read
 
+# GitHub's default for a step with no shell is `bash -e {0}`, which has no pipefail: in
+# `a | b` a failing `a` is invisible. scripts/check_workflow_pipefail.py (make
+# workflow-pipefail-check) rejects any run step that pipes without pipefail.
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
 jobs:
   detect-frozen-additions:
     name: Detect frozen-surface additions
