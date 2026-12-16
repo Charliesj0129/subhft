@@ -431,7 +431,7 @@ def test_gh_api_failures_become_api_errors(monkeypatch, outcome):
 
     monkeypatch.setattr(MOD.subprocess, "run", fake_run)
     with pytest.raises(MOD.ApiError):
-        MOD.gh_api("GET", f"{PREFIX}/pulls")
+        MOD.gh_api("GET", f"{PREFIX}/pulls", sleep=lambda _: None)
 
 
 @pytest.mark.parametrize("repo", ["subhft", "a/b/c", "o/n; rm -rf /", "o/n --paginate", ""])

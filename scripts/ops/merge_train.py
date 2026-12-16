@@ -37,6 +37,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, TextIO
@@ -46,6 +47,8 @@ BASE_BRANCH = "main"
 PER_PAGE = 100
 MAX_PAGES = 20
 GH_TIMEOUT_SECONDS = 60
+GH_RETRY_DELAYS_SECONDS = (2.0, 4.0, 8.0, 15.0, 30.0)
+TRANSPORT_FAILURE_MARKER = "error connecting to api.github.com"
 EXIT_OK, EXIT_API_ERROR = 0, 2
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
@@ -232,14 +235,43 @@ def guarded(api: Api, repo: str) -> Api:
     return call
 
 
-def gh_api(method: str, path: str, fields: Mapping[str, str] | None = None) -> Any:
+def _run_gh_with_retry(
+    command: list[str], method: str, path: str, sleep: Callable[[float], None]
+) -> subprocess.CompletedProcess[str]:
+    """Run gh, retrying only failures where GitHub cannot have acted on the request.
+
+    A connection failure means the request never left this host, so any method is retried. A timeout may
+    mean the request arrived, so only a GET (which changes nothing) is retried after one. HTTP errors are
+    answers, never retried. After the last delay the failure is raised, so the pass still fails closed.
+    """
+    delays = iter(GH_RETRY_DELAYS_SECONDS)
+    while True:
+        try:
+            proc = subprocess.run(command, capture_output=True, text=True, timeout=GH_TIMEOUT_SECONDS, check=False)
+        except subprocess.TimeoutExpired as exc:
+            delay = next(delays, None) if method == "GET" else None
+            if delay is None:
+                raise ApiError(f"gh api {method} {path}: {exc}") from exc
+            sleep(delay)
+            continue
+        except OSError as exc:
+            raise ApiError(f"gh api {method} {path}: {exc}") from exc
+        not_sent = proc.returncode != 0 and TRANSPORT_FAILURE_MARKER in (proc.stderr or "") + (proc.stdout or "")
+        if not not_sent:
+            return proc
+        delay = next(delays, None)
+        if delay is None:
+            return proc
+        sleep(delay)
+
+
+def gh_api(
+    method: str, path: str, fields: Mapping[str, str] | None = None, sleep: Callable[[float], None] = time.sleep
+) -> Any:
     command = ["gh", "api", "--method", method, path]
     for key, value in (fields or {}).items():
         command += ["-f", f"{key}={value}"]
-    try:
-        proc = subprocess.run(command, capture_output=True, text=True, timeout=GH_TIMEOUT_SECONDS, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ApiError(f"gh api {method} {path}: {exc}") from exc
+    proc = _run_gh_with_retry(command, method, path, sleep)
     if proc.returncode != 0:
         lines = (proc.stderr or proc.stdout or "no output").strip().splitlines()
         raise ApiError(f"gh api {method} {path} exited {proc.returncode}: {_printable(lines[0] if lines else '')}")
