@@ -159,13 +159,17 @@ comment-ratchet-check: ## No new '#' comment lines in Python source (ratchet: sc
 ratchet-baselines-check: ## No ratchet baseline entry rises (BASE_REF=origin/main; default: merge-base of HEAD and origin/main; scripts/ratchet_baselines.toml)
 	$(PY) scripts/check_ratchet_baselines.py $(if $(BASE_REF),--base-ref $(BASE_REF))
 
+.PHONY: workflow-pipefail-check
+workflow-pipefail-check: ## Every workflow run step that pipes must run with pipefail (scripts/check_workflow_pipefail.py)
+	$(PY) scripts/check_workflow_pipefail.py
+
 commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
 	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
 
 ci-parity-check: ## Every make target CI runs on a pull request is reached by pr-ready, or allowlisted with a reason (scripts/ci_local_parity_allowlist.toml)
 	$(PY) scripts/check_ci_local_parity.py
 
-harness-check: agent-docs-check suppressions-check ci-parity-check comment-ratchet-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), CI-parity of pr-ready, comment ratchet
+harness-check: agent-docs-check suppressions-check ci-parity-check comment-ratchet-check workflow-pipefail-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), CI-parity of pr-ready, comment ratchet, workflow pipefail
 	tests=$$($(PY) scripts/harness_tests.py) && uv run pytest --no-cov -q -p no:cacheprovider $$tests
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
@@ -180,14 +184,18 @@ git-bundle-backup: ## Verified git bundle backup to DEST (existing dir OUTSIDE t
 	@test -n "$(DEST)" || { echo "DEST=<existing dir outside the repo> is required"; exit 2; }
 	$(PY) scripts/git_bundle_backup.py --dest "$(DEST)"
 
+.PHONY: merge-train
+merge-train: ## One merge-train pass (gh REST, not a CI gate): update the first behind auto-merge PR; REPO=OWNER/NAME, DRY_RUN=1 reports only
+	$(PY) scripts/ops/merge_train.py $(if $(REPO),--repo $(REPO)) $(if $(DRY_RUN),--dry-run)
+
 check: lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check ## Run all code quality checks
 
 # ============================================================================
 # Benchmarks
 # ============================================================================
 
-latency-gate-ci: ## Run latency regression benchmarks (CI)
-	uv run pytest tests/bench/ -m bench -v --tb=short
+latency-gate-ci: ## Run latency regression benchmarks (CI); --no-cov: coverage tracing inflates every sample and fails the 70% gate
+	uv run pytest tests/bench/ -m bench -v --tb=short --no-cov
 
 benchmark: ## Run benchmarks (pytest-benchmark)
 	uv run pytest tests/benchmark \
