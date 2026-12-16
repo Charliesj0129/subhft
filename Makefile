@@ -184,6 +184,10 @@ git-bundle-backup: ## Verified git bundle backup to DEST (existing dir OUTSIDE t
 	@test -n "$(DEST)" || { echo "DEST=<existing dir outside the repo> is required"; exit 2; }
 	$(PY) scripts/git_bundle_backup.py --dest "$(DEST)"
 
+.PHONY: merge-train
+merge-train: ## One merge-train pass (gh REST, not a CI gate): update the first behind auto-merge PR; REPO=OWNER/NAME, DRY_RUN=1 reports only
+	$(PY) scripts/ops/merge_train.py $(if $(REPO),--repo $(REPO)) $(if $(DRY_RUN),--dry-run)
+
 check: lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check ## Run all code quality checks
 
 # ============================================================================

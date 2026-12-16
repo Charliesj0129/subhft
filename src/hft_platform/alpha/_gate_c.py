@@ -27,9 +27,10 @@ from hft_platform.alpha._validation_helpers import (
     _resolve_first_data_meta_path,
 )
 from hft_platform.alpha._validation_types import GateReport, ValidationConfig
-from hft_platform.alpha.evidence import canonical_sha256
+from hft_platform.alpha.evidence import RunMode, canonical_sha256
 from hft_platform.alpha.gate_c_runtime import GateCRuntime, GateCRuntimeMissingError
 from hft_platform.alpha.outcomes import Outcome, Verdict, VerdictResult, check_entry, derive_verdict
+from hft_platform.alpha.provenance import data_reads_record
 from hft_platform.alpha.stats import benjamini_hochberg
 
 logger = structlog.get_logger("alpha.gate_c")
@@ -603,6 +604,16 @@ def _invalid_run_report(
     return report, "", "", "", ""
 
 
+def _must_record_reads(config: ValidationConfig) -> bool:
+    """A governed run, or one that enforces data governance, must be able to say what it read.
+
+    The maker lane's data is reproducible only if every window it read is recorded with a hash of its rows (ADR-011).
+    """
+    return bool(getattr(config, "enforce_data_governance", False)) or (
+        RunMode(getattr(config, "run_mode", RunMode.EXPLORATORY.value)) is RunMode.GOVERNED
+    )
+
+
 def _maker_error_report(check_name: str, error: str, **extra: Any) -> tuple[GateReport, str, str, str, str]:
     return _invalid_run_report("maker", check_name, error, **extra)
 
@@ -755,6 +766,11 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
     experiments_base: Path,
     runtime: GateCRuntime | None = None,
 ) -> tuple[GateReport, str, str, str, str]:
+    """Gate C: the offline backtest of ``alpha`` in its lane, maker or taker.
+
+    The maker lane never opens the ``--data`` files, so their sidecar says nothing about the data the run read
+    (ADR-011): the scorecard's data level stays unknown rather than borrowed.
+    """
     _ensure_project_root_on_path(root)
     from hft_platform.alpha.experiments import ExperimentTracker
 
@@ -864,6 +880,15 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
                 dates=run_days,
                 pipeline_mode="strict",
             )
+        if _must_record_reads(config):
+            reads = data_reads_record(getattr(ck_source, "reads", None) or ())
+            if reads["rows_hashed"] is not True:
+                return _maker_error_report(
+                    "gate_c.data_reproducible",
+                    "data_reads_not_hashed",
+                    instrument=instrument,
+                    n_reads=reads["n_reads"],
+                )
         roll = _roll_details(schedule)
         engine_settings = _maker_engine_settings(
             instrument=instrument,
@@ -936,7 +961,7 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
         latest_signals = getattr(tracker, "latest_signals_by_alpha", None)
         pool_signals = latest_signals() if callable(latest_signals) else {}
         pool_signals = {k: v for k, v in dict(pool_signals).items() if str(k) != str(alpha_id)}
-        data_meta_path = _resolve_first_data_meta_path(resolved_data_paths)
+        data_meta_path = None
         # MakerEngine has no OOS split and writes a constant sharpe_oos; record
         # it as not measured instead of as a zero Sharpe.
         scorecard = compute_scorecard(
