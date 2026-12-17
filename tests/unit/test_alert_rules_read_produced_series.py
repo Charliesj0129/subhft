@@ -23,6 +23,7 @@ EXTERNAL_SERIES = {
     "up": "Prometheus scrape status",
     "node_filesystem_avail_bytes": "node-exporter",
     "node_filesystem_size_bytes": "node-exporter",
+    "alertmanager_notifications_failed_total": "Alertmanager, scraped by the prometheus.yml job alertmanager",
 }
 KNOWN_DARK_READS: dict[tuple[str, str], str] = {}
 

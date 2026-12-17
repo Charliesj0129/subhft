@@ -33,6 +33,32 @@ groups:
       summary: "Metrics scrape is incomplete"
       description: "{{ $labels.job }} at {{ $labels.instance }} returned partial metrics in the last minute; one or more collectors may be missing."
 
+  # The alert path itself. Alertmanager -> hft-bot -> Telegram all run on the subhft_default Docker network, so a host
+  # that loses container egress (2026-12-13 06:49Z: `systemctl enable --now nftables.service` ran `flush ruleset` and
+  # wiped Docker's NAT rules) fails every receiver at once while the host, the healthchecks and Prometheus stay fine.
+  # That outage went unreported for ~32 h.
+  #
+  # alertmanager_notifications_failed_total counts a notification that exhausted its retries inside one flush (about
+  # one per group_interval while the receiver is unreachable); the per-attempt series is
+  # alertmanager_notification_requests_failed_total. Alertmanager creates every (integration, reason) child at 0 when it
+  # starts (checked on prom/alertmanager:v0.27.0, the compose image), so the first failure is a visible 0 -> 1 step and
+  # increase() sees it. Needs the `alertmanager` scrape job in prometheus.yml; without it this rule reads as healthy.
+  #
+  # Limits, stated plainly: the counter only moves when a delivery is ATTEMPTED, and the critical and warning routes
+  # mute taipei_off_hours, so a path that breaks while only muted alerts are firing is invisible until the next unmuted
+  # alert; and this alert cannot be delivered over the path it watches. It is read on the Prometheus /alerts page, and
+  # it reaches Telegram only once egress is back. A dead-man's switch outside the Docker network is the real fix and
+  # needs an owner decision: see docs/runbooks/TelegramAlertTriage.md#alert-delivery-failing.
+  - alert: AlertDeliveryFailing
+    expr: sum by (integration) (increase(alertmanager_notifications_failed_total[10m])) > 0
+    for: 10m
+    labels:
+      severity: critical
+    annotations:
+      summary: "Alertmanager is failing to deliver notifications ({{ $labels.integration }})"
+      description: "Alertmanager gave up on a notification after retrying, repeatedly for 10m: firing alerts are NOT reaching the owner. Alertmanager, hft-bot and the Telegram call all run on the subhft_default Docker network, so lost container egress (2026-12-13: nftables flush ruleset removed Docker's NAT rules) fails every receiver at once while the host looks healthy. This alert cannot page through the path it watches: read it on the Prometheus /alerts page."
+      runbook_url: "docs/runbooks/TelegramAlertTriage.md#alert-delivery-failing"
+
   # Feed Health
   - alert: FeedGapCritical
     expr: sum by (job, instance) (rate(feed_events_total[30s])) == 0 and on() market_trading_hours_active == 1
@@ -685,6 +711,23 @@ groups:
     annotations:
         summary: "Quote pool holds zero subscriptions during trading hours"
         description: "Every quote connection reports subscribed_count=0 while the market is open — the engine is connected but receiving nothing. FeedState=CONNECTED does not catch this."
+        runbook_url: "docs/runbooks/feed-reconnect.md"
+
+  # No trading-hours term, on purpose. market_trading_hours_active is written only by the market-data watchdog while
+  # FeedState is CONNECTED (services/_md_reconnect.py _watchdog_loop `continue`s before _is_trading_hours() in any other
+  # state), so when the feed goes down it freezes at its last value. A feed that dies off-hours leaves it at 0 and every
+  # rule gated on `== 1` (FeedGapCritical, QuoteFacadeLoggedOut, QuoteFacadeDataStalled, QuotePoolFullyUnsubscribed)
+  # stays silent through the next session: the 2026-12-13 egress loss. A broker login is expected to hold around the
+  # clock, so this state is wrong at any hour; time of day is applied by Alertmanager instead, whose critical routes mute
+  # taipei_off_hours (tests/unit/test_alertmanager_config_mute.py pins that). Partial loss stays QuoteFacadeLoggedOut's.
+  - alert: QuotePoolFullyLoggedOut
+    expr: sum(hft_quote_conn_logged_in) == 0
+    for: 15m
+    labels:
+        severity: critical
+    annotations:
+        summary: "No quote connection has been logged in for 15m"
+        description: "hft_quote_conn_logged_in is 0 on every quote facade: the feed cannot log in to the broker, so no quotes arrive. Not gated on market_trading_hours_active, which freezes while the feed is down; the Alertmanager critical route mutes it outside TAIFEX sessions. Check container egress first (every container on subhft_default lost it on 2026-12-13), then the broker login errors in the engine log."
         runbook_url: "docs/runbooks/feed-reconnect.md"
 
   - alert: QuoteFacadeDataStalled
