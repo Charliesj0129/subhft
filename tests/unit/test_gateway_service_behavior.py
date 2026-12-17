@@ -530,19 +530,19 @@ def test_emit_trace_with_sampler():
 
     svc._emit_trace("test_stage", "trace-id-123", {"key": "value"})
 
-    sampler.emit.assert_called_once()
+    sampler.emit_always.assert_called_once()
 
 
 def test_emit_trace_sampler_exception_swallowed():
     svc, _ = _build_service()
     sampler = MagicMock()
-    sampler.emit.side_effect = RuntimeError("trace error")
+    sampler.emit_always.side_effect = RuntimeError("trace error")
     svc._trace_sampler = sampler
 
     svc._emit_trace("stage", "tid", {})  # Must not raise
 
     # sampler.emit was called (exception was swallowed, not skipped)
-    sampler.emit.assert_called_once()
+    sampler.emit_always.assert_called_once()
 
 
 def test_emit_trace_no_sampler():

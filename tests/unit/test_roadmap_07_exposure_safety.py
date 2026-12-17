@@ -8,11 +8,8 @@ from hft_platform.hotpath import risk as hot_risk
 from hft_platform.risk.validators import PositionLimitValidator
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Exposure is released by age, as on main, until the per-order pending ledger (owner decision 1B) lands.",
-)
-def test_unconfirmed_order_exposure_survives_expiry():
+def test_unconfirmed_order_exposure_survives_expiry(monkeypatch):
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "enforce")
     store = ExposureStore(global_max_notional=1_000_000)
     key = ExposureKey(account="a", strategy_id="s", symbol="TXF")
     ok, _ = store.check_and_update_typed(

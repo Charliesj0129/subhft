@@ -182,7 +182,7 @@ def _atomic_write(path: Path, state: dict[str, Any]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         tmp_path.replace(path)
-        _fsync_dir(path.parent)
+        fsync_directory(path.parent)
     finally:
         tmp_path.unlink(missing_ok=True)
 
@@ -223,8 +223,8 @@ _DIR_OPEN_UNSUPPORTED = _errnos("EACCES", "EPERM", "EINVAL", "ENOTSUP", "EOPNOTS
 _DIR_FSYNC_UNSUPPORTED = _errnos("EINVAL", "ENOTSUP", "EOPNOTSUPP", "ENOSYS")
 
 
-def _fsync_dir(directory: Path) -> None:
-    """Flush the directory entry created by a rename.
+def fsync_directory(directory: Path) -> None:
+    """Flush directory entries after file creation or replacement.
 
     Tolerant of platforms that cannot do this at all -- some filesystems refuse
     ``O_RDONLY`` fsync on a directory -- and intolerant of everything else. The

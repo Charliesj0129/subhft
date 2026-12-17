@@ -37,7 +37,7 @@ from numba import njit
 
 from hft_platform.hotpath import kernel as _k
 from hft_platform.hotpath._intrinsics import load_acquire, read_tsc, store_release
-from hft_platform.hotpath.layout import CMD_WIDTH, EVENT_WIDTH, FB_WIDTH
+from hft_platform.hotpath.layout import CMD_TAKE_TSC, CMD_VIEW_WIDTH, CMD_WIDTH, DECISION_WIDTH, EVENT_WIDTH, FB_WIDTH
 from hft_platform.hotpath.lob import new_books
 from hft_platform.hotpath.r47 import (
     CF_CLS_ENABLED,
@@ -82,7 +82,7 @@ class UnsupportedConfigError(ValueError):
 
 
 @njit(cache=True, nogil=True)
-def _fb_push(fbr, fb_cur, mask, kind, sym, side, qty, remaining, flags, v0, v1):
+def _fb_push(fbr, fb_cur, mask, kind, sym, side, qty, remaining, flags, v0, v1, after_event=0):
     head = fb_cur[HEAD]
     if head - load_acquire(fb_cur, TAIL) > mask:
         return False
@@ -95,6 +95,7 @@ def _fb_push(fbr, fb_cur, mask, kind, sym, side, qty, remaining, flags, v0, v1):
     row[5] = flags
     row[6] = v0
     row[7] = v1
+    row[8] = after_event
     store_release(fb_cur, HEAD, head + 1)
     return True
 
@@ -212,6 +213,8 @@ class CommandView:
     aux0: int
     aux1: int
     done_tsc: int
+    t0_tsc: int
+    take_tsc: int
 
 
 class HotPathEngine:
@@ -252,6 +255,7 @@ class HotPathEngine:
         else:
             self.calibrate_clock()
         self._thread: threading.Thread | None = None
+        self.decisions: SpscRing | None = None
         self.total_events = 0
         self._precompile()
 
@@ -259,7 +263,7 @@ class HotPathEngine:
         self.drain(0)
         stop = int(self.ctl[K_STOP])
         self.ctl[K_STOP] = 1
-        _k.hot_loop(*self._args(), self.lat, self.svc, -1)
+        _k.hot_loop(*self._args(), self.lat, self.svc, -1, *self._decision_args())
         self.ctl[K_STOP] = stop
 
     @staticmethod
@@ -314,10 +318,13 @@ class HotPathEngine:
         flags: int = 0,
         v0: int = 0,
         v1: int = 0,
+        after_event: int = 0,
     ) -> bool:
         fb = self.feedback
         with fb.producer_lock:
-            return bool(_fb_push(fb.slots, fb.cursors, fb.mask, kind, sym, side, qty, remaining, flags, v0, v1))
+            return bool(
+                _fb_push(fb.slots, fb.cursors, fb.mask, kind, sym, side, qty, remaining, flags, v0, v1, after_event)
+            )
 
     def _args(self) -> tuple:
         st = self.state
@@ -348,10 +355,31 @@ class HotPathEngine:
             self.clk,
         )
 
-    def drain(self, max_events: int = 1 << 30) -> int:
-        n = int(_k.drain(*self._args(), max_events))
+    def drain(self, max_events: int = 1 << 30, max_feedback: int = 1 << 30) -> int:
+        n = int(_k.drain(*self._args(), max_events, max_feedback, *self._decision_args()))
         self.total_events += n
         return n
+
+    def enable_decisions(self, capacity: int = 1 << 14) -> None:
+        if self._thread is not None:
+            raise RuntimeError("enable decisions before starting kernel")
+        self.decisions = SpscRing(capacity, DECISION_WIDTH)
+        self._precompile()
+
+    def _decision_args(self) -> tuple[Any, Any, int]:
+        ring = self.decisions
+        return (None, None, -1) if ring is None else (ring.slots, ring.cursors, ring.mask)
+
+    def take_decisions(self) -> list[list[int]]:
+        ring = self.decisions
+        if ring is None:
+            return []
+        with ring.consumer_lock:
+            tail = int(ring.cursors[TAIL])
+            head = int(_cmd_head(ring.cursors))
+            rows = [ring.slots[i & ring.mask].tolist() for i in range(tail, head)]
+            _cmd_release(ring.cursors, head)
+            return rows
 
     def take_commands(self) -> list[CommandView]:
         """Copy out every published command and release the slots at once.
@@ -361,6 +389,10 @@ class HotPathEngine:
         never resend an order. The flip side: commands after a failure are
         lost, including cancels whose TRK flag the kernel already cleared, so
         the consumer must reconcile live orders after a dispatch error.
+
+        Every view of one call shares one take_tsc, read once the head has been
+        observed; t0_tsc and done_tsc are the kernel's stamps (t0_tsc is 0 for a
+        row not written by an intent loop).
         """
         with self.cmds.consumer_lock:
             cur = self.cmds.cursors
@@ -368,9 +400,14 @@ class HotPathEngine:
             head = int(_cmd_head(cur))
             if tail == head:
                 return []
+            take = int(read_tsc())
             slots = self.cmds.slots
             mask = self.cmds.mask
-            out = [CommandView(*(int(x) for x in slots[i & mask])) for i in range(tail, head)]
+            out: list[CommandView] = []
+            for i in range(tail, head):
+                fields = slots[i & mask][:CMD_VIEW_WIDTH].tolist()
+                fields[CMD_TAKE_TSC] = take
+                out.append(CommandView(*fields))
             _cmd_release(cur, head)
         return out
 
@@ -383,7 +420,7 @@ class HotPathEngine:
         def run() -> None:
             if cpu is not None:
                 os.sched_setaffinity(0, {cpu})
-            self.total_events += int(_k.hot_loop(*self._args(), self.lat, self.svc, lat_mask))
+            self.total_events += int(_k.hot_loop(*self._args(), self.lat, self.svc, lat_mask, *self._decision_args()))
 
         self._thread = threading.Thread(target=run, name="hotpath-kernel", daemon=True)
         self._thread.start()

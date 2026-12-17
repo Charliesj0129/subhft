@@ -82,7 +82,8 @@ def test_dedup_read_error_after_partial_load_refuses_new_keys(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_gateway_corrupt_snapshot_blocks_new_but_allows_cancel(tmp_path):
+@pytest.mark.parametrize("keyed", [True, False])
+async def test_gateway_corrupt_snapshot_blocks_new_but_allows_cancel(tmp_path, keyed):
     path = tmp_path / "dedup.jsonl"
     path.write_bytes(b"corrupt\n")
     dedup = IdempotencyStore(window_size=10, persist_enabled=True, persist_path=str(path))
@@ -114,7 +115,7 @@ async def test_gateway_corrupt_snapshot_blocks_new_but_allows_cancel(tmp_path):
         rejection_sink=asyncio.Queue(),
     )
     service._metrics_enabled = False
-    for intent_type in (IntentType.NEW, IntentType.CANCEL, IntentType.FORCE_FLAT):
+    for intent_type in (IntentType.NEW, IntentType.AMEND, IntentType.CANCEL, IntentType.FORCE_FLAT):
         intent = OrderIntent(
             intent_id=int(intent_type) + 1,
             strategy_id="s",
@@ -123,7 +124,7 @@ async def test_gateway_corrupt_snapshot_blocks_new_but_allows_cancel(tmp_path):
             side=Side.BUY,
             price=1_000_000,
             qty=1,
-            idempotency_key=f"key-{intent_type}",
+            idempotency_key=f"key-{intent_type}" if keyed else "",
         )
         await service._process_envelope(IntentEnvelope(intent=intent, enqueued_ns=0, ack_token="test"))
     assert dispatched == [IntentType.CANCEL, IntentType.FORCE_FLAT]

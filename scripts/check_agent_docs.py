@@ -4,6 +4,7 @@ Governing agent documents (AGENTS.md and nested AGENTS.md, CLAUDE.md, .agent
 rules and skills) have repeatedly drifted from the tree they describe, and every
 instance was caught by hand. This gate makes the drift classes machine-checkable:
 
+  Root documents — AGENTS.md contains shared rules and CLAUDE.md imports it first.
   A. path-refs   — every repo path referenced in backticks inside a governing
                    doc (including skill references/*.md) exists on disk.
   B. skills      — every `.agent/skills/<name>/SKILL.md` is natively
@@ -245,6 +246,19 @@ def check_memory_table(root: Path, drift: set[str], errors: list[str], seen: set
 TEXT_BUDGET = {"AGENTS.md": 2500, "CLAUDE.md": 300}
 
 
+def check_project_docs(root: Path, errors: list[str]) -> None:
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        path = root / name
+        if not path.is_file():
+            errors.append(f"missing required document {name}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        if not text.strip():
+            errors.append(f"{name} is empty")
+        elif name == "CLAUDE.md" and text.splitlines()[0].rstrip() != "@AGENTS.md":
+            errors.append("CLAUDE.md must import @AGENTS.md on the first line")
+
+
 def check_text_budget(root: Path, errors: list[str]) -> None:
     for name, limit in TEXT_BUDGET.items():
         path = root / name
@@ -282,20 +296,21 @@ def main(argv: list[str] | None = None) -> int:
     check_path_refs(root, drift, errors, seen)
     check_skills(root, drift, errors, warnings, seen)
     check_memory_table(root, drift, errors, seen)
+    check_project_docs(root, errors)
     check_text_budget(root, errors)
 
     for line in errors:
-        print(f"ERROR {line}")
+        sys.stdout.write(f"ERROR {line}\n")
     for line in warnings:
-        print(f"WARN {line}")
+        sys.stdout.write(f"WARN {line}\n")
     stale = sorted(drift - seen)
     for entry in stale:
-        print(f"WARN stale known-drift entry (fixed or gone — remove it): {entry}")
+        sys.stdout.write(f"WARN stale known-drift entry (fixed or gone — remove it): {entry}\n")
 
     tolerated = len(seen)
-    print(
+    sys.stdout.write(
         f"agent-docs-check: {len(errors)} error(s), {tolerated} tolerated known-drift, "
-        f"{len(stale)} stale baseline entr(ies)"
+        f"{len(stale)} stale baseline entr(ies)\n"
     )
     return 1 if errors else 0
 

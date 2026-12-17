@@ -1,8 +1,19 @@
 from dataclasses import dataclass
 from enum import IntEnum
+from typing import Any
 
 # Reuse Side/TIF from strategy if possible, but execution might have broader enums
 from hft_platform.contracts.strategy import Side
+
+
+def require_open_orders(value: object) -> list[Any]:
+    """Only the broker protocol's materialized list can prove an empty order book."""
+    if not isinstance(value, list):
+        raise ValueError("invalid open order snapshot")
+    orders = value.copy()
+    if any(trade is None for trade in orders):
+        raise ValueError("missing open order")
+    return orders
 
 
 class OrderStatus(IntEnum):
@@ -32,6 +43,17 @@ class OrderEvent:
     ingest_ts_ns: int  # Local receive time
     broker_ts_ns: int  # Broker event time
     client_order_id: str = ""  # Stable internal order key ("strategy_id:intent_id")
+
+    rejected_operation: str = ""
+
+
+def is_order_terminal(event: Any) -> bool:
+    status = event.status
+    return (
+        type(status) in (int, OrderStatus)
+        and status in (OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.FAILED)
+        and not getattr(event, "rejected_operation", "")
+    )
 
 
 @dataclass(slots=True)

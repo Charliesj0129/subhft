@@ -219,6 +219,8 @@ class MetricsRegistry:
                 _pn("halt_callback_schedule_failed_total"),
                 _pn("halt_callback_dispatched_total"),
                 _pn("background_task_failed_total"),
+                _pn("trace_buffer_dropped_total"),
+                _pn("trace_write_errors_total"),
                 _pn("order_actions_total"),
                 _pn("order_reject_total"),
                 _pn("order_contract_code_resolution_total"),
@@ -765,6 +767,15 @@ class MetricsRegistry:
             "Exit triggers that could not be priced (no two-sided book), by trigger",
             ["trigger"],
         )
+        self.trace_buffer_dropped_total = Counter(
+            _pn("trace_buffer_dropped_total"),
+            "Diagnostic trace records dropped by the bounded buffer",
+            ["reason"],
+        )
+        self.trace_write_errors_total = Counter(
+            _pn("trace_write_errors_total"),
+            "Diagnostic trace records lost to serialization or file errors",
+        )
         self.kill_switch_flatten_blocked = Gauge(
             _pn("kill_switch_flatten_blocked"),
             "1 while the kill switch holds open positions it will not close because no recent "
@@ -1248,6 +1259,9 @@ class MetricsRegistry:
             _pn("supervisor_tick_duration_ms"),
             "Duration of one supervisor tick body, excluding the 1 Hz sleep (ms)",
             buckets=[0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0],
+        )
+        self.hotpath_lockstep_mismatches_total = Counter(
+            _pn("hotpath_lockstep_mismatches_total"), "Python and kernel R47 decision mismatches"
         )
         self.startup_warnings_total = Counter(
             _pn("startup_warnings_total"),

@@ -13,14 +13,14 @@ on the production Python path remains `NOT_MET` in that column.
 | 關鍵交易資料永久遺失 | 0 | `PYTHONPATH=scripts/roadmap/unit09_poll_selector UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync pytest --no-cov -q -n 2 tests/unit/test_unit09_wal_write_collision.py tests/unit/test_unit09_emergency_wal_atomic.py tests/unit/test_batcher_emergency_fsync.py tests/unit/test_batcher_emergency_wal.py tests/unit/test_unit09_wal_filename_order.py tests/unit/test_recorder_loader_edge.py tests/unit/test_wal_resilience.py tests/unit/test_unit09_wal_flush_cancel.py tests/spec/test_replay_safety_contract.py` | 73 tests passed; global loss not measured | NOT_MET | NOT_MET | Direct and batch WAL writers refuse to overwrite an existing file; failed batch writes retain rows for retry. Emergency WAL is published only after file fsync and uses a unique name; collision and incomplete-publication regressions failed before the fixes. The command uses a local test-only selector with bounded 10 ms polling because executor wakeups can hang in this sandbox. WAL-first can reject on pressure or repeated errors; content dedup may suppress legitimate identical batches. |
 | WAL Replay 資料一致率 | 100% | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_batch_probe.py --directory /tmp --rows 100000` | 100,000 rows, 0 mismatches for synthetic orders | NOT_MET | NOT_MET | Versioned batch format and one synthetic schema; no ClickHouse or fault injection. |
 | WAL Recovery 重複入帳 | 0 | `PYTHONPATH=/tmp/unit09-poll-wakeup UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync pytest -q -n 2 --cov-reset --cov=hft_platform.recorder._loader_replay --cov-report=term-missing --cov-fail-under=80 tests/unit/test_unit09_idempotent_replay.py` | 133 cases in 7.28 s; replay helper 100% line/branch coverage, including 39 actual replay-process exits at 13 boundaries for WAL, batch WAL and DLQ; 0 duplicate synthetic order rows | NOT_MET | NOT_MET | Replay uses a destination/content insert token and shared WAL/DLQ marker guard. Failed marker writes retain the source. Protection requires the 10,000-block ClickHouse window until the marker is acknowledged; the marker TTL is 30 days. Global zero duplicates is not established. See the offline engine measurements below. |
-| Recorder 吞吐量 | 10M/s | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_batch_probe.py --directory /tmp --rows 100000` | 2,026,943 rows/s | NOT_MET | NEEDS_PROD | Real versioned batch WAL writer including file and directory fsync; excludes queue and full recorder. |
-| WAL Replay 吞吐量 | 10M/s | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_batch_probe.py --directory /tmp --rows 100000` | 1,668,088 rows/s | NOT_MET | NEEDS_PROD | Local integrity check, JSON parsing and archive with stub insertion; excludes ClickHouse. |
+| Recorder 吞吐量 | 10M/s | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_batch_probe.py --directory /tmp --rows 100000` | 586,703 rows/s (2026-12-14) | NOT_MET | NEEDS_PROD | Real versioned batch WAL writer including file and directory fsync; excludes queue and full recorder. |
+| WAL Replay 吞吐量 | 10M/s | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_batch_probe.py --directory /tmp --rows 100000` | 260,993 rows/s (2026-12-14) | NOT_MET | NEEDS_PROD | Local integrity check, JSON parsing and archive with stub insertion; excludes ClickHouse. |
 | WAL fsync P99 | ≤500 μs | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_fsync_parallel.py --directory /tmp --samples 1000000 --workers 8` | 1,000,000 samples, 1,068.93 s; P50 9,180.429 μs, P99 22,383.176 μs, P99.99 101,133.852 μs | NOT_MET | NEEDS_PROD | Eight writers overwrite one byte before each file fsync; /tmp ext4, concurrent local test and fsync load, no CPU isolation. Subsequent single-writer pilot (`UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_fsync.py --directory /tmp --samples 10000`) gave P50 4,107.301 μs, P99 8,382.577 μs, P99.99 55,202.100 μs; it is below 1M samples. Neither run establishes the hardware limit or justifies relaxation. |
 | DB 故障緩衝能力 | 30 天 | `df -h /tmp` | 770 GiB available at measurement; no representative ingest rate or 30-day outage test | NOT_MET | NEEDS_PROD | Capacity depends on rate, reserve, retention, and deployed filesystem. |
-| Replay 速率／正常寫入速率 | ≥20× | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_batch_probe.py --directory /tmp --rows 100000` | Local replay / batch WAL write ≈0.82× | NOT_MET | NEEDS_PROD | Neither measurement includes full production services; not a production ratio. |
+| Replay 速率／正常寫入速率 | ≥20× | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_batch_probe.py --directory /tmp --rows 100000` | Local replay / batch WAL write ≈0.445× | NOT_MET | NEEDS_PROD | Neither measurement includes full production services; not a production ratio. |
 | 靜默資料毀損 | 0 | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync pytest --no-cov -q -n 2 tests/unit/test_unit09_dlq_marker_corruption.py tests/unit/test_unit09_missing_batch_header.py tests/unit/test_unit09_corrupt_replay.py` | 39 tests passed, including missing batch headers, invalid table names and damaged DLQ metadata markers; global corruption not measured | NOT_MET | NOT_MET | Malformed batch headers are quarantined and damaged DLQ markers refuse replay. New batch and emergency files carry versioned integrity digests; an emergency row corruption regression failed before the fix. Legacy files, missing files, and removal of all integrity metadata remain unprotected. |
-| 已承諾持久化事件 RPO | 0 | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_crash_probe.py --directory /tmp --cases 1000` | 1,000 process-crash cases, 0 mismatches | NOT_MET | NOT_MET | Not power-loss testing; WAL-first add may acknowledge in-memory buffering before fsync. A failed or first directory fsync is no longer incorrectly throttled (13 focused tests in the data-loss row); configured coalescing can still skip a later directory sync and fsync may be disabled. |
-| Crash Recovery Tests | 10^7 | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_crash_probe.py --directory /tmp --cases 1000` | 1,000 actual process crashes, 0 mismatches, 4.544 s; projected 10M ≈12.62 h | NOT_MET | NEEDS_PROD | Three atomic-writer interruption boundaries only, not full recovery or storage power failure. Full run exceeds 45 minutes. |
+| 已承諾持久化事件 RPO | 0 | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_crash_probe.py --directory /tmp --cases 1000` | 1,000 process-crash cases, 333 replayed rows, 0 mismatches | NOT_MET | NOT_MET | Not power-loss testing; WAL-first add may acknowledge in-memory buffering before fsync. A failed or first directory fsync is no longer incorrectly throttled (13 focused tests in the data-loss row); coalesced syncs remain outstanding until completed and fsync may be disabled. |
+| Crash Recovery Tests | 10^7 | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_crash_probe.py --directory /tmp --cases 1000` | 1,000 abrupt exits, 333 published files replayed, 0 failures in 21.699 s (2026-12-14) | NOT_MET | NEEDS_PROD | Only 0.01% of the required count. Synthetic orders with a local insertion stub. No power loss or ClickHouse failure. |
 | 磁碟空間耗盡前預警 | 72 h | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync pytest --no-cov -q -n 2 tests/unit/test_unit09_disk_forecast.py tests/unit/test_disk_monitor.py tests/unit/test_disk_monitor_hysteresis.py tests/unit/test_recorder_disk_monitor.py` | Synthetic constant-rate case warns at 72 h; arbitrary rates not demonstrated | NOT_MET | NOT_MET | Local free-space trend emits a warning including WAL's configured reserve; two-sample estimates cannot predict bursts or guarantee 72 h advance notice. |
 | 備份還原 Hash 一致性 | 100% | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit09_backup_probe.py --directory /tmp --rows 100000` | 62/62 WAL files matched after backup and restore; 0 hash mismatches | MET | NEEDS_PROD | Local temporary-directory file copies of synthetic orders only; no production backup system or disaster recovery tested. |
 
@@ -67,12 +67,41 @@ it is still not a per-write durability guarantee when throttling is configured.
 
 Emergency dumps now use versioned integrity headers and exclusive publication,
 with file and directory fsync. A crash can leave a `tmp*.tmp` file for the
-existing startup sweep. Publication or directory sync failure can require
-reconciliation with a retained retry copy; an in-memory buffer is not a durable
-acknowledgment. New publication requires hard-link support on the WAL filesystem.
+existing startup sweep. New publication requires hard-link support on the WAL filesystem.
+
+On 2026-12-13, `uv run pytest -q --no-cov --tb=short tests/unit/test_unit09_retry_single_source.py tests/unit/test_unit09_directory_sync_coalescing.py tests/unit/test_unit09_recorder_single_copy.py`
+passed 26 cases. Batch retention prevents a second emergency copy. Failed
+emergency writes requeue only before publication. Failure after publication
+reports degraded health while preserving the one visible copy. Emergency I/O
+and the final direct directory sync run outside the event loop. Repeated
+cancellation waits for the emergency result before propagating cancellation.
+A published buffer is released once. Unpublished rows return to the active
+buffer for retry. See `tests/unit/test_unit09_recorder_single_copy.py`. The direct
+writer syncs after waiting for in-flight inserts. A pending directory sync is
+still vulnerable to a crash before the next sync.
+
+`.venv/bin/python scripts/roadmap/unit09_batch_probe.py --directory /tmp --rows 100000`
+replayed all 100,000 synthetic rows from one file with zero mismatches.
+Write throughput was 1,674,320 rows/s and replay 1,581,413 rows/s with a
+local sink. Both are below 10M/s.
+
 The opt-in test-only selector above is
 `scripts/roadmap/unit09_poll_selector/sitecustomize.py`.
 
+
+## Local process-crash rerun on 2026-12-14
+
+The probe now refuses to run with file fsync disabled and checks the
+directory-sync return value. The child must exit at its assigned boundary.
+Of the 1,000 cases, 334 exited before file sync and 333 after file sync but
+before publication. None left a published file. The other 333 exited after
+directory sync. The parent checked JSON equality, then used the WAL loader
+with an in-memory insert stub. Each published file delivered one matching
+row and moved to the archive. The probe does not test a crash between
+database insertion and acknowledgement, nor does it establish zero RPO.
+
+A separate 100,000-row batch on this shared host wrote 586,703 rows/s and
+replayed 260,993 rows/s with no mismatches. The replay sink was local.
 
 Replay idempotence verification (2026-12-05)
 ------------------------------------------

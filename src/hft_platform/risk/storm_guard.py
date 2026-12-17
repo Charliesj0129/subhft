@@ -12,6 +12,7 @@ from typing import Any, Callable
 from structlog import get_logger
 
 from hft_platform.contracts.strategy import IntentType, OrderIntent, Side, StormGuardState
+from hft_platform.core import timebase
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.risk.drift_burst_detector import DriftBurstDetector
 
@@ -183,6 +184,9 @@ class StormGuard:
 
     __slots__ = (
         "state",
+        "_state_sink",
+        "_state_subscribers",
+        "_exempt_subscribers",
         "thresholds",
         "metrics",
         "last_state_change",
@@ -213,6 +217,8 @@ class StormGuard:
         "_state_lock",
         "_session_active",
         "_halt_exempt_strategies",
+        "_halt_exempt_sink",
+        "_halt_exempt_failure_sink",
         "_position_provider",
         "_target_state_reason",
         "_feature_failure_active",
@@ -240,6 +246,7 @@ class StormGuard:
         # the difference from the holds above is who may clear it: only the
         # operator, by removing the latch file. A restart cannot.
         "_manual_latch_hold",
+        "_boot_recovery_hold",
         # P0-I4: engine loop reference bound via ``bind_loop()`` by HFTSystem.run().
         # Used by ``_fire_halt_callback`` to dispatch coroutine halt callbacks from
         # non-asyncio threads (e.g. bootstrap lease-refresh daemon).
@@ -248,6 +255,8 @@ class StormGuard:
         # state lock and flushed via ``_emit_pending_transition`` afterwards
         # so Prometheus metric / audit locks never nest with ``_state_lock``.
         "_pending_transition_emit",
+        "_trace_sampler",
+        "_transition_seq",
         "_transition_emit_lock",
         # H1: dispatch tickets recorded across ``begin_dispatch`` /
         # ``end_dispatch``. ``trigger_halt`` flips ``halted`` on every
@@ -291,6 +300,13 @@ class StormGuard:
         position_provider: Callable[[str, str], int] | None = None,
     ):
         self.state = StormGuardState.NORMAL
+        from hft_platform.diagnostics.trace import get_trace_sampler
+
+        self._trace_sampler = get_trace_sampler()
+        self._transition_seq = 0
+        self._state_sink: Callable[[int], None] | None = None
+        self._state_subscribers: tuple[Callable[[int], None], ...] = ()
+        self._exempt_subscribers: tuple[tuple[Any, Any], ...] = ()
         self.thresholds = thresholds or RiskThresholds()
         # Before _apply_env_overrides: it publishes the latency inputs' armed
         # state, which needs the registry, and resizes the slow-order window.
@@ -329,6 +345,8 @@ class StormGuard:
         env_exempt = os.getenv("HFT_STORMGUARD_HALT_EXEMPT_STRATEGIES", "")
         env_set = frozenset(s.strip() for s in env_exempt.split(",") if s.strip()) if env_exempt else frozenset()
         self._halt_exempt_strategies: frozenset[str] = halt_exempt_strategies or env_set
+        self._halt_exempt_sink: Callable[[str], None] | None = None
+        self._halt_exempt_failure_sink: Callable[[str], None] | None = None
         # Bug 21 (2026-04-17): allow reducing orders through HALT/STORM even when
         # strategy is not on exempt list. Prevents deadlock where strategy stuck
         # with open position can't cover because StormGuard is blocking.
@@ -358,6 +376,7 @@ class StormGuard:
         self._daily_loss_hold: bool = False
         self._kill_switch_hold: bool = False
         self._manual_latch_hold: bool = False
+        self._boot_recovery_hold: bool = False
         # P0-I4: engine loop reference; bound by HFTSystem.run() via ``bind_loop``.
         # When ``None``, ``_fire_halt_callback`` falls back to a best-effort
         # ``asyncio.get_running_loop()`` lookup (safe on the loop thread itself).
@@ -869,6 +888,15 @@ class StormGuard:
                     )
                     current_state = self.state
                     return current_state
+                if self.state == StormGuardState.HALT and self._boot_recovery_hold:
+                    self._de_escalate_count = 0
+                    logger.debug(
+                        "stormguard_deescalation_blocked_boot_recovery_hold",
+                        current_state=self.state.name,
+                        target_state=new_state.name,
+                    )
+                    current_state = self.state
+                    return current_state
                 # De-escalation from any elevated state requires cooldown + N consecutive clears.
                 # P4 (2026-04-28): WARM now has its own cooldown gate. Previously the
                 # WARM branch fell through to ``cooldown_ok = True`` so de-escalation was
@@ -881,7 +909,7 @@ class StormGuard:
                 elif self.state >= StormGuardState.STORM:
                     cooldown_s_for_log = self._storm_cooldown_s
                     cooldown_ok = (now - self._storm_entry_ts) >= self._storm_cooldown_s
-                elif self.state >= StormGuardState.WARM:
+                else:
                     cooldown_s_for_log = self._warm_cooldown_s
                     # If ``_warm_entry_ts`` is 0.0 (never set, e.g. legacy state
                     # restored before P4), treat as immediate cooldown elapsed
@@ -889,9 +917,6 @@ class StormGuard:
                     # forever; new WARM entries always set the timestamp so
                     # this only matters during the upgrade window.
                     cooldown_ok = self._warm_entry_ts == 0.0 or (now - self._warm_entry_ts) >= self._warm_cooldown_s
-                else:
-                    cooldown_s_for_log = 0.0
-                    cooldown_ok = True
 
                 if cooldown_ok:
                     self._de_escalate_count += 1
@@ -1122,14 +1147,26 @@ class StormGuard:
         old_state_int = int(old_state) if isinstance(old_state, StormGuardState) else -1
         self.state = new_state
         self.last_state_change = time.monotonic()
+        for subscriber in self._state_subscribers:
+            try:
+                subscriber(int(new_state))
+            except Exception:
+                logger.exception("stormguard_state_subscriber_failed")
+        sink = self._state_sink
+        if sink is not None:
+            sink(int(new_state))
 
         # P1 fix: record intent to emit metrics/audit OUTSIDE the lock.
+        self._transition_seq += 1
+        transition_ts_ns = timebase.now_ns()
         self._pending_transition_emit.append(
             {
                 "old_state_int": old_state_int,
                 "new_state_int": int(new_state),
                 "old_name": old_name,
                 "new_name": new_state.name,
+                "transition_ts_ns": transition_ts_ns,
+                "trace_id": f"stormguard:{transition_ts_ns}:{self._transition_seq}",
                 "reason": reason,
             }
         )
@@ -1142,6 +1179,30 @@ class StormGuard:
             and self._on_halt_callback is not None
         )
         return old_state, should_fire
+
+    def add_state_sink(self, sink: Callable[[int], None]) -> Callable[[], None]:
+        with self._state_lock:
+            self._state_subscribers += (sink,)
+            sink(int(self.state))
+
+        def remove() -> None:
+            with self._state_lock:
+                self._state_subscribers = tuple(s for s in self._state_subscribers if s is not sink)
+
+        return remove
+
+    def set_state_sink(self, sink: Callable[[int], None] | None) -> None:
+        """Mirror every state transition into an external control word, synchronously.
+
+        The sink is called with the new state under ``_state_lock`` from
+        ``_transition`` (so a HALT reaches it before ``trigger_halt`` returns),
+        and once here with the current state. It must not block or take
+        locks: the compiled hot path installs a single release store.
+        """
+        with self._state_lock:
+            self._state_sink = sink
+            if sink is not None:
+                sink(int(self.state))
 
     def _emit_pending_transition(self) -> None:
         """Flush queued transition side-effects (metrics + audit) outside _state_lock.
@@ -1175,6 +1236,11 @@ class StormGuard:
         for entry in pending:
             new_state_int = entry["new_state_int"]
             old_state_int = entry["old_state_int"]
+            if StormGuardState.HALT in (new_state_int, old_state_int):
+                try:
+                    self._trace_sampler.emit_always(stage="halt_change", trace_id=entry["trace_id"], payload=entry)
+                except Exception as exc:
+                    logger.warning("stormguard_trace_emit_failed", stage="halt_change", error_type=type(exc).__name__)
             direction = "escalation" if new_state_int > old_state_int else "de_escalation"
 
             try:
@@ -1661,14 +1727,72 @@ class StormGuard:
         """Public API: check if a strategy is halt-exempt."""
         return strategy_id in self._halt_exempt_strategies
 
+    def set_halt_exempt_sink(
+        self,
+        sink: Callable[[str], None] | None,
+        on_failure: Callable[[str], None] | None = None,
+    ) -> None:
+        """Mirror every halt-exemption revocation into an external control word, synchronously.
+
+        The sink is called with the revoked strategy id under ``_state_lock`` from
+        ``revoke_halt_exemption``, after the exemption set changed and before the
+        revocation returns, so a compiled reader sees it on its next decision.
+        It must not block or take locks. A sink that raises never aborts the
+        revocation: the failure is logged and ``on_failure`` (same contract, same
+        thread) is called so the reader can fail closed; if that raises too it is
+        logged and the revocation still completes.
+        """
+        with self._state_lock:
+            self._halt_exempt_sink = sink
+            self._halt_exempt_failure_sink = on_failure
+
+    def _notify_halt_exempt_revoked(self, strategy_id: str) -> None:
+        for subscriber, failure_sink in self._exempt_subscribers:
+            try:
+                subscriber(strategy_id)
+            except Exception:
+                logger.exception("halt_exempt_subscriber_failed")
+                if failure_sink is not None:
+                    try:
+                        failure_sink(strategy_id)
+                    except Exception:
+                        logger.exception("halt_exempt_subscriber_failure_sink_failed")
+        sink = self._halt_exempt_sink
+        if sink is None:
+            return
+        try:
+            sink(strategy_id)
+        except Exception as exc:
+            logger.error("halt_exempt_sink_failed", strategy_id=strategy_id, error=repr(exc))
+            failure = self._halt_exempt_failure_sink
+            if failure is None:
+                return
+            try:
+                failure(strategy_id)
+            except Exception as failure_exc:
+                logger.error("halt_exempt_failure_sink_failed", strategy_id=strategy_id, error=repr(failure_exc))
+
+    def add_halt_exempt_sink(self, sink: Any, on_failure: Any = None) -> Callable[[], None]:
+        entry = (sink, on_failure)
+        with self._state_lock:
+            self._exempt_subscribers += (entry,)
+
+        def remove() -> None:
+            with self._state_lock:
+                self._exempt_subscribers = tuple(s for s in self._exempt_subscribers if s is not entry)
+
+        return remove
+
     def revoke_halt_exemption(self, strategy_id: str) -> bool:
         """Runtime kill switch: revoke halt-exempt status for a strategy.
 
-        Thread-safe. Uses frozenset replacement under lock.
+        Thread-safe. Uses frozenset replacement under lock; the halt-exempt sink
+        (set_halt_exempt_sink) has run before this returns.
         """
         with self._state_lock:
             if strategy_id in self._halt_exempt_strategies:
                 self._halt_exempt_strategies = self._halt_exempt_strategies - {strategy_id}
+                self._notify_halt_exempt_revoked(strategy_id)
                 logger.warning("halt_exempt_revoked", strategy_id=strategy_id)
                 return True
             return False
@@ -1744,6 +1868,7 @@ class StormGuard:
                 ("manual_latch", self._manual_latch_hold),
                 ("reconciliation", self._reconciliation_hold),
                 ("daily_loss", self._daily_loss_hold),
+                ("boot_recovery", self._boot_recovery_hold),
             )
             if held
         ]
@@ -1829,3 +1954,42 @@ class StormGuard:
     def manual_latch_hold(self) -> bool:
         """Whether the manual-latch hold is active (read-only)."""
         return self._manual_latch_hold
+
+    def engage_boot_recovery_halt(self, reason: str) -> None:
+        """Enter HALT and hold it until automatic restart recovery releases it.
+
+        The hold is set before the transition so no ``update()`` running on
+        another thread can de-escalate between the two. NEW is blocked by HALT;
+        CANCEL and reduce-only orders still pass ``_validate_locked``.
+
+        ``update()`` refuses to de-escalate HALT while the hold is set, the same
+        shape as the kill-switch and manual-latch holds. Only automatic restart
+        recovery (``execution/auto_recovery.py``) clears it, once every working
+        order is cancelled, the broker has quiesced, and the store matches the
+        broker; no operator action is involved. The blocked de-escalation is
+        logged at debug because it is the expected state of every boot tick.
+        Thread-safe.
+        """
+        with self._state_lock:
+            self._boot_recovery_hold = True
+        self.trigger_halt(reason)
+        logger.warning("stormguard_boot_recovery_hold_engaged", reason=reason)
+
+    def release_boot_recovery_hold(self) -> None:
+        """Clear the boot-recovery hold; HALT then de-escalates through ``update()``.
+
+        Release, not a forced transition: any other hold still in force
+        (kill switch, manual latch, daily loss, reconciliation) keeps HALT, and
+        the normal cooldown and consecutive-clear hysteresis still apply.
+        Thread-safe.
+        """
+        with self._state_lock:
+            old = self._boot_recovery_hold
+            self._boot_recovery_hold = False
+        if old:
+            logger.warning("stormguard_boot_recovery_hold_released", current_state=self.state.name)
+
+    @property
+    def boot_recovery_hold(self) -> bool:
+        """Whether the boot-recovery hold is active (read-only)."""
+        return self._boot_recovery_hold

@@ -902,3 +902,25 @@ def test_md_wal_fallback_done_callback_no_error_is_silent():
     with patch("hft_platform.services.market_data.logger") as mock_logger:
         MarketDataService._on_wal_fallback_done(mock_future)
         mock_logger.warning.assert_not_called()
+
+
+def test_direct_callback_pushes_hotpath_before_legacy_loop_handoff(mds_factory):
+    svc = mds_factory()
+    events = []
+    svc.loop = SimpleNamespace(call_soon_threadsafe=lambda *args: events.append("legacy"))
+    svc._hotpath_read_tsc = lambda: 123
+    svc._hotpath_ingress = lambda args, kwargs, stamp: events.append(("ring", stamp))
+    payload = SimpleNamespace(code="TMFL6", close=100, volume=1)
+    svc._on_shioaji_event("FUT", payload)
+    assert events == [("ring", 123), "legacy"]
+
+
+def test_direct_callback_keeps_legacy_when_packer_fails(mds_factory):
+    svc = mds_factory()
+    svc.loop = MagicMock()
+    svc._hotpath_read_tsc = lambda: 123
+    svc._hotpath_ingress = MagicMock(side_effect=ValueError("synthetic"))
+    payload = SimpleNamespace(code="TMFL6", close=100, volume=1)
+    svc._on_shioaji_event("FUT", payload)
+    svc.loop.call_soon_threadsafe.assert_called_once_with(svc._enqueue_raw, "FUT", payload)
+    assert svc._hotpath_ingress.call_count == 1
