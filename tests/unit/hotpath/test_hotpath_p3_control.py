@@ -660,3 +660,119 @@ def test_packer_stack_routes_market_through_ingress_without_engine_publish(pipel
     dispatch()
     assert market.call_args.kwargs == {"publish": True}
     assert rig.eng.events.depth() == 1
+
+
+def _order_event(rig, side, status):
+    from hft_platform.contracts.execution import OrderEvent
+
+    return OrderEvent(
+        order_id=f"order-{int(side)}",
+        strategy_id=rig.strat.strategy_id,
+        symbol="TMFL6",
+        status=status,
+        submitted_qty=1,
+        filled_qty=0,
+        remaining_qty=1,
+        price=200000000,
+        side=side,
+        ingest_ts_ns=rig.clock.wall,
+        broker_ts_ns=rig.clock.wall,
+        client_order_id=f"{rig.strat.strategy_id}:{int(side)}",
+    )
+
+
+def _quote_then_cancel_both_sides(rig, status_block):
+    """Quote both sides, then deliver both CANCELLED statuses the way ExecutionRouter.run does."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from hft_platform.contracts.execution import OrderStatus
+    from hft_platform.contracts.strategy import Side
+    from hft_platform.execution.normalizer import RawExecEvent
+    from hft_platform.execution.router import ExecutionRouter
+
+    router = ExecutionRouter(
+        SimpleNamespace(publish_nowait=lambda _e: None, publish_many_nowait=lambda _e: None),
+        asyncio.Queue(),
+        {},
+        rig.assembly.position_store,
+        lambda _sid, _oid: None,
+    )
+    router.hotpath_assembly = rig.assembly
+    _market(rig, 0)
+    assert (rig.pstate()["pend_b"], rig.pstate()["pend_s"]) == (1, 1)
+    assert rig.state_diff() == {}
+    for side in (Side.BUY, Side.SELL):
+        rig._run(rig.runner.process_event(_order_event(rig, side, OrderStatus.SUBMITTED)))
+    for side in (Side.BUY, Side.SELL):
+        cancelled = _order_event(rig, side, OrderStatus.CANCELLED)
+        router._admission_order_terminal(cancelled, RawExecEvent("order", {"status": status_block}, rig.clock.wall))
+        rig._run(rig.runner.process_event(cancelled))
+    rig.eng.drain()
+
+
+UNUSABLE_CANCEL_QUANTITIES = (
+    {"order_quantity": 0, "cancel_quantity": 1},
+    {"order_quantity": 1, "cancel_quantity": 0},
+    {},
+)
+
+
+@pytest.mark.parametrize("status_block", ({"order_quantity": 1, "cancel_quantity": 1}, *UNUSABLE_CANCEL_QUANTITIES))
+def test_shadow_mirrors_python_pending_release_on_every_cancel(pipeline, status_block):
+    rig = pipeline
+    _quote_then_cancel_both_sides(rig, status_block)
+    assert rig.state_diff() == {}
+    quotes = rig.strat._quotes_sent
+    rig.advance(2_000_000_000)
+    _market(rig, 1)
+    assert rig.strat._quotes_sent > quotes
+    assert rig.assembly.stack.comparator.mismatches == 0
+    assert rig.state_diff() == {}
+
+
+@pytest.mark.parametrize("status_block", UNUSABLE_CANCEL_QUANTITIES)
+def test_enforce_keeps_pending_when_a_cancel_reports_no_usable_quantity(pipeline, status_block):
+    rig = pipeline
+    _market(rig, 0)
+    rig.assembly.mode = "enforce"
+    rig.assembly.on_terminal_unconfirmed(
+        _order_event(rig, 0, 4),
+        order_quantity=status_block.get("order_quantity"),
+        cancel_quantity=status_block.get("cancel_quantity"),
+    )
+    rig.eng.drain()
+    assert rig.kstate()["pend_b"] == 1
+    assert rig.assembly.terminals_unconfirmed == 1
+
+
+def test_lockstep_mismatch_log_carries_both_decisions():
+    from structlog.testing import capture_logs
+
+    from hft_platform.hotpath import r47 as K
+    from hft_platform.hotpath.lockstep import LockstepComparator
+
+    reasons = []
+    comparator = LockstepComparator(reasons.append, 2)
+    comparator.expected(7, 0, ((K.IBK_NEW, 0, 386540000, 1),))
+    with capture_logs() as logs:
+        comparator.consume([[7, 0, K.IBK_CANCEL, 1, 0, 0], [7, 0, 0, 0, 0, 0]])
+    assert reasons == ["decision_mismatch:7:0"]
+    (entry,) = [row for row in logs if row["event"] == "hotpath_lockstep_mismatch"]
+    assert entry["python"] == [(K.IBK_NEW, 0, 386540000, 1)]
+    assert entry["kernel"] == [(K.IBK_CANCEL, 1, 0, 0)]
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    (
+        ({"status": {"order_quantity": 0, "cancel_quantity": 1}}, (0, 1)),
+        ({"status": {"order_quantity": "2"}}, (2, None)),
+        ({"order_quantity": 3, "cancel_quantity": 3}, (3, 3)),
+        ("Cancelled", (None, None)),
+    ),
+)
+def test_cancel_quantities_reports_what_the_status_carries(data, expected):
+    from hft_platform.execution.normalizer import ExecutionNormalizer, RawExecEvent
+
+    assert ExecutionNormalizer().cancel_quantities(RawExecEvent("order", data, 1)) == expected

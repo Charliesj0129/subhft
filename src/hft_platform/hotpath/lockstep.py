@@ -79,7 +79,7 @@ class LockstepComparator:
                 python = self._normalize(expected[0])
                 kernel = self._normalize(actual)
                 if python != kernel:
-                    self._fail(f"decision_mismatch:{key[0]}:{key[1]}")
+                    self._fail(f"decision_mismatch:{key[0]}:{key[1]}", python=python, kernel=kernel)
                     return
                 else:
                     self.matches += 1
@@ -90,14 +90,14 @@ class LockstepComparator:
             ):
                 self._fail("missing_decision")
 
-    def _fail(self, reason: str) -> None:
+    def _fail(self, reason: str, **decisions: list[Any]) -> None:
         self.mismatches += 1
         self._metric.inc()
         self.agreeing = 0
         self._python.clear()
         self._kernel.clear()
         self._complete.clear()
-        logger.error("hotpath_lockstep_mismatch", reason=reason, total=self.mismatches)
+        logger.error("hotpath_lockstep_mismatch", reason=reason, total=self.mismatches, **decisions)
         self._mismatch(reason)
 
     @staticmethod

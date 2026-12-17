@@ -370,6 +370,20 @@ class ExecutionNormalizer:
             return None
         return held - cancelled
 
+    def cancel_quantities(self, raw: RawExecEvent) -> tuple[int | None, int | None]:
+        """(order_quantity, cancel_quantity) as the status reports them; None when absent or not a whole number."""
+        d, _ = self._unwrap_data(raw)
+        if not isinstance(d, dict):
+            return None, None
+        status_payload = d.get("status")
+        holder = status_payload if isinstance(status_payload, dict) else d
+        fm = self.field_map
+        held, cancelled = (
+            next((self._whole_qty(holder[key]) for key in keys if key in holder), None)
+            for keys in (fm.order_quantity_keys(), fm.cancel_quantity_keys())
+        )
+        return held, cancelled
+
     def _record_unattributed_order(self, *, ord_no: str, seq_no: str, other_id: str, custom_field: str) -> None:
         """Count (and once per shape, describe) an order we cannot attribute.
 
