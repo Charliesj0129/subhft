@@ -53,8 +53,6 @@ def main() -> None:
         f"initial_position={POSITION} position_after_all_fills={position_after_all_fills}\n"
     )
     if shared is not None:
-        # Rejecting both orders or skipping the reservation would also leave
-        # zero pending after fills. Verify the intermediate state explicitly.
         if [cmd.cmd_id for cmd in commands] != [1] or shared.pending_quantities("X", "s") != (0, POSITION):
             raise SystemExit(1)
         for command in commands:

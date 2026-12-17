@@ -61,8 +61,6 @@ _AMBIGUOUS_MATCH = object()
 # this it is held like a failed lookup and released at the max hold.
 _STALE_RECANCEL_CAP = 3
 _UNKNOWN_TERMINAL_GRACE_NS = 5_000_000_000
-# Broker listings an UNKNOWN terminal hold with no broker order id may cost before it is handed to
-# automatic restart recovery: an id-less hold can never be matched against a listing.
 _UNKNOWN_EMPTY_ID_MAX_LISTINGS = 3
 # Keys whose claim left the expired-claim ledger unsettled (evicted, aged out). A
 # Trade that still comes for one is cancelled and its order marked finished, so
@@ -846,7 +844,6 @@ class OrderAdapter:
         for trade in trades:
             identities = self._broker_ids_of(trade)
             if not identities:
-                # A partially identified response cannot prove any held order gone.
                 return 0
             working |= identities
         retired = 0
@@ -5615,8 +5612,6 @@ class OrderAdapter:
                         try:
                             return await admission.authorize_send(cmd, partial(self._send_guard, cmd, admission))
                         except asyncio.CancelledError:
-                            # This await precedes SDK entry. A cancellation after it
-                            # returns is ambiguous and must keep its reservation.
                             self.reject_kernel_unsent(cmd)
                             self._resolve_gateway_reservation(cmd, "admission_cancelled")
                             raise

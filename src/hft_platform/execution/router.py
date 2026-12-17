@@ -203,7 +203,7 @@ class ExecutionRouter:
         # the step, and a restart inside that window re-processes fills that
         # were already applied -- double-counted positions. Named ``_seconds``
         # rather than ``_s`` so the float gate reads the unit off the name
-        # without a lint suppression.
+        # instead of off a ``# noqa`` nobody has to keep true.
         #
         # -inf, not 0.0: under the old wall clock, 0.0 meant "1970", i.e. always
         # longer ago than any interval. ``time.monotonic()`` counts from boot,
@@ -1369,8 +1369,6 @@ class ExecutionRouter:
                     in_flight = None
                     still_orphaned.append(fill)
                     failed += 1
-                    # A failed startup recovery must propagate reporting errors
-                    # after holding the uncertain fill. The finally block requeues the tail.
                     self.metrics.execution_router_errors_total.inc()
                     logger.error(
                         "recover_fill_gaps_on_fill_failed",

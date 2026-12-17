@@ -44,7 +44,6 @@ class OrderEvent:
     broker_ts_ns: int  # Broker event time
     client_order_id: str = ""  # Stable internal order key ("strategy_id:intent_id")
 
-    # A failed modification describes the request, not the resting order.
     rejected_operation: str = ""
 
 

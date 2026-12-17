@@ -34,6 +34,8 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from defusedxml import ElementTree as SafeET
+
 # Per-package line-rate floors (percent): measured minus 2 points, rounded
 # down (measured 2026-10-15, main tree; the
 # measured rate is in each comment). Bump these up as coverage improves; do
@@ -118,7 +120,6 @@ def _critical_coverage_complete(root: ET.Element) -> bool:
 
 
 def _domain(name: str) -> str:
-    # pytest-cov and a subsequent coverage xml export can use different roots.
     for prefix in ("src.hft_platform", "hft_platform"):
         if name == prefix:
             return "."
@@ -134,7 +135,7 @@ def main(coverage_path: Path, *, require_all: bool = False) -> int:
         return 2
 
     try:
-        root = ET.parse(coverage_path).getroot()
+        root = SafeET.parse(coverage_path).getroot()
     except ET.ParseError as exc:
         sys.stderr.write(f"ERROR: failed to parse {coverage_path}: {exc}" + "\n")
         return 2
