@@ -179,15 +179,8 @@ ci-parity-check: ## Every make target CI runs on a pull request is reached by pr
 hotpath-profile-check: ## Refuse hot-path shadow/enforce in any shipped profile that cannot pair the R47 lockstep
 	$(PY) scripts/check_hotpath_profiles.py
 
-.PHONY: p0-completion-check
-p0-completion-check: ## Fail if the inventory has outstanding local or production targets
-	$(PY) scripts/check_p0_evidence.py --require-complete
-
-p0-evidence-check: ## Verify P0 targets, status columns and command inputs
-	$(PY) scripts/check_p0_evidence.py
-
-harness-check: agent-docs-check suppressions-check p0-evidence-check hotpath-profile-check ci-parity-check comment-ratchet-check workflow-pipefail-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), P0 evidence, CI-parity of pr-ready, comment ratchet, workflow pipefail
-	tests=$$($(PY) scripts/harness_tests.py) && uv run pytest --no-cov -q -p no:cacheprovider $$tests
+.PHONY: p0-required-tests
+p0-required-tests: ## P0 tests the required_tests plugin must see run, by node id where a file is too slow to run whole
 	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider \
 		tests/unit/test_shared_admission.py tests/unit/test_admission_journal.py tests/unit/test_admission_release_adapter.py \
 		tests/unit/hotpath/test_hotpath_assembly.py::test_full_journal_blocks_arming_on_initial_build_and_roll \
@@ -210,6 +203,16 @@ harness-check: agent-docs-check suppressions-check p0-evidence-check hotpath-pro
 		tests/integration/test_execution_restart_recovery.py tests/integration/test_gateway_multi_runner.py \
 		tests/integration/test_order_risk_halt_pipeline.py tests/integration/test_risk_order_execution_pipeline.py
 	$(PY) scripts/roadmap/unit01_causal_probe.py
+
+.PHONY: p0-completion-check
+p0-completion-check: ## Fail if the inventory has outstanding local or production targets
+	$(PY) scripts/check_p0_evidence.py --require-complete
+
+p0-evidence-check: ## Verify P0 targets, status columns and command inputs
+	$(PY) scripts/check_p0_evidence.py
+
+harness-check: agent-docs-check suppressions-check p0-evidence-check p0-required-tests hotpath-profile-check ci-parity-check comment-ratchet-check workflow-pipefail-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), P0 evidence, CI-parity of pr-ready, comment ratchet, workflow pipefail
+	tests=$$($(PY) scripts/harness_tests.py) && uv run pytest --no-cov -q -p no:cacheprovider $$tests
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
 	$(PY) scripts/audit_broad_except.py
