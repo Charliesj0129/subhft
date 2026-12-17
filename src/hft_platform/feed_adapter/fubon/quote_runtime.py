@@ -643,22 +643,35 @@ class FubonQuoteRuntime:
         self.log.info("Starting Fubon quote watchdog", timeout_s=timeout_s)
 
         def _watch() -> None:
+            """Warn when no data arrives within timeout_s; one bad iteration is logged and the loop goes on.
+
+            An uncaught error here used to leave the runtime with no "no data" warning until the next
+            restart (HFT-T001).
+            """
             # Bound to the generation it was started in: stop() may not outlast a sleeping
             # thread (its join times out), and a restart sets _running again, so without the
             # generation check the old thread would keep running next to the new one.
             while self._running:
                 time.sleep(timeout_s)
-                if not self._running or self._generation != generation:
-                    break
-                last = self._last_data_ts
-                if last <= 0:
-                    continue
-                gap = time.monotonic() - last
-                if gap >= timeout_s:
-                    self.log.warning(
-                        "Fubon quote watchdog: no data",
-                        gap_s=round(gap, 3),
-                        timeout_s=timeout_s,
+                try:
+                    if not self._running or self._generation != generation:
+                        break
+                    last = self._last_data_ts
+                    if last <= 0:
+                        continue
+                    gap = time.monotonic() - last
+                    if gap >= timeout_s:
+                        self.log.warning(
+                            "Fubon quote watchdog: no data",
+                            gap_s=round(gap, 3),
+                            timeout_s=timeout_s,
+                        )
+                except Exception as exc:
+                    self.log.error(
+                        "fubon_quote_watchdog_iteration_failed",
+                        error_type=type(exc).__name__,
+                        error=str(exc),
+                        exc_info=True,
                     )
 
         self._watchdog_thread = threading.Thread(
