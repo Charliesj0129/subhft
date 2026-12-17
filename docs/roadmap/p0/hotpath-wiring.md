@@ -192,6 +192,12 @@ its full flag to the current engine. Journal exhaustion and ingress faults
 block arming, kernel NEW emission and queued NEW admission on the event loop.
 These checks do not revoke an order already accepted by the adapter.
 
+A CANCELLED status is trusted only when it carries `order_quantity` equal to the submitted quantity and a
+positive `cancel_quantity`. Without them the fill count is unknown: shadow releases the R47 pending slot as
+Python R47 does, enforce keeps it. The first occurrence of each quantity pair is logged as
+`hotpath_terminal_unconfirmed`. Clean shadow lockstep while that event appears does not show that enforce
+would keep quoting.
+
 `_dispatch_on_loop` checks the arm generation before calling
 `SharedAdmission.admit` and handing the command to the Python order adapter.
 The adapter waits for the separate Python admission journal before its first
