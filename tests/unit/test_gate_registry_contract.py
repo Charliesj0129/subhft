@@ -59,8 +59,8 @@ def _ci_make_targets(workflow):
     for job in workflow["jobs"].values():
         for step in job.get("steps", []):
             command = step.get("run", "").strip()
-            if re.fullmatch(r"make(?:[ \t]+[\w.-]+)+", command):
-                yield from command.split()[1:]
+            if re.fullmatch(r"make(?:[ \t]+(?:[\w.-]+|[A-Z_]+=\S+))+", command):
+                yield from (word for word in command.split()[1:] if "=" not in word)
 
 
 def _prerequisites(target):
