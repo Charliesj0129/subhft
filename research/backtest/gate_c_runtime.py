@@ -10,7 +10,7 @@ from hft_platform.alpha.gate_c_runtime import GateCMakerRuntime, GateCRuntime, G
 def _build_maker_runtime() -> GateCMakerRuntime:
     from research.backtest.cost_models import load_cost_profile
     from research.backtest.fill_models import QueueDepletionFill
-    from research.backtest.maker_engine import ClickHouseSource, LatencyProfile, MakerEngine
+    from research.backtest.maker_engine import STRATEGY_EVENT_FIELDS, ClickHouseSource, LatencyProfile, MakerEngine
     from research.backtest.rolled_series import schedule_from_source
 
     return GateCMakerRuntime(
@@ -20,6 +20,7 @@ def _build_maker_runtime() -> GateCMakerRuntime:
         latency_profile=LatencyProfile,
         maker_engine=MakerEngine,
         rolled_schedule=schedule_from_source,
+        strategy_fields=STRATEGY_EVENT_FIELDS,
     )
 
 

@@ -2,11 +2,11 @@
 
 Every gate check reports one ``Outcome``; ``derive_verdict`` is the only place
 that maps a set of outcomes to a research ``Verdict`` (ADR-005, verdict rules
-v1). A KILL needs a *powered* failure: a candidate whose blocking checks could
+v2). A KILL needs a *powered* failure: a candidate whose blocking checks could
 not be measured, or were measured on too little data, is not dead, and a run
 whose checks errored has no verdict at all.
 
-Rules v1, applied to the blocking checks only::
+Rules v2, applied to the blocking checks only::
 
     any ERROR, or NOT_APPLICABLE the profile does not defer -> INVALID
     FAIL, powered                                          -> KILL
@@ -15,10 +15,18 @@ Rules v1, applied to the blocking checks only::
     FAIL underpowered, or INSUFFICIENT_SAMPLE without n    -> INCONCLUSIVE
     otherwise                                              -> PASS
 
-A FAIL is powered when the check says so (``powered``); otherwise the run's
-sample gate (``min_sample_size``) stands in: a FAIL counts as powered only when
-that gate passed. Callers that have already established the sample (Gate D runs
-only on a Gate C PASS) pass ``powered=True``.
+An INCONCLUSIVE reason reads ``<check>:underpowered`` when more data could
+decide it and ``<check>:not_robust`` when a robustness check failed: the
+sample's shape, not its size, is what blocks the PASS.
+
+A FAIL is powered when both hold: the run's sample gate (``min_sample_size``)
+passed, and the check's own evidence test, when it has one, says the failure
+is powered (``powered``; see ``_sub_gates/power.py``). A check with no evidence
+test relies on the sample gate alone. Callers that have already established
+the sample (Gate D runs only on a Gate C PASS) pass ``powered=True``.
+
+v1 differed in one place: no check carried an evidence test, so every FAIL was
+powered once the sample gate passed.
 """
 
 from __future__ import annotations
@@ -28,7 +36,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-VERDICT_RULES_VERSION = "v1"
+VERDICT_RULES_VERSION = "v2"
 SAMPLE_GATE = "min_sample_size"
 
 
@@ -162,7 +170,7 @@ def _classify(
         return "error", None
     if outcome is Outcome.FAIL:
         entry_powered = entry.get("powered")
-        is_powered = sample_powered if entry_powered is None else bool(entry_powered)
+        is_powered = sample_powered and (entry_powered is None or bool(entry_powered))
         return ("killed" if is_powered else "underpowered"), None
     metrics = entry.get("metrics") or {}
     required_n = _int_or_none(metrics.get("required_n"))
@@ -180,7 +188,7 @@ def derive_verdict(
     deferrable: Mapping[str, str] | None = None,
     powered: bool | None = None,
 ) -> VerdictResult:
-    """Map check outcomes to one verdict under rules v1.
+    """Map check outcomes to one verdict under rules v2.
 
     ``entries`` are check dicts (``name``, ``outcome`` or ``passed``,
     ``metrics``, optional ``powered``). Only names in ``blocking`` decide the
@@ -203,6 +211,7 @@ def derive_verdict(
     buckets: dict[str, list[str]] = {}
     obligations: list[tuple[str, str]] = []
     failing: list[str] = []
+    not_robust: set[str] = set()
     required: list[int] = []
     for name, outcome, entry in resolved:
         if name not in blocking_names or outcome is Outcome.PASS:
@@ -213,6 +222,9 @@ def derive_verdict(
             continue
         failing.append(name)
         buckets.setdefault(bucket, []).append(name)
+        evidence = entry.get("evidence")
+        if outcome is Outcome.FAIL and isinstance(evidence, Mapping) and evidence.get("kind") == "robustness":
+            not_robust.add(name)
         if required_n is not None:
             required.append(required_n)
 
@@ -238,5 +250,8 @@ def derive_verdict(
     if "more_days" in buckets:
         return _result(Verdict.NEEDS_MORE_DAYS, buckets["more_days"], max(required))
     if "underpowered" in buckets:
-        return _result(Verdict.INCONCLUSIVE, [f"{n}:underpowered" for n in buckets["underpowered"]])
+        return _result(
+            Verdict.INCONCLUSIVE,
+            [f"{n}:{'not_robust' if n in not_robust else 'underpowered'}" for n in buckets["underpowered"]],
+        )
     return _result(Verdict.PASS, [])

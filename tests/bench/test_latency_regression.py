@@ -61,6 +61,10 @@ class TestRiskEvaluateLatency:
 
     def test_evaluate_p99_under_threshold(self, risk_engine: RiskEngine) -> None:
         intent = make_bench_intent()
+        decision = risk_engine.evaluate(intent)
+        assert decision.approved, (
+            f"benchmark intent was rejected ({decision.reason_code}); the gate must time the approval path"
+        )
 
         # Warm up
         for _ in range(100):
@@ -86,6 +90,11 @@ class TestRiskEvaluateLatency:
             tif=TIF.LIMIT,
             timestamp_ns=timebase.now_ns(),
             target_order_id="order-1",
+        )
+
+        decision = risk_engine.evaluate(cancel_intent)
+        assert decision.approved, (
+            f"benchmark CANCEL was rejected ({decision.reason_code}); the gate must time the approval path"
         )
 
         for _ in range(50):

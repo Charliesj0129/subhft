@@ -15,6 +15,7 @@ from hft_platform.recorder._loader_common import (
     logger,
     timebase,
 )
+from hft_platform.recorder._loader_replay import dedup_settings, replay_content_hash
 from hft_platform.recorder.schema import apply_schema, ensure_price_scaled_views
 from hft_platform.utils import jsonfast
 
@@ -33,7 +34,9 @@ def connect(svc: Any) -> None:
         try:
             apply_schema(svc.ch_client)
         except Exception as e:
-            logger.error("Schema initialization failed", error=str(e))
+            logger.error("Schema initialization failed; replay deferred", error=str(e))
+            svc.ch_client = None
+            return
         try:
             ensure_price_scaled_views(svc.ch_client)
         except Exception as e:
@@ -92,8 +95,12 @@ def insert_with_retry(
     data: list,
     table_alias: str,
     row_count: int,
+    dedup_token: str | None = None,
 ) -> bool:
     """Insert *data* into ClickHouse with retry logic.
+
+    With a *dedup_token* every attempt carries the same token, so an attempt whose
+    response was lost after ClickHouse stored the block cannot store it twice.
 
     Returns ``True`` on success, ``False`` if all retries failed.
     """
@@ -102,10 +109,11 @@ def insert_with_retry(
 
     if svc.ch_client and data:
         last_error = None
+        insert_options = {} if dedup_token is None else {"settings": dedup_settings(dedup_token)}
         for attempt in range(svc._insert_max_retries):
             try:
                 with svc._ch_lock:
-                    svc.ch_client.insert(full_table_name, data, column_names=cols)
+                    svc.ch_client.insert(full_table_name, data, column_names=cols, **insert_options)
                 logger.info("Inserted batch", table=table_alias, count=row_count)
                 if svc.metrics:
                     if hasattr(svc.metrics, "recorder_insert_batches_total"):
@@ -177,8 +185,8 @@ def is_duplicate(svc: Any, table: str, content_hash: str) -> bool:
         raise ConnectionError("WAL dedup lookup failed; replay deferred") from exc
 
 
-def record_dedup(svc: Any, table: str, content_hash: str, row_count: int) -> None:
-    """Record WAL content hash after successful insert."""
+def record_dedup(svc: Any, table: str, content_hash: str, row_count: int) -> bool:
+    """Acknowledge the marker before allowing the source to be archived."""
     try:
         with svc._ch_lock:
             svc.ch_client.insert(
@@ -186,8 +194,12 @@ def record_dedup(svc: Any, table: str, content_hash: str, row_count: int) -> Non
                 [[table, content_hash, row_count, timebase.now_ns()]],
                 column_names=["table_name", "hash", "row_count", "ts"],
             )
+        return True
     except Exception as e:
-        logger.warning("Failed to record dedup hash", error=str(e))
+        logger.warning("Failed to record dedup hash; replay deferred", error=str(e))
+        if svc.metrics:
+            svc.metrics.wal_replay_errors_total.labels(type="dedup_marker_failed").inc()
+        return False
 
 
 def insert_with_dedup(svc: Any, target_table: str, rows: list, fname: str) -> bool:
@@ -217,9 +229,14 @@ def insert_with_dedup(svc: Any, target_table: str, rows: list, fname: str) -> bo
                 hash=content_hash,
             )
             return True
-        success = svc.insert_batch(target_table, rows)
+        token = replay_content_hash.set(content_hash)
+        try:
+            success = svc.insert_batch(target_table, rows)
+        finally:
+            replay_content_hash.reset(token)
         if success:
-            svc._record_dedup(target_table, content_hash, len(rows))
+            if svc._record_dedup(target_table, content_hash, len(rows)) is False:
+                return False
         return success
     else:
         return svc.insert_batch(target_table, rows)

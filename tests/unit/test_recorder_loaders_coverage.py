@@ -377,7 +377,7 @@ class TestConnect:
             patch("hft_platform.recorder._loader_ch.apply_schema", side_effect=RuntimeError("schema fail")),
         ):
             connect(svc)
-        assert svc.ch_client is mock_client
+        assert svc.ch_client is None
 
     def test_connect_view_repair_failure_does_not_crash(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)
@@ -479,13 +479,13 @@ class TestDedupHelpers:
     def test_record_dedup_success(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)
         svc.ch_client.insert = MagicMock()
-        record_dedup(svc, "orders", "hash123", 5)
+        assert record_dedup(svc, "orders", "hash123", 5) is True
         svc.ch_client.insert.assert_called_once()
 
     def test_record_dedup_handles_exception(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)
         svc.ch_client.insert = MagicMock(side_effect=RuntimeError("fail"))
-        record_dedup(svc, "orders", "hash123", 5)
+        assert record_dedup(svc, "orders", "hash123", 5) is False
         svc.ch_client.insert.assert_called_once()
 
     def test_insert_with_dedup_empty_rows(self, tmp_path) -> None:

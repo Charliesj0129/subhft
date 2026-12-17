@@ -110,3 +110,14 @@ defects:
     components: [mining.gp]
     fix_commit: null
     fixed_in: "#552 (open)"
+
+  - id: maker-core-drawdown-running-peak
+    summary: >-
+      MakerEngine reported max_drawdown as each fall over the running peak of
+      cumulative PnL at that moment, floored at 1e-9, so a run that lost before
+      it was ever ahead reported the loss times 1e9 and the blocking Gate C
+      core check gate_c.max_drawdown failed whatever the run earned later
+      (ADR-010). Fixed on branch fix/maker-core-drawdown; open until merged.
+    components: [gate_c.maker]
+    fix_commit: null
+    fixed_in: "ADR-010 (branch fix/maker-core-drawdown, not merged)"

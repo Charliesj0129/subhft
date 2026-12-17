@@ -27,7 +27,14 @@ import structlog
 import yaml
 
 from hft_platform.alpha import shadow_parity
-from hft_platform.alpha.evidence import EvidenceWriter, GovernedRunRefused, RunMode, is_sealed, require_governed
+from hft_platform.alpha.evidence import (
+    EvidenceWriter,
+    GovernedRunRefused,
+    RunMode,
+    is_sealed,
+    require_governed,
+    rerun_refusal,
+)
 from hft_platform.alpha.outcomes import Outcome, Verdict, VerdictResult, derive_verdict, resolve_outcome
 from hft_platform.alpha.provenance import file_sha256, git_state
 from hft_platform.core import timebase
@@ -200,6 +207,8 @@ def promote_alpha(config: PromotionConfig) -> PromotionResult:  # noqa: C901
     if not scorecard_path.exists():
         raise FileNotFoundError(f"scorecard not found: {scorecard_path}")
 
+    if refusal := rerun_refusal(scorecard_path):
+        raise PromotionError(refusal)
     writer, commit = _governed_promotion_writer(config, root, scorecard_path)
     _verify_sealed_scorecard(scorecard_path)
     scorecard = json.loads(scorecard_path.read_text())
