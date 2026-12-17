@@ -231,7 +231,7 @@ services:
         max-file: "10"
 
   clickhouse:
-    image: clickhouse/clickhouse-server:25.12.3
+    image: clickhouse/clickhouse-server:25.12.11.4
     container_name: clickhouse
     restart: unless-stopped
     environment:
