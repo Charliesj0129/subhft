@@ -33,7 +33,7 @@ def _load_interpreted():
             sys.modules.pop(name, None)
         for short, name in zip(names, qualified, strict=True):
             loaded[short] = importlib.import_module(name)
-        for module in (loaded["ring"], loaded["kernel"]):
+        for module in (loaded["ring"], loaded["risk"], loaded["kernel"]):
             module.load_acquire = lambda a, i: a[i]
             module.store_release = lambda a, i, value: a.__setitem__(i, value)
             module.rdtsc = lambda: 1
@@ -61,6 +61,7 @@ def interpreted(compiled_kernels):
 
 @pytest.fixture(scope="module")
 def prepared(interpreted):
+    """Warm the omitted-default Numba drain specialization outside the test timeout."""
     engine = HotPathEngine(
         ["TMFL6"],
         [10_000],
@@ -77,6 +78,7 @@ def prepared(interpreted):
         command_capacity=16,
         feedback_capacity=16,
     )
+    kernel.drain(*engine._args(), 0)
     open_risk(engine)
     engine.set_clock(1_800_000_000_000_000_000, 1_000_000_000_000)
     books, imb = lob.new_books(1)
@@ -122,6 +124,9 @@ def _equal_args(left, right, *, command_index=None):
             if index == command_index:
                 a, b = a.copy(), b.copy()
                 a[:, L.CMD_DONE_TSC] = b[:, L.CMD_DONE_TSC] = 0
+                a[:, L.CMD_T0_TSC] = b[:, L.CMD_T0_TSC] = 0
+                a[:, L.CMD_R47_T0] = b[:, L.CMD_R47_T0] = 0
+                a[:, L.CMD_R47_T1] = b[:, L.CMD_R47_T1] = 0
             np.testing.assert_array_equal(a, b)
         else:
             assert a == b
@@ -300,7 +305,8 @@ def test_interpreted_kernel_drains_match_compiled(prepared, interpreted, scenari
     if scenario == "rejected":
         assert a[14][r47.G_REJECT] > 0
     if scenario == "slow":
-        assert a[14][r47.G_SLOW] > 0
+        assert a[14][r47.G_SLOW] == 0, "an unresolved row is rejected in the kernel, never handed to Python"
+        assert a[14][r47.G_REJECT] > 0
     if scenario == "full":
         assert a[14][r47.G_CMD_FULL] > 0
     if scenario == "stale":
@@ -387,6 +393,7 @@ def test_interpreted_emit_intents_full_ring_match_compiled(prepared, interpreted
         args[19][0, r47.IB_KIND] = r47.IBK_NEW
         args[19][0, r47.IB_SIDE] = L.SIDE_BUY
         args[19][0, r47.IB_PRICE] = 100_000
+        args[19][0, r47.IB_QTY] = 1
         args[8][0, r47.ST_PEND_B] = 1
         if scenario == "rejected":
             args[17][risk.K_TRADING_ENABLED] = 0
@@ -417,7 +424,9 @@ def test_interpreted_emit_intents_full_ring_match_compiled(prepared, interpreted
     _equal_args(a, b, command_index=20)
     assert a[14][r47.G_CMD_FULL] > 0
     assert a[8][0, r47.ST_PEND_B] == 0
-    assert a[14][r47.G_SLOW if scenario == "slow" else r47.G_REJECT] == 1
+    assert a[14][r47.G_FAULT] == 2, "a full ring latches the fault at the pre-check and again at the lost reject"
+    assert a[14][r47.G_REJECT] == 1
+    assert a[14][r47.G_SLOW] == 0, "a latched fault rejects the NEW before risk could hand it to the slow path"
 
 
 def test_interpreted_hot_loop_stopped_matches_compiled(prepared, interpreted):

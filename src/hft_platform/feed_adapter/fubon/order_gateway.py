@@ -25,14 +25,22 @@ it were an order.  Cancel and modify act on a ``FutOptOrderResult`` (what
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from structlog import get_logger
 
+from hft_platform.feed_adapter.fubon.open_orders import (
+    OPEN_ORDER_MARKETS,
+    FubonOrderRecord,
+    OrderState,
+    normalize_order_result,
+)
 from hft_platform.feed_adapter.fubon.order_codec import (
     FubonOrderAlreadyFilledError,
     FubonOrderCodec,
+    FubonSdkResultError,
     encode_user_def,
     format_scaled_price,
     unwrap_sdk_result,
@@ -176,10 +184,85 @@ class FubonOrderGateway:
         """Alias of :meth:`place_order` (futures/options is the only order path)."""
         return self.place_order(*args, **kwargs)
 
+    def list_orders(self, markets: Sequence[str] | None = None) -> list[FubonOrderRecord]:
+        """Today's orders in *markets* (default: all four futopt markets), each with its state. Read-only.
+
+        Every market is queried and the answers are merged by order and sequence number; where two
+        answers for one order disagree the one that is not closed is kept. Any failed or malformed
+        answer fails the whole listing: a market that could not be read is not an empty market.
+
+        Raises:
+            NotImplementedError: no SDK.
+            RuntimeError: no trading account (login has not completed).
+            ValueError: an unknown market name.
+            FubonSdkResultError: the SDK reported failure, or its data is not a list.
+        """
+        sdk = self._require_sdk("list_orders")
+        account = self._require_account("list_orders")
+        names = tuple(markets) if markets else OPEN_ORDER_MARKETS
+        start_ns = time.perf_counter_ns()
+        keyed: dict[tuple[str, str], FubonOrderRecord] = {}
+        anonymous: list[FubonOrderRecord] = []
+        try:
+            for name in names:
+                rows = unwrap_sdk_result(
+                    sdk.futopt.get_order_results(account, self._codec.encode_futopt_market_type(name)),
+                    "get_order_results",
+                )
+                if not isinstance(rows, list | tuple):
+                    raise FubonSdkResultError(f"get_order_results({name}): expected a list, got {type(rows).__name__}")
+                for row in rows:
+                    record = normalize_order_result(row, queried_market=name)
+                    if not (record.order_no or record.seq_no):
+                        anonymous.append(record)
+                        continue
+                    key = (record.order_no, record.seq_no)
+                    held = keyed.get(key)
+                    if held is None or (held.state is OrderState.CLOSED and record.state is not OrderState.CLOSED):
+                        keyed[key] = record
+        except Exception as exc:
+            self.log.error(
+                "fubon_list_orders_failed",
+                error=str(exc),
+                elapsed_us=(time.perf_counter_ns() - start_ns) / 1000,
+            )
+            raise
+        records = [*keyed.values(), *anonymous]
+        states = [record.state for record in records]
+        unknown = states.count(OrderState.UNKNOWN)
+        self.log.info(
+            "fubon_list_orders",
+            total=len(records),
+            open=states.count(OrderState.OPEN),
+            unknown=unknown,
+            closed=states.count(OrderState.CLOSED),
+            elapsed_us=(time.perf_counter_ns() - start_ns) / 1000,
+        )
+        if unknown:
+            self.log.warning(
+                "fubon_list_orders_unknown_status",
+                count=unknown,
+                status_codes=sorted({str(r.status_code) for r in records if r.state is OrderState.UNKNOWN}),
+            )
+        return records
+
+    def list_open_orders(self) -> list[FubonOrderRecord]:
+        """The orders that may still rest at the broker: open and unknown ones, never a closed one.
+
+        An empty list means every market answered and every order of the day is proven closed, which
+        is what automatic restart recovery needs before it rearms. Each record can be passed to
+        :meth:`cancel_order`.
+
+        Raises:
+            Whatever :meth:`list_orders` raises: a broker that cannot answer is never read as "no orders".
+        """
+        return [record for record in self.list_orders() if record.state is not OrderState.CLOSED]
+
     def _resolve_order_result(self, trade: Any, op: str) -> Any:
         """Return the ``FutOptOrderResult`` the SDK needs for cancel/modify.
 
-        Accepts the object ``place_order`` returned (has ``order_no``/``seq_no``) as is.
+        Accepts the object ``place_order`` returned (has ``order_no``/``seq_no``) as is, and the
+        record :meth:`list_open_orders` returned by way of the SDK row it carries.
         A bare order-number string, or an object that only has ``order_id``, is
         looked up in today's order results.
 
@@ -187,6 +270,10 @@ class FubonOrderGateway:
             TypeError: *trade* carries no order identity.
             ValueError: the order number is not among today's order results.
         """
+        if isinstance(trade, FubonOrderRecord):
+            if trade.raw is not None:
+                return trade.raw
+            trade = trade.order_no
         if not isinstance(trade, str) and (
             getattr(trade, "order_no", None) is not None or getattr(trade, "seq_no", None) is not None
         ):

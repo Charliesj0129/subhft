@@ -304,6 +304,7 @@ class QuoteConnectionPool:
 
     __slots__ = (
         "_clients",
+        "_hotpath_ingress",
         "_reset_router",
         "_shard_dir",
         "_shard_paths",
@@ -437,6 +438,7 @@ class QuoteConnectionPool:
         self._shard_dir = tempfile.mkdtemp(prefix="hft_quote_pool_")
         self._shard_paths: list[str] = []
         self._clients: list[Any] = []
+        self._hotpath_ingress: Any = None
 
         for group_id in range(num_conns):
             shard_path = os.path.join(self._shard_dir, f"symbols_group_{group_id}.yaml")
@@ -454,6 +456,11 @@ class QuoteConnectionPool:
     @property
     def num_conns(self) -> int:
         return self._num_conns
+
+    def set_hotpath_ingress(self, ingress: Any) -> None:
+        self._hotpath_ingress = ingress
+        for facade in self._clients:
+            facade.set_hotpath_ingress(ingress)
 
     def cleanup_shards(self) -> None:
         if self._shard_dir and os.path.isdir(self._shard_dir):
@@ -480,6 +487,8 @@ class QuoteConnectionPool:
                 config_path=self._shard_paths[group_id],
                 shioaji_config=per_conn_cfg,
             )
+            if self._hotpath_ingress is not None:
+                facade.set_hotpath_ingress(self._hotpath_ingress)
             # Inject conn_id onto the inner client so subscription_manager log
             # emitters can bind it without reaching back into the pool.
             try:

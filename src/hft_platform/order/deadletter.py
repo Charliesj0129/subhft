@@ -62,6 +62,7 @@ class RejectionReason(str, Enum):
     # nothing bound, past the phantom TTL (``release_stale_phantom_pendings``).
     OUTCOME_UNRESOLVED = "outcome_unresolved"
     LIVE_ORDER_CAPACITY = "live_order_capacity"
+    ORDER_TOKEN_UNAVAILABLE = "order_token_unavailable"
     UNKNOWN = "unknown"
 
 

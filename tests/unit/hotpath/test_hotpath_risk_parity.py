@@ -52,13 +52,14 @@ from hft_platform.hotpath.layout import (
     CMD_DEADLINE_MONO,
     CMD_DECISION_PRICE,
     CMD_KIND,
+    CMD_QTY,
     CMD_REASON,
     CMD_SG_STATE,
     OP_NEW,
     OP_REJECT,
     OP_SLOW_INTENT,
 )
-from hft_platform.hotpath.r47 import CF_TTL_NS, G_CMD_ID, IB_KIND, IB_PRICE, IB_SIDE, IBK_NEW
+from hft_platform.hotpath.r47 import CF_TTL_NS, G_CMD_ID, IB_KIND, IB_PRICE, IB_QTY, IB_SIDE, IBK_NEW
 from hft_platform.hotpath.ring import TAIL
 from hft_platform.recorder import audit as audit_mod
 from hft_platform.risk import engine as risk_engine_mod
@@ -246,6 +247,9 @@ class Outcome:
     cmd_seq_step: int = 0
 
 
+FAIL_CLOSED_CODES = {hr.R_STALE_CONTROL, hr.R_UNRESOLVED, hr.R_OVERFLOW, hr.R_DL_UNCERTAIN}
+
+
 def expected_reason(code: int, sym: str, aux0: int, aux1: int) -> str:
     if code == hr.R_PRICE_CAP:
         return f"PRICE_EXCEEDS_CAP({sym}): {aux0} > {aux1}"
@@ -299,7 +303,7 @@ def _assert_parity(out: Outcome) -> None:
             python_code = hr.R_PRICE_ZERO if case.price <= 0 else hr.R_QTY_ZERO
             assert decision.reason_code == hr.REASON_TEXT[python_code], f"python={decision.reason_code!r}. {ctx}"
             if out.row is not None:
-                _assert_command_row(out, ctx)
+                assert (int(out.row[CMD_KIND]), int(out.row[CMD_REASON])) == (OP_REJECT, python_code), ctx
             return
         want = expected_reason(code, case.sym, out.aux0, out.aux1)
         assert decision.reason_code.startswith(hr.REASON_TEXT[code]), f"python={decision.reason_code!r}. {ctx}"
@@ -311,12 +315,14 @@ def _assert_parity(out: Outcome) -> None:
 def _assert_command_row(out: Outcome, ctx: str) -> None:
     row, code = out.row, out.code
     kind = int(row[CMD_KIND])
+    assert int(row[CMD_QTY]) == out.case.qty, f"command qty {row[CMD_QTY]} != intent qty {out.case.qty}. {ctx}"
     if code == hr.R_OK:
         assert kind == OP_NEW, ctx
         cmd = out.cmd
         assert cmd is not None, ctx
         assert out.cmd_seq_step == 1, f"kernel advanced the command sequence by {out.cmd_seq_step}. {ctx}"
         assert int(cmd.cmd_id) == out.before["cmd_id"] + 1, ctx
+        assert int(row[CMD_QTY]) == int(cmd.intent.qty), f"qty {row[CMD_QTY]} vs {cmd.intent.qty}. {ctx}"
         assert int(row[CMD_CREATED_NS]) == int(cmd.created_ns), f"created_ns {row[CMD_CREATED_NS]} vs {cmd.created_ns}"
         assert int(row[CMD_DEADLINE_MONO]) == int(cmd.deadline_ns), (
             f"deadline {row[CMD_DEADLINE_MONO]} vs {cmd.deadline_ns}"
@@ -324,8 +330,19 @@ def _assert_command_row(out: Outcome, ctx: str) -> None:
         assert int(row[CMD_SG_STATE]) == int(cmd.storm_guard_state), ctx
         assert int(row[CMD_DECISION_PRICE]) == int(cmd.decision_price), ctx
     elif code >= hr.SLOW_FIRST:
-        assert kind == OP_SLOW_INTENT, ctx
-        assert int(row[CMD_REASON]) == code, ctx
+        assert kind != OP_SLOW_INTENT, f"emit_intents handed a NEW to the slow path (P5 decides it exactly). {ctx}"
+        if kind == OP_NEW:
+            assert out.decision.approved, f"kernel emitted OP_NEW for a slow-code case Python rejected. {ctx}"
+            assert out.cmd is not None and out.cmd_seq_step == 1, ctx
+            if out.before["sg_state"] == out.after["sg_state"]:
+                assert int(row[CMD_SG_STATE]) == int(out.cmd.storm_guard_state), ctx
+        else:
+            assert kind == OP_REJECT, ctx
+            reason = int(row[CMD_REASON])
+            assert out.decision.approved is False or reason in FAIL_CLOSED_CODES, (
+                f"kernel rejected {hr.REASON_TEXT[reason]} but Python approved. {ctx}"
+            )
+            assert out.cmd_seq_step == 0, ctx
     else:
         assert kind == OP_REJECT, ctx
         assert (int(row[CMD_REASON]), int(row[CMD_AUX0]), int(row[CMD_AUX1])) == (code, out.aux0, out.aux1), ctx
@@ -338,6 +355,7 @@ class Rig:
         self.name = name
         self.clock = _Clock()
         mp.setattr(timebase, "now_ns", lambda: self.clock.wall)
+        mp.setattr(timebase, "monotonic_ns", lambda: self.clock.mono)
         mp.setattr(risk_engine_mod, "time", _TimeShim(self.clock))
         mp.setattr(control_mod, "time", _TimeShim(self.clock))
         mp.setattr(audit_mod, "get_audit_writer", lambda *a, **k: _NullAudit())
@@ -439,8 +457,9 @@ class Rig:
         )
 
     def reset_python_state(self, case: Case) -> None:
-        """Put every Python-side input of the decision into the state the case describes."""
+        """Start an independent armed risk case, including the HALT-disarmed kernel latch."""
         c, d = case, case.dl
+        self.hp.ctl[hr.K_TRADING_ENABLED] = 1
         eval_wall = c.wall
         self.clock.wall, self.clock.mono = eval_wall, MONO_BASE + c.delta
         self.sg.state = StormGuardState(c.sg_state)
@@ -469,6 +488,7 @@ class Rig:
         dl._unrealized_stale = d.stale
         dl._last_consistent_total_pnl = d.last_total
         dl._last_consistent_ts_ns = eval_wall - GRACE_NS + d.grace_g
+        dl._last_consistent_mono_ns = MONO_BASE - GRACE_NS + d.grace_g
         dl.halt_triggered = d.halt
         dl._halt_reason = "DAILY_LOSS_LIMIT" if d.halt else ""
         dl._halt_release_pending = False
@@ -494,6 +514,7 @@ class Rig:
     def run(self, case: Case, via: str = "direct") -> Outcome:
         self.reset_python_state(case)
         before = self.snapshot()
+        self.pub._p5_applied = int(self.hp.ctl[hr.K_P5_KS_SEQ])
         self.publish(case)
         sym_idx = self.hp.symbol_ids[case.sym]
         wall, mono = self.clock.wall, self.clock.mono
@@ -504,23 +525,26 @@ class Rig:
         row = None
         seq_before = int(self.r47["g"][G_CMD_ID])
         if via == "emit":
-            assert case.qty == 1, "kernel.emit_intents always prices one lot"
             row = self.emit(sym_idx, case, wall, mono)
         decision = self.engine.evaluate(self.intent(case, wall))
         after = self.snapshot()
         cmd = None
-        if row is not None and code == hr.R_OK and decision.approved:
+        if row is not None and int(row[CMD_KIND]) == OP_NEW and decision.approved:
             cmd = self.engine.create_command(self.intent(case, wall))
         step = int(self.r47["g"][G_CMD_ID]) - seq_before
         out = Outcome(case, code, aux0, aux1, decision, before, after, row, cmd, step)
         if row is not None:
             row_code = hr.R_OK if int(row[CMD_KIND]) == OP_NEW else int(row[CMD_REASON])
-            assert row_code == code, f"emit_intents code {row_code} != risk_check_new code {code}. case={case!r}"
+            if invalid_reducing_order_under_storm_guard(case, code):
+                want = hr.R_PRICE_ZERO if case.price <= 0 else hr.R_QTY_ZERO
+                assert row_code == want, f"emit_intents code {row_code}: P5 words it as Python does. case={case!r}"
+            elif code < hr.SLOW_FIRST:
+                assert row_code == code, f"emit_intents code {row_code} != risk_check_new code {code}. case={case!r}"
         return out
 
     def emit(self, sym_idx: int, case: Case, wall: int, mono: int):
         ib = self.r47["ib"]
-        ib[0, IB_KIND], ib[0, IB_SIDE], ib[0, IB_PRICE] = IBK_NEW, case.side, case.price
+        ib[0, IB_KIND], ib[0, IB_SIDE], ib[0, IB_PRICE], ib[0, IB_QTY] = IBK_NEW, case.side, case.price, case.qty
         cur = self.cmds.cursors
         kernel_mod.emit_intents(
             1,
@@ -583,8 +607,8 @@ def hermetic_env(mp: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(scope="module", autouse=True)
-def _warm_kernels() -> None:
-    """Compile the kernels outside the 30 s per-test timeout: a cold numba build is ~80 s."""
+def _warm_kernels(compiled_kernels: None) -> None:
+    """Load the kernels outside the per-test timeout; the session fixture builds them once for all workers."""
     with pytest.MonkeyPatch.context() as mp:
         hermetic_env(mp)
         make_hot_path()
@@ -826,6 +850,22 @@ def test_kernel_emit_intents_commands_match_python_decision_and_create_command(r
     print(f"EMIT[{rig.name}] n={sum(tally.values())} slow_rate={_slow_rate(tally):.4f}")
 
 
+def test_kernel_emit_intents_commands_match_python_for_multi_lot_quantities(rig):
+    """The intent quantity reaches risk and the command row: multi-lot orders match RiskEngine and create_command."""
+    cases = edge_cases(rig, qtys=(2, 3))
+    tally = _run_table(rig, cases, via="emit")
+    assert tally[hr.R_OK] > 0, "no approved multi-lot command was compared against create_command"
+    assert tally[hr.R_MAX_NOTIONAL] + tally[hr.R_PER_SYMBOL_NOTIONAL] > 0, "notional was never priced per lot"
+
+    @settings(max_examples=EMIT_EXAMPLES // 2, **FUZZ_SETTINGS)
+    @given(case=case_strategy(rig, qtys=(2, 3, 5)))
+    def fuzz(case):
+        tally[rig.check(case, via="emit").code] += 1
+
+    fuzz()
+    assert REJECT_CODES_ALWAYS - {hr.R_EXPIRY} <= set(tally)
+
+
 def test_kernel_only_hands_reducing_orders_to_python_while_platform_is_healthy(rig):
     """Healthy platform: every slow-path intent is a reducing order that needed the bypass, never an opening one."""
     tally: Counter = Counter()
@@ -1018,7 +1058,8 @@ def _kernel_code(hp: HotPathEngine, rig: Rig, case: Case) -> int:
     return int(hr.risk_check_new(hp.ctl, hp.rk, s, case.side, case.price, case.qty, rig.clock.wall, rig.clock.mono)[0])
 
 
-def test_kernel_hands_reducing_order_that_only_a_bypass_would_approve_to_python(rig):
+def test_reducing_order_that_only_a_bypass_approves_is_approved_by_emit_intents_in_kernel(rig):
+    """risk_check_new still hands these to Python (S_REDUCE_BYPASS); emit_intents decides them exactly (P5)."""
     lots = int(rig.pl._max_position_cache[SID])
     expiry_sym, (expiry_start, _end) = next((s, w) for s, w in rig.windows.items() if w[0] < NEVER)
     scenarios = {
@@ -1033,9 +1074,8 @@ def test_kernel_hands_reducing_order_that_only_a_bypass_would_approve_to_python(
         out = rig.check(case, via="emit")
         assert out.code == hr.S_REDUCE_BYPASS, f"{name}: kernel code {out.code}"
         assert out.decision.approved, f"{name}: Python rejected the reducing order: {out.decision.reason_code}"
-        assert int(out.row[CMD_KIND]) == OP_SLOW_INTENT, name
-        assert int(out.row[CMD_REASON]) == hr.S_REDUCE_BYPASS, name
-        assert out.cmd_seq_step == 0, f"{name}: kernel spent a command id on an order it handed off"
+        assert int(out.row[CMD_KIND]) == OP_NEW, f"{name}: emit_intents must approve the reducing order in the kernel"
+        assert out.cmd_seq_step == 1, f"{name}: the approved reducing order did not take one command id"
 
 
 def test_kernel_rejects_invalid_reducing_order_under_storm_guard_with_the_storm_reason(rig):
@@ -1213,6 +1253,21 @@ def test_publisher_refuses_price_band_validator_with_lob_band(prod_engine):
 def test_publisher_refuses_stormguard_without_a_broker_silence_source(prod_engine):
     prod_engine.storm_guard = SimpleNamespace()
     with pytest.raises(UnsupportedRiskConfigError, match="broker silence"):
+        _publisher_for(prod_engine)
+
+
+def test_publisher_trigger_halt_reaches_kernel_before_the_next_publish_cycle(prod_engine):
+    publisher = _publisher_for(prod_engine)
+    ctl = publisher.hp.ctl
+    assert int(ctl[hr.K_SG_STATE]) == hr.SG_NORMAL
+    prod_engine.storm_guard.trigger_halt("test")
+    assert int(ctl[hr.K_SG_STATE]) == hr.SG_HALT
+
+
+def test_publisher_refuses_stormguard_without_a_state_sink(prod_engine):
+    guard = prod_engine.storm_guard
+    prod_engine.storm_guard = SimpleNamespace(broker_silence_ns=guard.broker_silence_ns)
+    with pytest.raises(UnsupportedRiskConfigError, match="state sink"):
         _publisher_for(prod_engine)
 
 

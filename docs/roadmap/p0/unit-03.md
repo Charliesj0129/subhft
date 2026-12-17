@@ -33,7 +33,7 @@ the synthetic reservation outside the timed section after each dispatch.
 | 重複實際下單 | 0 | `UV_CACHE_DIR=/tmp/codex-u03-uv UV_NO_SYNC=1 UV_OFFLINE=1 uv run pytest -q --no-cov -n 2 tests/unit/test_unit03_corrupt_dedup_snapshot.py tests/unit/test_gateway_dedup.py tests/unit/test_gateway_dedup_exposure_coverage.py tests/unit/test_unit03_protected_dedup_eviction.py` | 89 passed in 2.37 s; targeted regressions only | NOT_MET | NOT_MET | Invalid or unreadable snapshots now block unknown gateway identities and retain the snapshot. A missing, empty, stale, or silently truncated-to-valid snapshot can still omit keys; snapshots are not crash-safe. Unkeyed NEW and AMEND bypass dedup to support StrategyRunner; non-gateway dispatch, legacy unprotected keys and broker outcomes remain limitations. |
 | 未授權訂單 | 0 | `UV_CACHE_DIR=/tmp/codex-u03-uv UV_NO_SYNC=1 UV_OFFLINE=1 uv run pytest -q --no-cov tests/unit/test_order_adapter_safety.py` | 16 passed in 4.90 s | NOT_MET | NOT_MET | No complete authorization audit, credential boundary test, or platform-wide proof. |
 | 訂單狀態錯誤轉移 | 0 | `UV_CACHE_DIR=/tmp/codex-u03-uv UV_NO_SYNC=1 UV_OFFLINE=1 uv run pytest -q --no-cov tests/unit/test_unit03_simulation.py tests/unit/test_second_terminal_releases_nothing.py` | 30 passed in 3.09 s | NOT_MET | NOT_MET | Local model and duplicate-terminal checks do not prove all runtime transitions. |
-| 未知訂單狀態下違規新增曝險 | 0 | Historical check superseded; see continuation below | Age-based release restored; unknown broker orders can lose their reservation | NOT_MET | NOT_MET | TTL is not terminal evidence: a live or unknown order can lose exposure and allow new risk. Untracked AMEND reserves its full new notional but does not establish the original order identity or its prior notional; unkeyed AMEND refusals cannot safely identify a rollback and may retain exposure. A reliable per-order lifecycle ledger and restart recovery remain future work. |
+| 未知訂單狀態下違規新增曝險 | 0 | Historical check superseded; see continuation below | Age-based release can lose unknown orders with pending admission off | NOT_MET | NOT_MET | TTL is not terminal evidence: a live or unknown order can lose exposure and allow new risk. Untracked AMEND reserves its full new notional but does not establish the original order identity or its prior notional; unkeyed AMEND refusals cannot safely identify a rollback and may retain exposure. A reliable per-order lifecycle ledger and restart recovery remain future work. |
 | Idempotency Check P99 | ≤100 ns | `UV_CACHE_DIR=/tmp/codex-u03-uv UV_NO_SYNC=1 UV_OFFLINE=1 uv run python scripts/roadmap/unit03_kernel_latency.py --samples 1000000` | P50 9.72 ns; P99 11.11 ns; P99.99 31.25 ns | MET | NEEDS_PROD | Unwired single-owner integer-key prototype, duplicate-hit only; no string mapping, persistence, eviction or concurrency parity. TSC is not serialized. Protected Python hit P99 measured 751 ns through the offline shadow harness. |
 | Order Command Build P99 | ≤500 ns | `UV_CACHE_DIR=/tmp/codex-u03-uv UV_NO_SYNC=1 UV_OFFLINE=1 uv run python scripts/roadmap/unit03_kernel_latency.py --samples 1000000` | P50 51.38 ns; P99 57.63 ns; P99.99 585.34 ns | MET | NEEDS_PROD | Existing unwired Numba `write_cmd`, single thread and immediate slot reuse; no service or risk checks. TSC is not serialized. Existing Python command P99 previously measured 3949 ns. |
 | 本地 Gateway Dispatch P99 | ≤1 μs | `UV_CACHE_DIR=/tmp/codex-u03-uv UV_NO_SYNC=1 UV_OFFLINE=1 uv run python scripts/roadmap/unit03_dispatch_shadow.py --samples 1000000 --shadow-cases 10000` | Kernel P50 74.45 ns; P99 87.67 ns; P99.99 7445.55 ns; 0 failures; shadow 10,000 cases, 0 mismatches | MET | NEEDS_PROD | Unwired single-owner NEW-only prototype with integer-key dedup, HALT, precomputed synthetic risk, notional limit and ring write; no AMEND/CANCEL, broker, recovery or production validators. Unserialized TSC; one key and ring slot reused. Shadow covers a subset with an accepting adapter and synthetic risk. Current Python gateway harness: 1M dispatches P50 6312 ns, P99 14961 ns, P99.99 266385 ns (`UV_CACHE_DIR=/tmp/codex-u03-uv UV_NO_SYNC=1 UV_OFFLINE=1 uv run python scripts/roadmap/unit03_gateway_latency.py --samples 1000000`). |
@@ -564,3 +564,44 @@ rollback ownership cannot be established. Unknown broker outcomes remain
 reserved. Committed dedup hits refresh LRU order. At symbol capacity, the
 limiter reclaims the least-recently-recorded expired window before rejecting a
 new symbol.
+
+## 2026-12-13 pending admission integration
+
+The historical expiry findings describe the legacy path. Pending admission
+defaults to off. When enforced, the [shared ledger](../../modules/pending-exposure-ledger.md)
+holds unknown outcomes and disables age-based release of gateway exposure.
+The order adapter refuses unreserved, reused or changed NEW commands. Only
+one attempt is allowed after durable confirmation. `make harness-check`
+exercises an uncalled cancellation, writer failure, post-wait gate changes
+and release on applied fills. These tests use a broker double and cannot
+attest to broker-side idempotence or recovery after restart.
+
+## Gateway restart and order ownership
+
+Gateway bootstrap claims a session under the snapshot lock before dispatch.
+Clean shutdown publishes the JSONL snapshot and its SHA-256 manifest. A stale
+writer cannot replace the current session. A crash, torn file, missing member
+of the pair, disabled persistence or unverified legacy snapshot holds new
+risk, including intents without keys. The capacity hold still permits cancels
+and force-flat requests through the remaining controls.
+
+For upgrades, preserve both files and reconcile legacy or interrupted sessions
+against authoritative orders before authorizing a new session. Offline legacy
+reads remain available. There is no automatic release or migration. Simultaneous
+loss of both files is indistinguishable from a fresh installation. The manifest
+does not authenticate a writer or detect a rollback of both files together.
+
+Rejected cancel and amend operations keep the original reservation in both
+normal routing and shutdown. A later confirmed cancellation releases it once.
+The harness exercises a child process exiting before shutdown, checksum and
+write failures, competing writers and rejected operations. These cases cannot
+establish the complete broker population or the zero-defect targets.
+
+## Local broker adapters on 2026-12-14
+
+`uv run --no-sync python -m pytest -q --no-cov tests/unit/test_fubon_open_orders_probe.py tests/unit/test_shioaji_list_open_orders.py tests/unit/test_auto_recovery_fubon.py tests/unit/test_fubon_open_orders.py tests/unit/test_order_adapter_dedup.py tests/unit/test_order_adapter_timeout_dedup.py tests/unit/test_per_symbol_rate_limiter.py`
+passed 127 tests in 32.24 seconds. The tests used broker stand-ins, including
+scripted Fubon order statuses and a mocked Shioaji listing. No broker login
+or order operation was performed. The phantom and rate-limit rows still
+require authoritative end-of-window open orders and broker-wide request and
+rejection counts for the same sessions.

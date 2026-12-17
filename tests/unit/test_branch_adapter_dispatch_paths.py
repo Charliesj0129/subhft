@@ -91,7 +91,7 @@ def _cmd(intent: OrderIntent, cmd_id: int = 1, created_ns: int = 0) -> OrderComm
     )
 
 
-from hft_platform.gateway.exposure import ExposureKey
+from hft_platform.gateway.exposure import order_key_for
 from hft_platform.order.adapter import _CANCEL_TIMED_OUT, _GUARD_TIMEOUT
 from hft_platform.order.deadletter import RejectionReason
 
@@ -359,17 +359,15 @@ def test_resolve_not_sent_new_with_key_releases_exposure_by_command(adapter):
     adapter._gateway_dedup.commit.assert_called_once_with("k-1", False, "queue_full", 0)
 
 
-def test_resolve_not_sent_new_without_key_releases_exposure_by_intent(adapter):
+def test_resolve_not_sent_new_without_key_releases_exposure_by_command_identity(adapter):
     adapter._gateway_exposure = MagicMock()
     intent = _intent(idempotency_key="")
     cmd = _cmd(intent)
 
     adapter._resolve_not_sent(cmd, "queue_full")
 
-    adapter._gateway_exposure.release_by_command.assert_not_called()
-    adapter._gateway_exposure.release_exposure.assert_called_once_with(
-        ExposureKey.from_intent(intent, account="default"), intent, order_key=""
-    )
+    adapter._gateway_exposure.release_by_command.assert_called_once_with(order_key_for(intent), cmd)
+    adapter._gateway_exposure.release_exposure.assert_not_called()
 
 
 def test_resolve_not_sent_cancel_never_releases_exposure(adapter):

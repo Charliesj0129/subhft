@@ -4,19 +4,19 @@ Targets are from [metrics-spec-t3.md](../metrics-spec-t3.md), section 10.
 A passing component test is not evidence that a whole-system target is met.
 `NOT_MET` means local work or evidence remains possible; `NEEDS_GITHUB` and
 `NEEDS_PROD` identify acceptance evidence requiring those environments. A
-component test does not satisfy an environment-wide zero-defect target. No
-network or production operation was performed. Commands below are the exact
+component test does not satisfy an environment-wide zero-defect target. The 2026-12-14 timing sample uses read-only GitHub metadata. No
+workflow or production operation was started. Commands below are the exact
 local commands run; a dash means no local measurement was possible or made.
 
 | Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
 |---|---|---|---|---|---|---|
-| 全域 Test Coverage | ≥98% | `make test-unit-ci` | 2026-12-05, full unit suite: 51,421/56,644 lines and 15,590/18,238 branches (89.5% combined). | NOT_MET | NOT_MET | Unit suite only. One test hit its 10 s timeout while other suites were running and passed alone. |
-| 資金安全關鍵 Branch Coverage | 100% | `make test-unit-ci`, then branch counts in `coverage.xml` for `risk`, `order`, `execution` and `gateway` | 2026-12-05: 3,707/3,714 branches (99.81%). | NOT_MET | NOT_MET | 7 branches missed, one each in `execution/normalizer.py`, `execution/positions.py`, `execution/router.py`, `order/adapter.py`, `risk/engine.py`, `risk/storm_guard.py` and `risk/validators.py`. |
+| 全域 Test Coverage | ≥98% | `make ci PYTEST_XDIST_AUTO_NUM_WORKERS=4` | 2026-12-14 unit suite covered 60,401/66,336 lines and 18,402/21,452 branches, 89.77% combined | NOT_MET | NOT_MET | 22,815 passed, 20 skipped, 10 xfailed, 254 warnings. All 40 package floors passed. |
+| 資金安全關鍵 Branch Coverage | 100% | `uv run --no-sync python scripts/roadmap/unit10_branch_check.py coverage.xml` | 2026-12-14 covered 5,186/5,186 branches (100%) | MET | NEEDS_GITHUB | Execution 1,306/1,306, gateway 532/532, order 1,584/1,584, risk 1,764/1,764. Requires a full CI report from the same revision for hosted verification. |
 | Mutation Testing Score | ≥98% | `UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_boundary_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_arithmetic_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_reduction_mutation_probe.py` | Bounded negation: 30/30 killed; boundary: 16/16; arithmetic: 15/15; reduction: 6/6. Each had 0 survived, 0 timeout and 0 error. | NOT_MET | NOT_MET | Only selected operators in six validators' `check` methods and `RiskValidator.reduces_position`; no whole-project mutant inventory or score. Baselines run first, and setup/teardown failures, skips and timeouts are not counted as kills. The negation probe does not include the boundary test file. |
 | 安全關鍵可殺死 Mutants 通過率 | 100% | `UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_boundary_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_arithmetic_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_reduction_mutation_probe.py` | These bounded probes killed 30/30 negation, 16/16 boundary, 15/15 arithmetic and 6/6 reduction mutants; six boundary mutants survived before the added tests. | NOT_MET | NOT_MET | These 67 mutations are not the complete safety-critical inventory; equivalence and killability outside this subset remain unclassified. |
 | Flaky Test Rate | ≤0.001% | Historical integration subset; CI changes are deferred | 20/20 historical runs passed; not revalidated in this branch. | NOT_MET | NEEDS_GITHUB | The subset does not measure the global rate. |
-| 效能 Regression 容忍度 | ≤1% | `UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_performance_gate.py --baseline /tmp/codex-u10-benchmark-a.json --current /tmp/codex-u10-benchmark-b.json` | FAILED: 2 of 3 medians exceeded 1% (+1.509%, +2.863%). | NOT_MET | NEEDS_GITHUB | Two local same-code runs lack isolation and ≥1M samples; they do not establish a code regression. Committed 6-entry baseline mismatches the current 3-entry suite. Benchmark-scope changes are deferred to the CI pull request. |
-| PR 關鍵測試回饋 P95 | ≤2 min | — | GitHub timing distribution unavailable offline. | NEEDS_GITHUB | NEEDS_GITHUB | Need PR critical-test completion timestamps and sample count. |
+| 效能 Regression 容忍度 | ≤1% | `uv run --no-sync python scripts/roadmap/unit10_performance_gate.py --baseline /tmp/p0remaining-benchmark-a.json --current /tmp/p0remaining-benchmark-b.json` | 2026-12-14 FAILED. Two of three medians exceeded 1% (+17.570%, +13.669%). | NOT_MET | NEEDS_GITHUB | Two local same-code runs lack isolation and ≥1M samples; they do not establish a code regression. Committed 6-entry baseline mismatches the current 3-entry suite. Benchmark-scope changes are deferred to the CI pull request. |
+| PR 關鍵測試回饋 P95 | ≤2 min | Read-only GitHub Actions sample below | Tests & Coverage proxy P95 1,123 s across 17 completed CI runs | NOT_MET | NEEDS_GITHUB | No separate critical-test completion timestamp. All 17 full test jobs took longer than 120 s including queue time. |
 | Build Artifact Provenance | 100% | — | No artifact attestations verified. | NEEDS_GITHUB | NEEDS_GITHUB | Verify all published artifacts and attestations. |
 | Reproducible Build | 100% | `docker info --format '{{.ServerVersion}}'` | FAILED: permission denied connecting to Docker daemon. | NEEDS_GITHUB | NEEDS_PROD | This environment cannot build the image; two independently built artifacts and hashes are needed. Unpinned apt packages are a known obstacle. |
 | 未授權生產部署 | 0 | Not verified in this branch | Workflow changes are deferred to the CI pull request. | NEEDS_GITHUB | NEEDS_PROD | Deployment authorization and other paths remain unverified. |
@@ -123,7 +123,108 @@ inside `RiskValidator.reduces_position`, one at a time, in isolated child
 processes after an unmodified baseline. It reports 6/6 killed by the oracle;
 other operators, methods and safety-critical modules are outside its scope.
 
+## Local integration checks on 2026-12-13
+
+`make p0-evidence-check` verifies the original 118 P0 targets against all
+ten evidence tables. An edited target, missing command input or unsupported
+status fails the check. The checker reads document text without executing
+commands. `make harness-check` runs the positive and negative fixtures and
+the trace, admission, WAL and hot-path regressions. The new cases in
+`tests/unit/test_unit10_branch_closure_execution.py`,
+`tests/unit/test_unit10_branch_closure_order.py` and
+`tests/unit/test_unit10_branch_closure_risk.py` exercise selected safety
+decisions. The full-suite branch count above includes all four safety domains.
+
+`make ci` produces `coverage.xml` and invokes `make coverage-domain`.
+Both local and workflow checks now require all nine packages with individual
+floors. Coverage exports rooted at the project, package or source directory
+use the same floors. Empty, malformed and duplicate package entries fail.
+The full report must cover every line and branch in
+`src/hft_platform/core/settlement.py`, `src/hft_platform/core/write_all.py`
+and `src/hft_platform/risk/admission_journal.py`. An absent file or missing
+branch instrumentation fails even if the package average passes.
+`tests/unit/test_check_coverage_domains.py` covers each failure and valid
+reports. The later four-domain run below closes the local branch target. Global coverage remains below 98%.
+
 ## CI workflow changes are in a separate PR
 
 The edits to `.github/workflows/ci.yml` and `.github/workflows/deploy.yml`, with their two tests, are
 not part of this branch. They will be proposed in a separate CI pull request.
+
+## Required checks and completion criteria
+
+The harness uses `scripts.required_tests` for its mandatory pytest selections.
+A skip at collection or runtime, deselection, XFAIL or XPASS fails the selection.
+An ordinary failure keeps pytest's nonzero exit status. The full unit suite
+reports its other skips and expected failures separately. The risk-to-execution
+integration case now supplies the actual position store, waits for the order
+mapping, and confirms replay cannot add a second position delta to the book.
+
+`make p0-evidence-check` validates the pinned specification, tables and command
+references. `make p0-completion-check` additionally refuses any row for which
+either scope lacks MET. Both inspect recorded evidence only. Measurements and
+external verification are still required. The completion target is intentionally
+separate from the per-change checks so outstanding production work stays visible.
+
+The individual coverage gate requires all lines and branches for the gateway
+deduplication store, snapshot writer, exposure store, execution normalizer,
+automatic recovery, fill validation and shared metric writer in addition to the earlier protected
+files. Missing instrumentation and missing files fail even when a package
+exceeds its floor. Strict mypy also runs on the three new runtime modules.
+
+
+## PR test feedback sample on 2026-12-14
+
+Read-only query of the latest 100 pull request workflow runs across workflows
+at sampling time using `gh run list --event pull_request --limit 100 --json workflowName,status,conclusion,createdAt,updatedAt,databaseId,headSha`.
+There were 19 CI runs, including two still in progress. For the 17 completed
+runs created from 2026-12-03 14:04:00 UTC through 2026-12-14 06:54:15 UTC,
+the paginated Actions jobs endpoint with `filter=all` returned 17 first-attempt
+Tests & Coverage jobs, 12 successful and five failed. The elapsed seconds from
+workflow creation to job completion, including queue time, were
+653, 668, 669, 752, 780, 827, 864, 903, 903, 910, 924, 981, 999, 1003, 1086,
+1112 and 1123. Nearest-rank P95 is the 17th observation. This measures the
+full job. A separate critical-test milestone is unavailable. Failed jobs
+alone cannot establish the flaky-test rate.
+
+PR #767 was open at head `0432a5ec0` with an empty check rollup when queried.
+The sample provides no artifact signatures, independent build hashes,
+deployment approvals, continuous configuration comparison, vulnerability
+inventory or timed rollback. Those rows remain unverified.
+
+## Same-code comparison on 2026-12-14
+
+Ran `uv run --no-sync python -m pytest tests/benchmark --no-cov --benchmark-only --benchmark-json=/tmp/p0remaining-benchmark-a.json -q -n 0`
+and repeated with `/tmp/p0remaining-benchmark-b.json`. Each had three passes
+and seven skips. The 1% gate exited 1. Checks were running concurrently, and
+the two samples used identical source. The observed variation exceeds the
+tolerance and cannot be attributed to a change in source.
+
+| Benchmark | Rounds A / B | Median A / B (μs) | Change |
+|---|---:|---:|---:|
+| Scale book pair stats | 6,836 / 1,988 | 34.278 / 40.300 | +17.570% |
+| Normalize bid/ask | 8,892 / 9,349 | 34.399 / 39.101 | +13.669% |
+| Position update | 70,747 / 69,750 | 2.604 / 2.547 | −2.189% |
+
+## Four-domain branch verification on 2026-12-14
+
+Generate the full report with `make ci PYTEST_XDIST_AUTO_NUM_WORKERS=4`
+before running the table command. The checker validates the file inventory
+against the four source directories and cross-checks the per-line branch
+counts against the XML totals. The prior report failed with 148 missing
+branches. The new report has no missing branches in these domains.
+
+| Domain | Prior | Current |
+|---|---:|---:|
+| Execution | 1,306/1,306 | 1,306/1,306 |
+| Gateway | 532/532 | 532/532 |
+| Order | 1,515/1,586 | 1,584/1,584 |
+| Risk | 1,691/1,768 | 1,764/1,764 |
+
+Three redundant decisions account for six fewer branch outcomes. Phantom
+expiry now carries the already-checked immutable claim out of the lock.
+Known deals return before new orphan slot allocation. Within an existing
+de-escalation, WARM is the only remaining state after HALT and STORM.
+No coverage exclusion or target changed. The report measures local source
+coverage, including the interpreted command-consumer parity tests. It does
+not attest to the deployed binary or a hosted workflow run.

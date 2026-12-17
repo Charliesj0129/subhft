@@ -401,21 +401,28 @@ class PositionLimitValidator(RiskValidator):
     def _derive_from_defaults(self) -> None:
         self._default_max_position_lots: int = int(self.defaults.get("max_position_lots", 1_000))
 
-    def check(self, intent: OrderIntent) -> Tuple[bool, str]:
-        if intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT):
-            return True, "OK"
+    def max_position_lots(self, strategy_id: str) -> int:
+        """Resolve the strategy's max position lots (strategy entry, else global default).
 
-        cache_key = intent.strategy_id
-        max_lots = self._max_position_cache.get(cache_key)
+        Shared by check() and SharedAdmission so both read one limit.
+        """
+        max_lots = self._max_position_cache.get(strategy_id)
         if max_lots is None:
-            strat_cfg = self.strat_configs.get(intent.strategy_id, {})
+            strat_cfg = self.strat_configs.get(strategy_id, {})
             max_lots = int(
                 strat_cfg.get(
                     "max_position_lots",
                     strat_cfg.get("max_position", self._default_max_position_lots),
                 )
             )
-            self._max_position_cache[cache_key] = max_lots
+            self._max_position_cache[strategy_id] = max_lots
+        return max_lots
+
+    def check(self, intent: OrderIntent) -> Tuple[bool, str]:
+        if intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT):
+            return True, "OK"
+
+        max_lots = self.max_position_lots(intent.strategy_id)
 
         try:
             current_qty = self._current_position(intent.symbol, intent.strategy_id)

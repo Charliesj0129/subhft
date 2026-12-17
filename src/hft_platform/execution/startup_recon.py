@@ -135,6 +135,7 @@ class StartupPositionVerifier:
         #: ``checkpoint_identity()`` of the running engine, set by bootstrap.
         #: A checkpoint stamped with a different identity is not restored.
         self.identity: Dict[str, str] | None = None
+        self.broker_is_truth: bool = False
 
         if blocking is not None:
             self.blocking = blocking
@@ -603,15 +604,11 @@ class StartupPositionVerifier:
                 continue
 
             if classification in {"critical", "minor"}:
-                has_critical = True
-                mismatches.append(
-                    {
-                        "symbol": symbol,
-                        "checkpoint_qty": ckpt_qty,
-                        "broker_qty": broker_qty,
-                        "action": "halt",
-                    }
+                resolved = self._resolve_quantity_mismatch(
+                    entries, ckpt_qty, broker_qty, account_id, merged, symbol, mismatches
                 )
+                has_critical = has_critical or not resolved
+                auto_corrected += int(resolved)
             else:
                 if broker_qty != 0 or entries:
                     self._distribute_correction(entries, broker_qty, account_id, merged, symbol=symbol)
@@ -731,6 +728,63 @@ class StartupPositionVerifier:
                 "account_id": ckpt_acct or account_id,
                 "strategy_id": ckpt_strat,
             }
+
+    def _resolve_quantity_mismatch(
+        self,
+        entries: list[tuple[str, Dict[str, Any]]],
+        ckpt_qty: int,
+        broker_qty: int,
+        account_id: str,
+        merged: Dict[str, Dict[str, Any]],
+        symbol: str,
+        mismatches: list[dict],
+    ) -> bool:
+        """Record a checkpoint/broker quantity mismatch; True when it was resolved.
+
+        Without ``broker_is_truth`` it is a halt, as it always was. With it (set by
+        ``services/system.py`` when automatic restart recovery owns the boot), the
+        broker quantity is restored (``_apply_broker_truth``) and recovery goes on.
+        """
+        action = "broker_truth" if self.broker_is_truth else "halt"
+        mismatches.append(
+            {
+                "symbol": symbol,
+                "checkpoint_qty": ckpt_qty,
+                "broker_qty": broker_qty,
+                "action": action,
+            }
+        )
+        if not self.broker_is_truth:
+            return False
+        self._apply_broker_truth(entries, broker_qty, account_id, merged, symbol=symbol)
+        return True
+
+    def _apply_broker_truth(
+        self,
+        entries: list[tuple[str, Dict[str, Any]]],
+        broker_qty: int,
+        account_id: str,
+        merged: Dict[str, Dict[str, Any]],
+        symbol: str,
+    ) -> None:
+        """Restore *symbol* at the broker's quantity, keeping the checkpoint's attribution.
+
+        The split across strategies follows ``_distribute_correction``. A cost
+        basis is kept only where the corrected entry is the same side as the
+        recorded one and no larger: a lot that flipped side or grew has an
+        unknown basis, written as the ``-1`` sentinel every consumer detects.
+        """
+        recorded = {key: int(data.get("net_qty", 0) or 0) for key, data in entries}
+        before = set(merged)
+        self._distribute_correction(entries, broker_qty, account_id, merged, symbol=symbol)
+        touched = (set(merged) - before) | (set(recorded) & set(merged))
+        for key in touched:
+            data = merged[key]
+            old_qty = recorded.get(key, 0)
+            new_qty = int(data.get("net_qty", 0) or 0)
+            same_side = (old_qty > 0 and new_qty > 0) or (old_qty < 0 and new_qty < 0)
+            if new_qty != 0 and not (same_side and abs(new_qty) <= abs(old_qty)):
+                data["avg_price_scaled"] = -1
 
     def _recover_broker_only(self, broker_map: Dict[str, int], account_id: str) -> RecoveryResult:
         """Use broker positions only (no valid checkpoint).

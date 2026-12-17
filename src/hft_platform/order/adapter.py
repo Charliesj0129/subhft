@@ -5,15 +5,17 @@ import os
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime as _datetime
 from datetime import timezone as _timezone
+from functools import partial, wraps
 from typing import Any, Dict, NamedTuple, TypeAlias, TypeGuard, cast
 from zoneinfo import ZoneInfo
 
 import yaml
 from structlog import get_logger
 
+from hft_platform.contracts.execution import require_open_orders
 from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, OrderIntent, Side, StormGuardState
 from hft_platform.core import timebase
 from hft_platform.core.order_ids import OrderIdResolver
@@ -22,14 +24,16 @@ from hft_platform.core.rate_limiter import PerSymbolRateLimiter, PerSymbolRateRe
 from hft_platform.feed_adapter.normalizer import SymbolMetadata
 from hft_platform.feed_adapter.protocol import BrokerOrderCodec
 from hft_platform.gateway.dedup import IdempotencyStore, RefusalReleaseLedger
-from hft_platform.gateway.exposure import ExposureKey
+from hft_platform.gateway.exposure import ExposureKey, order_key_for
 from hft_platform.observability.latency import LatencyRecorder
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.ops.platform_degrade import get_shared_platform_degrade_controller
 from hft_platform.order.broker_stall import BrokerStallTracker
+from hft_platform.order.broker_worker import DEFAULT_CLOSE_TIMEOUT_NS, BrokerCallPool, BrokerPoolRefused, CloseReport
 from hft_platform.order.circuit_breaker import CircuitBreaker, StrategyCircuitBreakerManager
 from hft_platform.order.deadletter import DeadLetterQueue, RejectionReason, get_dlq
 from hft_platform.order.dispatch_outcome import DispatchOutcome
+from hft_platform.order.order_token import OrderTokenAllocator, epoch_path_for
 from hft_platform.order.shadow import ShadowOrderSink
 from hft_platform.order.shadow_writer import ShadowOrderWriter
 from hft_platform.utils import jsonfast
@@ -46,6 +50,7 @@ _EXPIRED_PHANTOM_MAX = 64
 _EXPIRED_PHANTOM_RETENTION_S = 4 * 3600.0
 _TERMINAL_BEFORE_REGISTERED = object()
 _GUARD_TIMEOUT = object()
+_ADMISSION_REFUSED = object()
 # ``_call_api`` result for a ``cancel_order`` whose wrapper timed out. Distinct from
 # ``None`` (a failure that is known to have failed): the first attempt may still be
 # running in the SDK thread, so the cancel may well have landed.
@@ -55,6 +60,8 @@ _AMBIGUOUS_MATCH = object()
 # Re-cancels a stale live order gets while the broker still lists it open; past
 # this it is held like a failed lookup and released at the max hold.
 _STALE_RECANCEL_CAP = 3
+_UNKNOWN_TERMINAL_GRACE_NS = 5_000_000_000
+_UNKNOWN_EMPTY_ID_MAX_LISTINGS = 3
 # Keys whose claim left the expired-claim ledger unsettled (evicted, aged out). A
 # Trade that still comes for one is cancelled and its order marked finished, so
 # its terminal cannot free the strategy's slot a second time.
@@ -84,6 +91,19 @@ def _phantom_side(side: Any) -> int:
         return int(side)
     except (TypeError, ValueError):
         return -1
+
+
+def _unknown_hold_state(owner: Any) -> tuple[dict[int, int], set[int]]:
+    """Lazy accessor for the id-less UNKNOWN hold counters (an adapter built with ``__new__`` has none)."""
+    listings = getattr(owner, "_unknown_empty_id_listings", None)
+    if listings is None:
+        listings = {}
+        owner._unknown_empty_id_listings = listings
+    escalated = getattr(owner, "_unknown_escalated", None)
+    if escalated is None:
+        escalated = set()
+        owner._unknown_escalated = escalated
+    return listings, escalated
 
 
 class _PhantomClaim(NamedTuple):
@@ -141,6 +161,13 @@ _ROD_TIFS: frozenset[TIF] = frozenset({TIF.LIMIT, TIF.ROD})
 # the duplicate-order sense: a broker that stops answering cancels is exactly
 # the condition the breaker exists for.
 _ORDER_RTT_OPS: frozenset[str] = frozenset({"place_order", "cancel_order", "update_order"})
+_BROKER_SAFETY_INTENTS: frozenset[IntentType] = frozenset({IntentType.CANCEL, IntentType.FORCE_FLAT})
+_BROKER_POOL_REFUSAL_REASONS: tuple[str, ...] = (
+    "broker_worker_saturated",
+    "broker_worker_closed",
+    "broker_worker_unavailable",
+)
+_DEFERRED_LOG_CAP = 256
 # Commands that reduce risk and so outlive their ``deadline_ns``. A NEW or AMEND
 # carries a price that goes stale; a CANCEL does not -- a late one is still the
 # right command, and a target that already ended is answered by
@@ -185,6 +212,32 @@ def _get_trace_sampler() -> Any | None:
     except ImportError as exc:
         logger.debug("operation_fallback", error=str(exc))
         return None
+
+
+def _release_unsent_on_refusal(gate: Callable[..., Any]) -> Callable[..., Any]:
+    """Release the admission reservation of a command the gate did not accept.
+
+    Under HFT_PENDING_LEDGER=enforce every outcome but True frees the command's
+    reservation, and so does an exception; SharedAdmission keeps it when the order
+    was already marked sent, because then it may exist at the broker. Without an
+    admission (off) the gate runs untouched.
+    """
+
+    @wraps(gate)
+    async def execute_with_outcome(self: Any, cmd: OrderCommand, **kwargs: Any) -> Any:
+        admission = getattr(self, "_admission", None)
+        if admission is None:
+            return await gate(self, cmd, **kwargs)
+        try:
+            outcome = await gate(self, cmd, **kwargs)
+        except Exception:
+            admission.release(cmd)
+            raise
+        if outcome is not True:
+            admission.release(cmd)
+        return outcome
+
+    return execute_with_outcome
 
 
 class OrderAdapter:
@@ -270,6 +323,7 @@ class OrderAdapter:
         "_dedup_store",
         "_gateway_exposure",
         "_gateway_dedup",
+        "_admission",
         "_cancel_inflight_targets",
         "_cancel_inflight_max",
         "_cancel_inflight_ttl_s",
@@ -301,6 +355,10 @@ class OrderAdapter:
         "_phantom_lock",
         # Broker search for TTL-expired phantoms (``_settle_expired_phantoms``).
         "_phantom_lookup_task",
+        "_unknown_requery_task",
+        "_unknown_empty_id_listings",
+        "_unknown_escalated",
+        "_restart_recovery",
         "_phantom_lookup_timeout_s",
         "_phantom_lookup_max_hold_s",
         # order_key -> _StaleVerify: stale live orders held for the broker search
@@ -317,12 +375,15 @@ class OrderAdapter:
         # Outstanding broker order calls and the last broker answer; source of
         # ``broker_silence_ns`` for StormGuard's back-pressure gate.
         "_broker_stall",
+        "_broker_pool",
+        "_deferred_logs",
         "_pending_fill_index",
         "_pending_fill_registered_at",
         "_pending_fill_ttl_s",
         "_pending_fifo_strict",
         "_pending_fill_lock",
-        "_custom_field_counter",
+        "_token_alloc",
+        "_order_token_epoch_path",
         "_background_tasks",
         "__dict__",  # needed for test monkey-patching
     )
@@ -373,6 +434,8 @@ class OrderAdapter:
         self._mid_price_fn: Callable[[str], int] | None = mid_price_fn
         self._storm_guard: Any = None  # Set post-init to close TOCTOU gap (M1)
         self._broker_stall = BrokerStallTracker(on_episode=self._observe_broker_silence_episode)
+        self._broker_pool = BrokerCallPool()
+        self._deferred_logs: collections.deque[tuple[str, str, dict[str, Any]]] = collections.deque()
         self._order_id_map_max_size = int(os.getenv("HFT_ORDER_ID_MAP_MAX_SIZE", "10000"))
         self._order_id_map_persist_path: str = os.getenv("HFT_ORDER_ID_MAP_PERSIST_PATH", ".state/order_id_map.jsonl")
         self._order_id_map_persist_interval_s: float = float(os.getenv("HFT_ORDER_ID_MAP_PERSIST_INTERVAL_S", "1.0"))
@@ -401,6 +464,11 @@ class OrderAdapter:
         self._cmd_map_max_size = int(os.getenv("HFT_CMD_MAP_MAX_SIZE", "10000"))
         self.running = False
         self.metrics = MetricsRegistry.get()
+        try:
+            for _reason in _BROKER_POOL_REFUSAL_REASONS:
+                self.metrics.order_local_reject_total.labels(reason=_reason)
+        except Exception:
+            logger.debug("broker_worker_refusal_metric_init_failed", exc_info=True)
         self.latency = LatencyRecorder.get()
         self._metadata: SymbolMetadata = SymbolMetadata()
         self.price_codec: PriceCodec = PriceCodec(SymbolMetadataPriceScaleProvider(self._metadata))
@@ -522,6 +590,7 @@ class OrderAdapter:
         self._gateway_enabled = _gateway_on
         self._gateway_exposure = None
         self._gateway_dedup = None
+        self._admission: Any | None = None
         self._dedup_store: IdempotencyStore | None = None if _gateway_on else IdempotencyStore(persist_enabled=False)
 
         # Phantom order tracking: timed-out mutating calls that may have succeeded at broker
@@ -547,6 +616,10 @@ class OrderAdapter:
         # later and took R47 to -2 against max_pos=1). A failed search keeps the
         # slot; after this long the old unconditional release applies.
         self._phantom_lookup_task: asyncio.Task[None] | None = None
+        self._unknown_requery_task: asyncio.Task[int] | None = None
+        self._unknown_empty_id_listings: dict[int, int] = {}
+        self._unknown_escalated: set[int] = set()
+        self._restart_recovery: Any | None = None
         self._phantom_lookup_timeout_s = float(os.getenv("HFT_PHANTOM_LOOKUP_TIMEOUT_S", "15"))
         self._phantom_lookup_max_hold_s = float(os.getenv("HFT_PHANTOM_LOOKUP_MAX_HOLD_S", "1800"))
         # The same search covers stale live orders that carry broker ids: such an
@@ -586,7 +659,8 @@ class OrderAdapter:
             "on",
         }
         self._pending_fill_lock = threading.Lock()  # protects _pending_fill_index across threads
-        self._custom_field_counter: int = 0
+        self._token_alloc = OrderTokenAllocator()
+        self._order_token_epoch_path: str = epoch_path_for(self._order_id_map_persist_path)
 
         # Prevent GC of fire-and-forget tasks (safety orders during HALT drain)
         self._background_tasks: set[asyncio.Task] = set()
@@ -627,6 +701,168 @@ class OrderAdapter:
     def set_rejection_sink(self, sink: asyncio.Queue) -> None:
         """Inject rejection feedback queue so strategies learn about dispatch failures."""
         self._rejection_sink = sink
+
+    def set_admission(self, admission: Any | None) -> None:
+        """Bind the SharedAdmission built under HFT_PENDING_LEDGER=enforce.
+
+        None (the off default) leaves every admission hook below a no-op.
+        """
+        self._admission = admission
+
+    def _admission_release(self, cmd: OrderCommand) -> None:
+        """Release the admission reservation of a command that never reached the broker.
+
+        SharedAdmission refuses it once mark_sent ran, so calling this on a path
+        that may have sent keeps the reservation.
+        """
+        admission = getattr(self, "_admission", None)
+        if admission is not None:
+            admission.release(cmd)
+
+    def _admission_broker_refused(self, cmd: OrderCommand) -> None:
+        """Retire the reservation of an order the broker call answered with an error and no order."""
+        admission = getattr(self, "_admission", None)
+        if admission is not None:
+            admission.terminal(int(cmd.cmd_id), 0)
+
+    def _admission_refused_for_key(self, order_key: str) -> None:
+        """Retire, with nothing filled, the reservation of an order the broker pool refused before the SDK saw it.
+
+        The refusal proves no order exists, so the retirement does not wait for fills: a stale fill ledger
+        entry under a reused key must not keep the reservation held.
+        """
+        admission = getattr(self, "_admission", None)
+        if admission is None:
+            return
+        cmd_id = admission.cmd_id_for(order_key)
+        if cmd_id is not None:
+            admission.terminal(cmd_id, 0)
+
+    def _admission_terminal_for_key(self, order_key: str) -> None:
+        """Retire the reservation of an order proven gone at the broker, once its fills are applied."""
+        admission = getattr(self, "_admission", None)
+        if admission is None:
+            return
+        cmd_id = admission.cmd_id_for(order_key)
+        if cmd_id is not None:
+            admission.terminal_when_applied(cmd_id, self.filled_qty_for(order_key), broker_gone=True)
+
+    def set_restart_recovery(self, recovery: Any | None) -> None:
+        """Bind the automatic restart recovery coordinator an id-less UNKNOWN hold escalates to.
+
+        None leaves the escalation at a plain StormGuard HALT, which de-escalates after its cooldown like any
+        other trigger; the escalated reservation then stays held until a restart.
+        """
+        self._restart_recovery = recovery
+
+    def _settle_escalated_unknowns(self, admission: Any) -> None:
+        """Retire the escalated UNKNOWN holds once restart recovery has re-armed on a quiescent broker.
+
+        Recovery only arms after every working order is cancelled and two identical snapshots show no
+        order and the store matches the broker's positions, so an order it left behind is gone.
+        Holds a fill or terminal already retired are forgotten.
+        """
+        listings, escalated = _unknown_hold_state(self)
+        for cmd_id in [c for c in listings if not admission.unknown_held(c)]:
+            listings.pop(cmd_id, None)
+        if not escalated:
+            return
+        recovery = getattr(self, "_restart_recovery", None)
+        armed = getattr(recovery, "armed", False) is True
+        for cmd_id in list(escalated):
+            if not admission.unknown_held(cmd_id):
+                escalated.discard(cmd_id)
+            elif armed:
+                order_key = admission.order_key_of(cmd_id)
+                if order_key is not None:
+                    admission.terminal_when_applied(cmd_id, self.filled_qty_for(order_key), broker_gone=True)
+                escalated.discard(cmd_id)
+
+    def _escalate_unknown_hold(self, cmd_id: int, order_key: str) -> None:
+        """Hand an id-less UNKNOWN hold to automatic restart recovery: HALT, cancel every working order, rearm.
+
+        The reservation stays held (fail closed) until recovery re-arms. Without a coordinator bound
+        (``set_restart_recovery``) the escalation is a plain StormGuard HALT that lifts after its cooldown,
+        and the reservation stays held until a restart. Re-listing stops either way.
+        """
+        _, escalated = _unknown_hold_state(self)
+        escalated.add(cmd_id)
+        reason = "UNKNOWN_TERMINAL_HOLD: broker order id empty"
+        logger.critical(
+            "unknown_terminal_hold_escalated_to_restart_recovery",
+            cmd_id=cmd_id,
+            order_key=order_key,
+            listings=_UNKNOWN_EMPTY_ID_MAX_LISTINGS,
+        )
+        escalate = getattr(getattr(self, "_restart_recovery", None), "escalate", None)
+        if callable(escalate):
+            try:
+                if escalate(reason):
+                    return
+            except (RuntimeError, OSError, ValueError, TypeError, AttributeError):
+                logger.error("restart_recovery_escalation_failed", cmd_id=cmd_id, exc_info=True)
+        halt = getattr(getattr(self, "_storm_guard", None), "trigger_halt", None)
+        if callable(halt):
+            halt(reason)
+
+    def _start_unknown_terminal_requery(self) -> None:
+        """Start the one background broker listing for reservations held on a terminal without a fill count."""
+        admission = getattr(self, "_admission", None)
+        if admission is None:
+            return
+        self._settle_escalated_unknowns(admission)
+        escalated = _unknown_hold_state(self)[1]
+        if not [c for c, _ in admission.unknown_terminals(_UNKNOWN_TERMINAL_GRACE_NS) if c not in escalated]:
+            return
+        task = getattr(self, "_unknown_requery_task", None)
+        if task is None or task.done():
+            self._unknown_requery_task = asyncio.get_running_loop().create_task(
+                self.requery_unknown_terminals(), name="unknown_terminal_requery"
+            )
+
+    async def requery_unknown_terminals(self) -> int:
+        """Settle reservations a CANCELLED status held UNKNOWN, after asking the broker what it still works.
+
+        One listing of the broker's working orders (update_status + list_trades, the lookup the
+        phantom and stale-order sweeps use). A held order the listing does not show is gone: its
+        reservation retires once the deals this platform has applied are in, and the broker has
+        had the grace period to deliver the rest. An order the listing still shows, an order with
+        no broker id, a failed listing or a client that cannot list leave the reservation held.
+        Returns the number of reservations retired.
+        """
+        admission = getattr(self, "_admission", None)
+        if admission is None:
+            return 0
+        listings, escalated = _unknown_hold_state(self)
+        held = [h for h in admission.unknown_terminals(_UNKNOWN_TERMINAL_GRACE_NS) if h[0] not in escalated]
+        if not held:
+            return 0
+        trades = await self._list_open_orders_once()
+        if trades is None:
+            return 0
+        working: set[str] = set()
+        for trade in trades:
+            identities = self._broker_ids_of(trade)
+            if not identities:
+                return 0
+            working |= identities
+        retired = 0
+        for cmd_id, broker_id in held:
+            if not admission.unknown_held(cmd_id):
+                continue
+            order_key = admission.order_key_of(cmd_id)
+            if order_key is None:
+                continue
+            if not broker_id:
+                listings[cmd_id] = listings.get(cmd_id, 0) + 1
+                if listings[cmd_id] >= _UNKNOWN_EMPTY_ID_MAX_LISTINGS:
+                    self._escalate_unknown_hold(cmd_id, order_key)
+                continue
+            if broker_id in working:
+                continue
+            if admission.terminal_when_applied(cmd_id, self.filled_qty_for(order_key), broker_gone=True):
+                retired += 1
+        return retired
 
     def set_storm_guard(self, storm_guard: Any) -> None:
         """Inject StormGuard reference for live HALT checks (M1 gap closure).
@@ -757,7 +993,7 @@ class OrderAdapter:
             self.metrics.order_halt_post_dispatch_cancel_total.inc()
         except Exception:  # noqa: BLE001 — metric must never block
             pass
-        if trade is None or trade is _GUARD_TIMEOUT:
+        if trade is None or trade is _GUARD_TIMEOUT or trade is _ADMISSION_REFUSED:
             # The broker call did not produce a trade object — nothing
             # to cancel locally. The caller has already DLQ'd the intent.
             logger.warning(
@@ -1103,6 +1339,7 @@ class OrderAdapter:
                 await self.check_unconfirmed_cancels()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("check_unconfirmed_cancels_error", error=str(exc))
+            self._start_unknown_terminal_requery()
         if now_mono - self._live_orders_last_sweep_s < 60.0:
             return 0
         self._live_orders_last_sweep_s = now_mono
@@ -1648,7 +1885,7 @@ class OrderAdapter:
         if lister is None:
             return None
         try:
-            return list(
+            return require_open_orders(
                 await asyncio.wait_for(
                     self._run_blocking_call(lister),
                     timeout=getattr(self, "_phantom_lookup_timeout_s", 15.0),
@@ -1769,6 +2006,12 @@ class OrderAdapter:
         with the same contract, side, quantity and price, not bound to any
         platform order, is a match; two or more are ambiguous and the slot is
         held.
+
+        A listed order that carries neither an echoed token nor a contract to compare (a Fubon
+        ``FubonOrderRecord`` whose row echoed no ``user_def``: its product code is not the trading
+        symbol) can be this phantom or not and nothing here can tell; one such order in the listing
+        holds the slot (``_AMBIGUOUS_MATCH``) unless another listed order carries the token. The
+        phantom is judged gone only when its token, or its broker id, is proven absent.
         """
         intent = record.intent
         token = self._custom_field_token_for(order_key)
@@ -1783,6 +2026,7 @@ class OrderAdapter:
         # order on the same account) and must never be taken over.
         echoes = any(self._sdk_field(self._sdk_field(t, "order"), "custom_field") for t in trades)
         candidates: list[Any] = []
+        unverifiable = False
         for trade in trades:
             if id(trade) in claimed:
                 continue
@@ -1790,11 +2034,16 @@ class OrderAdapter:
             if self._trade_bound_elsewhere(trade, order_key):
                 continue
             field = self._sdk_field(order, "custom_field")
+            contract = self._sdk_field(trade, "contract")
             if echoes:
                 if token and field and str(field) == token:
                     return trade
+                if not field and not self._sdk_field(contract, "code"):
+                    unverifiable = True
                 continue
-            contract = self._sdk_field(trade, "contract")
+            if not self._sdk_field(contract, "code"):
+                unverifiable = True
+                continue
             raw_action = self._sdk_field(order, "action")
             if str(self._sdk_field(contract, "code") or "") not in {code, intent.symbol}:
                 continue
@@ -1806,9 +2055,9 @@ class OrderAdapter:
             if price is None or self.price_codec.scale(intent.symbol, price) != intent.price:
                 continue
             candidates.append(trade)
-        if len(candidates) == 1:
+        if len(candidates) == 1 and not unverifiable:
             return candidates[0]
-        return _AMBIGUOUS_MATCH if candidates else None
+        return _AMBIGUOUS_MATCH if candidates or unverifiable else None
 
     def _trade_bound_elsewhere(self, trade: Any, order_key: str) -> bool:
         """True when one of the trade's broker ids already maps to another platform order."""
@@ -1833,32 +2082,16 @@ class OrderAdapter:
             return ids
         id_keys = ("seq_no", "seqno", "ord_no", "ordno", "order_id", "id")
         status_keys = ("id", "seq_no", "seqno", "ord_no", "ordno")
-        if isinstance(trade, dict):
-            holders: list[tuple[Any, tuple[str, ...]]] = [(trade, id_keys)]
-            order = trade.get("order")
-            if isinstance(order, dict):
-                holders.append((order, id_keys))
-            status = trade.get("status")
-            if isinstance(status, dict):
-                holders.append((status, status_keys))
-            for holder, keys in holders:
-                for key in keys:
-                    val = holder.get(key)
-                    if val:
-                        ids.add(str(val))
-            return ids
-        holders = [(trade, id_keys)]
-        order = getattr(trade, "order", None)
-        if order:
-            holders.append((order, id_keys))
-        status = getattr(trade, "status", None)
-        if status:
-            holders.append((status, status_keys))
-        for holder, keys in holders:
-            for attr in keys:
-                val = getattr(holder, attr, None)
-                if val:
-                    ids.add(str(val))
+        for field, keys in (("", id_keys), ("order", id_keys), ("status", status_keys)):
+            holder = trade
+            if field:
+                holder = trade.get(field) if isinstance(trade, dict) else getattr(trade, field, None)
+            if holder is None:
+                continue
+            for key in keys:
+                value = holder.get(key) if isinstance(holder, dict) else getattr(holder, key, None)
+                if (type(value) is int and value > 0) or (isinstance(value, str) and value and value == value.strip()):
+                    ids.add(str(value))
         return ids
 
     def _is_broker_trade(self, trade: Any) -> bool:
@@ -1973,6 +2206,8 @@ class OrderAdapter:
         The RiskFeedback reason stays ``live_order_ttl_expired``: the strategy
         keys its late-terminal dedup on that exact code (r47_maker.py:751).
         """
+        if verified:
+            self._admission_terminal_for_key(key)
         if self._send_dispatch_rejection(intent, "live_order_ttl_expired", phantom_pending=False, side=side):
             self._mark_finished(key)  # the order's own terminal, if it ever comes, releases nothing
         reason = "live_order_ttl_expired_verified_gone" if verified else "live_order_released_unverified"
@@ -2065,7 +2300,7 @@ class OrderAdapter:
         # _rejection_sink.put_nowait; we intentionally release the lock
         # before that to avoid holding the phantom lock across queue I/O.
         expired: list[tuple[str, OrderIntent]] = []
-        unverified: list[tuple[str, _PhantomEntry]] = []
+        unverified: list[tuple[str, str, _PhantomClaim]] = []
         with self._phantom_lock:
             records_dict = self._get_phantom_records()
             for pkey, record in due:
@@ -2081,15 +2316,12 @@ class OrderAdapter:
                     # Its claimed fill already freed the slot; no Trade came to
                     # confirm the claim. No second release, and it cannot claim
                     # another fill; the claim waits for a late Trade (below).
-                    unverified.append((pkey, record))
+                    unverified.append((pkey, record.symbol, record.claim))
                     continue
                 expired.append((pkey, record.intent))
                 placed = record.side if record.side != -1 else _phantom_side(record.intent.side)
                 self._get_expired_phantoms().append((now_mono, pkey, record.symbol, placed))
-        for pkey, record in unverified:
-            claim = record.claim
-            if claim is None:
-                continue
+        for pkey, symbol, claim in unverified:
             # Still unsettled: a Trade that comes back after the TTL is judged
             # against it (``_bind_late_trade``) -- confirmed, no cancel; refuted,
             # cancelled and marked finished. Counted ``unverified`` only if no
@@ -2098,7 +2330,7 @@ class OrderAdapter:
             logger.warning(
                 "phantom_claim_kept_after_ttl",
                 phantom_key=pkey,
-                symbol=record.symbol,
+                symbol=symbol,
                 claimed_ordno=claim.ordno,
                 ttl_s=ttl_s,
             )
@@ -2400,6 +2632,7 @@ class OrderAdapter:
     def _release_unsent_phantom(self, intent: OrderIntent) -> None:
         """The SDK answered that no order exists: hand the pending slot back now."""
         order_key = f"{intent.strategy_id}:{intent.intent_id}"
+        self._admission_terminal_for_key(order_key)
         record = self._pop_phantom_record(order_key)
         if record is None:
             return  # the TTL sweep already settled the slot
@@ -2609,12 +2842,18 @@ class OrderAdapter:
         *args: Any,
         _on_late: Callable[[str, Any], None] | None = None,
         _track_broker: bool = False,
+        _safety: bool | None = None,
         **kwargs: Any,
     ) -> Any:
-        """Run a synchronous broker call off-loop without using the loop's default executor.
+        """Run a synchronous broker call off-loop on the persistent broker call pool.
 
-        A daemon thread avoids pytest-asyncio teardown hangs when timed-out broker
-        calls are still unwinding in the background.
+        The pool (``order/broker_worker.py``) replaces the thread that used to be started per call;
+        its threads are daemon threads, which avoids pytest-asyncio teardown hangs when timed-out
+        broker calls are still unwinding in the background, and a call stuck in the SDK never blocks
+        another one. ``_safety`` selects the pool lane: True for cancel and force-flat (never starved
+        by stuck NEW calls), False for everything that can add exposure, None to treat the client's own
+        ``cancel_order`` as safety and anything else as NEW. A call the pool refuses (lane full,
+        pool closed, no thread could start) raises ``BrokerPoolRefused`` before the SDK is reached.
 
         ``_on_late(kind, value)`` is called on the event loop when the call
         finishes AFTER its waiter gave up (the wrapper timed out), instead of the
@@ -2675,14 +2914,96 @@ class OrderAdapter:
                 except RuntimeError:
                     return
 
+        def _refused(exc: BaseException) -> None:
+            try:
+                loop.call_soon_threadsafe(_set_exception, exc)
+            except RuntimeError:
+                return
+
         try:
-            threading.Thread(target=_worker, name="order-adapter-call", daemon=True).start()
+            self._get_broker_pool().submit(
+                _worker, _refused, safety=self._is_cancel_call(fn) if _safety is None else _safety
+            )
         except BaseException:
             if tracker is not None:
                 tracker.abandoned(token)
                 self._publish_broker_inflight()
             raise
         return await result_future
+
+    def _get_broker_pool(self) -> BrokerCallPool:
+        """The persistent broker call pool; built on first use for adapters made with ``__new__`` (tests)."""
+        pool = getattr(self, "_broker_pool", None)
+        if pool is None:
+            pool = BrokerCallPool()
+            self._broker_pool = pool
+        return pool
+
+    def _is_cancel_call(self, fn: Any) -> bool:
+        """True when ``fn`` is the client's own ``cancel_order``, which always rides the safety lane."""
+        cancel = getattr(getattr(self, "client", None), "cancel_order", None)
+        return cancel is not None and fn == cancel
+
+    def _prestart_broker_pool(self) -> None:
+        try:
+            self._get_broker_pool().prestart()
+        except BrokerPoolRefused:
+            logger.warning("broker_worker_prestart_failed", exc_info=True)
+
+    def close_broker_pool(self, timeout_ns: int = DEFAULT_CLOSE_TIMEOUT_NS) -> CloseReport:
+        """Close the broker call pool: refuse new calls, drain admitted ones, reject the rest with an outcome.
+
+        Blocks up to ``timeout_ns`` nanoseconds; call it off the event loop, or pass 0 to reject queued calls at once.
+        HFTSystem shutdown calls it after drain_and_cancel and before any broker logout.
+        """
+        return self._get_broker_pool().close(timeout_ns)
+
+    def _refuse_broker_call(self, op: str, intent: OrderIntent | None, refusal: BrokerPoolRefused) -> object:
+        """Book a call the broker pool refused; it never reached the SDK, so it is answered like a guard timeout.
+
+        Under enforce a refused place_order has already been marked sent (the hook runs before the pool
+        submit), and release() refuses a sent command. The refusal proves no order exists, so its
+        reservation is retired here, once, with nothing filled.
+        """
+        if op == "place_order" and intent is not None:
+            self._admission_refused_for_key(f"{intent.strategy_id}:{intent.intent_id}")
+        reason = refusal.reason
+        try:
+            self.metrics.order_local_reject_total.labels(reason=reason).inc()
+        except Exception:
+            logger.debug("broker_worker_refusal_metric_failed", exc_info=True)
+        logger.error(
+            "broker_worker_refused",
+            op=op,
+            reason=reason,
+            error=str(refusal),
+            strategy_id=intent.strategy_id if intent is not None else "",
+            symbol=intent.symbol if intent is not None else "",
+        )
+        return _GUARD_TIMEOUT
+
+    def _defer_log(self, level: str, event: str, fields: dict[str, Any]) -> None:
+        """Queue a log call to be emitted by ``_flush_deferred_logs`` once the broker answer is back.
+
+        Same event name, same fields; only the moment moves. Used for the two log lines that sat inside the
+        dispatch window (``Placing Order`` and the pending-fill ``order_id_map_set``), whose rendering cost
+        about 115 us with the production logging configuration.
+        """
+        queued = getattr(self, "_deferred_logs", None)
+        if queued is None:
+            queued = collections.deque()
+            self._deferred_logs = queued
+        if len(queued) >= _DEFERRED_LOG_CAP:
+            self._flush_deferred_logs()
+        queued.append((level, event, fields))
+
+    def _flush_deferred_logs(self) -> None:
+        queued = getattr(self, "_deferred_logs", None)
+        if not queued:
+            return
+        while queued:
+            level, event, fields = queued.popleft()
+            getattr(logger, level)(event, **fields)
 
     def get_phantom_candidates(self) -> frozenset[str]:
         """Return a frozen copy of phantom order keys for reconciliation.
@@ -2942,6 +3263,7 @@ class OrderAdapter:
         self.running = True
         logger.info("OrderAdapter started")
         self._api_worker_task = asyncio.create_task(self._api_worker())
+        self._prestart_broker_pool()
 
         try:
             while self.running:
@@ -2971,6 +3293,7 @@ class OrderAdapter:
                         RejectionReason.DEADLINE_EXCEEDED,
                         "DEADLINE_EXPIRED",
                     )
+                    self._admission_release(cmd)
                     self._release_slot_feedback(cmd.intent, "dispatch_deadline_expired")
                     self.order_queue.task_done()
                     continue
@@ -3027,6 +3350,7 @@ class OrderAdapter:
         source: str,
         created_ns: int | None = None,
         state: str = "live",
+        defer_log: bool = False,
     ) -> None:
         """Set ``order_id_map[token] = order_key`` under the shared RLock.
 
@@ -3037,12 +3361,21 @@ class OrderAdapter:
         round-trip preserves age. ``source`` is a stable identifier for
         the call site, surfaced in the debug log to help correlate broker-ID
         registration with downstream order_key resolution failures.
+        ``defer_log`` queues that debug line (same fields, ``t_ns`` still the registration time)
+        for ``_flush_deferred_logs`` instead of rendering it now; the dispatch window uses it.
         """
         ts_ns = int(created_ns) if created_ns is not None else timebase.now_ns()
         meta = self._get_order_id_meta()
         with self._order_id_map_lock:
             self.order_id_map[token] = order_key
             meta[token] = (ts_ns, state)
+        if defer_log:
+            self._defer_log(
+                "debug",
+                "order_id_map_set",
+                {"token": token, "order_key": order_key, "source": source, "t_ns": ts_ns, "state": state},
+            )
+            return
         logger.debug(
             "order_id_map_set",
             token=token,
@@ -3328,22 +3661,56 @@ class OrderAdapter:
         """
         return order_key in self.live_orders
 
-    def _next_custom_field_token(self) -> str:
-        """Allocate a 6-char broker-safe token without reusing current map keys."""
-        attempts = 0
-        while attempts <= max(len(self.order_id_map) + 1, 16):
-            token = f"{self._custom_field_counter:06X}"[-6:]
-            self._custom_field_counter += 1
-            if token not in self.order_id_map:
-                return token
-            attempts += 1
-        return f"{time.monotonic_ns() & 0xFFFFFF:06X}"
+    @property
+    def _custom_field_counter(self) -> int:
+        """Compatibility view of the sequence this boot epoch has consumed."""
+        return self._token_alloc.sequence
+
+    @_custom_field_counter.setter
+    def _custom_field_counter(self, value: int) -> None:
+        self._token_alloc.sequence = value
+
+    def boot_order_token_epoch(self) -> bool:
+        """Persist this process's token epoch once; False means order tokens are refused.
+
+        Called from system startup before orders are enabled. A caller that skips it (a
+        script or a test) gets the same boot on its first token request.
+        """
+        return self._token_alloc.boot(self._order_token_epoch_path)
+
+    def _token_in_use(self, token: str) -> bool:
+        return token in self.order_id_map
+
+    def _next_custom_field_token(self, *, safety: bool = False) -> str | None:
+        """Allocate a 6-char broker-safe token unique across boot epochs and current map keys.
+
+        Returns None, and the caller must refuse the order, when the epoch is not persisted,
+        the 64-boot epoch window is still live, the epoch's sequence is exhausted (NEW stops
+        ``SAFETY_RESERVE`` tokens early; ``safety=True`` orders use the reserve), or every
+        candidate is already mapped. A token is never reused or wrapped. See
+        ``order_token`` for the layout and capacity.
+        """
+        alloc = self._token_alloc
+        if not alloc.booted:
+            self.boot_order_token_epoch()
+        token = alloc.next_token(self._token_in_use, max(len(self.order_id_map) + 1, 16), safety=safety)
+        if token is None:
+            logger.error(
+                "order_token_refused",
+                reason=alloc.last_refusal,
+                boot_count=alloc.boot_count,
+                sequence=alloc.sequence,
+                safety=safety,
+            )
+        return token
 
     @staticmethod
     def _pending_fill_key(symbol: str, side: Side) -> str:
         return f"{symbol}:{side.name}"
 
-    async def _register_pending_fill(self, order_key: str, symbol: str, side: Side, custom_field_token: str) -> None:
+    async def _register_pending_fill(
+        self, order_key: str, symbol: str, side: Side, custom_field_token: str, *, defer_log: bool = False
+    ) -> None:
         """Register strong and weak early-fill correlation before broker IDs exist.
 
         Uses threading.Lock (not asyncio.Lock) because resolve_strategy_from_deal()
@@ -3368,7 +3735,9 @@ class OrderAdapter:
             # the same lock + audit-log discipline. Lock order is preserved
             # (``_pending_fill_lock`` already held → helper takes the
             # re-entrant ``_order_id_map_lock``).
-            self._set_order_id_mapping(custom_field_token, order_key, source="register_pending_fill")
+            self._set_order_id_mapping(
+                custom_field_token, order_key, source="register_pending_fill", defer_log=defer_log
+            )
         self._maybe_persist_order_id_map()
 
     def _remove_pending_fill(self, order_key: str) -> None:
@@ -3513,6 +3882,8 @@ class OrderAdapter:
             ts, _ = self._recently_terminal_orders[oldest_key]
             if ts < cutoff or len(self._recently_terminal_orders) > self._recently_terminal_max:
                 self._recently_terminal_orders.popitem(last=False)
+                if oldest_key not in self.live_orders:
+                    self._cmd_trace_id_map.pop(oldest_key, None)
             else:
                 break
 
@@ -3524,6 +3895,8 @@ class OrderAdapter:
         ts, _ = entry
         if time.monotonic() - ts > self._recently_terminal_ttl_s:
             self._recently_terminal_orders.pop(order_key, None)
+            if order_key not in self.live_orders:
+                self._cmd_trace_id_map.pop(order_key, None)
             return False
         return True
 
@@ -3749,7 +4122,6 @@ class OrderAdapter:
             self._record_recent_terminal(order_key, reason="filled")
             self._cmd_created_ns_map.pop(order_key, None)
             self._cmd_tca_map.pop(order_key, None)
-            self._cmd_trace_id_map.pop(order_key, None)
         self._remove_pending_fill(order_key)
         try:
             self.metrics.live_order_completed_by_fill_total.inc()
@@ -3775,8 +4147,6 @@ class OrderAdapter:
                 self._cmd_created_ns_map.pop(order_key, None)
                 # Clean up TCA price tracking entry
                 self._cmd_tca_map.pop(order_key, None)
-                # L8: clean up trace_id map alongside TCA map
-                self._cmd_trace_id_map.pop(order_key, None)
                 self._remove_pending_fill(order_key)
                 # L8: emit canonical explanation. The lifecycle_status here is
                 # coarse — finer-grained classification (filled vs partial vs
@@ -4098,7 +4468,8 @@ class OrderAdapter:
         """Preserve the boolean interface used by the legacy risk path."""
         return (await self.execute_with_outcome(cmd)) is True
 
-    async def execute_with_outcome(self, cmd: OrderCommand) -> bool | DispatchOutcome:
+    @_release_unsent_on_refusal
+    async def execute_with_outcome(self, cmd: OrderCommand, *, prepare_only: bool = False) -> bool | DispatchOutcome:
         """The single pre-dispatch gate every order path goes through.
 
         ``RiskEngine`` (via ``run``), ``GatewayService`` and the HALT drain all
@@ -4106,6 +4477,10 @@ class OrderAdapter:
         Returns True when accepted, NOT_SENT for a proven local refusal, and
         False when the outcome is not proven. Local refusals are booked and,
         for a NEW, fed back to the strategy.
+
+        With pending admission enforced, any outcome but True releases the
+        command's reservation; SharedAdmission keeps it when the order was
+        already marked sent.
         """
         intent = cmd.intent
 
@@ -4122,6 +4497,13 @@ class OrderAdapter:
             return DispatchOutcome.NOT_SENT
 
         # StormGuard HALT check — both stamped and live state (closes TOCTOU gap)
+        if intent.intent_type not in (IntentType.CANCEL, IntentType.FORCE_FLAT):
+            live_state = getattr(self._storm_guard, "state", StormGuardState.NORMAL)
+            if cmd.storm_guard_state not in (0, 1, 2, 3) or live_state not in (0, 1, 2, 3):
+                await self._reject_before_dispatch(
+                    intent, RejectionReason.STORMGUARD_HALT, "Unknown StormGuard state", "dispatch_unknown_guard"
+                )
+                return DispatchOutcome.NOT_SENT
         _is_halt = cmd.storm_guard_state == StormGuardState.HALT
         if not _is_halt and self._storm_guard is not None:
             _is_halt = getattr(self._storm_guard, "state", None) == StormGuardState.HALT
@@ -4170,6 +4552,7 @@ class OrderAdapter:
                     )
                 return False
             if existing is not None:
+                self._emit_trace("order_reject", intent, {"reason": "duplicate_idempotency_key"})
                 logger.warning(
                     "duplicate_idempotency_key",
                     key=intent.idempotency_key,
@@ -4268,6 +4651,9 @@ class OrderAdapter:
                 )
                 return DispatchOutcome.NOT_SENT
 
+            if prepare_only:
+                return True
+
             if not self.running:
                 if cmd.created_ns:
                     self._record_queue_latency(cmd)
@@ -4285,6 +4671,231 @@ class OrderAdapter:
             if _dedup_key:
                 self._dedup_commit(_dedup_key, False, "internal_error", 0)
             raise
+
+    async def prepare_kernel_send(self, cmd: OrderCommand, epoch: int) -> Any:
+        """Loop-only preflight, sharing every execute gate; never calls the broker.
+
+        Rate credits are consumed before handing off a finite single-use ticket.
+        Production assembly requires kernel admission before enabling this seam.
+        """
+        from hft_platform.order.kernel_dispatch import PreparedKernelSend
+
+        intent = cmd.intent
+        if intent.intent_type not in (IntentType.NEW, IntentType.CANCEL) or epoch <= 0:
+            return None
+        accepted = await self.execute_with_outcome(cmd, prepare_only=True)
+        if accepted is not True:
+            return None
+        key = f"{intent.strategy_id}:{intent.intent_id}"
+        if intent.intent_type == IntentType.CANCEL:
+            target_key = self.order_id_resolver.resolve_order_key(
+                intent.strategy_id, intent.target_order_id, self.live_orders
+            )
+            target = self.live_orders.get(target_key)
+            if (
+                target is None
+                or target is _PENDING_SENTINEL
+                or target is _TERMINAL_BEFORE_REGISTERED
+                or self._is_cancel_inflight(target_key)
+            ):
+                return None
+            ticket = PreparedKernelSend(cmd, {}, epoch)
+            ticket.target = target
+            ticket.target_key = target_key
+            return ticket
+        try:
+            if len(self._cmd_created_ns_map) >= self._cmd_map_max_size:
+                self.reject_kernel_unsent(cmd)
+                return None
+            if self._backpressure_blocks(intent):
+                self.reject_kernel_unsent(cmd)
+                return None
+            if cmd.deadline_ns and time.monotonic_ns() > cmd.deadline_ns:
+                self.reject_kernel_unsent(cmd)
+                return None
+            codec = self._broker_codec
+            if codec is None:
+                self.reject_kernel_unsent(cmd)
+                return None
+            if getattr(self.client, "activate_ca", False) and not getattr(self.client, "ca_active", False):
+                self.reject_kernel_unsent(cmd)
+                return None
+            token = self._next_custom_field_token()
+            if token is None:
+                self.reject_kernel_unsent(cmd)
+                return None
+            meta = self.metadata
+            params = dict(meta.order_params(intent.symbol) or {}) if hasattr(meta, "order_params") else {}
+            raw_price_type = str(params.pop("price_type", "LMT")).strip().upper()
+            if raw_price_type != "LMT" or getattr(intent, "price_type", "LMT") != "LMT":
+                self.reject_kernel_unsent(cmd)
+                return None
+            exchange = meta.exchange(intent.symbol) if hasattr(meta, "exchange") else ""
+            exchange = exchange or self.client.get_exchange(intent.symbol)
+            if not exchange:
+                self.reject_kernel_unsent(cmd)
+                return None
+            kwargs = dict(
+                contract_code=self._resolve_broker_contract_code(intent),
+                exchange=exchange,
+                action=codec.encode_side(intent.side),
+                price=self.price_codec.descale(intent.symbol, intent.price),
+                qty=intent.qty,
+                order_type=codec.encode_tif(intent.tif),
+                tif=codec.encode_tif(intent.tif),
+                custom_field=token,
+                product_type=meta.product_type(intent.symbol) if hasattr(meta, "product_type") else None,
+                price_type=codec.encode_price_type(raw_price_type),
+                **params,
+            )
+            async with self._live_orders_lock:
+                if key in self.live_orders:
+                    self._admission_release(cmd)
+                    return None
+                self.live_orders[key] = _PENDING_SENTINEL
+                self._pending_order_keys.add(key)
+                self._live_orders_inserted_at[key] = time.monotonic()
+                self._track_live_order_intent(key, intent, intent.side)
+            await self._register_pending_fill(key, intent.symbol, intent.side, token, defer_log=True)
+            self._cmd_created_ns_map[key] = cmd.created_ns
+            if intent.trace_id:
+                self._cmd_trace_id_map[key] = intent.trace_id
+            self._cmd_tca_map[key] = (int(cmd.decision_price), int(cmd.arrival_price or cmd.decision_price))
+            self.rate_limiter.record()
+            self.per_symbol_rate_limiter.record(intent.symbol)
+            return PreparedKernelSend(cmd, kwargs, epoch)
+        except Exception:
+            self.reject_kernel_unsent(cmd)
+            raise
+
+    def reject_kernel_unsent(self, cmd: OrderCommand, ticket: Any = None) -> None:
+        """Loop-only cleanup after a ticket provably did not enter the SDK."""
+        key = f"{cmd.intent.strategy_id}:{cmd.intent.intent_id}"
+        if cmd.intent.intent_type == IntentType.CANCEL:
+            target_key = self.order_id_resolver.resolve_order_key(
+                cmd.intent.strategy_id, cmd.intent.target_order_id, self.live_orders
+            )
+            if (
+                ticket is not None
+                and ticket.cancel_marker is not None
+                and self._cancel_inflight_targets.get(target_key) is ticket.cancel_marker
+            ):
+                self._clear_cancel_inflight(target_key)
+            return
+        if self.live_orders.get(key) is _PENDING_SENTINEL:
+            self.live_orders.pop(key, None)
+            self._pending_order_keys.discard(key)
+            self._live_orders_inserted_at.pop(key, None)
+            self._untrack_live_order_intent(key)
+            self._remove_pending_fill(key)
+        self._dedup_release(cmd.intent.idempotency_key)
+        self._admission_release(cmd)
+
+    def register_kernel_send(self, ticket: Any) -> bool:
+        self._assert_engine_thread()
+        cmd = ticket.cmd
+        intent = cmd.intent
+        if self._order_mode_refusal(intent):
+            return False
+        if cmd.deadline_ns and time.monotonic_ns() > cmd.deadline_ns and intent.intent_type == IntentType.NEW:
+            return False
+        if intent.intent_type == IntentType.CANCEL:
+            if self.live_orders.get(ticket.target_key) is not ticket.target or self._is_cancel_inflight(
+                ticket.target_key
+            ):
+                return False
+            self._mark_cancel_inflight(ticket.target_key)
+            ticket.cancel_marker = self._cancel_inflight_targets[ticket.target_key]
+            return True
+        key = f"{intent.strategy_id}:{intent.intent_id}"
+        return (
+            self.live_orders.get(key) is _PENDING_SENTINEL
+            and key in self._pending_order_keys
+            and self.order_id_map.get(ticket.kwargs.get("custom_field")) == key
+            and key in self._pending_fill_registered_at
+            and not self.order_finished(key)
+            and not self._is_recently_terminal(key)
+        )
+
+    def complete_kernel_send(self, cmd: OrderCommand, trade: Any) -> None:
+        """Loop callback after SDK entry; failures retain the uncertain reservation."""
+        task = asyncio.create_task(self._register_kernel_send(cmd, trade))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._kernel_registration_done)
+
+    def _kernel_registration_done(self, task: asyncio.Task[Any]) -> None:
+        self._background_tasks.discard(task)
+        if task.cancelled():
+            self._order_mode = "disabled"
+            logger.critical("kernel_send_registration_cancelled")
+            return
+        error = task.exception()
+        if error is not None:
+            self._order_mode = "disabled"
+            self.circuit_breaker.record_failure()
+            self._update_cb_metric()
+            logger.critical("kernel_send_registration_failed", error=repr(error))
+            task.get_loop().call_exception_handler(
+                {"message": "kernel send registration failed; orders disabled", "exception": error, "task": task}
+            )
+
+    async def _register_kernel_send(self, cmd: OrderCommand, trade: Any) -> None:
+        if cmd.intent.intent_type == IntentType.CANCEL:
+            target_key = self.order_id_resolver.resolve_order_key(
+                cmd.intent.strategy_id, cmd.intent.target_order_id, self.live_orders
+            )
+            if target_key in self.live_orders:
+                self._watch_cancel(target_key, cmd.intent, int(cmd.cmd_id))
+            if trade is not None:
+                self.metrics.order_actions_total.labels(type="cancel").inc()
+                self.rate_limiter.record()
+                self.per_symbol_rate_limiter.record(cmd.intent.symbol)
+            return
+        key = f"{cmd.intent.strategy_id}:{cmd.intent.intent_id}"
+        if trade is None:
+            if not self.order_finished(key) and not self._is_recently_terminal(key):
+                await self._handle_dispatch_exception(intent=cmd.intent, cmd_id=cmd.cmd_id)
+            return
+        has_ids = await self._register_broker_ids(key, trade)
+        if has_ids:
+            self._remove_pending_fill(key)
+        async with self._live_orders_lock:
+            if self.order_finished(key) or self._is_recently_terminal(key):
+                self.live_orders.pop(key, None)
+                self._untrack_live_order_intent(key)
+            else:
+                self.live_orders[key] = trade
+            self._pending_order_keys.discard(key)
+        await self._drain_deferred_terminals(key, trade)
+        self._dedup_commit(cmd.intent.idempotency_key, True, "OK", cmd.cmd_id)
+        self.circuit_breaker.record_success()
+        self.strategy_cb_mgr.record_success(cmd.intent.strategy_id)
+        self._update_cb_metric()
+        self.metrics.order_actions_total.labels(type="new").inc()
+
+    def cancel_kernel_side(self, strategy_id: str, symbol: str, side: int) -> None:
+        """Expand the loop-owned live NEW intents and use normal cancel gates."""
+        from hft_platform.hotpath.layout import SIDE_BUY
+
+        if side not in (0, 1):
+            raise ValueError("unknown kernel cancel side")
+        wanted = Side.BUY if side == SIDE_BUY else Side.SELL
+        for key, (original, placed_side) in tuple(self._live_order_intents.items()):
+            if original.strategy_id != strategy_id or original.symbol != symbol or placed_side != wanted:
+                continue
+            if key not in self.live_orders:
+                continue
+            intent = dataclasses.replace(original, intent_type=IntentType.CANCEL, target_order_id=key)
+            cmd = OrderCommand(
+                cmd_id=original.intent_id,
+                intent=intent,
+                deadline_ns=0,
+                storm_guard_state=StormGuardState.NORMAL,
+                created_ns=timebase.now_ns(),
+            )
+            task = asyncio.create_task(self.execute_with_outcome(cmd))
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
 
     def _idempotency_key_is_live(self, intent: OrderIntent) -> bool:
         """True when ``intent`` repeats an order this adapter still has in flight.
@@ -4489,6 +5100,7 @@ class OrderAdapter:
         AMEND can, and releasing on an AMEND rejection would decrement a slot
         that this intent never took.
         """
+        self._emit_trace("order_reject", intent, {"reason": reason_code})
         self._record_local_reject(intent, reason, error_message, halt_exempt_blocked)
         if intent.intent_type == IntentType.NEW:
             self._send_dispatch_rejection(intent, reason_code, phantom_pending=False)
@@ -4747,6 +5359,19 @@ class OrderAdapter:
             return max(ref_price + scale, int(ref_price * 1.07))
         return max(scale, int(ref_price * 0.93))
 
+    def _send_guard(self, cmd: OrderCommand, owner: Any) -> bool:
+        """Refresh volatile NEW gates after API capacity and journal durability waits."""
+        if self._admission is not owner:
+            return False
+        if self._order_mode_refusal(cmd.intent) or (cmd.deadline_ns and time.monotonic_ns() > cmd.deadline_ns):
+            return False
+        state = StormGuardState.NORMAL if self._storm_guard is None else getattr(self._storm_guard, "state", None)
+        if type(state) not in (int, StormGuardState) or state not in (0, 1, 2, 3):
+            return False
+        if StormGuardState.HALT in (cmd.storm_guard_state, state):
+            return self._is_strategy_halt_exempt(cmd.intent.strategy_id) or self._intent_reduces_position(cmd.intent)
+        return True
+
     async def _dispatch_to_api(self, cmd: OrderCommand) -> bool:
         intent = cmd.intent
         # Re-checked at the broker boundary: the HALT drain dispatches queued
@@ -4759,6 +5384,13 @@ class OrderAdapter:
                 f"HFT_ORDER_MODE={getattr(self, '_order_mode', 'sim')} forbids this order",
                 order_mode_reason,
             )
+            return False
+        admission = getattr(self, "_admission", None)
+        if intent.intent_type == IntentType.NEW and admission is not None and not admission.matches_unsent(cmd):
+            if not self._refuse_live_duplicate(intent):
+                await self._reject_before_dispatch(
+                    intent, RejectionReason.VALIDATION_ERROR, "Missing NEW reservation", "admission_mismatch"
+                )
             return False
         cancel_target_key = ""
         self._emit_trace(
@@ -4825,7 +5457,11 @@ class OrderAdapter:
                         "no_broker_codec",
                     )
                     return False
-                logger.info("Placing Order", symbol=intent.symbol, price=intent.price, qty=intent.qty, side=intent.side)
+                self._defer_log(
+                    "info",
+                    "Placing Order",
+                    {"symbol": intent.symbol, "price": intent.price, "qty": intent.qty, "side": intent.side},
+                )
 
                 # Dynamic Exchange Lookup (prefer config metadata)
                 meta = self.metadata
@@ -4881,7 +5517,7 @@ class OrderAdapter:
                 _canonical_pt = str(_raw_pt).strip().upper()
                 if self._gateway_enabled and _canonical_pt in _MARKET_PRICE_TYPES:
                     if self._gateway_exposure is not None:
-                        self._gateway_exposure.release_by_command(intent.idempotency_key, cmd)
+                        self._gateway_exposure.release_by_command(order_key_for(intent), cmd)
                     if self._gateway_dedup is not None:
                         self._gateway_dedup.commit(intent.idempotency_key, False, "gateway_unbounded_market_order", 0)
                     await self._reject_before_dispatch(
@@ -4901,6 +5537,18 @@ class OrderAdapter:
                 # TIF Mapping via broker codec
                 tif_str = self._broker_codec.encode_tif(intent.tif)
 
+                c_field = self._next_custom_field_token()
+                if c_field is None:
+                    self.metrics.order_reject_total.inc()
+                    await self._reject_before_dispatch(
+                        intent,
+                        RejectionReason.ORDER_TOKEN_UNAVAILABLE,
+                        "order_token_unavailable",
+                        "order_token_unavailable",
+                    )
+                    self._resolve_gateway_reservation(cmd, "order_token_unavailable")
+                    return False
+
                 # D2: Pre-register sentinel to track in-flight order
                 async with self._live_orders_lock:
                     self.live_orders[order_key] = _PENDING_SENTINEL
@@ -4908,8 +5556,7 @@ class OrderAdapter:
                     self._live_orders_inserted_at[order_key] = time.monotonic()
                     self._track_live_order_intent(order_key, intent, intent.side)
 
-                c_field = self._next_custom_field_token()
-                await self._register_pending_fill(order_key, intent.symbol, intent.side, c_field)
+                await self._register_pending_fill(order_key, intent.symbol, intent.side, c_field, defer_log=True)
 
                 # Broker-specific price type encoding + validation
                 price_type = self._broker_codec.encode_price_type(_raw_pt)
@@ -4958,6 +5605,18 @@ class OrderAdapter:
                 # post-dispatch check is safe because there is no HALT source.
                 ticket_id = self._begin_dispatch_ticket(intent)
                 trade: Any = None
+                send_hooks: dict[str, Any] = {}
+                if admission is not None:
+
+                    async def authorize_new() -> bool:
+                        try:
+                            return await admission.authorize_send(cmd, partial(self._send_guard, cmd, admission))
+                        except asyncio.CancelledError:
+                            self.reject_kernel_unsent(cmd)
+                            self._resolve_gateway_reservation(cmd, "admission_cancelled")
+                            raise
+
+                    send_hooks["before_send"] = authorize_new
                 try:
                     trade = await self._call_api(
                         "place_order",
@@ -4974,6 +5633,7 @@ class OrderAdapter:
                         price_type=price_type,
                         intent=intent,
                         **order_params,
+                        **send_hooks,
                     )
                 finally:
                     # F-D1: ticket MUST be closed even when the broker call
@@ -4984,6 +5644,16 @@ class OrderAdapter:
                     # exception → _end_dispatch_ticket skips the defensive
                     # cancel branch (no broker artefact to cancel).
                     await self._end_dispatch_ticket(ticket_id, intent, trade, cmd.cmd_id)
+                if trade is _ADMISSION_REFUSED:
+                    self.reject_kernel_unsent(cmd)
+                    self._resolve_gateway_reservation(cmd, "admission_not_confirmed")
+                    await self._reject_before_dispatch(
+                        intent,
+                        RejectionReason.VALIDATION_ERROR,
+                        "Unconfirmed NEW reservation",
+                        "admission_not_confirmed",
+                    )
+                    return False
                 if trade is None or trade is _GUARD_TIMEOUT:
                     _is_timeout = trade is _GUARD_TIMEOUT
                     _fail_reason = "api_timeout" if _is_timeout else "api_failure"
@@ -5050,6 +5720,8 @@ class OrderAdapter:
                     #     reached the broker. Keep the slot held (Bug 23) and let
                     #     the phantom TTL release it, or a fill claim it.
                     #   None, no phantom -> nothing reached the broker: release.
+                    if not _is_timeout and not _phantom_pending:
+                        self._admission_broker_refused(cmd)
                     self._send_dispatch_rejection(
                         intent,
                         _fail_reason,
@@ -5166,6 +5838,11 @@ class OrderAdapter:
                 price_scaled = self._force_flat_price(intent.symbol, close_side, intent.price)
                 price_float = self.price_codec.descale(intent.symbol, price_scaled)
 
+                c_field = self._next_custom_field_token(safety=True)
+                if c_field is None:
+                    self.metrics.order_reject_total.inc()
+                    return False
+
                 order_key = f"{intent.strategy_id}:{intent.intent_id}"
                 async with self._live_orders_lock:
                     self.live_orders[order_key] = _PENDING_SENTINEL
@@ -5174,8 +5851,7 @@ class OrderAdapter:
                     # FORCE_FLAT places on the closing side, not intent.side.
                     self._track_live_order_intent(order_key, intent, close_side)
 
-                c_field = self._next_custom_field_token()
-                await self._register_pending_fill(order_key, intent.symbol, close_side, c_field)
+                await self._register_pending_fill(order_key, intent.symbol, close_side, c_field, defer_log=True)
 
                 trade = await self._call_api(
                     "place_order",
@@ -5476,6 +6152,8 @@ class OrderAdapter:
             return False
         else:
             self._emit_trace("order_dispatch_ok", intent, {"cmd_id": int(cmd.cmd_id)})
+        finally:
+            self._flush_deferred_logs()
         return True
 
     # M3: priority ordering for the api-queue eviction policy. Higher
@@ -5686,21 +6364,24 @@ class OrderAdapter:
 
         The dedup half is separate because ``_add_to_dlq`` already commits the
         gateway record for the HALT-skip and deadline refusals, and a second
-        commit is refused with a warning (first commit wins).
+        commit is refused with a warning (first commit wins). The admission
+        reservation of the same command is released here for the same reason: this
+        is the one place every locally dropped command passes.
+
+        Every NEW, keyed or not, is released by identity under ``order_key_for``: the admission
+        retire hook above has already released the record of a keyless one, and a second release
+        that fell back to notional subtraction would take other orders' exposure.
         """
+        self._admission_release(cmd)
         intent = cmd.intent
         if self._gateway_exposure is not None:
-            if intent.intent_type == IntentType.NEW and intent.idempotency_key:
-                self._gateway_exposure.release_by_command(intent.idempotency_key, cmd)
+            if intent.intent_type == IntentType.NEW:
+                self._gateway_exposure.release_by_command(order_key_for(intent), cmd)
             elif intent.intent_type == IntentType.AMEND:
                 self._gateway_exposure.release_amend_command(
                     ExposureKey.from_intent(intent, account="default"),
                     intent.target_order_id or intent.idempotency_key,
                     cmd,
-                )
-            elif intent.intent_type == IntentType.NEW:
-                self._gateway_exposure.release_exposure(
-                    ExposureKey.from_intent(intent, account="default"), intent, order_key=intent.idempotency_key
                 )
 
     def _store_pending(self, cmd: OrderCommand) -> None:
@@ -5881,6 +6562,8 @@ class OrderAdapter:
                             self._dedup_commit(item.intent.idempotency_key, True, "dispatched", item.cmd_id)
                             if self._gateway_dedup is not None:
                                 self._gateway_dedup.commit(item.intent.idempotency_key, True, "dispatched", item.cmd_id)
+                        else:
+                            self._admission_release(item)
                         # Reached here = dispatch finished without cancel.
                         # On a CancelledError flight from _dispatch_to_api,
                         # this remove is skipped and the outer handler at
@@ -5890,6 +6573,7 @@ class OrderAdapter:
                         except ValueError:
                             pass
                     except Exception:
+                        self._admission_release(item)
                         await self._handle_dispatch_exception(intent=item.intent, cmd_id=item.cmd_id)
                         try:
                             self._api_inflight.remove(item)
@@ -5914,9 +6598,11 @@ class OrderAdapter:
                 # snapshot items), not just _api_pending.
                 for orphaned in self._api_pending.values():
                     self._dedup_release(orphaned.intent.idempotency_key)
+                    self._admission_release(orphaned)
                 self._api_pending.clear()
                 for orphaned in self._api_inflight:
                     self._dedup_release(orphaned.intent.idempotency_key)
+                    self._admission_release(orphaned)
                 self._api_inflight.clear()
 
     def _release_pending_on_cancel(self) -> None:
@@ -5944,6 +6630,7 @@ class OrderAdapter:
                 self._dedup_release(orphaned.intent.idempotency_key)
             except Exception:  # noqa: BLE001 — dedup release must never raise
                 pass
+            self._admission_release(orphaned)
             released += 1
         self._api_pending.clear()
         for orphaned in self._api_inflight:
@@ -5951,6 +6638,7 @@ class OrderAdapter:
                 self._dedup_release(orphaned.intent.idempotency_key)
             except Exception:  # noqa: BLE001 — dedup release must never raise
                 pass
+            self._admission_release(orphaned)
             released += 1
         self._api_inflight.clear()
         if released:
@@ -6061,6 +6749,7 @@ class OrderAdapter:
         *args: Any,
         intent: OrderIntent | None = None,
         max_retries: int = 2,
+        before_send: Callable[[], Awaitable[bool]] | None = None,
         **kwargs: Any,
     ) -> Any | None:
         try:
@@ -6072,8 +6761,19 @@ class OrderAdapter:
 
         base_delay_s = 0.01  # 10ms initial backoff
         is_mutating = op in _MUTATING_OPS
+        is_safety = op == "cancel_order" or (intent is not None and intent.intent_type in _BROKER_SAFETY_INTENTS)
 
         try:
+            if before_send is not None:
+                if await before_send() is not True:
+                    return _ADMISSION_REFUSED
+                max_retries = 0
+            elif (
+                op == "place_order"
+                and getattr(self, "_admission", None) is not None
+                and (intent is None or intent.intent_type != IntentType.FORCE_FLAT)
+            ):
+                return _ADMISSION_REFUSED
             for attempt in range(max_retries + 1):
                 # For mutating operations, wrap the broker call with a
                 # cancellation guard so a timed-out thread cannot actually
@@ -6092,14 +6792,18 @@ class OrderAdapter:
 
                 try:
                     start_ns = time.perf_counter_ns()
-                    result = await asyncio.wait_for(
-                        self._run_blocking_call(
-                            _guarded_call,
-                            _on_late=self._late_place_reporter(intent, start_ns) if op == "place_order" else None,
-                            _track_broker=op in _ORDER_RTT_OPS,
-                        ),
-                        timeout=self._api_timeout_s,
-                    )
+                    try:
+                        result = await asyncio.wait_for(
+                            self._run_blocking_call(
+                                _guarded_call,
+                                _on_late=self._late_place_reporter(intent, start_ns) if op == "place_order" else None,
+                                _track_broker=op in _ORDER_RTT_OPS,
+                                _safety=is_safety,
+                            ),
+                            timeout=self._api_timeout_s,
+                        )
+                    finally:
+                        self._flush_deferred_logs()
                     duration = time.perf_counter_ns() - start_ns
                     if self.latency:
                         self.latency.record(
@@ -6137,6 +6841,11 @@ class OrderAdapter:
                     if intent and intent.strategy_id:
                         self.strategy_cb_mgr.record_success(intent.strategy_id)
                     return result
+
+                except BrokerPoolRefused as refusal:
+                    if cancelled is not None:
+                        cancelled.set()
+                    return self._refuse_broker_call(op, intent, refusal)
 
                 except Exception as exc:  # noqa: BLE001 — broker SDK retry
                     # Signal the in-flight thread to abort if it hasn't
@@ -6280,17 +6989,20 @@ class OrderAdapter:
 
     def _emit_trace(self, stage: str, intent: OrderIntent, payload: dict[str, Any]) -> None:
         sampler = getattr(self, "_trace_sampler", None)
-        if sampler is None:
+        if sampler is None or not getattr(sampler, "enabled", True):
             return
         try:
+            from hft_platform.diagnostics.trace import ensure_trace_id
+
             # L5: every adapter trace is order-bearing (takes OrderIntent),
             # so bypass sample_every — incomplete chains break replay/explain.
             sampler.emit_always(
                 stage=stage,
-                trace_id=str(getattr(intent, "trace_id", "") or ""),
+                trace_id=ensure_trace_id(intent),
                 payload={
                     "strategy_id": intent.strategy_id,
                     "symbol": intent.symbol,
+                    "source_ts_ns": getattr(intent, "source_ts_ns", 0),
                     "intent_type": int(intent.intent_type),
                     **payload,
                 },

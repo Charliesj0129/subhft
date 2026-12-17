@@ -6,16 +6,17 @@ compiled side is HotPathEngine fed by QuotePacker with a manual clock. Both see
 the same payloads, the same clock and the same broker feedback, so any
 difference in a decision or in the compared state is a parity break.
 
-numba's cold-cache JIT takes over a minute, so the conftest fixture
-compiled_kernels calls warm_kernels() outside the 30 s per-test timeout.
+numba's cold-cache JIT takes minutes, so the conftest fixture compiled_kernels
+builds the kernels once per session (see _numba_warm) and calls warm_kernels()
+to load them, all outside the per-test timeout.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import datetime as dt
 import functools
-import pickle
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -38,6 +39,7 @@ from hft_platform.hotpath import r47 as K
 from hft_platform.hotpath import risk as R
 from hft_platform.hotpath.engine import HotPathEngine
 from hft_platform.hotpath.ingest import QuotePacker
+from hft_platform.hotpath.ring import HEAD
 from hft_platform.strategy.runner import StrategyRunner
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -165,8 +167,13 @@ class StepOutcome:
 
 
 def warm_kernels() -> None:
-    """Build one throwaway engine so every compiled function is in numba's cache."""
-    HotPathEngine(
+    """Run one throwaway engine through every compiled entry point a test calls from Python.
+
+    Constructing the engine compiles the kernel itself. The small host-side helpers behind
+    push_feedback, QuotePacker and take_commands compile on first call, so each is called once here:
+    otherwise the first test on a worker pays for them inside its own timeout.
+    """
+    eng = HotPathEngine(
         [SYMBOL],
         [PRICE_SCALE],
         {
@@ -181,6 +188,12 @@ def warm_kernels() -> None:
         command_capacity=1 << 4,
         feedback_capacity=1 << 4,
     )
+    open_risk(eng)
+    eng.set_clock(T0_NS, MONO0_NS)
+    QuotePacker(eng.events, eng.symbol_ids, eng.scales).push_bidask(SYMBOL, T0_NS, [23000.0], [1], [23001.0], [1])
+    eng.drain()
+    eng.cmds.cursors[HEAD] = 1
+    eng.take_commands()
 
 
 def open_risk(eng: HotPathEngine) -> None:
@@ -207,15 +220,15 @@ _yaml_safe_load = yaml.safe_load
 
 
 @functools.lru_cache(maxsize=None)
-def _parsed_yaml(path: str) -> bytes:
+def _parsed_yaml(path: str) -> Any:
     with open(path, encoding="utf-8") as f:
-        return pickle.dumps(_yaml_safe_load(f))
+        return _yaml_safe_load(f)
 
 
 def _cached_safe_load(stream: Any) -> Any:
     """Parse each config file once per process; every caller still gets its own copy."""
     name = getattr(stream, "name", None)
-    return pickle.loads(_parsed_yaml(name)) if isinstance(name, str) else _yaml_safe_load(stream)
+    return copy.deepcopy(_parsed_yaml(name)) if isinstance(name, str) else _yaml_safe_load(stream)
 
 
 class LockstepRig:

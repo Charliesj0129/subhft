@@ -2,10 +2,11 @@
 
 Production HFT platform for Taiwan markets (TAIFEX, TWSE) via Shioaji and Fubon.
 Money-facing: a mistake on the order path is real financial loss.
-Checks enforce the mechanical rules (`make check`, `make ci`, `scripts/gates.toml`,
-`.claude/hooks/`); this file holds only what they cannot see.
+Run `make harness-check` for changes to agent instructions, hooks or gates.
+Both `make check` and `make ci` include it. Register gates in `scripts/gates.toml`.
+Claude hooks are client-specific. Every agent must follow the red lines below.
 
-## Red lines (owner only; hooks block them)
+## Red lines (owner only)
 
 - Live trading: never arm or start live order flow (`HFT_ORDER_MODE=live`, `hft run live`).
 - Secrets: never read, print, or commit `.env*`, `config/settings.py`, or credential variables.

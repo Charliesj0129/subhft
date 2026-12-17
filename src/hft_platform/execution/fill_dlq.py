@@ -10,6 +10,8 @@ from typing import Any
 from structlog import get_logger
 
 from hft_platform.core import timebase
+from hft_platform.execution.fill_validation import validate_fill
+from hft_platform.observability.metric_write import metric_write
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.utils import jsonfast
 
@@ -64,7 +66,8 @@ class OrphanedFillDLQ:
 
     def add(self, fill_event: Any) -> None:
         if len(self._queue) == self._max_size:
-            MetricsRegistry.get().fill_dlq_overflow_total.inc()
+            with metric_write:
+                MetricsRegistry.get().fill_dlq_overflow_total.inc()
             # Retain evicted fill in memory so persist() includes it.
             evicted = self._queue[0]
             self._overflow_evicted.append(evicted)
@@ -168,10 +171,8 @@ class OrphanedFillDLQ:
             fresh = [fill for fill in fills if id(fill) not in self._quarantined_ids]
             if not fresh:
                 return not self._sidecar_unsynced
-            try:
+            with metric_write:
                 MetricsRegistry.get().fill_dlq_persist_failed_total.inc(len(fresh))
-            except Exception as exc:  # noqa: BLE001 -- a metrics fault must not stop the sidecar write
-                logger.error("fill_dlq_quarantine_metric_failed", error=str(exc))
             sidecar = self._persist_path + ".unserializable"
             append_unsafe = self._sidecar_append_unsafe
 
@@ -419,8 +420,11 @@ class OrphanedFillDLQ:
                         held = obj.pop(_PENDING_RECONCILIATION_KEY, False)
                         if not isinstance(held, bool):
                             raise ValueError("pending reconciliation marker is not a boolean")
+                        if type(obj["side"]) is not int:
+                            raise ValueError("non-integer fill side")
                         obj["side"] = Side(obj["side"])
                         fill = FillEvent(**obj)
+                        validate_fill(fill)
                         if len(self._queue) == self._max_size:
                             self._overflow_evicted.append(self._queue[0])
                         self._queue.append(fill)

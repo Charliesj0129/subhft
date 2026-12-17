@@ -26,6 +26,23 @@ ci = true
 via = "harness-check"
 tests = ["tests/unit/test_check_workflow_pipefail.py"]
 
+[gate.p0-completion-check]
+script = "scripts/check_p0_evidence.py"
+ci = false
+reason = "Milestone acceptance requires external production and broker evidence. CI checks the inventory and both completion outcomes."
+
+[gate.hotpath-profile-check]
+script = "scripts/check_hotpath_profiles.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/hotpath/test_hotpath_profile_guard.py"]
+
+[gate.p0-evidence-check]
+script = "scripts/check_p0_evidence.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/test_p0_evidence.py"]
+
 [gate.arch-gate]
 script = "scripts/arch_conformance_gate.py"
 ci = true

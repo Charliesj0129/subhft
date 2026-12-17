@@ -10,6 +10,12 @@ Owner decision C reclassification: all 12 specification rows were reviewed
 independently for each column. Measurements below identify their exact commands
 and scope; they are not evidence of a deployed service. The four bounded
 synthetic workloads that execute their stated local targets are MET / NEEDS_PROD.
+
+On 2026-12-13, `.venv/bin/python scripts/roadmap/unit04_normalize_shadow.py --samples 1000000`
+found zero mismatches in price, quantity, side and match timestamp across
+1,000,000 calls alternating two synthetic callbacks. With CI running on the
+same host, P99 was 3.493 μs for the integer kernel called from Python and
+56.016 μs for full Python normalization. Both exceeded the 1 μs target.
 The decoded-field normalization kernel
 does not cover the whole callback and remains NOT_MET / NOT_MET; the Python
 path was also measured above its target. The seven zero-loss, identity and
@@ -19,10 +25,10 @@ network evidence was assumed.
 
 | Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
 | --- | --- | --- | --- | --- | --- | --- |
-| 成交永久遺失 | 0 | Not verified for the current implementation | Prior integration results included the removed fill-uncertainty mechanism. | NOT_MET | NOT_MET | Shutdown reports undrained callbacks; position application and checkpoint persistence are not atomic. |
+| 成交永久遺失 | 0 | `.venv/bin/python -m pytest -p scripts.required_tests --no-cov -q tests/integration/test_execution_restart_recovery.py tests/integration/test_gateway_multi_runner.py tests/integration/test_order_risk_halt_pipeline.py tests/integration/test_risk_order_execution_pipeline.py` | 18 integration cases with synthetic input and broker doubles. The order-to-fill path now checks the strategy position before and after replay. | NOT_MET | NOT_MET | Shutdown reports undrained callbacks; position application and checkpoint persistence are not atomic. |
 | 重複成交入帳 | 0 | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run pytest -q --no-cov tests/unit/test_roadmap_unit04_timestamp_identity.py` | 10 passed; focused identity and migration cases | NOT_MET | NOT_MET | Integer-nanosecond rounding was fixed, with v4 keys and conservative old-key guards. Bounded dedup, ambiguous broker identities and non-atomic position/checkpoint recovery remain. |
 | Fill Identity 正確率 | 100% | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run pytest -q --no-cov tests/unit/test_roadmap_unit04_overflow.py tests/unit/test_roadmap_unit04_dlq_corrupt_recovery.py tests/unit/test_roadmap_unit04_synthetic_identity.py` | 12 passed; focused cases only | NOT_MET | NOT_MET | Synthetic ID and event now share the same timestamp; missing timestamps still cannot establish stable replay identity. Integer microseconds can round by tens of nanoseconds; changing that requires safe v4 replay migration. Indistinguishable deals can collide. |
-| Callback Normalization P99 | ≤1 μs | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python scripts/roadmap/unit04_normalize_nogil.py --samples 1000000`; `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python scripts/roadmap/unit04_normalize_shadow.py --samples 1000000` | Each 1,000,000 samples, 0 field mismatches. Decoded integer kernel P50/P99/P99.99: nogil 0.031/0.037/0.095 μs, Python call 0.404/1.350/22.804 μs; full Python 10.596/24.917/204.163 μs | NOT_MET | NOT_MET | The measured kernel covers only pre-decoded price, quantity, side and integer-nanosecond timestamp; excludes parsing, IDs, account/strategy resolution, fees and event construction. Its Python-call P99 also missed the target. |
+| Callback Normalization P99 | ≤1 μs | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python scripts/roadmap/unit04_normalize_nogil.py --samples 1000000`; `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python scripts/roadmap/unit04_normalize_shadow.py --samples 1000000` | 2026-12-14, one million per run with zero field mismatches. P50/P99/P99.99 in μs for decoded nogil 0.040/0.044/0.248, kernel call 1.321/11.017/12133.068, full Python 30.404/281.019/28141.814 | NOT_MET | NOT_MET | The measured kernel covers only pre-decoded price, quantity, side and integer-nanosecond timestamp; excludes parsing, IDs, account/strategy resolution, fees and event construction. Its Python-call P99 also missed the target. |
 | Fill-to-Position Update P99 | ≤2 μs | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python scripts/roadmap/unit04_position_benchmark.py --samples 1000000` | 1,000,000 samples; 0 Python-oracle mismatches; kernel P50/P99/P99.99 0.446/0.773/25.175 μs | MET | NEEDS_PROD | Bounded integer `Position.update` kernel, including Python-to-Numba calls; excludes account lookup, aggregates, async hop, router and persistence. Inputs outside its domain are rejected; no live wiring. |
 | 模擬 Execution Event 吞吐量 | ≥1M/s | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python scripts/roadmap/unit04_throughput.py --count 1000000` | 1,000,000 callbacks; 36,038,242/s; 0 per-event Python-oracle mismatches | MET | NEEDS_PROD | Numba integer-identity FIFO dedup and bounded position math; includes state trace, excludes callback parsing, account lookup, delivery and persistence. |
 | 重複 Callback 注入測試 | 10^9 | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python scripts/roadmap/unit04_count_sim.py --mode duplicates --count 1000000000` | 1,000,000,000 callbacks; 500,000,000 accepted and 500,000,000 duplicates; 0 per-decision oracle mismatches; 39.196 s | MET | NEEDS_PROD | Numba FIFO model, capacity 10,000; blocks of 10,000 identities followed by reversed redeliveries. Independent arithmetic decision and aggregate oracles; no strings, real router, crash or broker. |
@@ -30,7 +36,7 @@ network evidence was assumed.
 | 可解析孤兒成交最終解析率 | 100% | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python scripts/roadmap/unit04_sandbox_pytest.py -q --no-cov tests/unit/test_roadmap_unit04_timestamp_identity.py tests/unit/test_fill_gap_recovery.py tests/integration/test_execution_restart_recovery.py` | 16 passed, including focused gap recovery cases | NOT_MET | NOT_MET | Bounded retry batches rotate the in-memory queue and new mappings trigger retry; overflow is preserved for recovery rather than automatically retried. |
 | 無法歸屬成交偵測率 | 100% | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run pytest -q --no-cov tests/unit/test_roadmap_unit04_retry_safety.py tests/unit/test_roadmap_unit04_regressions.py tests/unit/test_fill_dlq.py tests/unit/test_execution_router_orphan_persists.py` | 52 passed; focused cases only | NOT_MET | NOT_MET | Tested callback shapes are not exhaustive; unresolved fills remain in the DLQ and checkpoint-only ownership guesses are disabled. |
 | DLQ 永久遺失 | 0 | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python scripts/roadmap/unit04_sandbox_pytest.py -q --no-cov tests/unit/test_roadmap_unit04_sidecar_restart.py tests/unit/test_roadmap_unit04_short_writes.py tests/unit/test_roadmap_unit04_dlq_corrupt_recovery.py tests/unit/test_fill_dlq.py` | 50 passed; focused cases only | NOT_MET | NOT_MET | An unreadable main file blocks snapshots; snapshot and sidecar short writes are failures. After restart a separator protects a new sidecar record from an incomplete old tail. Sidecar writes on overflow are not fsynced. Normal add is not durably committed before crash; the failure latch is in-memory; position updates and checkpoint are not atomic. |
-| 已持久化成交 Crash Recovery | 100% | `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python scripts/roadmap/unit04_sandbox_pytest.py -q --no-cov tests/unit/test_roadmap_unit04_timestamp_identity.py tests/unit/test_fill_gap_recovery.py tests/integration/test_execution_restart_recovery.py` | 16 passed, including two restart cases | NOT_MET | NOT_MET | Dedup window and position checkpoint are not one atomic transaction. A clean-restart test does not cover every crash boundary. |
+| 已持久化成交 Crash Recovery | 100% | `UV_OFFLINE=1 uv run --no-sync python scripts/roadmap/unit04_crash_recovery.py --cases 1000` | 1,000 abrupt exits after successful DLQ persistence, 2,000/2,000 fills recovered, 1,000 held, 0 mismatches | NOT_MET | NOT_MET | DLQ only. The deduplication window and position checkpoint are separate writes. No crash proof across these writes. |
 
 The large-count checks execute the full stated synthetic workloads and compare
 each acceptance decision with an independent arithmetic oracle, plus aggregate
@@ -107,3 +113,30 @@ not establish successful persistence or automatic replay.
 
 Reproduce the microsecond precision result with
 `UV_CACHE_DIR=/tmp/roadmap-u04-uv UV_NO_SYNC=1 uv run python -c 'from hft_platform.execution.normalizer import ExecutionNormalizer; print(ExecutionNormalizer()._normalize_ts_ns(1700000000000001))'`.
+
+## Execution boundaries
+
+Order and fill quantities use the same unsigned whole-lot parser bounded by
+signed 64-bit storage. Fill quantities must be positive. Restored retry rows
+also pass fill validation. Invalid records remain available for reconciliation
+and cannot enter the retry queue.
+
+The harness checks that collector failures cannot interrupt normal routing,
+position application or WAL fallback. Each protected scope permits one
+synchronous metric write. During startup gap recovery a reporting failure
+after an uncertain application still propagates and the remaining tail is
+requeued. Local fault injection does not establish the permanent loss,
+deduplication or recovery targets across broker sessions.
+
+## Local recovery and latency reruns on 2026-12-14
+
+The fill recovery probe uses a private temporary directory and a new process
+per snapshot. Each writer persists an ordinary orphan and a fill held for
+reconciliation, then calls `os._exit` without normal shutdown. A new reader
+checks every event field, drains only the ordinary fill, verifies that a
+second drain is empty and checks the held event and marker. Successive
+snapshots use different IDs and quantities to detect stale reads. This does
+not exercise a broker, position replay or a crash during persistence.
+
+Both normalization runs shared the host with concurrent checks. The nogil
+measurement starts after decoding. The full Python callback P99 missed 1 μs.

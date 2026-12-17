@@ -4,19 +4,19 @@ Guarantees:
 - check_or_reserve(): O(1) — returns cached decision on duplicate keys.
 - commit(): records approved/rejected decision.
 - Committed decisions may be evicted; protected in-flight entries cannot.
-- Explicit snapshots can be loaded at startup, but are not crash-safe.
+- Incomplete gateway sessions block new risk until reconciled.
 """
 
 from __future__ import annotations
 
 import os
-import tempfile
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Optional
 
 from structlog import get_logger
 
+from hft_platform.gateway.dedup_snapshot import DedupSnapshot
 from hft_platform.utils.jsonfast import dumps as _dumps
 from hft_platform.utils.jsonfast import loads as _loads
 
@@ -127,6 +127,7 @@ class IdempotencyStore:
         )
         self._records: OrderedDict[str, IdempotencyRecord] = OrderedDict()
 
+        self._snapshot = DedupSnapshot(self._persist_path)
         self._recovery_incomplete = False
 
         self._evictable: OrderedDict[str, None] = OrderedDict()
@@ -264,104 +265,83 @@ class IdempotencyStore:
         self._evictable.pop(key, None)
         self._committed.pop(key, None)
 
-    def persist(self) -> None:
-        """Write current window to disk atomically (temp+fsync+rename).
+    @property
+    def recovery_incomplete(self) -> bool:
+        return self._recovery_incomplete
 
-        Called from asyncio.to_thread() — runs in a thread pool while the
-        event loop continues mutating _records. We snapshot _records.values()
-        into a list first; list() is atomic under CPython's GIL so the
-        snapshot is consistent without needing a lock on the hot-path methods.
-        """
+    def persist(self) -> None:
+        """Publish a final snapshot only after the gateway consumer stopped."""
         if not self._persist_enabled or self._recovery_incomplete:
             return
-        # Snapshot to avoid RuntimeError if event loop mutates _records
-        # during thread-pool execution. list() is atomic under CPython GIL.
-        records_snapshot = list(self._records.values())
-
-        committed_order = {key: i for i, key in enumerate(list(self._committed))}
-        records_snapshot.sort(key=lambda rec: committed_order.get(rec.key, len(committed_order)))
+        # A closed consumer must not resume on the same clean snapshot.
+        if self._snapshot.active:
+            self._recovery_incomplete = True
         try:
-            persist_dir = os.path.dirname(self._persist_path) or "."
-            os.makedirs(persist_dir, exist_ok=True)
-            fd, tmp_path = tempfile.mkstemp(suffix=".tmp", dir=persist_dir)
-            # M2 (2026-04-25): finally-cleanup so SIGKILL between fsync and
-            # rename does not leak orphan ``.tmp`` files.
-            try:
-                with os.fdopen(fd, "wb") as f:
-                    for rec in records_snapshot:
-                        row = {
-                            "key": rec.key,
-                            "approved": rec.approved,
-                            "reason_code": rec.reason_code,
-                            "cmd_id": rec.cmd_id,
-                        }
-                        f.write(_dumps(row) + b"\n")
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.rename(tmp_path, self._persist_path)
-            finally:
-                if os.path.exists(tmp_path):
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError as exc:
-                        logger.debug("operation_fallback", error=str(exc))
+            records = list(self._records.values())
+            order = {key: i for i, key in enumerate(list(self._committed))}
+            records.sort(key=lambda rec: order.get(rec.key, len(order)))
+            self._snapshot.save(
+                _dumps({"key": rec.key, "approved": rec.approved, "reason_code": rec.reason_code, "cmd_id": rec.cmd_id})
+                + b"\n"
+                for rec in records
+            )
         except Exception as exc:
-            logger.warning("IdempotencyStore persist failed", error=str(exc))
+            self._recovery_incomplete = True
+            logger.error("dedup_snapshot_failed", error_type=type(exc).__name__)
 
-    def load(self) -> None:
-        """Load window from disk on startup."""
+    def load(self, *, start_session: bool = False) -> None:
+        """Only a verified snapshot or a fresh directory may start a gateway session."""
         if not self._persist_enabled:
+            self._recovery_incomplete |= start_session
             return
-        opened = False
         try:
             loaded = 0
-            with open(self._persist_path, "rb") as f:
-                opened = True
-                for raw in f:
-                    if raw and not raw.endswith(b"\n"):
-                        self._recovery_incomplete = True
-                    raw = raw.strip()
-                    if not raw:
+            for raw in self._snapshot.read(require_manifest=start_session):
+                if raw and not raw.endswith(b"\n"):
+                    self._recovery_incomplete = True
+                raw = raw.strip()
+                if not raw:
+                    self._recovery_incomplete = True
+                    continue
+                try:
+                    obj = _loads(raw)
+                    if not isinstance(obj, dict):
                         self._recovery_incomplete = True
                         continue
-                    try:
-                        obj = _loads(raw)
-                        if not isinstance(obj, dict):
-                            self._recovery_incomplete = True
-                            continue
-                        key = obj.get("key")
-                        approved = obj.get("approved")
-                        reason = obj.get("reason_code")
-                        cmd_id = obj.get("cmd_id")
-                        if (
-                            not isinstance(key, str)
-                            or not key
-                            or (approved is not None and type(approved) is not bool)
-                            or "approved" not in obj
-                            or not isinstance(reason, str)
-                            or type(cmd_id) is not int
-                            or key in self._records
-                        ):
-                            self._recovery_incomplete = True
-                            continue
-                        rec = IdempotencyRecord(
-                            key=key,
-                            approved=approved,
-                            reason_code=reason,
-                            cmd_id=cmd_id,
-                        )
-                        if rec.key:
-                            self._records[rec.key] = rec
-                            self._evictable.pop(rec.key, None)
-                            if rec.approved is not None:
-                                self._committed[rec.key] = None
-                                self._evictable[rec.key] = None
-                            loaded += 1
-                    except Exception as exc:
+                    key = obj.get("key")
+                    approved = obj.get("approved")
+                    reason = obj.get("reason_code")
+                    cmd_id = obj.get("cmd_id")
+                    if (
+                        not isinstance(key, str)
+                        or not key
+                        or (approved is not None and type(approved) is not bool)
+                        or "approved" not in obj
+                        or not isinstance(reason, str)
+                        or type(cmd_id) is not int
+                        or key in self._records
+                    ):
                         self._recovery_incomplete = True
-                        logger.debug("operation_fallback", error=str(exc))
                         continue
-
+                    rec = IdempotencyRecord(
+                        key=key,
+                        approved=approved,
+                        reason_code=reason,
+                        cmd_id=cmd_id,
+                    )
+                    if rec.key:
+                        self._records[rec.key] = rec
+                        self._evictable.pop(rec.key, None)
+                        if rec.approved is not None:
+                            self._committed[rec.key] = None
+                            self._evictable[rec.key] = None
+                        loaded += 1
+                except Exception as exc:
+                    self._recovery_incomplete = True
+                    logger.debug("operation_fallback", error=str(exc))
+                    continue
+            if start_session and not self._recovery_incomplete:
+                self._snapshot.begin()
             if len(self._records) > self._window_size:
                 logger.warning(
                     "dedup_loaded_over_capacity",
@@ -372,11 +352,6 @@ class IdempotencyStore:
                 logger.error("dedup_recovery_incomplete", count=loaded, new_keys_blocked=True)
             else:
                 logger.info("IdempotencyStore loaded", count=loaded)
-        except FileNotFoundError:
-            if opened:
-                self._recovery_incomplete = True
-                logger.error("dedup_recovery_incomplete", new_keys_blocked=True)
-            return
         except Exception as exc:
             self._recovery_incomplete = True
             logger.error("dedup_recovery_incomplete", error=str(exc), new_keys_blocked=True)

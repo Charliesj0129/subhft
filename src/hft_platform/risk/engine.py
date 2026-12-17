@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from numbers import Integral
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 from structlog import get_logger
@@ -105,8 +105,8 @@ def _get_trace_sampler() -> Any | None:
         from hft_platform.diagnostics.trace import get_trace_sampler
 
         return get_trace_sampler()
-    except ImportError:
-        logger.debug("Trace sampler unavailable", exc_info=True)
+    except Exception as exc:
+        logger.warning("trace_sampler_unavailable", error=str(exc))
         return None
 
 
@@ -143,12 +143,15 @@ class RiskEngine:
         "_config_reload_lock",
         "_config_state_lock",
         "_config_generation",
+        "_config_state_sink",
+        "_config_state_subscribers",
         "_rejection_sink",
         "_greeks_validator",
         "_greeks_provider",
         "_oq_full_consecutive",
         "_oq_full_halt_threshold",
         "_seen_new_ledger",
+        "_admission",
         "__dict__",
     )
 
@@ -187,6 +190,8 @@ class RiskEngine:
         self._config_reload_lock = threading.Lock()
         self._config_state_lock = threading.Lock()
         self._config_generation = 0
+        self._config_state_sink: Callable[[bool], None] | None = None
+        self._config_state_subscribers: tuple[Callable[[bool], None], ...] = ()
 
         # Validators — Bug 21: share position_provider so each validator can bypass
         # its gate when the order strictly reduces |net_position| (cover / exit).
@@ -253,6 +258,7 @@ class RiskEngine:
         self._oq_full_consecutive: int = 0
         self._oq_full_halt_threshold: int = int(os.getenv("HFT_ORDER_QUEUE_FULL_HALT_THRESHOLD", "3"))
         self._seen_new_ledger = RefusalReleaseLedger()
+        self._admission: Any | None = None
         self._greeks_provider = greeks_provider
         self._greeks_validator: Any | None = None
         self._configure_greeks(self.config)
@@ -475,17 +481,58 @@ class RiskEngine:
         if has_thresholds(self.config):
             reload_thresholds(self.config)
 
+    def add_config_state_sink(self, sink: Callable[[bool], None]) -> Callable[[], None]:
+        with self._config_state_lock:
+            self._config_state_subscribers += (sink,)
+            sink(self._config_reload_failed)
+
+        def remove() -> None:
+            with self._config_state_lock:
+                self._config_state_subscribers = tuple(s for s in self._config_state_subscribers if s is not sink)
+
+        return remove
+
+    def set_config_state_sink(self, sink: Callable[[bool], None] | None) -> None:
+        """Mirror the config-reload state into an external control word, synchronously.
+
+        The sink is called with True the moment a reload begins (every intent
+        except CANCEL / FORCE_FLAT is then rejected with RISK_CONFIG_RELOAD_FAILED),
+        with False when the reload finished and was not superseded, and once here
+        with the current state. It runs under ``_config_state_lock``, so it must
+        not block or take locks; a sink that raises is logged and never aborts the
+        reload, and the reader's next periodic mirror covers the missed call.
+        """
+        with self._config_state_lock:
+            self._config_state_sink = sink
+            self._notify_config_state(self._config_reload_failed)
+
+    def _notify_config_state(self, inconsistent: bool) -> None:
+        for subscriber in self._config_state_subscribers:
+            try:
+                subscriber(inconsistent)
+            except Exception:
+                logger.exception("risk_config_state_subscriber_failed")
+        sink = self._config_state_sink
+        if sink is None:
+            return
+        try:
+            sink(inconsistent)
+        except Exception as exc:
+            logger.error("risk_config_state_sink_failed", inconsistent=inconsistent, error=repr(exc))
+
     def _begin_config_reload(self) -> int | None:
         with self._config_state_lock:
             acquired = self._config_reload_lock.acquire(blocking=False)
             self._config_reload_failed = True
             self._config_generation += 1
+            self._notify_config_state(True)
             return self._config_generation if acquired else None
 
     def _finish_config_reload(self, generation: int) -> bool:
         with self._config_state_lock:
             if self._config_generation == generation:
                 self._config_reload_failed = False
+                self._notify_config_state(False)
                 return True
             return False
 
@@ -597,6 +644,7 @@ class RiskEngine:
                             ttl_ms=intent.ttl_ns / 1_000_000,
                         )
                         self._emit_reject_metric(intent.strategy_id, "TTL_EXPIRED")
+                        self._emit_trace("risk_reject", intent, {"stage": "ttl", "reason": "TTL_EXPIRED"})
                         if self._rejection_sink is not None and self._may_send_feedback(
                             intent, first_sight, "TTL_EXPIRED"
                         ):
@@ -678,7 +726,7 @@ class RiskEngine:
                                 )
                             except asyncio.QueueFull:
                                 self.metrics.rejection_sink_overflow_total.inc()
-                    else:
+                    elif self._admit_command(cmd, intent, first_sight):
                         try:
                             self.order_queue.put_nowait(cmd)
                             self._oq_full_consecutive = 0
@@ -811,7 +859,13 @@ class RiskEngine:
 
         decision = self.evaluate(intent)
         if decision.approved:
-            return True
+            admission = getattr(self, "_admission", None)
+            if admission is None:
+                return True
+            admitted, reason = admission.revalidate(cmd)
+            if admitted:
+                return True
+            decision = RiskDecision(approved=False, intent=intent, reason_code=reason)
         logger.warning(
             "risk_dlq_revalidation_rejected",
             cmd_id=cmd.cmd_id,
@@ -827,7 +881,12 @@ class RiskEngine:
 
         Sets ``was_approved=True`` so the strategy can distinguish
         "risk-approved but never dispatched" from "risk-rejected".
+        With pending admission enforced, the command's reservation is released
+        first: every caller passes a command that will never be sent.
         """
+        admission = getattr(self, "_admission", None)
+        if admission is not None:
+            admission.release(cmd)
         if self._rejection_sink is None:
             logger.error(
                 "dlq_rejection_no_sink",
@@ -1139,6 +1198,7 @@ class RiskEngine:
         cmd_id = self._next_cmd_id()
         deadline = time.monotonic_ns() + 500_000_000
         created_ns = timebase.now_ns()
+        frame = self._trace_typed_command(frame, cmd_id, deadline, created_ns)
         return (
             "typed_order_cmd_v1",
             int(cmd_id),
@@ -1147,6 +1207,27 @@ class RiskEngine:
             int(created_ns),
             frame,
         )
+
+    def _trace_typed_command(self, frame: Any, cmd_id: int, deadline: int, created_ns: int) -> Any:
+        sampler = self._trace_sampler
+        if sampler is None or not getattr(sampler, "enabled", False):
+            return frame
+        traced = frame
+        try:
+            if isinstance(frame, (tuple, list)) and len(frame) >= 16 and frame[0] == "typed_intent_v1":
+                intent_view = self.typed_frame_view(frame)
+                if not intent_view.trace_id:
+                    from hft_platform.diagnostics.trace import ensure_trace_id
+
+                    traced = (*frame[:13], ensure_trace_id(intent_view), *frame[14:])
+            else:
+                from types import SimpleNamespace
+
+                intent_view = SimpleNamespace(trace_id=f"invalid-typed-command:{created_ns}:{cmd_id}")
+            self._emit_trace("risk_command", intent_view, {"cmd_id": cmd_id, "deadline_ns": deadline})
+        except Exception as exc:
+            logger.warning("risk_typed_command_trace_failed", error=str(exc))
+        return traced
 
     @property
     def monotonic_cmd_id(self) -> int:
@@ -1194,6 +1275,52 @@ class RiskEngine:
         )
         self._emit_trace("risk_command", intent, {"cmd_id": int(cmd_id), "deadline_ns": int(deadline)})
         return cmd
+
+    @property
+    def admission(self) -> Any | None:
+        """The SharedAdmission bound under HFT_PENDING_LEDGER=enforce, else None."""
+        return getattr(self, "_admission", None)
+
+    def attach_admission(self, admission: Any | None) -> None:
+        """Bind the shared pending-exposure admission (boot only, before run())."""
+        self._admission = admission
+
+    def _admit_command(self, cmd: OrderCommand, intent: OrderIntent, first_sight: bool) -> bool:
+        """Reserve pending exposure before cmd is queued; True when it may be queued.
+
+        Without an admission (HFT_PENDING_LEDGER=off) this returns True and the
+        path is the pre-ledger one. A refusal is booked and fed back like any
+        post-approval rejection.
+        """
+        admission = getattr(self, "_admission", None)
+        if admission is None:
+            return True
+        admitted, reason = admission.admit(cmd)
+        if admitted:
+            return True
+        logger.warning(
+            "risk_admission_rejected",
+            cmd_id=cmd.cmd_id,
+            strategy_id=intent.strategy_id,
+            symbol=intent.symbol,
+            reason=reason,
+        )
+        self._emit_reject_metric(intent.strategy_id, reason)
+        if self._rejection_sink is not None and self._may_send_feedback(intent, first_sight, reason):
+            try:
+                self._rejection_sink.put_nowait(
+                    RiskFeedback(
+                        intent_id=getattr(intent, "intent_id", 0),
+                        strategy_id=getattr(intent, "strategy_id", ""),
+                        symbol=getattr(intent, "symbol", ""),
+                        reason_code=reason,
+                        timestamp_ns=timebase.now_ns(),
+                        side=_feedback_side(intent),
+                    )
+                )
+            except asyncio.QueueFull:
+                self.metrics.rejection_sink_overflow_total.inc()
+        return False
 
     def _is_halt_exempt(self, strategy_id: str) -> bool:
         """Check if a strategy is halt-exempt via StormGuard's public API.
@@ -1260,17 +1387,20 @@ class RiskEngine:
 
     def _emit_trace(self, stage: str, intent: Any, payload: dict[str, Any]) -> None:
         sampler = getattr(self, "_trace_sampler", None)
-        if sampler is None:
+        if sampler is None or not getattr(sampler, "enabled", True):
             return
         try:
+            from hft_platform.diagnostics.trace import ensure_trace_id
+
             # L5: every risk trace is order-bearing (takes intent), so bypass
             # sample_every — incomplete chains break replay/explain.
             sampler.emit_always(
                 stage=stage,
-                trace_id=str(getattr(intent, "trace_id", "") or ""),
+                trace_id=ensure_trace_id(intent),
                 payload={
                     "strategy_id": getattr(intent, "strategy_id", ""),
                     "symbol": getattr(intent, "symbol", ""),
+                    "source_ts_ns": getattr(intent, "source_ts_ns", 0),
                     **payload,
                 },
             )

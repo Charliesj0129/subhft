@@ -8,7 +8,7 @@ Covers:
 - _inc_dedup_hit_metric: sampling skip, metrics=None, exception (lines 831-840)
 - _leader_lease_loop: tick exception sets leader_is_active=False (lines 847-850)
 - _leader_lease_tick: lease.tick exception (lines 860-862)
-- _emit_trace: sampler.emit exception (line 812)
+- _emit_trace: sampler.emit_always exception (line 812)
 - _metrics_or_refresh: owner_id mismatch triggers refresh (line 821-823)
 - Exposure check typed path (line 392, 412)
 - run() lease task non-cancel exception during cleanup (lines 236-238)
@@ -474,13 +474,13 @@ def test_refresh_metrics_registry_sets_none_when_get_returns_none(monkeypatch):
 
 
 def test_emit_trace_exception_suppressed():
-    """_emit_trace suppresses sampler.emit exception."""
+    """_emit_trace suppresses sampler.emit_always exception."""
     svc, _ = _build_service()
     sampler = MagicMock()
-    sampler.emit.side_effect = RuntimeError("trace error")
+    sampler.emit_always.side_effect = RuntimeError("trace error")
     svc._trace_sampler = sampler
     svc._emit_trace("test_stage", "trace_123", {"key": "val"})
-    sampler.emit.assert_called_once()
+    sampler.emit_always.assert_called_once()
 
 
 def test_emit_trace_none_sampler_skips():

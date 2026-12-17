@@ -19,6 +19,7 @@ from hft_platform.contracts.strategy import (
     StormGuardState,
 )
 from hft_platform.order import adapter as adapter_mod
+from hft_platform.order import broker_worker as broker_worker_mod
 from hft_platform.order.adapter import OrderAdapter
 
 
@@ -159,7 +160,7 @@ async def test_run_cancels_worker_task_and_flushes_shadow_sink_on_stop(adapter):
 
 @pytest.mark.asyncio
 async def test_run_blocking_call_thread_start_failure_abandons_tracked_call(adapter, monkeypatch):
-    monkeypatch.setattr(adapter_mod, "threading", _ThreadlessThreading())
+    monkeypatch.setattr(broker_worker_mod, "threading", _ThreadlessThreading())
     adapter.metrics.order_broker_inflight.set.reset_mock()
 
     with pytest.raises(RuntimeError, match="can't start new thread"):
@@ -171,7 +172,7 @@ async def test_run_blocking_call_thread_start_failure_abandons_tracked_call(adap
 
 @pytest.mark.asyncio
 async def test_run_blocking_call_thread_start_failure_untracked_call_publishes_nothing(adapter, monkeypatch):
-    monkeypatch.setattr(adapter_mod, "threading", _ThreadlessThreading())
+    monkeypatch.setattr(broker_worker_mod, "threading", _ThreadlessThreading())
     adapter.metrics.order_broker_inflight.set.reset_mock()
 
     with pytest.raises(RuntimeError, match="can't start new thread"):
@@ -221,14 +222,12 @@ def test_next_custom_field_token_skips_a_token_already_mapped(adapter):
     assert adapter._custom_field_counter == 2
 
 
-def test_next_custom_field_token_falls_back_to_monotonic_token_when_every_candidate_is_taken(adapter):
+def test_next_custom_field_token_refuses_when_every_candidate_is_taken(adapter):
     adapter.order_id_map = _AlwaysTakenMap()
 
     token = adapter._next_custom_field_token()
 
-    assert len(token) == 6
-    assert int(token, 16) <= 0xFFFFFF
-    assert token == token.upper()
+    assert token is None
     assert adapter._custom_field_counter == 17
 
 

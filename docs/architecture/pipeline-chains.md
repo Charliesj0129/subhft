@@ -6,6 +6,60 @@
 
 This document traces each runtime pipeline chain end-to-end, identifying exact function call sites, data type transformations, queue boundaries, thread crossings, and backpressure behavior.
 
+`risk/admission.py` owns the shared pending-exposure admission used by the risk,
+gateway and order/execution paths when `HFT_PENDING_LEDGER=enforce`. Its Python
+backend is `risk/pending_exposure.py`. Before starting order services,
+`HFTSystem.run` checks that every participant shares the same owner and starts
+a per-boot [admission journal](../modules/pending-exposure-ledger.md).
+The compiled `hotpath/ledger.py` still runs separately from `HotPathEngine`.
+
+## Optional compiled R47 control path
+
+`config/live/hotpath.yaml` defaults to `mode: off`. `HotpathAssembly` lazily
+builds the kernel after family resolution. With runtime bindings, `RiskPublisher`
+mirrors risk configuration and StormGuard into control words. Shadow publication
+never adopts kernel daily-loss requests or calls the engine's daily-loss halt
+check; enforce adopts those transitions.
+
+```text
+StrategyRunner.process_event -> OrderedIngress -> SpscRing -> HotPathEngine
+           |                                             |
+           v                                             v
+unchanged Python R47 ----------------------> LockstepComparator
+                                                         |
+                                         mismatch -> disarm()
+                                                         |
+                                  AutoRecoveryCoordinator.escalate
+                                                         |
+                                  await cancel-all / reconcile
+                                                         |
+                         prepare_recovery: stop producers + kernel
+                                                         |
+                         seed_strategy: full R47 / consumed book state
+                                                         |
+                       fresh publish + N agreeing events -> arm_trading
+```
+
+In enforce mode, kernel NEW commands reach the loop dispatcher, which checks the
+current arm generation and `SharedAdmission` before `OrderAdapter`. Kernel cancel
+commands use the Python reference's captured target order IDs, including IDs its
+cancel hook has already cleared. HALT still allows cancels; unknown StormGuard
+states reject NEW. Shadow keeps Python order routing and never dispatches kernel
+orders.
+
+`ExecutionRouter` publishes fill feedback only after the position store applies
+a deduplicated fill; the same router path settles shared admission. Terminal
+feedback waits for the broker-reported fills, and submitted order events update
+tracked sides through `StrategyRunner`. `OrderedIngress` tags feedback with the
+market-ring head so the kernel applies it after earlier market events. During a
+reseed, Python continues consuming events while kernel feedback is suppressed;
+the complete loop-owned snapshot includes those changes exactly once. Warm PE
+queues/counts, MFG state, quote state and global QI counters survive recovery.
+The consumed normalized tick direction is preserved at ingress.
+
+Teardown closes ingress and publisher subscriptions, stops the command consumer
+and kernel, aborts remaining commands, then closes the journal.
+
 ## Overview
 
 ```
@@ -164,7 +218,7 @@ strategy.handle_event() → List[OrderIntent]
   │  risk_queue.put_nowait(intent)                  │
   │    ↓                                            │
   │  RiskEngine.run() → evaluate() → OrderCommand   │
-  │    ↓                                            │
+  │    ↓  SharedAdmission.admit(cmd) [enforce only] │
   │  order_queue.put_nowait(cmd)                    │
   │                                                 │
   ├─── [With Gateway] ─────────────────────────────┐│
@@ -172,7 +226,8 @@ strategy.handle_event() → List[OrderIntent]
   │    ↓                                           ││
   │  GatewayService._process_envelope()            ││
   │    1. Dedup → 2. Policy → 3. Exposure          ││
-  │    4. Risk → 5. Command → 6. Dispatch          ││
+  │    4. Risk → 5. Command → 5b. Admission        ││
+  │    6. Dispatch                                 ││
   │    7. Commit                                   ││
   │    ↓                                           ││
   │  await OrderAdapter.execute_with_outcome(cmd) ││
@@ -203,8 +258,10 @@ strategy.handle_event() → List[OrderIntent]
 | 4b | `GatewayService._process_envelope()` | `gateway/service.py` | Envelope → 7-step pipeline | Dedup→Policy→Exposure→Risk→Cmd→Dispatch→Commit |
 | 4c | `OrderAdapter.execute_with_outcome()` | `order/adapter.py` | OrderCommand → dispatch outcome | Proven local refusals release gateway exposure; unknown outcomes retain it |
 | 5 | `RiskEngine.create_command()` | `risk/engine.py` | OrderIntent → `OrderCommand` | Attach deadline_ns, storm_guard_state |
+| 5b | `SharedAdmission.admit()` | `risk/admission.py` | OrderCommand → reserve or refuse | `HFT_PENDING_LEDGER=enforce` only; one object for both paths (gateway gets `risk_engine.admission`); DLQ replay calls `revalidate()` excluding the own reservation; a dropped DLQ entry or a `NOT_SENT` outcome calls `release()` |
 | 6 | `order_queue.put_nowait()` | — | OrderCommand | `asyncio.Queue` (no gateway; the gateway awaits `execute_with_outcome()` directly) |
 | 7 | `OrderAdapter.execute()` | `order/adapter.py` | OrderCommand → `_api_queue`, or False | The single order gate on both paths |
+| 7b | `SharedAdmission.authorize_send()` | `risk/admission.py` | Reserved NEW → single attempt | After API capacity becomes available, await durable `mark_sent` and recheck command identity, account, limits, position, HALT, deadline and order mode. Cancellation during confirmation releases the uncalled order. |
 | 8 | `_dispatch_to_api()` | `order/adapter.py` | → `broker.place_order()` | Thread pool via `asyncio.to_thread()` |
 
 ### Strategy Dispatch Details
@@ -244,6 +301,7 @@ strategy.handle_event() → List[OrderIntent]
 | Variable | Default | Controls |
 |----------|---------|---------|
 | `HFT_GATEWAY_ENABLED` | `0` | Route through 7-step gateway |
+| `HFT_PENDING_LEDGER` | `off` | Boot-only; `enforce` binds `SharedAdmission` (pending-exposure reservation before queueing, gateway `ExposureStore` age release disabled, startup refused with more than one configured trading account) |
 | `HFT_STRATEGY_TIMEOUT_MS` | `50` | Max handler execution time |
 | `HFT_MAX_INTENTS_PER_EVENT` | `20` | Intent flood cap |
 | `HFT_STALE_EVENT_THRESHOLD_MS` | `500` | Skip stale events |
@@ -490,6 +548,12 @@ SIGHUP (env wins). Metrics: `order_broker_silence_seconds`,
 - HALT → lower: requires `HFT_STORMGUARD_HALT_COOLDOWN_S` (60s) + 5 consecutive clears
 - STORM → lower: requires `HFT_STORMGUARD_STORM_COOLDOWN_S` (30s) + 5 consecutive clears
 - Component failures hold STORM with anti-flap hold (`_FEATURE_RECOVERY_HOLD_S` = 5s)
+- Boot-recovery hold: every boot with orders enabled enters HALT through
+  `engage_boot_recovery_halt` and cannot de-escalate until
+  `AutoRecoveryCoordinator` (`execution/auto_recovery.py`) calls
+  `release_boot_recovery_hold` after cancelling working orders, seeing two
+  identical quiet broker snapshots, and seeding `PositionStore` from the broker.
+  Runbook: `docs/runbooks/halt-recovery.md` ("Restart: automatic recovery")
 
 ### Who Calls StormGuard?
 
@@ -502,6 +566,7 @@ SIGHUP (env wins). Metrics: `order_broker_silence_seconds`,
 | `ReconciliationService` | `execution/reconciliation.py` | `trigger_halt("reconciliation_critical")` | Critical position mismatch |
 | `DailyLossLimitValidator` | `risk/validators.py` | `trigger_halt("daily_loss_hard")` | Hard loss limit breached |
 | `HFTSystem._safe_enqueue_exec()` | `services/system.py` | `trigger_halt("exec_queue_overflow_repeated")` | 3+ consecutive exec queue overflows |
+| `AutoRecoveryCoordinator` | `execution/auto_recovery.py` | `engage_boot_recovery_halt` / `release_boot_recovery_hold` | Every boot with orders enabled; released once the broker book is quiet and the store matches it |
 
 ### HALT Effects
 
@@ -618,10 +683,14 @@ CLOSED:     all intents blocked
 9.  ExecutionRouter + ExecutionGateway
 10. RiskEngine or GatewayService
 11. OrderAdapter
-12. Position recovery (StartupPositionVerifier)
-13. CheckpointWriter
+12. Position recovery (StartupPositionVerifier); with auto recovery on, the
+    boot HALT is engaged before the order login and a quantity mismatch
+    takes the broker quantity
+13. CheckpointWriter (deferred until auto recovery arms)
 14. ReconciliationService
 15. StrategyRunner
+15a. AutoRecoveryCoordinator (after exec_router): cancel working orders,
+     wait for quiescence, seed positions from the broker, release the hold
 16. HealthServer (/healthz, /readyz, /status)
 ```
 
@@ -688,3 +757,68 @@ CLOSED:     all intents blocked
 6. **Fill recording uses direct queue** (not Bus) — prevents tick flood from overwriting fills
 
 <!-- AUTO-GENERATED from source code trace 2026-04-06 -->
+
+
+## Compiled shadow quote ingress (P2)
+
+The `hotpath.mode` / `hotpath.drive` switch is owned by
+`src/hft_platform/hotpath/assembly.py` and configured in `config/live/hotpath.yaml`.
+
+```
+Shioaji SDK thread -> TickDispatcher.enqueue_tick -> T_CB = read_tsc()
+  -> HotpathAssembly.ingest_callback -> QuotePacker -> event ring COMMIT
+  -> inline: HotPathEngine.drain(256, 256), nogil
+  -> legacy queue -> worker -> MarketDataService._on_shioaji_event
+Fubon SDK thread -> _on_ws_message: T_CB -> parse -> canonical quote
+  -> same ingress (one event per fill/book) -> legacy service callback
+hotpath-assembly: wait(1 ms) -> try ingress lock -> drain(256, 256)
+```
+
+Bootstrap installs one tap before subscription: Shioaji dispatcher clients keep
+it through `QuoteConnectionPool` facade recreation, direct clients use the service
+callback before `call_soon_threadsafe`, and Fubon delegates to its quote runtime.
+Fubon stamps before JSON parsing; every fill in a sweep shares that frame's stamp.
+The off path installs no tap and loads no compiled module or TSC clock; cached
+`None` checks remain. It calls no Fubon stamp/packing helper.
+
+Inline drive starts no kernel thread. The SDK callback drives the compiled kernel;
+the existing sleeping assembly thread provides a bounded idle fallback, including
+when the final quote waits behind feedback. Each drain applies at most 256 quotes
+and 256 feedback records; quotes wait until earlier feedback has been applied.
+The consumer polls without spinning. Thread drive keeps the pinned kernel thread.
+Producer, idle drain, reanchor and stack detach share `_ingress_lock`; a captured
+retired stack cannot accept a quote. Reanchor stays on a 10 ms cadence. No kernel
+compute is scheduled on the event loop.
+
+Overflow, malformed known quotes and stamp/ingress exceptions latch producer-owned
+`K_INGRESS_FAULT`. It rejects subsequent NEW even after fault acknowledgement;
+cancels retain their route. Fubon enforce refuses before SDK construction and at
+the direct assembly builder because compiled order dispatch is not ported. Shadow
+receives Fubon ticks and variable-depth books. This packet does not arm trading,
+publish risk state or enable SDK order dispatch.
+
+Detailed lifecycle, engine-owned journal cleanup and local latency evidence:
+`docs/roadmap/p0/hotpath-wiring.md`.
+
+## P6 compiled command dispatch seam (not enabled for enforce)
+
+The shadow assembly uses `order/kernel_dispatch.py::ShadowStampDispatcher`
+through its lazy `ShadowDispatcher` wrapper. It stamps `CMD_SDK_TSC`, raises
+`DispatchNotSent`, and `CommandConsumer` records the row and emits
+`FBK_RISK_FEEDBACK`, releasing R47 pending without a broker reference.
+
+The optional prepared-send seam enters after `take_checked`. Loop-owned
+`OrderAdapter.prepare_kernel_send` shares the normal gate implementation and
+pre-registers early fill correlation. `DirectDispatcher` requires an explicit
+fresh gate owner, the explicit seqlocked gate-word mirror and confirmed pending
+mark before direct `place_order` or `cancel_order` on the consumer thread.
+`register_kernel_send` confirms early ack/fill or cancel-inflight correlation on
+the loop before SDK entry; `complete_kernel_send` posts result and terminal
+bookkeeping back to the loop. Mirror and owner checks repeat after registration;
+NEW also rechecks after mark-sent. All gate words default to refusal.
+`LoopCancelSide` expands live IDs on that loop. Production enforce remains
+`RefusingDispatcher`: the runtime does not yet own a compiled admission ledger
+or confirmed mark-sent feedback. P4 must own
+`ratelimit -> ledger_admit -> journal ADMIT`, the kernel-ledger bridge and live
+gate publication/invalidation before enforce can send. See `docs/roadmap/p0/hotpath-wiring.md` for the
+precise missing prerequisites and measurement exclusions.
