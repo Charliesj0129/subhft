@@ -273,6 +273,11 @@ class ExecutionRouter:
         reported = reader(raw, admitted_quantity)
         return reported if type(reported) is int and reported >= 0 else None
 
+    def _broker_cancel_quantities(self, raw: Any) -> tuple[Optional[int], Optional[int]]:
+        """The order and cancel quantities the status carries, zero included, for diagnosis only."""
+        reader = getattr(self.normalizer, "cancel_quantities", None)
+        return reader(raw) if raw is not None and callable(reader) else (None, None)
+
     def _held_rejection(self, event: Any) -> bool:
         """A late rejection cannot supersede a terminal awaiting deal reconciliation."""
         if event.status != OrderStatus.FAILED or self._admission is None:
@@ -305,6 +310,9 @@ class ExecutionRouter:
                 if status == _FIRST_TERMINAL_STATUS:
                     target = max(target, int(order_event.submitted_qty))
                 hotpath.on_order_terminal(order_event, target)
+            else:
+                held, cancelled = self._broker_cancel_quantities(raw)
+                hotpath.on_terminal_unconfirmed(order_event, order_quantity=held, cancel_quantity=cancelled)
         if admission is None:
             return
         key = str(getattr(order_event, "client_order_id", "") or "")

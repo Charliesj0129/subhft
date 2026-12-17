@@ -468,6 +468,8 @@ class HotpathAssembly:
         self._ingress_lock = threading.Lock()
         self.ingress_errors = 0
         self.lockstep_untapped = 0
+        self.terminals_unconfirmed = 0
+        self._unconfirmed_shapes: set[tuple[Any, Any]] = set()
         from hft_platform.hotpath.ingest import extract_quote_payload, quote_symbol
 
         self._extract_payload = extract_quote_payload
@@ -874,6 +876,32 @@ class HotpathAssembly:
             remaining=max(0, int(event.remaining_qty)),
             flags=L.FBF_SKIP_DECREMENT if skip else 0,
         )
+
+    @_shadow_guarded()
+    def on_terminal_unconfirmed(self, event: Any, *, order_quantity: Any, cancel_quantity: Any) -> None:
+        """Handle a CANCELLED status whose quantities do not say how much was filled.
+
+        Python R47 releases its pending slot on any CANCELLED, so shadow does the same; otherwise the kernel
+        stays at max_pos and every later quote is a decision mismatch. Enforce releases nothing: the fill count
+        is unknown, and freeing the slot could admit a second order on top of a fill still in flight. Agreement
+        in shadow while this count grows is therefore not evidence that enforce would keep quoting.
+        """
+        if event.strategy_id != self.strategy_id:
+            return
+        self.terminals_unconfirmed += 1
+        shape = (order_quantity, cancel_quantity)
+        if shape not in self._unconfirmed_shapes and len(self._unconfirmed_shapes) < 16:
+            self._unconfirmed_shapes.add(shape)
+            logger.warning(
+                "hotpath_terminal_unconfirmed",
+                mode=self.mode,
+                order_quantity=order_quantity,
+                cancel_quantity=cancel_quantity,
+                submitted_qty=int(event.submitted_qty),
+                total=self.terminals_unconfirmed,
+            )
+        if self.mode == MODE_SHADOW:
+            self.on_order_terminal(event, 0)
 
     def _families(self) -> tuple[Any, ...]:
         return tuple(getattr(self.strategy, "contract_families", None) or ())
