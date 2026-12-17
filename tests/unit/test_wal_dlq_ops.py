@@ -150,6 +150,8 @@ def test_replay_max_files_processes_partial(tmp_path: Path):
     loader = WALLoaderService(wal_dir=str(wal_dir), archive_dir=str(archive_dir))
     loader.ch_client = object()
     loader.insert_batch = lambda table, rows: True  # type: ignore[method-assign]
+    setattr(loader, "_is_duplicate", lambda table, content_hash: False)
+    setattr(loader, "_record_dedup", lambda table, content_hash, row_count: None)
 
     out = loader.replay_dlq(max_files=1)
     assert out["selected"] == 1

@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 import structlog
 
+from hft_platform.alpha._gate_c_stamp import _maker_engine_settings, _pinned_days, _run_stamp
 from hft_platform.alpha._param_opt import (
     _evaluate_parameter_robustness,
     _evaluate_stress_backtest,
@@ -26,10 +27,10 @@ from hft_platform.alpha._validation_helpers import (
     _resolve_first_data_meta_path,
 )
 from hft_platform.alpha._validation_types import GateReport, ValidationConfig
-from hft_platform.alpha.evidence import canonical_sha256
+from hft_platform.alpha.evidence import RunMode, canonical_sha256
 from hft_platform.alpha.gate_c_runtime import GateCRuntime, GateCRuntimeMissingError
 from hft_platform.alpha.outcomes import Outcome, Verdict, VerdictResult, check_entry, derive_verdict
-from hft_platform.alpha.provenance import build_run_stamp
+from hft_platform.alpha.provenance import data_reads_record
 from hft_platform.alpha.stats import benjamini_hochberg
 
 logger = structlog.get_logger("alpha.gate_c")
@@ -106,6 +107,7 @@ def _invoke_sub_gates_with_verdict(  # noqa: C901 - branchy dispatch; refactor t
         get_registered_sub_gates,
     )
     from hft_platform.alpha._sub_gates.maker import FillRateValidationGate
+    from hft_platform.alpha._sub_gates.power import assess_fail
     from hft_platform.backtest.result import BacktestResult
 
     ensure_builtin_sub_gates_registered()
@@ -184,6 +186,11 @@ def _invoke_sub_gates_with_verdict(  # noqa: C901 - branchy dispatch; refactor t
                 "metrics": sub.metrics,
                 "details": sub.details,
             }
+            if sub.outcome is Outcome.FAIL:
+                evidence = assess_fail(sub.name, result, eval_thresholds, sub.metrics)
+                if evidence is not None:
+                    entry["powered"] = bool(evidence["powered"])
+                    entry["evidence"] = evidence
         except Exception as exc:  # noqa: BLE001
             entry = {
                 "name": str(getattr(gate, "name", "unknown")),
@@ -197,7 +204,13 @@ def _invoke_sub_gates_with_verdict(  # noqa: C901 - branchy dispatch; refactor t
         if profile is not None and entry["name"] in blocking_names:
             blocking_seen.append(str(entry["name"]))
 
-    core = list(core_checks or [])
+    core = [dict(c) for c in (core_checks or [])]
+    for check in core:
+        if check.get("outcome") == Outcome.FAIL.value and "powered" not in check:
+            evidence = assess_fail(str(check.get("name", "")), result, eval_thresholds, check.get("metrics"))
+            if evidence is not None:
+                check["powered"] = bool(evidence["powered"])
+                check["evidence"] = evidence
     core_blocking = {str(c["name"]) for c in core if c.get("blocking", True)}
     verdict = derive_verdict(
         [*advisory, *core],
@@ -409,25 +422,6 @@ def _merge_profile_thresholds(base: dict, profile: Any | None, *, strategy_type:
     return merged
 
 
-def _run_stamp(
-    data_paths: list[str],
-    config_hash: str,
-    config: ValidationConfig,
-    *,
-    calibration: str | None = None,
-    protocol_sha256: str | None = None,
-) -> dict[str, Any]:
-    profile = getattr(config, "profile", None)
-    return build_run_stamp(
-        data_paths=data_paths,
-        config_hash=config_hash,
-        profile=getattr(profile, "name", None),
-        mode=str(getattr(config, "run_mode", "exploratory")),
-        protocol_sha256=protocol_sha256,
-        calibration=calibration,
-    )
-
-
 _ROLLED_SUFFIX = "_frontmonth"
 
 
@@ -491,6 +485,27 @@ def _threshold_check(name: str, value: Any, threshold: float, *, at_least: bool)
     )
 
 
+def _drawdown_check(max_drawdown: Any, threshold: float) -> dict:
+    """``gate_c.max_drawdown``: the engine's drawdown share of peak against the profile's ceiling.
+
+    ``inf`` is what ``drawdown_share_of_peak`` reports for a run that was never above zero
+    (ADR-010). That is a result, and it fails; it is not a missing value.
+    """
+    name = "gate_c.max_drawdown"
+    try:
+        unbounded = bool(np.isposinf(float(max_drawdown)))
+    except (TypeError, ValueError):
+        unbounded = False
+    if unbounded:
+        return check_entry(
+            name,
+            Outcome.FAIL,
+            metrics={"value": None, "threshold": float(threshold), "unbounded": True},
+            details="equity never above zero; no peak to take a drawdown share of",
+        )
+    return _threshold_check(name, max_drawdown, threshold, at_least=False)
+
+
 def _maker_core_checks(
     *,
     sharpe_is: Any,
@@ -517,9 +532,7 @@ def _maker_core_checks(
             "gate_c.winning_day_pct", winning_day_pct, thresholds.get("winning_day_pct_min", 55), at_least=True
         ),
         _threshold_check("gate_c.pnl_per_fill", pnl_per_fill, thresholds.get("pnl_per_fill_min_pts", 0), at_least=True),
-        _threshold_check(
-            "gate_c.max_drawdown", max_drawdown, thresholds.get("max_drawdown_pct", 30) / 100, at_least=False
-        ),
+        _drawdown_check(max_drawdown, thresholds.get("max_drawdown_pct", 30) / 100),
         has_fills,
     ]
 
@@ -589,6 +602,16 @@ def _invalid_run_report(
         },
     )
     return report, "", "", "", ""
+
+
+def _must_record_reads(config: ValidationConfig) -> bool:
+    """A governed run, or one that enforces data governance, must be able to say what it read.
+
+    The maker lane's data is reproducible only if every window it read is recorded with a hash of its rows (ADR-011).
+    """
+    return bool(getattr(config, "enforce_data_governance", False)) or (
+        RunMode(getattr(config, "run_mode", RunMode.EXPLORATORY.value)) is RunMode.GOVERNED
+    )
 
 
 def _maker_error_report(check_name: str, error: str, **extra: Any) -> tuple[GateReport, str, str, str, str]:
@@ -743,6 +766,11 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
     experiments_base: Path,
     runtime: GateCRuntime | None = None,
 ) -> tuple[GateReport, str, str, str, str]:
+    """Gate C: the offline backtest of ``alpha`` in its lane, maker or taker.
+
+    The maker lane never opens the ``--data`` files, so their sidecar says nothing about the data the run read
+    (ADR-011): the scorecard's data level stays unknown rather than borrowed.
+    """
     _ensure_project_root_on_path(root)
     from hft_platform.alpha.experiments import ExperimentTracker
 
@@ -822,6 +850,21 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
         )
 
         if schedule is not None:
+            available = [day.trading_day.isoformat() for day in schedule.days]
+        else:
+            available = list(ck_source.available_dates(instrument))
+        run_days, missing_days = _pinned_days(config, available)
+        if missing_days:
+            return _maker_error_report(
+                "gate_c.maker_days", "pinned_days_missing", instrument=instrument, missing=missing_days[:20]
+            )
+        if getattr(config, "maker_days", None) is not None and not run_days:
+            return _maker_error_report("gate_c.maker_days", "pinned_days_empty", instrument=instrument)
+        if schedule is not None and len(run_days) != len(available):
+            keep = set(run_days)
+            schedule = replace(schedule, days=tuple(d for d in schedule.days if d.trading_day.isoformat() in keep))
+
+        if schedule is not None:
             # A scheduled segment without events (a missing month) would
             # shrink the series to fewer contracts, so it is INVALID too.
             try:
@@ -834,9 +877,30 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             result = engine.run(
                 strategy=maker_strategy,
                 instrument=instrument,
+                dates=run_days,
                 pipeline_mode="strict",
             )
+        if _must_record_reads(config):
+            reads = data_reads_record(getattr(ck_source, "reads", None) or ())
+            if reads["rows_hashed"] is not True:
+                return _maker_error_report(
+                    "gate_c.data_reproducible",
+                    "data_reads_not_hashed",
+                    instrument=instrument,
+                    n_reads=reads["n_reads"],
+                )
         roll = _roll_details(schedule)
+        engine_settings = _maker_engine_settings(
+            instrument=instrument,
+            fill_model=fill_model,
+            queue_fraction=qf,
+            cost_model=cost,
+            latency_profile=latency_profile_name,
+            latency=latency_profile,
+            roll=roll,
+            days=run_days,
+        )
+        maker_config_hash = canonical_sha256(engine_settings)
 
         # --- Maker Gate C: evaluate using maker_scorecard + gate_thresholds ---
         maker_thresholds = _merge_profile_thresholds(
@@ -867,7 +931,7 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             strategy_type="maker",
             result_payload={
                 "run_id": result.run_id,
-                "config_hash": result.config_hash,
+                "config_hash": maker_config_hash,
                 "instrument": instrument,
                 "strategy_name": alpha_id,
                 "engine": "maker_engine",
@@ -897,7 +961,7 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
         latest_signals = getattr(tracker, "latest_signals_by_alpha", None)
         pool_signals = latest_signals() if callable(latest_signals) else {}
         pool_signals = {k: v for k, v in dict(pool_signals).items() if str(k) != str(alpha_id)}
-        data_meta_path = _resolve_first_data_meta_path(resolved_data_paths)
+        data_meta_path = None
         # MakerEngine has no OOS split and writes a constant sharpe_oos; record
         # it as not measured instead of as a zero Sharpe.
         scorecard = compute_scorecard(
@@ -923,7 +987,7 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             passed=maker_passed,
             details={
                 "run_id": result.run_id,
-                "config_hash": result.config_hash,
+                "config_hash": maker_config_hash,
                 "engine_type": "maker",
                 "fill_model": result.fill_model,
                 "cost_model": result.cost_model,
@@ -951,7 +1015,7 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
         meta_path = tracker.log_run(
             run_id=result.run_id,
             alpha_id=alpha_id,
-            config_hash=result.config_hash,
+            config_hash=maker_config_hash,
             data_paths=resolved_data_paths,
             metrics={
                 "sharpe_is": float(result.sharpe_is),
@@ -970,14 +1034,16 @@ def run_gate_c(  # noqa: C901 - existing complexity 17; refactor tracked as foll
             equity=result.equity_curve,
             run_stamp=_run_stamp(
                 resolved_data_paths,
-                result.config_hash,
+                maker_config_hash,
                 config,
                 calibration="uncalibrated",
                 protocol_sha256=roll["protocol_sha256"] if roll else None,
+                engine=engine_settings,
+                data_reads=getattr(ck_source, "reads", None),
             ),
         )
         report.details["experiment_meta_path"] = str(meta_path)
-        return report, result.run_id, result.config_hash, str(scorecard_path), str(meta_path)
+        return report, result.run_id, maker_config_hash, str(scorecard_path), str(meta_path)
     else:
         # --- Taker path: mid-to-mid screening runner, then the fill-priced TakerSim ---
         from hft_platform.alpha.latency_profiles import resolve_profile

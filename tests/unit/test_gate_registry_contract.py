@@ -6,6 +6,7 @@ in scripts/gates.toml is now the single statement, and this test holds it true.
 """
 
 import ast
+import importlib.util
 import re
 import subprocess
 import sys
@@ -24,6 +25,11 @@ GATE_GLOBS = ("check_*.py", "*_guard.py", "*_gate.py", "*_scan.py")
 WARN_ONLY_PHRASES = ("warn-only", "warn only", "non-blocking", "report mode", "report-only", "report only")
 EXIT_CALL_NAMES = {"exit", "_exit", "quit", "SystemExit"}
 MAKE_INVOCATION = re.compile(r"\bmake\b([^\n|;&>]*)")
+
+_ht_spec = importlib.util.spec_from_file_location("harness_tests", ROOT / "scripts/harness_tests.py")
+ht = importlib.util.module_from_spec(_ht_spec)
+sys.modules["harness_tests"] = ht
+_ht_spec.loader.exec_module(ht)
 
 
 def _make_recipe(target: str) -> str | None:
@@ -403,3 +409,215 @@ def test_gate_whose_only_ci_step_continues_on_error_is_rejected_without_warn_onl
     assert "continue-on-error" in problems[0]
     declared = {**entry, "warn_only": True, "reason": "CI step is advisory"}
     assert _gate_violations("x", declared, NORMAL_GATE, {"soft-gate"}) == []
+
+
+HARNESS_GATES = sorted(t for t, g in REGISTRY.items() if g.get("via") == "harness-check")
+DECLARED_TESTS = sorted((t, f) for t, g in REGISTRY.items() for f in g.get("tests", []))
+HARD_CODED_TEST_FILE = re.compile(r"\btests/\S+\.py\b")
+REGISTRY_WIRED_PYTEST = re.compile(
+    r"\btests=\$\$\(\$\(PY\) scripts/harness_tests\.py\) && uv run pytest\b[^\n]*\$\$tests\b"
+)
+
+
+def _harness_recipe_violations(recipe: str) -> list[str]:
+    body = recipe.split("\n", 1)[1] if "\n" in recipe else ""
+    found = []
+    hard_coded = sorted(set(HARD_CODED_TEST_FILE.findall(body)))
+    if hard_coded:
+        found.append(f"harness-check hard-codes {hard_coded}; list them under tests in scripts/gates.toml")
+    if not REGISTRY_WIRED_PYTEST.search(body):
+        found.append(
+            "harness-check must run tests=$$($(PY) scripts/harness_tests.py) && uv run pytest ... $$tests so the "
+            "registry picks the files and a failing script stops the recipe"
+        )
+    return found
+
+
+@pytest.mark.parametrize(("target", "test_file"), DECLARED_TESTS)
+def test_listed_test_file_exists(target, test_file):
+    assert (ROOT / test_file).is_file(), f"{target} lists {test_file}, which is not a file"
+
+
+@pytest.mark.parametrize("target", HARNESS_GATES)
+def test_gate_wired_through_harness_check_lists_at_least_one_test_file(target):
+    tests = REGISTRY[target].get("tests")
+    assert isinstance(tests, list) and tests, f"{target} runs inside make harness-check but lists no tests"
+
+
+def test_registry_describes_a_runnable_harness_test_set():
+    assert ht.problems(REGISTRY, ROOT) == []
+
+
+def test_harness_check_recipe_takes_its_test_files_from_the_registry():
+    assert _harness_recipe_violations(_make_recipe("harness-check") or "") == []
+
+
+def test_harness_check_pytest_set_equals_the_registry_union():
+    run = subprocess.run(
+        [sys.executable, str(ROOT / "scripts/harness_tests.py")], cwd=ROOT, capture_output=True, text=True, timeout=25
+    )
+    assert run.returncode == 0, run.stderr[-500:]
+    printed = run.stdout.split()
+    registry_union = {f for g in REGISTRY.values() for f in g.get("tests", [])}
+    assert len(printed) == len(set(printed))
+    assert registry_union <= set(printed)
+    assert set(printed) == registry_union | set(ht.CORE_TESTS)
+
+
+def test_harness_tests_script_follows_the_cli_exit_contract():
+    script = str(ROOT / "scripts/harness_tests.py")
+    help_run = subprocess.run([sys.executable, script, "--help"], cwd=ROOT, capture_output=True, text=True, timeout=25)
+    assert help_run.returncode == 0, help_run.stderr[-500:]
+    bogus = subprocess.run(
+        [sys.executable, script, "--no-such-flag-xyz"], cwd=ROOT, capture_output=True, text=True, timeout=25
+    )
+    assert bogus.returncode == 2, (bogus.returncode, bogus.stderr[-300:])
+
+
+def _fixture_root(tmp_path: Path, extra: tuple[str, ...] = ()) -> Path:
+    for name in (*ht.CORE_TESTS, *extra):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+    return tmp_path
+
+
+def _gate(**overrides):
+    return {"script": "scripts/x.py", "ci": True, **overrides}
+
+
+def test_registry_whose_test_files_exist_is_accepted(tmp_path):
+    root = _fixture_root(tmp_path, ("tests/unit/test_x.py",))
+    registry = {"x": _gate(via="harness-check", tests=["tests/unit/test_x.py"])}
+    assert ht.problems(registry, root) == []
+
+
+def test_listed_test_file_that_does_not_exist_is_rejected(tmp_path):
+    registry = {"x": _gate(tests=["tests/unit/test_missing.py"])}
+    assert ht.problems(registry, _fixture_root(tmp_path)) == [
+        "x: tests/unit/test_missing.py is not a file under tests/"
+    ]
+
+
+@pytest.mark.parametrize("entry", [_gate(via="harness-check"), _gate(via="harness-check", tests=[])])
+def test_gate_wired_through_harness_check_with_no_tests_is_rejected(tmp_path, entry):
+    found = ht.problems({"x": entry}, _fixture_root(tmp_path))
+    assert len(found) == 1
+    assert "needs at least one file in tests" in found[0]
+
+
+def test_gate_outside_harness_check_may_list_no_tests(tmp_path):
+    assert ht.problems({"x": _gate()}, _fixture_root(tmp_path)) == []
+
+
+@pytest.mark.parametrize("bad", ["tests/unit/test_x.py", [""], [3], {"a": "b"}])
+def test_tests_that_is_not_a_list_of_paths_is_rejected(tmp_path, bad):
+    root = _fixture_root(tmp_path, ("tests/unit/test_x.py",))
+    assert ht.problems({"x": _gate(tests=bad)}, root) == ["x: tests must be a list of file paths"]
+
+
+@pytest.mark.parametrize(
+    "name", ["scripts/check_x.py", "../outside.py", "tests/../scripts/check_x.py", "tests/unit/test_x.txt", "OUTSIDE"]
+)
+def test_test_file_outside_tests_or_not_python_is_rejected_even_when_it_exists(tmp_path, name):
+    root = tmp_path / "repo"
+    root.mkdir()
+    _fixture_root(root, ("scripts/check_x.py", "tests/unit/test_x.txt"))
+    outside = tmp_path / "outside.py"
+    outside.write_text("")
+    listed = str(outside) if name == "OUTSIDE" else name
+    found = ht.problems({"x": _gate(tests=[listed])}, root)
+    assert found == [f"x: {listed} is not a file under tests/"]
+
+
+def test_missing_core_test_file_is_rejected(tmp_path):
+    found = ht.problems({}, tmp_path)
+    assert sorted(found) == sorted(f"core: {name} is not a file under tests/" for name in ht.CORE_TESTS)
+
+
+def test_union_is_core_plus_every_gate_sorted_without_duplicates(tmp_path):
+    root = _fixture_root(tmp_path, ("tests/unit/test_a.py", "tests/unit/test_b.py"))
+    registry = {
+        "a": _gate(tests=["tests/unit/test_b.py", "tests/unit/test_a.py"]),
+        "b": _gate(tests=["tests/unit/test_a.py", ht.CORE_TESTS[0]]),
+        "c": _gate(),
+    }
+    expected = sorted({*ht.CORE_TESTS, "tests/unit/test_a.py", "tests/unit/test_b.py"})
+    assert ht.harness_tests(registry, root) == expected
+
+
+def test_harness_tests_refuses_a_partial_set(tmp_path):
+    root = _fixture_root(tmp_path)
+    with pytest.raises(ValueError, match="test_missing"):
+        ht.harness_tests({"x": _gate(tests=["tests/unit/test_missing.py"])}, root)
+
+
+def _fixture_repo(tmp_path: Path, registry_toml: str | None) -> Path:
+    _fixture_root(tmp_path, ("tests/unit/test_x.py",))
+    if registry_toml is not None:
+        (tmp_path / "scripts").mkdir()
+        (tmp_path / "scripts/gates.toml").write_text(registry_toml)
+    return tmp_path
+
+
+def test_script_prints_the_union_and_exits_zero(tmp_path, monkeypatch, capsys):
+    toml = '[gate.x]\nscript = "scripts/x.py"\nci = true\nvia = "harness-check"\ntests = ["tests/unit/test_x.py"]\n'
+    monkeypatch.setattr(ht, "ROOT", _fixture_repo(tmp_path, toml))
+    assert ht.main([]) == 0
+    expected = sorted({*ht.CORE_TESTS, "tests/unit/test_x.py"})
+    assert capsys.readouterr().out.split() == expected
+
+
+def test_script_prints_nothing_and_exits_one_when_a_listed_file_is_missing(tmp_path, monkeypatch, capsys):
+    toml = '[gate.x]\nscript = "scripts/x.py"\nci = true\ntests = ["tests/unit/test_missing.py"]\n'
+    monkeypatch.setattr(ht, "ROOT", _fixture_repo(tmp_path, toml))
+    assert ht.main([]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "test_missing.py" in captured.err
+
+
+@pytest.mark.parametrize("toml", [None, "not = [valid", '[other.x]\nscript = "scripts/x.py"\n'])
+def test_script_prints_nothing_and_exits_two_when_the_registry_is_unreadable(tmp_path, monkeypatch, capsys, toml):
+    monkeypatch.setattr(ht, "ROOT", _fixture_repo(tmp_path, toml))
+    assert ht.main([]) == 2
+    assert capsys.readouterr().out == ""
+
+
+OLD_RECIPE = (
+    "harness-check: agent-docs-check ci-parity-check\n"
+    "\tuv run pytest --no-cov -q tests/unit/test_agent_hooks.py tests/unit/test_comment_ratchet.py\n"
+)
+WIRED_RECIPE = (
+    "harness-check: agent-docs-check ci-parity-check\n"
+    "\ttests=$$($(PY) scripts/harness_tests.py) && uv run pytest --no-cov -q -p no:cacheprovider $$tests\n"
+)
+
+
+def test_recipe_that_hard_codes_test_files_is_rejected():
+    found = _harness_recipe_violations(OLD_RECIPE)
+    assert len(found) == 2
+    assert "hard-codes" in found[0]
+    assert "tests/unit/test_agent_hooks.py" in found[0]
+    assert "harness_tests.py" in found[1]
+
+
+def test_recipe_that_takes_its_files_from_the_registry_is_accepted():
+    assert _harness_recipe_violations(WIRED_RECIPE) == []
+
+
+def test_recipe_that_adds_a_literal_file_to_the_registry_list_is_rejected():
+    hybrid = WIRED_RECIPE.replace("$$tests", "$$tests tests/unit/test_extra.py")
+    found = _harness_recipe_violations(hybrid)
+    assert len(found) == 1
+    assert "tests/unit/test_extra.py" in found[0]
+
+
+def test_recipe_that_runs_pytest_even_when_the_script_fails_is_rejected():
+    unguarded = WIRED_RECIPE.replace(" && ", "; ")
+    assert any("failing script stops the recipe" in p for p in _harness_recipe_violations(unguarded))
+
+
+def test_recipe_that_never_passes_the_script_output_to_pytest_is_rejected():
+    ignored = WIRED_RECIPE.replace(" $$tests", "")
+    assert any("harness_tests.py" in p for p in _harness_recipe_violations(ignored))

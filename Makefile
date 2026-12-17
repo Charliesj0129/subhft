@@ -158,6 +158,17 @@ agent-docs-check: ## Verify agent governing docs match the tree (paths, skill in
 suppressions-check: ## No new reasonless noqa/type-ignore in src (ratchet: scripts/suppression_baseline.json)
 	$(PY) scripts/check_suppressions.py
 
+comment-ratchet-check: ## No new '#' comment lines in Python source (ratchet: scripts/comment_baseline.json)
+	$(PY) scripts/check_comment_ratchet.py
+
+.PHONY: ratchet-baselines-check
+ratchet-baselines-check: ## No ratchet baseline entry rises (BASE_REF=origin/main; default: merge-base of HEAD and origin/main; scripts/ratchet_baselines.toml)
+	$(PY) scripts/check_ratchet_baselines.py $(if $(BASE_REF),--base-ref $(BASE_REF))
+
+.PHONY: workflow-pipefail-check
+workflow-pipefail-check: ## Every workflow run step that pipes must run with pipefail (scripts/check_workflow_pipefail.py)
+	$(PY) scripts/check_workflow_pipefail.py
+
 commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
 	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
 
@@ -171,8 +182,8 @@ p0-completion-check: ## Fail if the inventory has outstanding local or productio
 p0-evidence-check: ## Verify P0 targets, status columns and command inputs
 	$(PY) scripts/check_p0_evidence.py
 
-harness-check: agent-docs-check suppressions-check p0-evidence-check ci-parity-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml)
-	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider tests/unit/test_agent_hooks.py tests/unit/test_red_line_guard.py tests/unit/test_gate_registry_contract.py tests/unit/test_suppressions_and_commit_msg.py tests/unit/test_discipline_broker_and_decimal.py tests/unit/test_check_agent_docs.py tests/unit/test_check_agent_docs_absent_text.py tests/unit/test_p0_evidence.py tests/unit/test_ci_local_parity.py
+harness-check: agent-docs-check suppressions-check p0-evidence-check ci-parity-check comment-ratchet-check workflow-pipefail-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), P0 evidence, CI-parity of pr-ready, comment ratchet, workflow pipefail
+	tests=$$($(PY) scripts/harness_tests.py) && uv run pytest --no-cov -q -p no:cacheprovider $$tests
 	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider \
 		tests/unit/test_shared_admission.py tests/unit/test_admission_journal.py tests/unit/test_admission_release_adapter.py \
 		tests/unit/hotpath/test_hotpath_assembly.py::test_full_journal_blocks_arming_on_initial_build_and_roll \
@@ -208,14 +219,18 @@ git-bundle-backup: ## Verified git bundle backup to DEST (existing dir OUTSIDE t
 	@test -n "$(DEST)" || { echo "DEST=<existing dir outside the repo> is required"; exit 2; }
 	$(PY) scripts/git_bundle_backup.py --dest "$(DEST)"
 
-check: lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ## Run all code quality checks
+.PHONY: merge-train
+merge-train: ## One merge-train pass (gh REST, not a CI gate): update the first behind auto-merge PR; REPO=OWNER/NAME, DRY_RUN=1 reports only
+	$(PY) scripts/ops/merge_train.py $(if $(REPO),--repo $(REPO)) $(if $(DRY_RUN),--dry-run)
+
+check: lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check ## Run all code quality checks
 
 # ============================================================================
 # Benchmarks
 # ============================================================================
 
-latency-gate-ci: ## Run latency regression benchmarks (CI)
-	uv run pytest tests/bench/ -m bench -v --tb=short
+latency-gate-ci: ## Run latency regression benchmarks (CI); --no-cov: coverage tracing inflates every sample and fails the 70% gate
+	uv run pytest tests/bench/ -m bench -v --tb=short --no-cov
 
 benchmark: ## Run benchmarks (pytest-benchmark)
 	uv run pytest tests/benchmark \
@@ -296,7 +311,7 @@ clean-all: clean ## Clean everything
 # CI Simulation
 # ============================================================================
 
-ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check bandit coverage ## Run full CI pipeline locally
+ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check bandit coverage ## Run full CI pipeline locally
 	$(MAKE) coverage-domain
 
 .PHONY: test-unit-ci coverage-branch-gate coverage-domain coverage-markdown test-integration-ci test-clickhouse-writer-smoke

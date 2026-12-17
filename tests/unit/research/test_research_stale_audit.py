@@ -84,9 +84,15 @@ def test_shipped_registry_loads_and_names_the_planned_defects() -> None:
         "taker-latency-unresolved",
         "maker-report-constants",
         "gp-mutation-shreds",
+        "maker-core-drawdown-running-peak",
     } <= ids
     assert stale_audit.RUN_COMPONENTS <= registry.components
-    assert {d.id for d in registry.defects if d.fix_commit is None} == {"maker-report-constants", "gp-mutation-shreds"}
+    # Open defects: every run carrying their component is stale until the fix is on main.
+    assert {d.id for d in registry.defects if d.fix_commit is None} == {
+        "maker-report-constants",
+        "gp-mutation-shreds",
+        "maker-core-drawdown-running-peak",  # ADR-010: fixed on a branch, not merged
+    }
 
 
 @pytest.mark.parametrize(
