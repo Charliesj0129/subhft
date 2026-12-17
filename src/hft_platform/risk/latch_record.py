@@ -18,7 +18,6 @@ def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _open_stop(path: str, flags: int) -> int:
-    # A FIFO must never strand the supervisor waiting for a writer.
     return os.open(path, flags | os.O_NONBLOCK | os.O_NOFOLLOW)
 
 

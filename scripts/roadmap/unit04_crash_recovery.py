@@ -41,7 +41,7 @@ def trial(path: Path, seq: int) -> bool:
             writer.add(ordinary)
             writer.hold_for_reconciliation(uncertain)
             if writer.persist() == (2, 0):
-                os._exit(21)  # No shutdown, Python cleanup or flush on exit.
+                os._exit(21)
         finally:
             os._exit(22)
     _, status = os.waitpid(pid, 0)

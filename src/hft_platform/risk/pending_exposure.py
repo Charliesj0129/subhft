@@ -1280,7 +1280,6 @@ class PendingExposureLedger:
         incident = self.seq + 1
         self._add_incident(incident, scope, "orphan")
         self._orphans[deal_id] = (incident, account, symbol, qty)
-        # Known deals returned above. Each new orphan owns exactly one slot.
         self._deal_slots += 1
         return self._record("orphan", account, symbol, deal_id, qty)
 

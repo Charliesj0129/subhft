@@ -454,8 +454,6 @@ class AutoRecoveryCoordinator:
             except _BrokerQueryError as exc:
                 return self._fail(RESULT_BROKER_QUERY_FAILED, str(exc), cancels, corrections)
 
-        # Strategy seeding and asynchronous preparation can invalidate the
-        # snapshot. Do not release the boot hold on a superseded generation.
         mismatch = self._verify(confirmed, latest, generation)
         if mismatch:
             return self._fail(RESULT_VERIFY_MISMATCH, mismatch, cancels, corrections)

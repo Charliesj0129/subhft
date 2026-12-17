@@ -479,7 +479,6 @@ class ReconciliationService:
         # never reaches it, "Portfolio Sync Failed") says everything it did.
         t0 = time.monotonic()
         try:
-            # A stop created during the broker query needs its own clean samples.
             sampled_latch = await asyncio.to_thread(manual_latches.snapshot, manual_latches.RECONCILIATION_MISMATCH)
             # Fence the whole sample. The broker snapshot is fetched BEFORE the
             # local one, so a fill landing between the two reads describes two

@@ -62,5 +62,4 @@ def append(audit_path: Path, *, event: str, actor: str, reason: str, removed: An
         fh.write(json.dumps(entry, ensure_ascii=False, sort_keys=True, default=str) + "\n")
         fh.flush()
         os.fsync(fh.fileno())
-    # The first append creates the audit file. Persist its name before removing a stop.
     fsync_directory(audit_path.parent)

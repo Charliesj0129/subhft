@@ -682,8 +682,6 @@ class Batcher:
         re-injecting the rows for retry because no copy was published.
         """
 
-        # Retain exclusive ownership until publication or re-injection is settled,
-        # including when the caller is cancelled during the filesystem operation.
         def release_published(published: bool) -> None:
             if published:
                 flush_buf.clear()

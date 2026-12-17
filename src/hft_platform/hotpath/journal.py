@@ -712,8 +712,6 @@ class HotpathJournal:
             self._reported_refused = refused
         can_clear = full and int(self.ctl[J_NEXT]) - 1 - self._drained <= self.capacity // 2
         if self._was_full and (not full or can_clear):
-            # Finish reporting before publishing availability. Metrics and
-            # logging can block and must stay outside the producer lock.
             logger.info("hotpath_journal_full_cleared", path=self.ring_path, drained=self._drained)
             if metrics is not None:
                 metrics.circuit_breaker_state.labels(component=METRIC_COMPONENT).set(0)

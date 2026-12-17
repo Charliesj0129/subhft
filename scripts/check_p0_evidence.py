@@ -41,8 +41,6 @@ def measurement_command(command: str) -> bool:
     args = command.split()
     while args and re.fullmatch(r"UV_(?:CACHE_DIR|OFFLINE|NO_SYNC)=.+", args[0]):
         args.pop(0)
-    # A single CPU selection changes placement only. Validate the entire
-    # underlying measurement as usual, without executing either command.
     if len(args) > 3 and args[:2] == ["taskset", "-c"] and args[2].isdigit():
         args = args[3:]
     if args[:2] == ["uv", "run"]:
