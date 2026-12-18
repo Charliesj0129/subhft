@@ -548,6 +548,20 @@ class StrategyRunner:
         finally:
             self._flush_pending_strategy_metrics()
 
+    def _deliver_risk_feedback(self, strategies: Any, feedback: RiskFeedback) -> None:
+        """Hand one RiskFeedback to the strategies it names and then to the hot path.
+
+        Every path that releases a strategy's pending slot must go through here. The
+        compiled R47 keeps its own pending counters, and a feedback that reaches only
+        the Python strategy leaves the kernel's counter stuck, so the shadow lockstep
+        then sees "Python quotes, kernel does not" until the next reseed.
+        """
+        for strategy in strategies:
+            strategy.on_risk_feedback(feedback)
+        hotpath = getattr(self, "hotpath_assembly", None)
+        if hotpath is not None:
+            hotpath.on_risk_feedback(feedback)
+
     async def _run_rejection_consumer(self) -> None:
         """Consume RiskFeedback from rejection queue and dispatch to strategies."""
         if self._rejection_queue is None:
@@ -560,12 +574,7 @@ class StrategyRunner:
             try:
                 indices = self._strat_index.get(feedback.strategy_id)
                 if indices:
-                    for idx in indices:
-                        executor = self._strat_executors[idx]
-                        executor[0].on_risk_feedback(feedback)
-                    hotpath = getattr(self, "hotpath_assembly", None)
-                    if hotpath is not None:
-                        hotpath.on_risk_feedback(feedback)
+                    self._deliver_risk_feedback([self._strat_executors[idx][0] for idx in indices], feedback)
                 else:
                     logger.warning("rejection_feedback_unknown_strategy", strategy_id=feedback.strategy_id)
             except Exception:
@@ -1352,7 +1361,7 @@ class StrategyRunner:
                             was_approved=False,
                         )
                         try:
-                            strategy.on_risk_feedback(fb)
+                            self._deliver_risk_feedback((strategy,), fb)
                         except Exception:  # noqa: BLE001
                             logger.warning(
                                 "track_gate_feedback_error",
@@ -1612,7 +1621,7 @@ class StrategyRunner:
                                         side=Side(_fb_side) if _fb_side is not None else None,
                                     )
                                     if hasattr(strategy, "on_risk_feedback"):
-                                        strategy.on_risk_feedback(_inline_fb)
+                                        self._deliver_risk_feedback((strategy,), _inline_fb)
                                 except Exception as _fb_exc:
                                     logger.error(
                                         "inline_risk_feedback_failed",
