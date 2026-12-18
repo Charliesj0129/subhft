@@ -36,6 +36,14 @@ every millisecond on the sleeping assembly thread. It starts no kernel thread; i
 without a spin window. The thread drive retains the pinned kernel thread. Both serialize callbacks
 with roll and stop.
 
+Shadow drive. In shadow mode the kernel decision is only compared, never sent, so by default (shadow_drive: loop)
+the kernel is driven from the event loop instead of the quote tap. Books and ticks reach the kernel ring through
+OrderedIngress in loop order, interleaved with the Python feedback that follows them, and the loop drains the kernel
+when the matching LOBStatsEvent reaches R47, with the kernel clock set to the loop's clock at that moment. Both sides
+therefore decide on the same book, the same feedback and the same time, and the lockstep compares logic only. The
+cost is that shadow no longer measures tap-to-decision latency; shadow_drive: tap restores the tap-time drive.
+Enforce always drives from the tap.
+
 Start order: journal (once per process) -> optional kernel thread -> consumer. Stop order: kernel disarmed, consumer
 stopped (published NEWs aborted as never sent), kernel stopped, rows published in between aborted, and
 only in stop() the journal closed. kernel_cpu and consumer_cpu are applied inside their own threads.
@@ -81,6 +89,9 @@ FEEDBACK_PERIOD_S = 0.001
 INLINE_BATCH = 256
 STOP_TIMEOUT_S = 5.0
 SHADOW_RESEED_WINDOW_S = 5.0
+SHADOW_DRIVE_LOOP = "loop"
+SHADOW_DRIVE_TAP = "tap"
+SHADOW_DRIVES = (SHADOW_DRIVE_LOOP, SHADOW_DRIVE_TAP)
 THREAD_NAME = "hotpath-assembly"
 _CONFIG_KEYS = frozenset(
     {
@@ -92,6 +103,7 @@ _CONFIG_KEYS = frozenset(
         "journal_segment_dir",
         "engine_name",
         "lockstep_rearm_n",
+        "shadow_drive",
     }
 )
 
@@ -118,11 +130,14 @@ class HotpathConfig:
     journal_ring_dir: str = DEFAULT_RING_DIR
     journal_segment_dir: str = DEFAULT_SEGMENT_DIR
     lockstep_rearm_n: int = 100
+    shadow_drive: str = SHADOW_DRIVE_LOOP
 
     def __post_init__(self) -> None:
         _engine_name(self.engine_name)
         if self.drive not in ("inline", "thread"):
             raise HotpathConfigError(f"hotpath drive must be inline or thread, got {self.drive!r}")
+        if self.shadow_drive not in SHADOW_DRIVES:
+            raise HotpathConfigError(f"hotpath shadow_drive must be one of {SHADOW_DRIVES}, got {self.shadow_drive!r}")
 
 
 def _engine_name(raw: Any) -> str:
@@ -190,6 +205,9 @@ def load_hotpath_config(
     rearm_n = data.get("lockstep_rearm_n", 100)
     if type(rearm_n) is not int or rearm_n < 1:
         raise HotpathConfigError("lockstep_rearm_n must be a positive int")
+    shadow_drive = data.get("shadow_drive", SHADOW_DRIVE_LOOP)
+    if shadow_drive not in SHADOW_DRIVES:
+        raise HotpathConfigError(f"hotpath shadow_drive must be one of {SHADOW_DRIVES}, got {shadow_drive!r}")
     return HotpathConfig(
         mode=mode,
         drive=drive,
@@ -199,6 +217,7 @@ def load_hotpath_config(
         journal_ring_dir=_path(data.get("journal_ring_dir"), "journal_ring_dir", DEFAULT_RING_DIR),
         journal_segment_dir=_path(data.get("journal_segment_dir"), "journal_segment_dir", DEFAULT_SEGMENT_DIR),
         lockstep_rearm_n=rearm_n,
+        shadow_drive=shadow_drive,
     )
 
 
@@ -453,6 +472,7 @@ class HotpathAssembly:
             raise HotpathConfigError(f"HotpathAssembly needs shadow or enforce, got {config.mode!r}")
         self.config = config
         self.mode = config.mode
+        self.loop_driven = config.mode == MODE_SHADOW and config.shadow_drive == SHADOW_DRIVE_LOOP
         self.strategy = strategy
         self.strategy_id = str(getattr(strategy, "strategy_id", R47_STRATEGY_ID))
         self.r47_params = dict(r47_params)
@@ -622,7 +642,7 @@ class HotpathAssembly:
                 seed_strategy(stack.engine, self.strategy, self.position_store, stack.ingress)
                 reset_fault(stack.engine.ctl, stack.engine.state["g"])
                 stack.publisher.publish()
-                if self.config.drive == "thread":
+                if self.config.drive == "thread" and not self.loop_driven:
                     stack.engine.start(cpu=self.config.kernel_cpu)
                 if stack.consumer is not None:
                     stack.consumer.start()
@@ -708,12 +728,28 @@ class HotpathAssembly:
                 self._mismatch("event_ring_full_or_invalid")
         if isinstance(event, LOBStatsEvent):
             symbol = event.symbol
+            if stack.packer is None and symbol in stack.engine.symbol_ids:
+                self._drain_on_loop(stack)
             sells = set(self.strategy._inflight_sell_oids.get(symbol, ()))
             oid = self.strategy._active_sell_oid.get(symbol)
             if oid:
                 sells.add(oid)
             return sells
         return None
+
+    def _drain_on_loop(self, stack: Any) -> None:
+        """Run the loop-driven kernel over every queued row at the loop's clock, right before R47 decides.
+
+        Python R47 reads timebase.now_ns() for its quote cooldown a few microseconds later, so the kernel's
+        cooldown sees the same time instead of the time some other thread happened to drain at.
+        """
+        if self._seeding:
+            return
+        with self._ingress_lock:
+            if self._stop.is_set() or stack is not self.stack:
+                return
+            stack.engine.set_clock(timebase.now_ns(), timebase.monotonic_ns())
+            stack.engine.drain()
 
     @_shadow_guarded()
     def on_strategy_skipped(self, strategy: Any) -> None:
@@ -961,7 +997,7 @@ class HotpathAssembly:
                 return 0
             symbol = self._quote_symbol(payload)
             stack = self.stack
-            if stack is None or symbol not in stack.packer.symbol_ids:
+            if stack is None or stack.packer is None or symbol not in stack.packer.symbol_ids:
                 return 0
             with self._ingress_lock:
                 if self._stop.is_set() or self.stack is not stack:
@@ -990,7 +1026,7 @@ class HotpathAssembly:
         if self._ingress_lock.acquire(blocking=False):
             try:
                 stack = self.stack
-                if stack is not None and not self._stop.is_set():
+                if stack is not None and stack.packer is not None and not self._stop.is_set():
                     stack.engine.drain(INLINE_BATCH, INLINE_BATCH)
             except Exception:
                 from hft_platform.hotpath.ingest import latch_ingress_fault
@@ -1276,7 +1312,11 @@ class HotpathAssembly:
             engine = self._engine_factory(symbols, scales, self.r47_params)
             from hft_platform.hotpath.ingest import QuotePacker, latch_ingress_fault
 
-            packer = QuotePacker(engine.events, engine.symbol_ids, scales, control=engine.ctl)
+            packer: Any = None
+            if self.loop_driven:
+                engine.use_manual_clock(timebase.now_ns(), timebase.monotonic_ns())
+            else:
+                packer = QuotePacker(engine.events, engine.symbol_ids, scales, control=engine.ctl)
             latch_ingress_fault(engine.ctl.copy())
             from hft_platform.hotpath.layout import EVENT_WIDTH
             from hft_platform.hotpath.ring import SpscRing, ring_claim, ring_commit
@@ -1309,7 +1349,7 @@ class HotpathAssembly:
 
             self._ensure_journal()
             self.journal.attach_full_flag(engine.ctl, K_JOURNAL_FULL)
-            if self.config.drive == "thread":
+            if self.config.drive == "thread" and not self.loop_driven:
                 engine.start(cpu=self.config.kernel_cpu)
             consumer.start()
         except Exception as exc:
