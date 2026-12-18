@@ -304,6 +304,11 @@ class HotPathEngine:
             self.ns_per_tick = (mono - self._cal_mono) / (tsc - self._cal_tsc)
         _k.clock_reanchor(self.ctl, self.clk, tsc, wall, mono, self.ns_per_tick)
 
+    def use_manual_clock(self, wall_ns: int, mono_ns: int) -> None:
+        """Stop reading the TSC clock; the caller sets the time with set_clock before each drain."""
+        self.ctl[K_CLOCK_MODE] = 1
+        self.set_clock(wall_ns, mono_ns)
+
     def set_clock(self, wall_ns: int, mono_ns: int) -> None:
         self.ctl[K_NOW_WALL] = wall_ns
         self.ctl[K_NOW_MONO] = mono_ns
