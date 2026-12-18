@@ -17,9 +17,11 @@ from hft_platform.contracts.family_resolver import ContractFamilyResolver
 from hft_platform.contracts.ref import ContractFamily, FamilyCode, FutureRef, ImmutableContractSnapshot, Product
 from hft_platform.hotpath import assembly as asm
 from hft_platform.hotpath import layout as L
+from hft_platform.hotpath import risk as R
 from hft_platform.hotpath.assembly import (
     MODE_ENFORCE,
     MODE_SHADOW,
+    SHADOW_DRIVE_TAP,
     HotpathAssembly,
     HotpathBootRefused,
     HotpathConfig,
@@ -84,10 +86,12 @@ def _registry_file(tmp_path: Any, params: dict[str, Any]) -> str:
     return str(path)
 
 
-def _config(tmp_path: Any, mode: str = MODE_SHADOW) -> HotpathConfig:
+def _config(tmp_path: Any, mode: str = MODE_SHADOW, shadow_drive: str = SHADOW_DRIVE_TAP) -> HotpathConfig:
+    # These tests exercise the tap drive; the loop drive has its own tests in test_hotpath_shadow_loop_drive.py.
     return HotpathConfig(
         mode=mode,
         drive="thread",
+        shadow_drive=shadow_drive,
         journal_ring_dir=str(tmp_path / "ring"),
         journal_segment_dir=str(tmp_path / "segments"),
     )
@@ -142,6 +146,20 @@ class FakeEngine:
     def reanchor_clock(self) -> None:
         return None
 
+    wall = 0
+    mono = 0
+
+    def use_manual_clock(self, wall_ns: int, mono_ns: int) -> None:
+        self.ctl[R.K_CLOCK_MODE] = 1
+        self.set_clock(wall_ns, mono_ns)
+
+    def set_clock(self, wall_ns: int, mono_ns: int) -> None:
+        self.wall = wall_ns
+        self.mono = mono_ns
+
+    def drain(self, max_events: int = 1 << 30, max_feedback: int = 1 << 30) -> int:
+        return 0
+
 
 class FakeConsumer:
     def __init__(self, calls: Calls, engine: FakeEngine, kwargs: dict[str, Any]) -> None:
@@ -179,10 +197,12 @@ class FakeJournal:
         return True
 
 
-def _fake_assembly(tmp_path: Any, calls: Calls, mode: str = MODE_SHADOW, scale: int = 10_000):
+def _fake_assembly(
+    tmp_path: Any, calls: Calls, mode: str = MODE_SHADOW, scale: int = 10_000, shadow_drive: str = SHADOW_DRIVE_TAP
+):
     resolver = ContractFamilyResolver()
     assembly = HotpathAssembly(
-        _config(tmp_path, mode),
+        _config(tmp_path, mode, shadow_drive),
         strategy=_strategy(),
         r47_params=LIVE_PARAMS,
         family_resolver=resolver,

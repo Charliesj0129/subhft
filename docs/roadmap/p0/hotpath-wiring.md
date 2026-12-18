@@ -9,6 +9,7 @@ Tests: `tests/unit/hotpath/test_hotpath_assembly.py`.
 |---|---|---|
 | `mode` | `off`, `shadow` or `enforce` (quoted string) | `"off"` |
 | `drive` | `inline` or `thread` | `inline` |
+| `shadow_drive` | `loop` or `tap`; only read in `shadow` | `loop` |
 | `kernel_cpu` | CPU the kernel thread pins itself to, or `null` | `null` |
 | `consumer_cpu` | CPU the command consumer thread pins itself to, or `null` | `null` |
 | `journal_ring_dir` | tmpfs directory for the journal ring (`ring-<epoch>.jnl`) | `/dev/shm/hft_hotpath` |
@@ -101,6 +102,14 @@ hotpath-assembly: wait(0.001) -> try _ingress_lock
   consumer uses `spin_ns=0` and sleeps 1 ms when empty. No kernel thread is started. `drive: thread`
   retains `engine.start(kernel_cpu)` and the existing consumer policy. No kernel work runs on the
   event loop; clock reanchor remains every 10 ms.
+- `shadow_drive: loop` (the default, `shadow` only) builds no packer and starts no kernel thread. Books and
+  ticks reach the kernel ring through `OrderedIngress` on the event loop, interleaved with the Python feedback
+  that follows them, and the loop drains the kernel when the matching `LOBStatsEvent` reaches R47, with the
+  kernel in manual clock mode set to `timebase.now_ns()` / `monotonic_ns()` at that moment. The lockstep then
+  keys by `normalizer_seq`. Python and kernel see the same book, the same feedback and the same time, so a
+  shadow mismatch is a logic difference, not a race with the SDK thread or the quote cooldown. Shadow no longer
+  measures tap-to-decision latency; `shadow_drive: tap` restores the tap drive above. `enforce` always uses
+  the tap drive and ignores this key.
 - Callback / inline drain, reanchor and stack publication / detachment share `_ingress_lock`. A callback
   checks the captured stack again after taking the lock. Roll and stop detach the stack under that
   lock before teardown. The idle drain uses a nonblocking acquisition and stops after stop is set.
