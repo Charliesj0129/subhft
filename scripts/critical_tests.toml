@@ -471,6 +471,7 @@ files = [
     "tests/unit/test_roadmap_unit05_recovery_collision.py",
     "tests/unit/test_router_wal_fallback.py",
     "tests/unit/test_runner_decision_price.py",
+    "tests/unit/test_runner_risk_feedback_hotpath.py",
     "tests/unit/test_second_terminal_releases_nothing.py",
     "tests/unit/test_shadow_order.py",
     "tests/unit/test_shadow_writer.py",
