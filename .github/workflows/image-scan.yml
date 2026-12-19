@@ -1,0 +1,32 @@
+name: Image scan
+
+on:
+  schedule:
+    - cron: "40 20 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-scan
+  cancel-in-progress: false
+
+env:
+  TRIVY_COMMAND: docker run --rm -v trivy-cache:/root/.cache/trivy aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+jobs:
+  scan:
+    name: Scan compose images for Critical vulnerabilities
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Scan the third-party images in docker-compose.yml
+        run: python3 scripts/scan_images.py --trivy-command "$TRIVY_COMMAND"

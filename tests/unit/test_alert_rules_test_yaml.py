@@ -91,6 +91,11 @@ def _cases(test_doc: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
             yield f"#{index} {group.get('name', '')}", case
 
 
+def _expression_tests(test_doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every promql_expr_test case of the fixture file."""
+    return [case for group in test_doc["tests"] for case in group.get("promql_expr_test") or []]
+
+
 def _unknown_alertnames(test_doc: dict[str, Any], alerts: dict[str, dict[str, Any]]) -> list[str]:
     return [f"{where}: {case['alertname']}" for where, case in _cases(test_doc) if case["alertname"] not in alerts]
 
@@ -154,7 +159,7 @@ def test_rules_test_alertnames_all_exist_in_the_loaded_rule_files(test_path: Pat
     test_doc = _load_plain(test_path)
     alerts = _alerts_by_name(test_doc)
     assert alerts, "no alert found in the rule files the fixture loads"
-    assert list(_cases(test_doc)), "no alert_rule_test case found in the fixture file"
+    assert list(_cases(test_doc)) or _expression_tests(test_doc), "no alert_rule_test or promql_expr_test case found"
     assert _unknown_alertnames(test_doc, alerts) == []
 
 
@@ -168,7 +173,8 @@ def test_rules_test_expected_annotations_match_rule_templates_without_placeholde
     test_doc = _load_plain(test_path)
     alerts = _alerts_by_name(test_doc)
     compared = list(_placeholder_free_annotations(test_doc, alerts))
-    assert compared, "no placeholder-free annotation was compared; the guard is vacuous"
+    if any(case.get("exp_alerts") for _, case in _cases(test_doc)):
+        assert compared, "no placeholder-free annotation was compared; the guard is vacuous"
     mismatched = [
         f"{where} {key}: {expected!r} != {rule_text!r}"
         for where, key, expected, rule_text in compared

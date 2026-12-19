@@ -1,0 +1,16 @@
+{
+  "symbol": "TMFI6",
+  "strategy_max_pos": 1,
+  "carried_position": 1,
+  "spread_threshold_pts": 5,
+  "breaker_threshold": 5,
+  "books": 12,
+  "first_bid": 200000000,
+  "first_ask": 200060000,
+  "step_scaled": 10000,
+  "broker_error": "Session error SolClient send request api/v1/paper/place_order, code: NotReady, Error ErrorInfo { sub_code: SubCode(SessionNotEstablished), error_str: \"Unable to wait for session '(cN,sN)_sinopac' to be established\" }",
+  "retained_config": "strategy_max_pos and spread_threshold_pts come from config/live/strategies.yaml at the fix's parent commit",
+  "inferred_inputs": [
+    "carried_position: not recorded; max_pos 1 with a recorded pending SELL of 2 is reachable only from a +1 position"
+  ]
+}

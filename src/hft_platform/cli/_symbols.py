@@ -78,10 +78,6 @@ def cmd_resolve_symbols(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
-# Backward-compat alias: old monolithic cli.py had this as a standalone helper.
-_resolve_symbols_shioaji = cmd_resolve_symbols
-
-
 def cmd_symbols_build(args: argparse.Namespace) -> None:
     from hft_platform.config.symbols import (
         build_symbols,

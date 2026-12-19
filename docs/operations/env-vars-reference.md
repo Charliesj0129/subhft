@@ -341,6 +341,10 @@ Shadow deployment note:
 | `HFT_DIAG_TRACE_ENABLED` | `0` | `1` = 啟用背景決策 trace，關鍵事件不取樣 | 僅事故期間啟用 |
 | `HFT_DIAG_TRACE_SAMPLE_EVERY` | `100` | 每 N 筆非關鍵事件記錄一筆 | 流量大時可提高 |
 | `HFT_DIAG_TRACE_BUFFER_CAPACITY` | `8192` | 背景決策 trace 緩衝筆數，下限 1，無法解析的值使用預設值 | 滿載時丟棄新事件，累計於 `trace_buffer_dropped_total` |
+| `HFT_DIAG_TRACE_CRITICAL_CAPACITY` | `65536` | 關鍵 trace 專用佇列筆數，下限 1，無法解析的值使用預設值 | 滿載時丟棄新事件，累計於 `trace_critical_records_lost_total` |
+| `HFT_FAULT_DETECT_ENABLED` | `1` | 程序內關鍵故障偵測（`observability/fault_detector.py`），只觀測、記錄與告警 | `0` = 停用 |
+| `HFT_FAULT_CHECK_INTERVAL_MS` | `20` | 偵測間隔（毫秒，1 至 60000） | 越大負擔越小、偵測越慢 |
+| `HFT_FAULT_LOOP_STALL_MS` | `50` | event loop 多久沒有回應算停頓（毫秒，1 至 60000） | 加上偵測間隔須低於 100 ms |
 | `HFT_ALPHA_AUDIT_ENABLED` | `0` | `1` = 啟用 Alpha 審計模式（release gate 必須設置） | `release-first-ops-gate` 前必須設為 `1` |
 | `HFT_FRONT_MONTH_WATCH_S` | `60` | 近月一致性檢查間隔（秒）：行情是否訂到交易所規則的近月、各策略是否在近月；輸出 `front_month_*` gauge（`ops/front_month_watch.py`） | `0` = 停用（`FrontMonthWatchStalled` 會告警） |
 

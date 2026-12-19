@@ -1042,6 +1042,7 @@ class HotpathAssembly:
         inline = self.config.drive == "inline"
         wait_s = FEEDBACK_PERIOD_S if inline else REANCHOR_PERIOD_S
         reanchor_at = 0
+        reanchor_period_ns = int(REANCHOR_PERIOD_S * 1_000_000_000)
         while not self._stop.is_set():
             woken = self._wake.wait(wait_s)
             if self._stop.is_set():
@@ -1053,11 +1054,16 @@ class HotpathAssembly:
                 except Exception:
                     logger.exception("hotpath_reconcile_failed", mode=self.mode)
             if inline:
-                self._drain_idle()
+                try:
+                    self._drain_idle()
+                except Exception:
+                    self.ingress_errors += 1
+                    self.disarm()
+                    logger.exception("hotpath_idle_drain_escaped", errors=self.ingress_errors)
             now = timebase.monotonic_ns()
             if now < reanchor_at:
                 continue
-            reanchor_at = now + int(REANCHOR_PERIOD_S * 1_000_000_000)
+            reanchor_at = now + reanchor_period_ns
             stack = self.stack
             if stack is not None:
                 try:

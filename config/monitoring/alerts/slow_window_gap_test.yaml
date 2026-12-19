@@ -1,0 +1,67 @@
+# promtool unit tests for the two alerts of rules.yaml whose for: is an hour or more. This file evaluates every 30m so that
+# 84h of for: costs 168 steps and not 5040.
+#
+# Run:  make alert-rules-test
+
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 30m
+
+tests:
+  - interval: 30m
+    name: "BackupMetricsAbsent fires once no backup outcome was exported for 84h"
+    input_series:
+      - series: 'up{job="node"}'
+        values: "1+0x169"
+    alert_rule_test:
+      - eval_time: 83h30m
+        alertname: BackupMetricsAbsent
+        exp_alerts: []
+      - eval_time: 84h
+        alertname: BackupMetricsAbsent
+        exp_alerts:
+          - exp_labels:
+              job: "node"
+              severity: "warning"
+            exp_annotations:
+              description: "hft_backup.prom is missing from the node-exporter textfile directory; BackupFailed/BackupStale cannot fire. Check that the cron user can write HFT_BACKUP_TEXTFILE_DIR."
+              summary: "No backup outcome has been exported for 3.5 days"
+
+  - interval: 30m
+    name: "BackupMetricsAbsent stays quiet while the backup series is exported"
+    input_series:
+      - series: 'hft_backup_cron_last_run_timestamp_seconds{job="node"}'
+        values: "1781000000+0x181"
+    alert_rule_test:
+      - eval_time: 90h
+        alertname: BackupMetricsAbsent
+        exp_alerts: []
+
+  - interval: 30m
+    name: "ResearchDataTooLarge fires after 1h above 200 GB"
+    input_series:
+      - series: 'hft_research_data_bytes'
+        values: "220000000000+0x3"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ResearchDataTooLarge
+        exp_alerts: []
+      - eval_time: 1h
+        alertname: ResearchDataTooLarge
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "research/data/ is 204.9Gi. Check rotation script."
+              summary: "Research data exceeds 200 GB"
+
+  - interval: 30m
+    name: "ResearchDataTooLarge stays quiet at exactly 200 GB"
+    input_series:
+      - series: 'hft_research_data_bytes'
+        values: "200000000000+0x7"
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: ResearchDataTooLarge
+        exp_alerts: []

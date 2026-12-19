@@ -95,14 +95,14 @@ def test_trace_buffer_drops_newest_without_serialization_on_producer(tmp_path, m
         original(self, **kwargs)
 
     monkeypatch.setattr(DecisionTraceSampler, "_write_record", blocked_writer)
-    instance = DecisionTraceSampler(True, 100, str(tmp_path), 10_000_000, buffer_capacity=2)
+    instance = DecisionTraceSampler(True, 1, str(tmp_path), 10_000_000, buffer_capacity=2)
     before = timebase.now_ns()
     try:
-        instance.emit_always(stage="risk_approve", trace_id="0", payload={"price": 1_001_500})
+        instance.emit(stage="market_event", trace_id="0", payload={"price": 1_001_500})
         assert entered.wait(timeout=1)
         initial_drops = instance._drop_metric.labels(reason="full")._value.get()
         for i in range(1, 4):
-            instance.emit_always(stage="risk_approve", trace_id=str(i), payload={"price": 1_001_500})
+            instance.emit(stage="market_event", trace_id=str(i), payload={"price": 1_001_500})
         after_enqueue = timebase.now_ns()
         assert instance.accepted_total == 3
         assert instance.dropped_total == 1
@@ -122,8 +122,9 @@ def test_trace_buffer_drops_newest_without_serialization_on_producer(tmp_path, m
 
 
 def test_trace_buffer_counts_contention_and_closed_drops(sampler):
+    sampler.sample_every = 1
     with sampler._lock:
-        sampler.emit_always(stage="risk_reject", trace_id="busy", payload={})
+        sampler.emit(stage="market_event", trace_id="busy", payload={})
     assert sampler.dropped_total == 1
     assert sampler.accepted_total == 0
     assert sampler.close()
@@ -388,10 +389,11 @@ def test_unmapped_fill_trace_reports_unresolved_correlation(sampler):
 
 
 def test_trace_overflow_returns_while_prometheus_lock_is_held(sampler):
+    sampler.sample_every = 1
     finished = threading.Event()
 
     def emit():
-        sampler.emit_always(stage="risk_reject", trace_id="contended", payload={})
+        sampler.emit(stage="market_event", trace_id="contended", payload={})
         finished.set()
 
     with sampler._lock, sampler._drop_metric._lock:
@@ -496,8 +498,9 @@ def test_direct_safety_intent_assigns_one_trace_id_for_all_emitters(pipeline):
 
 
 def test_trace_close_obeys_timeout_with_blocked_metrics_and_is_idempotent(sampler):
+    sampler.sample_every = 1
     with sampler._lock:
-        sampler.emit_always(stage="risk_reject", trace_id="drop", payload={})
+        sampler.emit(stage="market_event", trace_id="drop", payload={})
     with sampler._drop_metric._lock:
         assert not sampler.close(timeout=0.01)
     assert sampler.close()
@@ -586,14 +589,14 @@ def test_trace_worker_survives_collector_failure(tmp_path, monkeypatch, collecto
         if collector == "drop":
             instance._drop_metric = broken
             with instance._lock:
-                instance.emit(stage="fill", trace_id="dropped", payload={})
+                instance.emit(stage="market_event", trace_id="dropped", payload={})
         else:
             instance._error_metric = broken
             instance.emit(stage="fill", trace_id="bad", payload={})
         instance.emit(stage="fill", trace_id="good", payload={})
     finally:
         drained = instance.close()
-    assert [r["trace_id"] for r in _records(tmp_path)] == ["good"]
+    assert [r["trace_id"] for r in _records(tmp_path) if r["stage"] != "trace_gap"] == ["good"]
     assert instance.completed_total == instance.accepted_total
     assert drained is (collector == "drop")
     assert instance.write_errors_total == int(collector == "error")

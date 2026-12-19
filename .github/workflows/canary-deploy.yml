@@ -1,4 +1,4 @@
-name: Canary Deploy
+name: Canary Evaluate (dry run)
 
 on:
   push:

@@ -471,8 +471,6 @@ def chunked_ic(
         return 0.0, 0.0, empty
     chunk = max(8, n // max(buckets, 1))
     n_chunks = (n - chunk) // chunk + 1
-    if n_chunks < 1:
-        return 0.0, 0.0, empty
     usable = n_chunks * chunk
     ic_all = chunk_pearson_ic(sig[:usable].reshape(n_chunks, chunk), fut[:usable].reshape(n_chunks, chunk))
     series = ic_all[np.isfinite(ic_all)]

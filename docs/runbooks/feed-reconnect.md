@@ -191,6 +191,31 @@ curl -s localhost:9090/metrics | grep '^shioaji_thread_alive'   # expect one ser
 docker compose logs hft-engine --since 24h | grep -E 'found facade logged out|Facade recovered'
 ```
 
+### Every facade is logged out (`QuotePoolFullyLoggedOut`)
+
+`QuotePoolFullyLoggedOut` (critical, 15 minutes) fires when `sum(hft_quote_conn_logged_in)` is 0: no quote facade holds a
+broker session, so no quotes arrive. It has no trading-hours term, and the Alertmanager critical route mutes it outside TAIFEX
+sessions instead.
+
+Why not gate it on `market_trading_hours_active` like the other feed alerts: that gauge is written only by the market-data
+watchdog while `FeedState` is `CONNECTED` (`_watchdog_loop` in `services/_md_reconnect.py` skips the update in any other state),
+so it freezes at its last value when the feed goes down. Checked 2026-12-14 by running that loop against a stand-in service
+object: the gauge was written 4 times in 50 ms while `CONNECTED` and 0 times while `DISCONNECTED` or `RECOVERING`. A feed
+that dies off-hours (the 2026-12-13 egress loss began on a Sunday afternoon) leaves the gauge at 0, and every rule gated on
+`== 1` (`FeedGapCritical`, `QuoteFacadeLoggedOut`, `QuoteFacadeDataStalled`, `QuotePoolFullyUnsubscribed`) stays silent through
+the next session. Refreshing the gauge before that early `continue` would close the gap in the engine; it is not part of the
+alert change and needs its own review.
+
+```bash
+curl -s localhost:9090/metrics | grep -E '^(hft_quote_conn_logged_in|market_trading_hours_active)'
+docker compose logs hft-engine --since 1h | grep -Ei 'login attempt failed|login retries exhausted'
+docker compose exec hft-engine python -c "import socket; socket.create_connection(('api.telegram.org', 443), 5)"
+```
+
+If every container times out on outbound TCP while the host does not, it is the egress loss described in
+`docs/runbooks/TelegramAlertTriage.md` (section Alert Delivery Failing), not a broker problem; restarting the engine will
+not help.
+
 ### The per-facade gauges themselves stop updating
 
 `hft_quote_conn_{logged_in,last_data_age_s,subscribed_count,state}` are written

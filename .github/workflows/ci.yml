@@ -302,6 +302,37 @@ jobs:
           name: coverage-report
           path: coverage.xml
 
+  critical-tests-shard:
+    name: ⚡ Critical Tests (shard ${{ matrix.shard }}/5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    env:
+      CRITICAL_SHARD: ${{ matrix.shard }}/5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python-uv
+
+      - name: Critical unit tests, no coverage, zero tests fail
+        run: make test-critical
+
+  critical-tests:
+    name: ⚡ Critical Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    needs: critical-tests-shard
+    if: ${{ always() }}
+    steps:
+      - name: Every critical shard passed
+        env:
+          SHARDS_RESULT: ${{ needs.critical-tests-shard.result }}
+        run: test "$SHARDS_RESULT" = "success"
+
   # ============================================================================
   # Stage 4: Benchmark (Darwin Gate)
   # ============================================================================

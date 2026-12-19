@@ -4,7 +4,7 @@
 -include .env
 export
 
-.PHONY: dev feature-parity test test-all test-integration verify-ce3 coverage coverage-html arch-gate dependency-boundary test-assertion-check test-name-check test-quality-pattern-check test-collection-check test-hygiene-check test-file test-node shioaji-surface shioaji-surface-regen shioaji-diff shioaji-guard shioaji-watch shioaji-decision-evidence lint lint-fix format format-check typecheck check latency-gate-ci benchmark benchmark-baseline benchmark-compare start start-engine start-monitor start-maintenance stop logs swarm-start swarm-stop swarm-logs clean clean-all ci recorder-status wal-dlq-status wal-dlq-replay wal-dlq-replay-dry-run wal-manifest-tmp-cleanup drill-ck-down drill-wal-pressure drill-loader-lag wal-archive-cleanup soak-daily-report soak-weekly-report soak-canary-report deploy-drift-snapshot deploy-drift-check deploy-pre-sync-template release-channel-gate release-channel-promote release-converge-scan release-converge-clean release-converge release-converge-mvp release-first-ops-gate release-first-ops-promote release-readiness-check canary-snapshot canary-evaluate canary-auto reliability-monthly-pack ch-query-guard-check ch-query-guard-run ch-query-guard-suite env-vars-guard docs-contract-check feature-canary-report callback-latency-report incident-timeline history-repair research-init research-converge-tools research-clean research-audit research-audit-strict research-index research-optimize research research-run research-triage research-scaffold research-report research-fetch-paper research-search-papers research-paper-prototype research-record-paper research-summarize-paper research-check-paper-governance research-gen-synth-lob research-stamp-data-meta research-validate-data-meta research-export-l2-ticks research-validate-l2-ticks research-data-quality research-archive-sync research-hftbacktest monitor-remote experiment-gc experiment-gc-dry-run help rebuild-symbols-yaml pre-market-check post-market-check alert-test drill-recon-mismatch rollback-drill git-precheck git-postcheck git-session-check
+.PHONY: dev feature-parity test test-all test-integration verify-ce3 coverage coverage-html arch-gate dependency-boundary test-assertion-check test-name-check test-quality-pattern-check test-collection-check test-hygiene-check test-file test-node shioaji-surface shioaji-surface-regen shioaji-diff shioaji-guard shioaji-watch shioaji-decision-evidence lint lint-fix format format-check typecheck check latency-gate-ci benchmark benchmark-baseline benchmark-compare start start-engine start-monitor start-maintenance stop logs swarm-start swarm-stop swarm-logs clean clean-all ci recorder-status wal-dlq-status wal-dlq-replay wal-dlq-replay-dry-run wal-manifest-tmp-cleanup drill-ck-down drill-wal-pressure drill-loader-lag wal-archive-cleanup soak-daily-report soak-weekly-report soak-canary-report deploy-drift-snapshot deploy-drift-check deploy-host-drift-check deploy-pre-sync-template release-channel-gate release-channel-promote release-converge-scan release-converge-clean release-converge release-converge-mvp release-first-ops-gate release-first-ops-promote release-readiness-check canary-snapshot canary-evaluate canary-auto reliability-monthly-pack ch-query-guard-check ch-query-guard-run ch-query-guard-suite env-vars-guard docs-contract-check feature-canary-report callback-latency-report incident-timeline history-repair research-init research-converge-tools research-clean research-audit research-audit-strict research-index research-optimize research research-run research-triage research-scaffold research-report research-fetch-paper research-search-papers research-paper-prototype research-record-paper research-summarize-paper research-check-paper-governance research-gen-synth-lob research-stamp-data-meta research-validate-data-meta research-export-l2-ticks research-validate-l2-ticks research-data-quality research-archive-sync research-hftbacktest monitor-remote experiment-gc experiment-gc-dry-run help rebuild-symbols-yaml pre-market-check post-market-check alert-test drill-recon-mismatch rollback-drill git-precheck git-postcheck git-session-check host-preflight
 
 PY ?= uv run python
 
@@ -77,7 +77,7 @@ test-name-check: ## Enforce behavior-oriented test naming
 test-quality-pattern-check: ## Detect weak tautological test patterns
 	$(PY) scripts/check_test_quality_patterns.py
 
-test-hygiene-check: test-assertion-check test-name-check test-quality-pattern-check ## Run test quality gates
+test-hygiene-check: test-assertion-check test-name-check test-quality-pattern-check critical-tests-check ## Run test quality gates
 
 test-file: ## Run one test file without repository-wide coverage gate
 	@test -n "$(FILE)" || (echo "Usage: make test-file FILE=tests/unit/test_x.py" && exit 1)
@@ -130,7 +130,7 @@ typecheck: ## Run mypy type checker
 
 discipline: ## Run AST-based discipline enforcement (HFT-* rules in scripts/check_discipline.py)
 	uv run python scripts/check_discipline.py --ci
-	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_discipline_module_metrics.py
+	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_discipline_module_metrics.py tests/unit/test_discipline_thread_loops.py
 
 discipline-strict: ## Run discipline enforcement in strict mode (warnings block too)
 	uv run python scripts/check_discipline.py --ci --strict
@@ -299,6 +299,10 @@ logs: ## Show hft-engine logs (Docker Compose)
 swarm-logs: ## Show hft-engine service logs (Swarm)
 	docker service logs -f hft_hft-engine
 
+.PHONY: verify-reproducible-build
+verify-reproducible-build: ## Build HEAD's image twice, independently, and compare digests (needs Docker; takes minutes)
+	$(PY) scripts/verify_reproducible_build.py $(REPRO_ARGS)
+
 # ============================================================================
 # Cleanup
 # ============================================================================
@@ -336,6 +340,17 @@ ci: format-check lint typecheck discipline float-gate dependency-boundary test-h
 # domain coverage gates below are unaffected.
 test-unit-ci: ## Run unit tests in CI mode and emit coverage.xml
 	$(COVERAGE_PYTEST) tests/unit -q -n auto --dist worksteal --cov=src/hft_platform --cov-report=term-missing --cov-report=xml --timeout=10 -p no:hypothesis -p no:faulthandler
+
+CRITICAL_SHARD ?= 1/1
+CRITICAL_WORKERS ?= auto
+
+.PHONY: critical-tests-check test-critical
+
+critical-tests-check: ## Every unit test file in a money-safety domain is critical or deferred with a reason (scripts/critical_tests.toml)
+	$(PY) scripts/critical_tests.py check
+
+test-critical: critical-tests-check ## Fast critical unit tests without coverage; fails closed on zero tests: make test-critical CRITICAL_SHARD=2/5 CRITICAL_WORKERS=2
+	$(PY) scripts/critical_tests.py run --shard $(CRITICAL_SHARD) --workers $(CRITICAL_WORKERS)
 
 coverage-branch-gate: ## Enforce minimum coverage threshold from latest unit-test run
 	uv run coverage report --fail-under=70
@@ -416,7 +431,7 @@ pr-ready-alert-rules: ## alert-rules-test when a Docker daemon is reachable, els
 # make ci plus every other make target .github/workflows/ci.yml runs on a pull request. scripts/check_ci_local_parity.py
 # (ci-parity-check, part of harness-check) fails when CI gains a target this list lacks. Run it serially (no -j): the
 # coverage gates read the data test-unit-ci writes. `make -k pr-ready` keeps going to show every failure CI would show.
-pr-ready: ci-parity-check pr-ready-skipped ci discipline-hft latency-audit arch-gate test-collection-check research-audit-strict env-vars-guard docs-contract-check dead-config-scan dead-metrics-scan research-check security-audit test-unit-ci feature-parity coverage-branch-gate coverage-domain coverage-markdown perf-gate-default benchmark-ci latency-gate-ci test-integration-ci test-clickhouse-writer-smoke pr-ready-alert-rules ## Everything CI runs on a pull request (ci + the targets it lacks); SKIPPED lines name what cannot run here
+pr-ready: ci-parity-check pr-ready-skipped ci discipline-hft latency-audit arch-gate test-collection-check research-audit-strict env-vars-guard docs-contract-check dead-config-scan dead-metrics-scan research-check security-audit test-unit-ci test-critical feature-parity coverage-branch-gate coverage-domain coverage-markdown perf-gate-default benchmark-ci latency-gate-ci test-integration-ci test-clickhouse-writer-smoke pr-ready-alert-rules ## Everything CI runs on a pull request (ci + the targets it lacks); SKIPPED lines name what cannot run here
 
 # ============================================================================
 # Failure Simulation / Drill Targets
@@ -453,7 +468,7 @@ alert-test: ## Send test alert to alertmanager and verify delivery
 	$(PY) scripts/alert_test.py
 
 # promtool is not installed on the host or the CI runner; run it from the image docker-compose.yml runs.
-PROMTOOL_IMAGE ?= prom/prometheus:v2.55.1
+PROMTOOL_IMAGE ?= prom/prometheus:v3.17.0
 # Every rule file config/monitoring/prometheus.yml loads (tests/unit/test_alert_rules_test_yaml.py keeps the two lists equal).
 ALERT_RULE_FILES := config/monitoring/alerts/rules.yaml config/monitoring/alerts/replay_parity_alert.yml config/monitoring/alerts/slo_recording_rules.yaml
 
@@ -461,7 +476,7 @@ ALERT_RULE_FILES := config/monitoring/alerts/rules.yaml config/monitoring/alerts
 ALERT_TEST_FILES := $(sort $(wildcard config/monitoring/alerts/*_test.yaml))
 
 .PHONY: alert-rules-test
-alert-rules-test: ## Run promtool check rules and test rules on config/monitoring/alerts in Docker (Prometheus v2.55.1)
+alert-rules-test: ## Run promtool check rules and test rules on config/monitoring/alerts in Docker (Prometheus v3.17.0)
 	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) check rules $(ALERT_RULE_FILES)
 	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) test rules $(ALERT_TEST_FILES)
 
@@ -539,6 +554,9 @@ soak-weekly-report: ## Generate weekly soak summary from latest 7 daily reports
 soak-canary-report: ## Evaluate feed canary thresholds from recent daily soak reports
 	$(PY) scripts/soak_acceptance.py canary --project-root . --prom-url http://localhost:9091 --output-dir outputs/soak_reports --window-days 10 --min-trading-days 5 --min-first-quote-pass-ratio 1.0 --max-reconnect-failure-ratio 0.2 --max-watchdog-callback-reregister 120 --allow-warn-exit-zero
 
+host-preflight: ## Read-only egress + nftables preflight ON the production host (required before and after a deploy; exit 0 ok / 1 fail / 2 could not check)
+	ssh theshow 'python3 -' < scripts/ops/host_preflight.py
+
 deploy-drift-snapshot: ## Create deployment drift baseline snapshot (outputs/deploy_guard/snapshots)
 	$(PY) scripts/deploy_drift_guard.py snapshot --project-root . --output-dir outputs/deploy_guard --label baseline
 
@@ -548,6 +566,9 @@ deploy-drift-check: ## Compare current deployment state against BASELINE snapsho
 		exit 2; \
 	fi
 	$(PY) scripts/deploy_drift_guard.py check --project-root . --output-dir outputs/deploy_guard --baseline "$(BASELINE)"
+
+deploy-host-drift-check: ## Read-only: compare THESHOW with COMMIT (default origin/main) over ssh; JSON on stdout, exit 1 drift, 2 unknown
+	$(PY) scripts/deploy_drift_guard.py host-check --project-root . --output-dir outputs/deploy_guard --commit "$(or $(COMMIT),origin/main)"
 
 deploy-pre-sync-template: ## Generate pre-sync artifact bundle (snapshot + backup + rollback template)
 	@if [ -z "$(CHANGE_ID)" ]; then \
@@ -662,12 +683,15 @@ incident-timeline: ## Render incident timeline artifact from decision trace JSON
 	fi
 	PYTHONPATH=src $(PY) scripts/render_incident_timeline.py "$(TRACE_FILE)" $(if $(TRACE_ID),--trace-id "$(TRACE_ID)",) --format "$${FORMAT:-md}" --out "$${OUT:-outputs/incidents/timeline.$${FORMAT:-md}}"
 
-.PHONY: dead-config-scan dead-metrics-scan
+.PHONY: dead-config-scan dead-metrics-scan critical-metrics-check
 dead-config-scan: ## Report config keys nothing reads, config files nothing loads, Prometheus rule files that never run; STRICT=1 fails on any
 	$(PY) scripts/dead_config_scan.py --root . --output-dir outputs/dead_scan $(if $(filter 1,$(STRICT)),--strict,)
 
 dead-metrics-scan: ## Report registry metrics nothing updates and the alerts that depend on them; STRICT=1 fails on any but the informational dynamic-only rows
 	$(PY) scripts/dead_metrics_scan.py --root . --output-dir outputs/dead_scan $(if $(filter 1,$(STRICT)),--strict,)
+
+critical-metrics-check: ## Check config/monitoring/critical_metrics.yaml: each critical metric has a producer, is exposed on a scraped endpoint, is consumed and (DRIVE=1) is written by its driver test; STRICT=1 fails on any violation
+	$(PY) scripts/critical_metrics_check.py --root . --output-dir outputs/dead_scan $(if $(filter 1,$(STRICT)),--strict,) $(if $(filter 1,$(DRIVE)),--drive,)
 
 history-repair: ## Repair fragmented historical parquet exports and resample to complete OHLCV
 	@if [ -z "$(INPUTS)" ] || [ -z "$(OUT)" ]; then \

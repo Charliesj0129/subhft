@@ -41,7 +41,6 @@ def _make_gateway(adapter: MagicMock | None = None) -> tuple[ExecutionGateway, M
     metrics = MagicMock()
     metrics.execution_gateway_alive = _make_metrics()
     metrics.execution_gateway_heartbeat_ts = _make_metrics()
-    metrics.execution_gateway_errors_total = _make_metrics()
 
     with patch(
         "hft_platform.execution.gateway.MetricsRegistry.get",

@@ -339,3 +339,19 @@ async def test_the_daily_loss_feed_nets_the_fee_off_a_closing_fill():
     # +5 points x 10 NTD/point on TMF = 50 NTD gross, minus an 18 NTD fee.
     multiplier = store.metadata.contract_multiplier("TMFK6")
     risk.notify_fill_pnl.assert_called_once_with("R47", 5 * SCALE * multiplier - 18 * SCALE)
+
+
+def test_a_foreign_checkpoint_is_refused_when_no_metrics_registry_exists(tmp_path, monkeypatch) -> None:
+    from hft_platform.observability.metrics import MetricsRegistry
+
+    path = tmp_path / "positions.json"
+    path.write_text("{}")
+    verifier = StartupPositionVerifier(_empty_broker(), PositionStore(), checkpoint_path=str(path), order_mode="live")
+    verifier.identity = LIVE
+    monkeypatch.setattr(MetricsRegistry, "get", lambda: None)
+
+    refused = verifier._refuse_foreign_checkpoint({"identity": PAPER})
+
+    assert refused is True
+    assert not path.exists()
+    assert len(list(tmp_path.glob("positions.json.foreign.*"))) == 1
