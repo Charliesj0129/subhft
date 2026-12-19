@@ -216,7 +216,7 @@ class TestPendingFillOrphanSweep:
     async def test_orphan_entries_evicted_after_ttl(self, mock_load: Any) -> None:
         adapter = self._make_adapter(mock_load)
         adapter._pending_fill_ttl_s = 0.01  # 10ms TTL for test speed
-        adapter._live_orders_last_sweep_s = 0.0  # bypass rate-limit
+        adapter._live_orders_last_sweep_s = float("-inf")  # bypass rate-limit
 
         # Register orphan entries (no corresponding live_orders entry)
         adapter._pending_fill_index["TMFD6:BUY"] = ["orphan:001"]
@@ -231,7 +231,7 @@ class TestPendingFillOrphanSweep:
     async def test_non_expired_entries_preserved(self, mock_load: Any) -> None:
         adapter = self._make_adapter(mock_load)
         adapter._pending_fill_ttl_s = 60.0  # long TTL
-        adapter._live_orders_last_sweep_s = 0.0
+        adapter._live_orders_last_sweep_s = float("-inf")
 
         adapter._pending_fill_index["TMFD6:BUY"] = ["fresh:001"]
         adapter._pending_fill_registered_at["fresh:001"] = time.monotonic()

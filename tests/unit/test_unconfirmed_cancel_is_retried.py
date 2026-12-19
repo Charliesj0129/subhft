@@ -267,7 +267,7 @@ async def test_the_ttl_sweep_resends_the_cancel_before_it_drops_the_handle(tmp_c
     adapter._live_orders_ttl_s = 300.0
     adapter._live_orders_inserted_at[key] = time.monotonic() - 301
     _age_watch(adapter, key, 301)
-    adapter._live_orders_last_sweep_s = 0.0
+    adapter._live_orders_last_sweep_s = float("-inf")
 
     await adapter.sweep_stale_live_orders()
     await _settle_retries(adapter)

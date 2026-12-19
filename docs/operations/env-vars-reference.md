@@ -214,6 +214,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_QUOTE_VERSION_STRICT` | `0` | 禁止 watchdog 自動降版（同 Section 2） | — |
 | `HFT_API_MAX_INFLIGHT` | `16` | 下單 API 同時 in-flight 上限 | API 延遲升高時下調 |
 | `HFT_API_QUEUE_MAX` | `1024` | 下單 API 佇列上限 | 佇列爆滿時排查風控/下單耗時 |
+| `HFT_CONTRACT_REFRESH_S` | `86400` | 合約定期刷新的週期（秒）：每個 facade 每隔這麼久重新讀取一次合約；失敗的 pass 改走 5、10、20、40 分鐘的退避重試，不必等滿一個週期。`hft ops contracts-status` 也以它作為合約狀態檔的過期門檻（未設時用 `--stale-after-s`） | 一般不需調整；見 [shioaji-contract-refresh-operations](../runbooks/shioaji-contract-refresh-operations.md) |
 | `HFT_CONTRACT_REFRESH_RESUBSCRIBE_POLICY` | `diff` | contract refresh 後重訂閱策略：`none`/`diff`/`all` | 預設 `diff` 確保 rollover 日自動轉訂新月合約；遇 broker 回傳異常合約清單（runbook Mode 2）時臨時改 `none` |
 | `HFT_QUOTE_CONNECTIONS` | `1` | Quote 連線池的 facade 數量；符號宇宙依此切分成各自的 shard | 生產（THESHOW）為 `4`。每個 facade 有自己的 session-refresh 執行緒與 watchdog，所以此值同時決定下列 §7.1 各旋鈕要序列化幾個登入 |
 | `HFT_FACADE_RECONNECT_PRE_OPEN_LEAD_S` | `900` | facade 重連的開盤前提前量（秒）。已登出的 facade 在「盤中，或 `lead` 秒後即開盤」時才允許復原（`QuoteConnectionPool.reconnect_allowed`）；預設值對應 08:45 開盤前的 08:30 | 行事曆無法回答時一律放行（fail-open）。換月日的合約換月（universe roll）也在這個窗口前後被採用，見 [SymbolsYamlRegeneration](../runbooks/SymbolsYamlRegeneration.md) |
