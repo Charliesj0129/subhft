@@ -276,6 +276,7 @@ def test_strict_mode_does_not_fail_on_metrics_that_are_only_reached_dynamically(
     assert summary["dynamic_only_metric"] == 1 and summary["unreferenced_metric"] == 0
 
 
+@pytest.mark.timeout(60)
 def test_the_real_registry_parses_and_defines_many_metrics():
     findings, summary = mod.evaluate(Path(__file__).resolve().parents[2])
 
@@ -392,6 +393,7 @@ def test_an_alert_on_a_metric_that_is_referenced_but_never_written_is_reported(t
     assert summary["unwritten_metric"] == 2 and summary["written"] == summary["defined"] - 2
 
 
+@pytest.mark.timeout(60)
 def test_the_real_registry_has_no_metric_without_a_traced_writer():
     findings, summary = mod.evaluate(Path(__file__).resolve().parents[2])
 

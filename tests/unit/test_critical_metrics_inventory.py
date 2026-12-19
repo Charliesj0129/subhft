@@ -41,6 +41,7 @@ def _mutated(inventory, name, **changes):
     return changed
 
 
+@pytest.mark.timeout(60)
 def test_the_real_inventory_passes_every_check_including_the_exposition(inventory):
     violations, summary = mod.evaluate(ROOT, inventory)
 
