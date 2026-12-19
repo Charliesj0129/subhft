@@ -344,6 +344,12 @@ def _disarm_loop_stall_watchdog(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disarm_critical_fault_detector(monkeypatch):
+    """A test that mocks ``stop_async`` would leave the detector thread of ``HFTSystem.run()`` polling forever."""
+    monkeypatch.setenv("HFT_FAULT_DETECT_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
 def _restore_order_mode_env():
     """Undo ``resolve_order_mode``'s write-back into ``os.environ``.
 

@@ -33,6 +33,32 @@ groups:
       summary: "Metrics scrape is incomplete"
       description: "{{ $labels.job }} at {{ $labels.instance }} returned partial metrics in the last minute; one or more collectors may be missing."
 
+  # The alert path itself. Alertmanager -> hft-bot -> Telegram all run on the subhft_default Docker network, so a host
+  # that loses container egress (2026-12-13 06:49Z: `systemctl enable --now nftables.service` ran `flush ruleset` and
+  # wiped Docker's NAT rules) fails every receiver at once while the host, the healthchecks and Prometheus stay fine.
+  # That outage went unreported for ~32 h.
+  #
+  # alertmanager_notifications_failed_total counts a notification that exhausted its retries inside one flush (about
+  # one per group_interval while the receiver is unreachable); the per-attempt series is
+  # alertmanager_notification_requests_failed_total. Alertmanager creates every (integration, reason) child at 0 when it
+  # starts (checked on prom/alertmanager:v0.27.0, the compose image), so the first failure is a visible 0 -> 1 step and
+  # increase() sees it. Needs the `alertmanager` scrape job in prometheus.yml; without it this rule reads as healthy.
+  #
+  # Limits, stated plainly: the counter only moves when a delivery is ATTEMPTED, and the critical and warning routes
+  # mute taipei_off_hours, so a path that breaks while only muted alerts are firing is invisible until the next unmuted
+  # alert; and this alert cannot be delivered over the path it watches. It is read on the Prometheus /alerts page, and
+  # it reaches Telegram only once egress is back. A dead-man's switch outside the Docker network is the real fix and
+  # needs an owner decision: see docs/runbooks/TelegramAlertTriage.md#alert-delivery-failing.
+  - alert: AlertDeliveryFailing
+    expr: sum by (integration) (increase(alertmanager_notifications_failed_total[10m])) > 0
+    for: 10m
+    labels:
+      severity: critical
+    annotations:
+      summary: "Alertmanager is failing to deliver notifications ({{ $labels.integration }})"
+      description: "Alertmanager gave up on a notification after retrying, repeatedly for 10m: firing alerts are NOT reaching the owner. Alertmanager, hft-bot and the Telegram call all run on the subhft_default Docker network, so lost container egress (2026-12-13: nftables flush ruleset removed Docker's NAT rules) fails every receiver at once while the host looks healthy. This alert cannot page through the path it watches: read it on the Prometheus /alerts page."
+      runbook_url: "docs/runbooks/TelegramAlertTriage.md#alert-delivery-failing"
+
   # Feed Health
   - alert: FeedGapCritical
     expr: sum by (job, instance) (rate(feed_events_total[30s])) == 0 and on() market_trading_hours_active == 1
@@ -546,6 +572,28 @@ groups:
           "Symbol rebuild failed, keeping existing symbols" (the error field
           names the cause) and the refresh status file's `error`.
 
+  # A failed refresh pass is retried after 5, 10, 20 and 40 minutes and then every hour until one succeeds
+  # (ContractsRuntime._refresh_delay_s). Each facade exports the run of passes that failed in a row as
+  # contract_refresh_consecutive_failures{conn_id}: a failed startup or scheduled pass makes it 1, each failed retry
+  # adds one, a pass that succeeds sets it to 0, a pass that did nothing leaves it alone. Four is the first failure plus
+  # three failed retries (the third lands about 35 minutes after the first failure). Per conn_id, four facades that each
+  # failed once do not add up to it, and one facade's success cannot stand down another that keeps failing.
+  - alert: ContractRefreshRetriesFailing
+    expr: contract_refresh_consecutive_failures >= 4
+    for: 5m
+    labels:
+        severity: warning
+    annotations:
+        summary: "Contract refresh keeps failing through its retries on conn_id {{ $labels.conn_id }}"
+        description: |
+          conn_id {{ $labels.conn_id }}: {{ $value | humanize }} contract refresh passes in a row
+          have failed, the first one and then each retry of it. The pass is retried with a growing
+          delay (5, 10, 20, 40 minutes, then hourly), so this is a fault that the backoff did not
+          clear on this facade: config/contracts.json and the symbol list are not being rewritten.
+          Read the engine log for "contract_refresh_loop_iteration_failed" and
+          "contract_refresh_integrity_failed", and the refresh status file's `error`.
+        runbook_url: docs/runbooks/shioaji-contract-refresh-operations.md
+
   # The real staleness condition, and the reason the poll was never needed: the
   # broker announces contract changes on APISUB/V1/SYS/CONTRACT, and
   # `contract_update_last_event_ts` records when it last did. If the broker has
@@ -587,9 +635,12 @@ groups:
   # registration failed is therefore blind, and it fails quietly — registration
   # errors are logged and non-fatal by design, because contracts still load at
   # login. `< 4` rather than `== 0`: one blind facade out of four is still a
-  # gap, and the series is per-conn_id.
+  # gap, and the series is per-conn_id. It is a sum of 0/1 gauges, not a count of the ones: when every facade failed to
+  # register each gauge is 0, count() of the empty filtered set is no sample at all, and the alert would have stayed
+  # silent in the worst case. A process that has not set the gauge yet (first boot, engine down) has no series, so the
+  # sum is empty and the alert stays quiet; the facades' own liveness alerts cover that.
   - alert: ContractEventCallbackUnregistered
-    expr: count(contract_event_callback_registered == 1) < 4
+    expr: sum(contract_event_callback_registered) < 4
     for: 10m
     labels:
         severity: warning
@@ -687,6 +738,23 @@ groups:
         description: "Every quote connection reports subscribed_count=0 while the market is open — the engine is connected but receiving nothing. FeedState=CONNECTED does not catch this."
         runbook_url: "docs/runbooks/feed-reconnect.md"
 
+  # No trading-hours term, on purpose. market_trading_hours_active is written only by the market-data watchdog while
+  # FeedState is CONNECTED (services/_md_reconnect.py _watchdog_loop `continue`s before _is_trading_hours() in any other
+  # state), so when the feed goes down it freezes at its last value. A feed that dies off-hours leaves it at 0 and every
+  # rule gated on `== 1` (FeedGapCritical, QuoteFacadeLoggedOut, QuoteFacadeDataStalled, QuotePoolFullyUnsubscribed)
+  # stays silent through the next session: the 2026-12-13 egress loss. A broker login is expected to hold around the
+  # clock, so this state is wrong at any hour; time of day is applied by Alertmanager instead, whose critical routes mute
+  # taipei_off_hours (tests/unit/test_alertmanager_config_mute.py pins that). Partial loss stays QuoteFacadeLoggedOut's.
+  - alert: QuotePoolFullyLoggedOut
+    expr: sum(hft_quote_conn_logged_in) == 0
+    for: 15m
+    labels:
+        severity: critical
+    annotations:
+        summary: "No quote connection has been logged in for 15m"
+        description: "hft_quote_conn_logged_in is 0 on every quote facade: the feed cannot log in to the broker, so no quotes arrive. Not gated on market_trading_hours_active, which freezes while the feed is down; the Alertmanager critical route mutes it outside TAIFEX sessions. Check container egress first (every container on subhft_default lost it on 2026-12-13), then the broker login errors in the engine log."
+        runbook_url: "docs/runbooks/feed-reconnect.md"
+
   - alert: QuoteFacadeDataStalled
     expr: hft_quote_conn_last_data_age_s > 300 and on() market_trading_hours_active == 1
     for: 5m
@@ -716,6 +784,24 @@ groups:
         summary: "Shioaji session refresh thread is dead"
         description: "The preventive session-refresh thread exited. It owns re-login after a failed refresh, so once it is gone the facade cannot recover on its own. Deliberately NOT gated on market_trading_hours_active: the thread dying while the market is shut is exactly the case that stranded a facade for 24h on 2026-07-25, and it must be fixed before the next open."
         runbook_url: "docs/runbooks/feed-reconnect.md"
+
+  # The contract-refresh thread re-reads the SDK's contracts and rebuilds config/contracts.json each interval (and on
+  # every wake after a stale cache). THESHOW 2026-12-13: it died on shioaji.AuthError out of a logged-out
+  # api.Contracts read and stayed dead for 32 h while its running flag and this gauge stayed 1, so a rule like this
+  # could not have fired. The thread now clears both on any exit, and a pass that raises no longer ends it, so a 0
+  # here means the thread really is gone: only close() of the facade, or an error that escaped the per-pass guard.
+  # Same shape as ShioajiSessionRefreshThreadDown, ungated for the same reason (a thread lost off-hours must be fixed
+  # before the next open), but warning like the ContractCache* rules: the damage is a stale cache at the next
+  # universe roll, not a stranded feed. Absent series (thread never started) stay quiet.
+  - alert: ShioajiContractRefreshThreadDown
+    expr: max_over_time(shioaji_thread_alive{thread="contract_refresh"}[5m]) < 1
+    for: 10m
+    labels:
+        severity: warning
+    annotations:
+        summary: "Shioaji contract refresh thread is dead"
+        description: "The contract-refresh thread of conn_id {{ $labels.conn_id }} has been gone for more than 15m. Nothing re-reads the SDK's contracts or rewrites config/contracts.json for that facade until it restarts, so the contract cache ages toward ContractCacheStale and the next universe roll reads it stale. Read the engine log for 'contract_refresh_loop_iteration_failed' and 'Exception in thread shioaji-contract-refresh', and contract_refresh_total by result."
+        runbook_url: "docs/runbooks/shioaji-contract-refresh-operations.md"
 
   - alert: ShioajiLoginFailuresDetected
     expr: increase(shioaji_login_fail_total[10m]) > 0
@@ -1277,6 +1363,53 @@ groups:
           unavailable to any callback, hot path included, measured by the idle
           probe task rather than by the supervisor timing itself.
 
+  # In-process fault detection (observability/fault_detector.py). Detection itself takes tens of milliseconds; these rules
+  # add the scrape and evaluation delay, so they are the paging path, not the detection bound.
+  - alert: CriticalFaultActive
+    expr: critical_fault_active{fault=~"event_loop_stall|critical_task_dead|critical_thread_dead|journal_failure|trace_writer_failure"} == 1
+    for: 10s
+    labels:
+        severity: critical
+    annotations:
+        summary: "Critical fault active: {{ $labels.fault }}"
+        description: "The in-process detector has seen {{ $labels.fault }} for >10s. The log line critical_fault_detected names the subject."
+
+  - alert: CriticalFaultDetectorStalled
+    expr: rate(critical_fault_check_gap_ms_count[1m]) == 0 and on(job, instance) critical_fault_detector_running == 1
+    for: 30s
+    labels:
+        severity: critical
+    annotations:
+        summary: "Critical fault detector has stopped checking"
+        description: "The detector was started and never stopped, but completed no check in the last minute. In-process faults are not being detected."
+
+  - alert: CriticalFaultDetectionSlow
+    expr: histogram_quantile(0.99, sum by (job, instance, le) (rate(critical_fault_check_gap_ms_bucket[5m]))) > 100
+    for: 5m
+    labels:
+        severity: warning
+    annotations:
+        summary: "Critical fault detection is slower than 100 ms"
+        description: "The P99 gap between detector checks has been above 100 ms for 5m, so the 100 ms detection target does not hold."
+
+  - alert: CriticalFaultProbeFailing
+    expr: increase(critical_fault_probe_errors_total[5m]) > 0
+    for: 1m
+    labels:
+        severity: warning
+    annotations:
+        summary: "Critical fault probe failing: {{ $labels.fault }}"
+        description: "The check for {{ $labels.fault }} raised, so that fault may go unseen."
+
+  - alert: CriticalTraceRecordLost
+    expr: increase(trace_critical_records_lost_total[5m]) > 0
+    for: 0s
+    labels:
+        severity: warning
+    annotations:
+        summary: "Critical trace records lost ({{ $labels.reason }})"
+        description: "The decision trace is incomplete: critical records were lost, reason {{ $labels.reason }}."
+
   # Strategy exceptions
   - alert: StrategyExceptionsRateHigh
     expr: rate(strategy_exceptions_total[5m]) > 0.1
@@ -1312,9 +1445,12 @@ groups:
   # so this alert fired continuously on a default-0 gauge. Re-introduce at the
   # component that actually probes Redis (monitor) when needed.
 
+  # No `for`: one orphaned fill is the whole event. With for: 5m a single increment left the 5m window before the alert
+  # could leave pending, so only a stream of orphans ever fired it. The counter has no labels, so it is exported at 0
+  # from process start and the first orphan after a restart already has an increase.
   - alert: OrphanedFillDetected
     expr: increase(orphaned_fill_total[5m]) > 0
-    for: 5m
+    for: 0m
     labels:
         severity: warning
     annotations:

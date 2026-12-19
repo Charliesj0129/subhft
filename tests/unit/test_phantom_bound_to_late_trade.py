@@ -84,7 +84,10 @@ def _adapter(tmp_config: str, *, place_order: Any, cancel_order: Any = None) -> 
     adapter._add_to_dlq = AsyncMock()
     adapter._audit_writer = MagicMock()
     adapter.set_rejection_sink(asyncio.Queue(maxsize=64))
-    adapter._api_timeout_s = 0.05
+    # The broker thread has to reach place_order before the waiter gives up, or the
+    # guard stops the call before it is sent and no Trade ever arrives. 50 ms was
+    # not always enough for a thread to start on a loaded CI runner.
+    adapter._api_timeout_s = 0.5
     return adapter
 
 

@@ -62,6 +62,47 @@ def test_system_poller_updates_gauges(monkeypatch):
     assert metrics.system_memory_usage._value.get() > 0
 
 
+def test_system_poller_logs_a_failing_sample_and_keeps_polling(monkeypatch):
+    from structlog.testing import capture_logs
+
+    class DummyVM:
+        percent = 20.0
+
+    calls = []
+
+    class DummyPsutil:
+        @staticmethod
+        def cpu_percent():
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("psutil broke")
+            return 7.0
+
+        @staticmethod
+        def virtual_memory():
+            return DummyVM()
+
+    monkeypatch.setitem(sys.modules, "psutil", DummyPsutil)
+    MetricsRegistry._instance = None
+    metrics = MetricsRegistry.get()
+
+    from hft_platform.observability._system_poller import SystemPoller
+
+    poller = SystemPoller(metrics, interval_s=1.0)
+    poller._interval_s = 0.01
+    with capture_logs() as logs:
+        poller.start()
+        deadline = time.monotonic() + 5.0
+        while len(calls) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        poller.stop()
+        poller._thread.join(timeout=3.0)
+    failures = [entry for entry in logs if entry["event"] == "system_poll_failed"]
+    assert len(failures) == 1 and failures[0]["log_level"] == "warning"
+    assert failures[0]["error_type"] == "RuntimeError"
+    assert len(calls) >= 3
+
+
 def test_system_poller_handles_no_psutil(monkeypatch):
     """When psutil is not available, the poller loop exits gracefully."""
     import builtins

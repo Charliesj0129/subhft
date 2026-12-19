@@ -410,3 +410,19 @@ def test_a_strike_the_broker_refused_is_not_counted_as_covered(tmp_path):
 
     assert (result.max_strike, result.covered) == (20000.0, False)
     assert _gauge_values() == {_EXPIRY_ISO: 0.0}
+
+
+def test_an_error_escaping_the_coverage_helper_does_not_end_the_refresh_thread(tmp_path):
+    """HFT-T001: the helper is meant never to raise, but the thread must not live or die by that."""
+    pool = _make_pool(tmp_path, [20000])
+    refresh = mock.MagicMock(return_value=False)
+    helper = mock.MagicMock(side_effect=[None, RuntimeError("escaped the helper"), None])
+
+    with (
+        mock.patch.object(type(pool), "refresh_options_symbols", refresh),
+        mock.patch.object(type(pool), "_report_chain_coverage_safely", helper),
+    ):
+        _run_refresh_loop(pool, [False, False, False, False, True])  # the initial pass, then two timed passes
+
+    assert refresh.call_count == 3, "the second timed refresh only happens if the first pass's error was contained"
+    assert helper.call_count == 3

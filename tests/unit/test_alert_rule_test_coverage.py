@@ -1,142 +1,265 @@
-"""Every alert rule must have a promtool unit test that makes it fire.
+"""Every Prometheus rule must have a promtool unit test that exercises it, and a new rule must arrive with one.
 
-An alert nobody has ever seen fire can be wrong in ways only evaluation shows: a misspelled series, a label that
-breaks the aggregation, a `for:` longer than the condition can last. ExecFillDataLossDetected read a series nothing
-exported for weeks. promtool `test rules` evaluates the rule on synthetic series; an alert counts as tested only when
-some case in a config/monitoring/alerts/*_test.yaml expects it to FIRE (a non-empty exp_alerts). A quiet-only case
-does not count.
+An alert counts as covered only when one case in a config/monitoring/alerts/*_test.yaml expects it to fire and another
+expects it to stay quiet on series its expression reads (a near miss: below the threshold, inside the for: duration, or
+behind a closed gate). A recording rule counts only when a promql_expr_test evaluates it to at least one sample. A case that
+merely names a rule is not coverage: ExecFillDataLossDetected read a series nothing exported for weeks while a test
+file named it.
 
-Untested alerts are listed in UNTESTED_BASELINE below. The list may only shrink: a new alert must come with
-a firing test, and an alert that gains one must leave the list, so the remaining gap is always exact.
+The measurement lives in scripts/roadmap/unit01_rule_inventory.py, which the roadmap evidence runs directly. The only
+exemption is KNOWN_UNFIREABLE there: an alert that no input can make fire, with the reason. It must keep a quiet case that
+shows why, and it leaves the list the moment a case makes it fire. ``make alert-rules-test`` runs the cases themselves;
+this file needs no promtool.
 """
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALERTS_DIR = REPO_ROOT / "config" / "monitoring" / "alerts"
-UNTESTED_BASELINE = frozenset(
-    {
-        "AlphaSignalSilent",
-        "AutonomyStateTransition",
-        "CallbackParseMissDetected",
-        "ContractEventCallbackUnregistered",
-        "ContractsStaleVsBrokerAnnouncement",
-        "EventLoopLagHigh",
-        "ExecutionRouterLagP99High",
-        "FeaturePlaneLatencyP99High",
-        "FeaturePlaneUpdateErrorRatioHigh",
-        "FeatureQualityFlagsSpike",
-        "FeedReconnectExceptionDetected",
-        "FeedReconnectFailureRatioHigh",
-        "FeedReconnectTimeoutDetected",
-        "FeedResubscribeFailing",
-        "FeedSessionConflictDetected",
-        "FeedSubscriptionPermanentlyFailed",
-        "FeedTimeSkewCritical",
-        "GatewayDispatchLatencyP99High",
-        "GatewayIntentChannelDepthHigh",
-        "HighRejectRate",
-        "HostDiskSpaceWarn",
-        "LokiDown",
-        "OrphanedFillDetected",
-        "PortfolioRealizedGivebackInfo",
-        "QueueDepthSpike",
-        "QuoteFacadeLoggedOut",
-        "QuoteWatchdogCallbackReregisterHigh",
-        "RawQueueDropsDetected",
-        "RecorderDeadLetterQueueNonEmpty",
-        "RecorderInsertFailedRatioHigh",
-        "RecorderInsertRetryRatioHigh",
-        "ReplayParityDailyJobStale",
-        "ReplayParityPreRecorder",
-        "ReplayParityShadowDegraded",
-        "ReplayParitySimDegraded",
-        "ResearchDataTooLarge",
-        "SSDWearLevelLow",
-        "ShioajiCaExpiringSoon",
-        "ShioajiCallbackIngressLatencyP99High",
-        "ShioajiLoginFailuresDetected",
-        "ShioajiPendingQuoteStall",
-        "ShioajiSessionLockConflictDetected",
-        "StrategyExceptionsRateHigh",
-        "StrategyHoldsPositionButEmitsNoIntents",
-        "WALBacklogFilesHigh",
-        "WALDrainETAHigh",
-        "WALReplayErrorsDetected",
-        "WALReplayLagHigh",
+MAKEFILE_PATH = REPO_ROOT / "Makefile"
+MAKEFILE_TEST_FILES = "ALERT_TEST_FILES := $(sort $(wildcard config/monitoring/alerts/*_test.yaml))"
+
+
+@pytest.fixture
+def inventory(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "scripts" / "roadmap"))
+    return importlib.import_module("unit01_rule_inventory")
+
+
+def _write(path: Path, doc: dict[str, Any]) -> None:
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+
+
+def _alert(name: str, expr: str, severity: str = "warning") -> dict[str, Any]:
+    return {"alert": name, "expr": expr, "labels": {"severity": severity}}
+
+
+def _case(alertname: str, fires: bool) -> dict[str, Any]:
+    return {"eval_time": "1m", "alertname": alertname, "exp_alerts": [{"exp_labels": {}}] if fires else []}
+
+
+def _group(series: list[str], cases: list[dict[str, Any]], exprs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {
+        "interval": "1m",
+        "input_series": [{"series": name, "values": "1+0x5"} for name in series],
+        "alert_rule_test": cases,
+        "promql_expr_test": exprs or [],
     }
-)
 
 
-def defined_alerts(alerts_dir: Path) -> dict[str, str]:
-    alerts: dict[str, str] = {}
-    for path in sorted(alerts_dir.glob("*.y*ml")):
-        if path.name.endswith("_test.yaml") or path.name.startswith("alertmanager"):
-            continue
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        for group in doc.get("groups", []) or []:
-            for rule in group.get("rules", []) or []:
-                if "alert" in rule:
-                    alerts[rule["alert"]] = str((rule.get("labels") or {}).get("severity", ""))
-    return alerts
+def _problems(inventory: ModuleType, directory: Path, unfireable: dict[str, str] | None = None) -> list[str]:
+    results = inventory.assess(inventory.load_rules(directory), inventory.load_groups(directory))
+    return inventory.coverage_problems(results, unfireable or {})
 
 
-def alerts_with_firing_case(alerts_dir: Path) -> set[str]:
-    fired: set[str] = set()
-    for path in sorted(alerts_dir.glob("*_test.yaml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        for group in doc.get("tests", []) or []:
-            for case in group.get("alert_rule_test", []) or []:
-                if case.get("exp_alerts"):
-                    fired.add(case["alertname"])
-    return fired
+def test_every_configured_rule_has_a_promtool_test_that_exercises_it(inventory: ModuleType) -> None:
+    rules = inventory.load_rules(ALERTS_DIR)
+    results = inventory.assess(rules, inventory.load_groups(ALERTS_DIR))
+
+    assert len(rules) > 130
+    assert inventory.coverage_problems(results) == []
+    assert inventory.duplicate_rule_names(rules) == []
 
 
-def coverage_problems(alerts: dict[str, str], fired: set[str], baseline: set[str]) -> list[str]:
-    untested = set(alerts) - fired
-    problems = [f"{name} has no promtool case that makes it fire" for name in sorted(untested - baseline)]
-    problems += [f"{name} now has a firing test: remove it from the baseline" for name in sorted(baseline & fired)]
-    problems += [f"{name} is in the baseline but no rule defines it" for name in sorted(baseline - set(alerts))]
-    return problems
+def test_every_rule_file_is_loaded_by_some_promtool_test_file(inventory: ModuleType) -> None:
+    rules = inventory.load_rules(ALERTS_DIR)
+    assert inventory.unloaded_rule_files(rules, inventory.load_groups(ALERTS_DIR)) == []
 
 
-def test_every_alert_has_a_firing_promtool_test_or_is_in_the_shrinking_baseline() -> None:
-    alerts = defined_alerts(ALERTS_DIR)
-    assert len(alerts) > 100
-    assert coverage_problems(alerts, alerts_with_firing_case(ALERTS_DIR), set(UNTESTED_BASELINE)) == []
+def test_no_critical_alert_is_exempt_from_a_firing_test(inventory: ModuleType) -> None:
+    severity = {
+        alert: rule.get("labels", {}).get("severity")
+        for path in inventory.rule_file_paths(ALERTS_DIR)
+        for group in yaml.safe_load(path.read_text(encoding="utf-8"))["groups"]
+        for rule in group["rules"]
+        for alert in [rule.get("alert")]
+        if alert
+    }
+    assert [name for name in inventory.KNOWN_UNFIREABLE if severity.get(name) == "critical"] == []
 
 
-def test_no_critical_alert_is_left_without_a_firing_test() -> None:
-    alerts = defined_alerts(ALERTS_DIR)
-    critical_untested = sorted(name for name in UNTESTED_BASELINE if alerts.get(name) == "critical")
-    assert critical_untested == []
+def test_the_makefile_runs_every_promtool_test_file_the_inventory_counts(inventory: ModuleType) -> None:
+    assert MAKEFILE_TEST_FILES in MAKEFILE_PATH.read_text(encoding="utf-8")
+    counted = inventory.test_file_paths(ALERTS_DIR)
+    assert counted
+    assert [path for path in counted if path.parent != ALERTS_DIR] == []
+    assert sorted(ALERTS_DIR.rglob("*_test.y*ml")) == counted
 
 
-def test_gate_reports_new_untested_stale_and_unknown_entries(tmp_path: Path) -> None:
-    (tmp_path / "rules.yaml").write_text(
-        "groups:\n- name: g\n  rules:\n"
-        "  - alert: Old\n    expr: a > 0\n    labels: {severity: warning}\n"
-        "  - alert: New\n    expr: b > 0\n    labels: {severity: critical}\n"
-        "  - alert: Covered\n    expr: c > 0\n",
-        encoding="utf-8",
+def test_an_alert_needs_a_firing_case_and_a_quiet_case_on_series_it_reads(
+    inventory: ModuleType, tmp_path: Path
+) -> None:
+    _write(
+        tmp_path / "rules.yaml",
+        {
+            "groups": [
+                {
+                    "name": "g",
+                    "rules": [
+                        _alert("Both", "metric_a > 1"),
+                        _alert("FireOnly", "metric_b > 1"),
+                        _alert("QuietOnUnrelatedSeries", "metric_c > 1"),
+                        _alert("Untouched", "metric_d > 1"),
+                    ],
+                }
+            ]
+        },
     )
-    (tmp_path / "area_test.yaml").write_text(
-        "rule_files: [rules.yaml]\ntests:\n- interval: 1m\n  input_series: []\n  alert_rule_test:\n"
-        "  - eval_time: 1m\n    alertname: Covered\n    exp_alerts: [{exp_labels: {}}]\n"
-        "  - eval_time: 1m\n    alertname: New\n    exp_alerts: []\n",
-        encoding="utf-8",
+    _write(
+        tmp_path / "area_test.yaml",
+        {
+            "rule_files": ["rules.yaml"],
+            "tests": [
+                _group(["metric_a"], [_case("Both", True), _case("Both", False)]),
+                _group(["metric_b"], [_case("FireOnly", True)]),
+                _group(
+                    ["unrelated_metric"],
+                    [_case("QuietOnUnrelatedSeries", True), _case("QuietOnUnrelatedSeries", False)],
+                ),
+            ],
+        },
     )
-    alerts = defined_alerts(tmp_path)
-    fired = alerts_with_firing_case(tmp_path)
 
-    assert fired == {"Covered"}
-    assert coverage_problems(alerts, fired, {"Old", "Covered", "Gone"}) == [
-        "New has no promtool case that makes it fire",
-        "Covered now has a firing test: remove it from the baseline",
-        "Gone is in the baseline but no rule defines it",
+    assert _problems(inventory, tmp_path) == [
+        "alert FireOnly (rules.yaml): no quiet case on series its expression reads",
+        "alert QuietOnUnrelatedSeries (rules.yaml): no quiet case on series its expression reads",
+        "alert Untouched (rules.yaml): no case expects it to fire and no quiet case on series its expression reads",
     ]
-    assert coverage_problems(alerts, fired, {"Old", "New"}) == []
+
+
+def test_a_case_in_a_file_that_does_not_load_the_rule_file_is_not_coverage(
+    inventory: ModuleType, tmp_path: Path
+) -> None:
+    _write(tmp_path / "rules.yaml", {"groups": [{"name": "g", "rules": [_alert("Stranger", "metric_a > 1")]}]})
+    _write(tmp_path / "other.yaml", {"groups": [{"name": "g", "rules": [_alert("Other", "metric_o > 1")]}]})
+    _write(
+        tmp_path / "area_test.yaml",
+        {
+            "rule_files": ["other.yaml"],
+            "tests": [_group(["metric_a"], [_case("Stranger", True), _case("Stranger", False)])],
+        },
+    )
+
+    assert _problems(inventory, tmp_path) == [
+        "alert Other (other.yaml): no case expects it to fire and no quiet case on series its expression reads",
+        "alert Stranger (rules.yaml): no case expects it to fire and no quiet case on series its expression reads",
+    ]
+    results = inventory.assess(inventory.load_rules(tmp_path), inventory.load_groups(tmp_path))
+    assert inventory.unloaded_rule_files([item.rule for item in results], inventory.load_groups(tmp_path)) == [
+        "rules.yaml"
+    ]
+
+
+def test_a_quiet_case_on_a_series_the_recording_rule_feeds_is_a_near_miss(
+    inventory: ModuleType, tmp_path: Path
+) -> None:
+    _write(
+        tmp_path / "rules.yaml",
+        {
+            "groups": [
+                {
+                    "name": "g",
+                    "rules": [
+                        {"record": "slo:ratio", "expr": "sum(rate(raw_total[5m]))"},
+                        _alert("ReadsRecorded", "slo:ratio < 0.9"),
+                    ],
+                }
+            ]
+        },
+    )
+    _write(
+        tmp_path / "area_test.yaml",
+        {
+            "rule_files": ["rules.yaml"],
+            "tests": [
+                _group(
+                    ["raw_total"],
+                    [_case("ReadsRecorded", True), _case("ReadsRecorded", False)],
+                    [{"expr": "slo:ratio", "eval_time": "1m", "exp_samples": [{"labels": "slo:ratio", "value": 1}]}],
+                )
+            ],
+        },
+    )
+
+    assert _problems(inventory, tmp_path) == []
+
+
+def test_a_recording_rule_needs_an_expression_test_that_yields_a_sample(inventory: ModuleType, tmp_path: Path) -> None:
+    _write(
+        tmp_path / "rules.yaml",
+        {
+            "groups": [
+                {
+                    "name": "g",
+                    "rules": [
+                        {"record": "rec:tested", "expr": "sum(a)"},
+                        {"record": "rec:empty_expectation", "expr": "sum(b)"},
+                        {"record": "rec:untested", "expr": "sum(c)"},
+                    ],
+                }
+            ]
+        },
+    )
+    sample = [{"labels": "rec:tested", "value": 1}]
+    _write(
+        tmp_path / "area_test.yaml",
+        {
+            "rule_files": ["rules.yaml"],
+            "tests": [
+                _group(
+                    ["a", "b"],
+                    [],
+                    [
+                        {"expr": "rec:tested", "eval_time": "1m", "exp_samples": sample},
+                        {"expr": "rec:empty_expectation", "eval_time": "1m", "exp_samples": []},
+                    ],
+                )
+            ],
+        },
+    )
+
+    assert _problems(inventory, tmp_path) == [
+        "record rec:empty_expectation (rules.yaml): no promql_expr_test evaluates it to a sample",
+        "record rec:untested (rules.yaml): no promql_expr_test evaluates it to a sample",
+    ]
+
+
+def test_an_unfireable_alert_is_exempt_only_while_it_shows_why_and_cannot_fire(
+    inventory: ModuleType, tmp_path: Path
+) -> None:
+    _write(
+        tmp_path / "rules.yaml",
+        {"groups": [{"name": "g", "rules": [_alert("Dead", "metric_a > 1"), _alert("Alive", "metric_b > 1")]}]},
+    )
+    exempt = {"Dead": "never fires", "Gone": "no such alert"}
+    area = tmp_path / "area_test.yaml"
+    alive = _group(["metric_b"], [_case("Alive", True), _case("Alive", False)])
+
+    _write(area, {"rule_files": ["rules.yaml"], "tests": [alive]})
+    assert _problems(inventory, tmp_path, exempt) == [
+        "Dead is listed as unfireable but has no quiet case showing why",
+        "Gone is listed as unfireable but no alert has that name",
+    ]
+
+    _write(area, {"rule_files": ["rules.yaml"], "tests": [alive, _group(["metric_a"], [_case("Dead", False)])]})
+    assert _problems(inventory, tmp_path, {"Dead": "never fires"}) == []
+
+    _write(area, {"rule_files": ["rules.yaml"], "tests": [alive, _group(["metric_a"], [_case("Dead", True)])]})
+    assert _problems(inventory, tmp_path, {"Dead": "never fires"}) == [
+        "Dead now has a case that fires: remove it from KNOWN_UNFIREABLE"
+    ]
+
+
+def test_rule_tests_run_on_the_prometheus_that_compose_deploys() -> None:
+    deployed = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())["services"]["prometheus"]["image"]
+    mutation_harness = (REPO_ROOT / "scripts" / "roadmap" / "unit01_rule_mutation.py").read_text()
+    assert f"PROMTOOL_IMAGE ?= {deployed}\n" in MAKEFILE_PATH.read_text()
+    assert f'PROMTOOL_IMAGE = "{deployed}"\n' in mutation_harness

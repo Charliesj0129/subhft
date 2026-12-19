@@ -2,8 +2,10 @@
 # scripts/ops/daily_replay_diff.py writes its textfile where node-exporter reads it. docker-compose.yml points
 # node-exporter at /var/lib/node-exporter/textfile (hyphen); the script's default --prom-file / HFT_REPLAY_PROM_FILE is
 # /var/lib/node_exporter/textfile_collector/hft_replay_match.prom (underscore, a different directory), so the daily job
-# has to be told the compose path or these alerts have no series and stay silent. ReplayParityDailyJobStale cannot
-# notice that either: it measures the age of a series that is absent. Not verified on the host.
+# has to be told the compose path or these alerts have no series and stay silent. ReplayParityDailyJobStale reads the
+# textfile collector's node_textfile_mtime_seconds, which also does not exist until the file does: a job that has never
+# written the file (wrong path, never run) stays silent here too, and is only noticed once a file has gone stale. Not
+# verified on the host.
 groups:
 - name: HFT_Loop_v1_Replay_Parity
   rules:
@@ -58,9 +60,12 @@ groups:
         and rollback to shadow.
       runbook_url: "docs/loop_v1_stabilization_charter.md#live-phase-failure-protocol"
 
-  # Daily diff job missing: prom textfile not refreshed in 36h ⇒ cron broken.
+  # Daily diff job missing: prom textfile not rewritten in 36h ⇒ cron broken. The age is the file's mtime as the
+  # node-exporter textfile collector reports it, not timestamp(hft_replay_match_pct): the collector re-exports the
+  # file's values on every scrape, so the series is always fresh, and timestamp() of an instant-vector sample is
+  # at most the 5m lookback old, which made time() - timestamp(x) > 36h impossible.
   - alert: ReplayParityDailyJobStale
-    expr: (time() - timestamp(hft_replay_match_pct)) > 36 * 3600
+    expr: time() - node_textfile_mtime_seconds{file="/var/lib/node-exporter/textfile/hft_replay_match.prom"} > 36 * 3600
     for: 5m
     labels:
       severity: warning

@@ -1,0 +1,518 @@
+# promtool unit tests for ingest, recorder, gateway, feature-plane, execution and strategy alerts of rules.yaml that had no
+# case which makes them fire. Each alert has a case that fires and a near miss that stays quiet: a value on the threshold,
+# a condition shorter than for:, a window that no longer holds the rise, or the market-hours gate closed.
+#
+# Run:  make alert-rules-test
+
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 20s
+    name: "HighRejectRate fires when 15 of every 75 order outcomes a minute are rejects"
+    input_series:
+      - series: 'order_actions_total'
+        values: "0+20x9"
+      - series: 'order_reject_total'
+        values: "0+5x9"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HighRejectRate
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: HighRejectRate
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Reject rate > 10%."
+              runbook_url: "docs/runbooks/HighRejectRate.md"
+              summary: "High Order Reject Rate"
+
+  - interval: 30s
+    name: "HighRejectRate stays quiet at 10 rejects against 60 actions a minute"
+    input_series:
+      - series: 'order_actions_total'
+        values: "0+30x12"
+      - series: 'order_reject_total'
+        values: "0+5x12"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HighRejectRate
+        exp_alerts: []
+
+  - interval: 1m
+    name: "QueueDepthSpike fires when depth stays above 1000 for one more evaluation"
+    input_series:
+      - series: 'queue_depth{queue="raw"}'
+        values: "1200+0x2"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: QueueDepthSpike
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: QueueDepthSpike
+        exp_alerts:
+          - exp_labels:
+              queue: "raw"
+              severity: "warning"
+            exp_annotations:
+              description: "Queue depth exceeded 1000 in the last 30s."
+              summary: "Queue Depth Spike"
+
+  - interval: 1m
+    name: "QueueDepthSpike stays quiet at exactly 1000"
+    input_series:
+      - series: 'queue_depth{queue="raw"}'
+        values: "1000+0x4"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: QueueDepthSpike
+        exp_alerts: []
+
+  - interval: 1m
+    name: "QueueDepthSpike stays quiet when one spike sample is gone before for: elapses"
+    input_series:
+      - series: 'queue_depth{queue="raw"}'
+        values: "0 1200 0+0x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: QueueDepthSpike
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: QueueDepthSpike
+        exp_alerts: []
+
+  - interval: 1m
+    name: "GatewayIntentChannelDepthHigh fires once its condition has held for 1m"
+    input_series:
+      - series: 'gateway_intent_channel_depth'
+        values: "600+0x2"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: GatewayIntentChannelDepthHigh
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: GatewayIntentChannelDepthHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Gateway intent queue depth exceeded 500."
+              summary: "Gateway intent channel depth high"
+
+  - interval: 1m
+    name: "GatewayIntentChannelDepthHigh stays quiet at exactly 500"
+    input_series:
+      - series: 'gateway_intent_channel_depth'
+        values: "500+0x5"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: GatewayIntentChannelDepthHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ShioajiCallbackIngressLatencyP99High fires when p99 sits in the bucket above its threshold"
+    input_series:
+      - series: 'shioaji_quote_callback_ingress_latency_ns_bucket{le="50000"}'
+        values: "0+90x4"
+      - series: 'shioaji_quote_callback_ingress_latency_ns_bucket{le="100000"}'
+        values: "0+97x4"
+      - series: 'shioaji_quote_callback_ingress_latency_ns_bucket{le="200000"}'
+        values: "0+100x4"
+      - series: 'shioaji_quote_callback_ingress_latency_ns_bucket{le="+Inf"}'
+        values: "0+100x4"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ShioajiCallbackIngressLatencyP99High
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ShioajiCallbackIngressLatencyP99High
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Callback ingress latency p99 exceeded 100us for 2m."
+              summary: "Shioaji callback ingress latency high"
+
+  - interval: 1m
+    name: "ShioajiCallbackIngressLatencyP99High stays quiet when p99 is just below its threshold"
+    input_series:
+      - series: 'shioaji_quote_callback_ingress_latency_ns_bucket{le="50000"}'
+        values: "0+90x7"
+      - series: 'shioaji_quote_callback_ingress_latency_ns_bucket{le="100000"}'
+        values: "0+100x7"
+      - series: 'shioaji_quote_callback_ingress_latency_ns_bucket{le="200000"}'
+        values: "0+100x7"
+      - series: 'shioaji_quote_callback_ingress_latency_ns_bucket{le="+Inf"}'
+        values: "0+100x7"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ShioajiCallbackIngressLatencyP99High
+        exp_alerts: []
+
+  - interval: 1m
+    name: "GatewayDispatchLatencyP99High fires when p99 sits in the bucket above its threshold"
+    input_series:
+      - series: 'gateway_dispatch_latency_ns_bucket{le="1000000"}'
+        values: "0+90x4"
+      - series: 'gateway_dispatch_latency_ns_bucket{le="2000000"}'
+        values: "0+97x4"
+      - series: 'gateway_dispatch_latency_ns_bucket{le="4000000"}'
+        values: "0+100x4"
+      - series: 'gateway_dispatch_latency_ns_bucket{le="+Inf"}'
+        values: "0+100x4"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: GatewayDispatchLatencyP99High
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: GatewayDispatchLatencyP99High
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Gateway dispatch latency p99 > 2ms for 2m."
+              summary: "Gateway dispatch latency high"
+
+  - interval: 1m
+    name: "GatewayDispatchLatencyP99High stays quiet when p99 is just below its threshold"
+    input_series:
+      - series: 'gateway_dispatch_latency_ns_bucket{le="1000000"}'
+        values: "0+90x7"
+      - series: 'gateway_dispatch_latency_ns_bucket{le="2000000"}'
+        values: "0+100x7"
+      - series: 'gateway_dispatch_latency_ns_bucket{le="4000000"}'
+        values: "0+100x7"
+      - series: 'gateway_dispatch_latency_ns_bucket{le="+Inf"}'
+        values: "0+100x7"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: GatewayDispatchLatencyP99High
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeaturePlaneLatencyP99High fires when p99 sits in the bucket above its threshold"
+    input_series:
+      - series: 'feature_plane_latency_ns_bucket{le="250000"}'
+        values: "0+90x7"
+      - series: 'feature_plane_latency_ns_bucket{le="500000"}'
+        values: "0+97x7"
+      - series: 'feature_plane_latency_ns_bucket{le="1000000"}'
+        values: "0+100x7"
+      - series: 'feature_plane_latency_ns_bucket{le="+Inf"}'
+        values: "0+100x7"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: FeaturePlaneLatencyP99High
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: FeaturePlaneLatencyP99High
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "feature_plane_latency_ns p99 exceeded 500us for 5m."
+              summary: "Feature plane latency p99 high"
+
+  - interval: 1m
+    name: "FeaturePlaneLatencyP99High stays quiet when p99 is just below its threshold"
+    input_series:
+      - series: 'feature_plane_latency_ns_bucket{le="250000"}'
+        values: "0+90x10"
+      - series: 'feature_plane_latency_ns_bucket{le="500000"}'
+        values: "0+100x10"
+      - series: 'feature_plane_latency_ns_bucket{le="1000000"}'
+        values: "0+100x10"
+      - series: 'feature_plane_latency_ns_bucket{le="+Inf"}'
+        values: "0+100x10"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: FeaturePlaneLatencyP99High
+        exp_alerts: []
+
+  - interval: 1m
+    name: "EventLoopLagHigh fires when p99 sits in the bucket above its threshold"
+    input_series:
+      - series: 'event_loop_probe_lag_ms_bucket{le="50"}'
+        values: "0+90x4"
+      - series: 'event_loop_probe_lag_ms_bucket{le="100"}'
+        values: "0+97x4"
+      - series: 'event_loop_probe_lag_ms_bucket{le="200"}'
+        values: "0+100x4"
+      - series: 'event_loop_probe_lag_ms_bucket{le="+Inf"}'
+        values: "0+100x4"
+      - series: 'market_trading_hours_active'
+        values: "1+0x4"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: EventLoopLagHigh
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: EventLoopLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "p99 event-loop unavailability exceeded 100ms over 5 minutes, sustained for 2 minutes, while the market was open. This is time the loop was unavailable to any callback, hot path included, measured by the idle probe task rather than by the supervisor timing itself."
+              summary: "Event loop lag high"
+
+  - interval: 1m
+    name: "EventLoopLagHigh stays quiet when p99 is just below its threshold"
+    input_series:
+      - series: 'event_loop_probe_lag_ms_bucket{le="50"}'
+        values: "0+90x7"
+      - series: 'event_loop_probe_lag_ms_bucket{le="100"}'
+        values: "0+100x7"
+      - series: 'event_loop_probe_lag_ms_bucket{le="200"}'
+        values: "0+100x7"
+      - series: 'event_loop_probe_lag_ms_bucket{le="+Inf"}'
+        values: "0+100x7"
+      - series: 'market_trading_hours_active'
+        values: "1+0x7"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: EventLoopLagHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "EventLoopLagHigh stays quiet outside trading hours"
+    input_series:
+      - series: 'event_loop_probe_lag_ms_bucket{le="50"}'
+        values: "0+90x7"
+      - series: 'event_loop_probe_lag_ms_bucket{le="100"}'
+        values: "0+97x7"
+      - series: 'event_loop_probe_lag_ms_bucket{le="200"}'
+        values: "0+100x7"
+      - series: 'event_loop_probe_lag_ms_bucket{le="+Inf"}'
+        values: "0+100x7"
+      - series: 'market_trading_hours_active'
+        values: "0+0x7"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: EventLoopLagHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "RecorderInsertFailedRatioHigh fires at 6 failed batches in 1000"
+    input_series:
+      - series: 'recorder_insert_batches_total{result="success_no_retry"}'
+        values: "0 994+0x17"
+      - series: 'recorder_insert_batches_total{result="failed_after_retry"}'
+        values: "0 6+0x17"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RecorderInsertFailedRatioHigh
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: RecorderInsertFailedRatioHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "24h insert failed ratio exceeded 0.5% SLO."
+              summary: "Recorder insert failed ratio high"
+
+  - interval: 1m
+    name: "RecorderInsertFailedRatioHigh stays quiet at 4 failed batches in 1000"
+    input_series:
+      - series: 'recorder_insert_batches_total{result="success_no_retry"}'
+        values: "0 996+0x21"
+      - series: 'recorder_insert_batches_total{result="failed_after_retry"}'
+        values: "0 4+0x21"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RecorderInsertFailedRatioHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "RecorderInsertRetryRatioHigh fires at 60 retried batches in 1000"
+    input_series:
+      - series: 'recorder_insert_batches_total{result="success_no_retry"}'
+        values: "0 940+0x17"
+      - series: 'recorder_insert_batches_total{result="success_after_retry"}'
+        values: "0 60+0x17"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RecorderInsertRetryRatioHigh
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: RecorderInsertRetryRatioHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "24h insert retry ratio exceeded 5% guardrail."
+              summary: "Recorder insert retry ratio high"
+
+  - interval: 1m
+    name: "RecorderInsertRetryRatioHigh stays quiet at 40 retried batches in 1000"
+    input_series:
+      - series: 'recorder_insert_batches_total{result="success_no_retry"}'
+        values: "0 960+0x21"
+      - series: 'recorder_insert_batches_total{result="success_after_retry"}'
+        values: "0 40+0x21"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RecorderInsertRetryRatioHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeatureQualityFlagsSpike fires while a gap flag rose in the last 10m and clears after"
+    input_series:
+      - series: 'feature_quality_flags_total{flag="gap"}'
+        values: "0 3+0x13"
+      - series: 'feature_quality_flags_total{flag="state_reset"}'
+        values: "0+1x13"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: FeatureQualityFlagsSpike
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: FeatureQualityFlagsSpike
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Corrupt feature quality flags (gap/out_of_order) increased in the last 10m. state_reset is excluded -- it is a designed warmup/reconnect signal that trickles in for hours after startup as thinly-traded symbols tick."
+              summary: "Feature quality flags spike"
+      - eval_time: 12m
+        alertname: FeatureQualityFlagsSpike
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeatureQualityFlagsSpike ignores the designed state_reset flag"
+    input_series:
+      - series: 'feature_quality_flags_total{flag="gap"}'
+        values: "0+0x9"
+      - series: 'feature_quality_flags_total{flag="state_reset"}'
+        values: "0+1x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: FeatureQualityFlagsSpike
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeaturePlaneUpdateErrorRatioHigh fires at 3 errors in 200 updates"
+    input_series:
+      - series: 'feature_plane_updates_total{result="updated"}'
+        values: "0 197+0x12"
+      - series: 'feature_plane_updates_total{result="error"}'
+        values: "0 3+0x12"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FeaturePlaneUpdateErrorRatioHigh
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: FeaturePlaneUpdateErrorRatioHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Feature update error ratio exceeded 1% over the last 30m."
+              summary: "Feature plane update error ratio high"
+
+  - interval: 1m
+    name: "FeaturePlaneUpdateErrorRatioHigh stays quiet at 4 errors in 500 updates"
+    input_series:
+      - series: 'feature_plane_updates_total{result="updated"}'
+        values: "0 496+0x21"
+      - series: 'feature_plane_updates_total{result="error"}'
+        values: "0 4+0x21"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: FeaturePlaneUpdateErrorRatioHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ExecutionRouterLagP99High fires at p99 of 90 ms over exactly 100 reports"
+    input_series:
+      - series: 'execution_router_lag_ns_bucket{le="25000000"}'
+        values: "0 90+0x7"
+      - series: 'execution_router_lag_ns_bucket{le="50000000"}'
+        values: "0 95+0x7"
+      - series: 'execution_router_lag_ns_bucket{le="100000000"}'
+        values: "0 100+0x7"
+      - series: 'execution_router_lag_ns_bucket{le="+Inf"}'
+        values: "0 100+0x7"
+      - series: 'execution_router_lag_ns_count'
+        values: "0 100+0x7"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ExecutionRouterLagP99High
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ExecutionRouterLagP99High
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Execution router lag p99 over 10m exceeded 50ms for 5m (at least 100 reports)."
+              summary: "Execution router lag p99 high"
+
+  - interval: 1m
+    name: "ExecutionRouterLagP99High stays quiet at p99 just below 50 ms"
+    input_series:
+      - series: 'execution_router_lag_ns_bucket{le="25000000"}'
+        values: "0 90+0x8"
+      - series: 'execution_router_lag_ns_bucket{le="50000000"}'
+        values: "0 100+0x8"
+      - series: 'execution_router_lag_ns_bucket{le="100000000"}'
+        values: "0 100+0x8"
+      - series: 'execution_router_lag_ns_bucket{le="+Inf"}'
+        values: "0 100+0x8"
+      - series: 'execution_router_lag_ns_count'
+        values: "0 100+0x8"
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: ExecutionRouterLagP99High
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ExecutionRouterLagP99High stays quiet when only 99 reports were seen"
+    input_series:
+      - series: 'execution_router_lag_ns_bucket{le="25000000"}'
+        values: "0 89+0x8"
+      - series: 'execution_router_lag_ns_bucket{le="50000000"}'
+        values: "0 94+0x8"
+      - series: 'execution_router_lag_ns_bucket{le="100000000"}'
+        values: "0 99+0x8"
+      - series: 'execution_router_lag_ns_bucket{le="+Inf"}'
+        values: "0 99+0x8"
+      - series: 'execution_router_lag_ns_count'
+        values: "0 99+0x8"
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: ExecutionRouterLagP99High
+        exp_alerts: []
+
+  - interval: 1m
+    name: "StrategyExceptionsRateHigh fires at 0.15 exceptions a second"
+    input_series:
+      - series: 'strategy_exceptions_total{strategy="r47"}'
+        values: "100+9x6"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: StrategyExceptionsRateHigh
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: StrategyExceptionsRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              strategy: "r47"
+            exp_annotations:
+              description: "Strategy exception rate > 0.1/s for 2 minutes."
+              summary: "Strategy exceptions rate high"
+
+  - interval: 1m
+    name: "StrategyExceptionsRateHigh stays quiet at exactly 0.1 exceptions a second"
+    input_series:
+      - series: 'strategy_exceptions_total{strategy="r47"}'
+        values: "100+6x16"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: StrategyExceptionsRateHigh
+        exp_alerts: []

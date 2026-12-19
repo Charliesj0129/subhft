@@ -162,7 +162,7 @@ def _heartbeat_loop(
     while not stop.wait(wait_ms / 1000):
         try:
             touch_heartbeat(epoch_path)
-        except OSError as exc:
+        except Exception as exc:
             flag.set()
             wait_ms = min(interval_ms, HEARTBEAT_RETRY_MS)
             logger.error("order_token_heartbeat_failed", path=epoch_path, error=str(exc))

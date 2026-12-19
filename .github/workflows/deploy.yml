@@ -1,287 +1,153 @@
-name: CD — Deploy
+name: Publish Image
 
-# Manual dispatch only. This workflow used to fire on `workflow_run` for every
-# successful CI run on `main`, which made a merge to `main` sufficient to reach
-# the production deploy job. Remote deployment on this project is always manual
-# (docs/runbooks/deployment.md, deploy laws D1/D5/D6), so the automatic trigger
-# was removed on 2026-08-10 rather than left to be gated by something else.
 on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Dry run (skip actual deployment)"
+        description: "Build, scan and smoke-test only; publish and attest nothing"
         required: false
         default: false
         type: boolean
-      rollback_sha:
-        description: "Git SHA to rollback to (leave empty for normal deploy)"
-        required: false
-        default: ""
-        type: string
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}/hft-engine
 
 concurrency:
-  group: deploy-production
+  group: publish-image
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
-  deploy-staging:
-    name: Deploy to Staging
+  publish:
+    name: Build, scan, publish, attest, verify
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Lowercase image name
-        # OCI/GHCR repository names must be lowercase; github.repository
-        # preserves the owner's case, so normalize before any docker ref.
-        run: echo "IMAGE_NAME=${IMAGE_NAME,,}" >> "$GITHUB_ENV"
-
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
-        with:
-          python-version: "3.12"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4
-
-      - name: Install dependencies
-        run: uv sync --dev
-
-      - name: Determine staging SHA
-        id: sha
+      - name: Refuse to publish from any ref but main
+        if: github.ref != 'refs/heads/main' && inputs.dry_run != true
         run: |
-          if [ -n "${{ inputs.rollback_sha }}" ]; then
-            echo "sha=${{ inputs.rollback_sha }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Deploy to staging
-        env:
-          STAGING_HOST: ${{ secrets.STAGING_HOST }}
-          STAGING_USER: ${{ secrets.STAGING_USER }}
-          STAGING_KEY: ${{ secrets.STAGING_KEY }}
-          DEPLOY_SHA: ${{ steps.sha.outputs.sha }}
-          DEPLOY_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.sha.outputs.sha }}
-        run: |
-          if [ -z "$STAGING_HOST" ]; then
-            echo "::warning::Staging secrets not configured. Running local container smoke test."
-            exit 0
-          fi
-
-          mkdir -p ~/.ssh
-          echo "$STAGING_KEY" > ~/.ssh/staging_key
-          chmod 600 ~/.ssh/staging_key
-          ssh-keyscan -H "$STAGING_HOST" >> ~/.ssh/known_hosts 2>/dev/null
-
-          ssh -i ~/.ssh/staging_key -o StrictHostKeyChecking=accept-new \
-            "${STAGING_USER}@${STAGING_HOST}" \
-            "cd /opt/hft-platform-staging && \
-             docker pull ${DEPLOY_IMAGE} && \
-             docker compose -f docker-compose.yml up -d --no-deps hft-engine && \
-             sleep 10 && \
-             curl -sf http://localhost:9090/metrics > /dev/null"
-
-          rm -f ~/.ssh/staging_key
-
-      - name: Staging health check
-        env:
-          STAGING_HOST: ${{ secrets.STAGING_HOST }}
-          STAGING_USER: ${{ secrets.STAGING_USER }}
-          STAGING_KEY: ${{ secrets.STAGING_KEY }}
-        run: |
-          if [ -z "$STAGING_HOST" ]; then
-            echo "::warning::Staging secrets not configured. Skipping remote health check."
-            exit 0
-          fi
-
-          mkdir -p ~/.ssh
-          echo "$STAGING_KEY" > ~/.ssh/staging_key
-          chmod 600 ~/.ssh/staging_key
-
-          for i in 1 2 3; do
-            if ssh -i ~/.ssh/staging_key -o StrictHostKeyChecking=accept-new \
-              "${STAGING_USER}@${STAGING_HOST}" \
-              "curl -sf http://localhost:9090/metrics | grep -q hft_"; then
-              echo "Staging health check passed (attempt $i)"
-              rm -f ~/.ssh/staging_key
-              exit 0
-            fi
-            echo "Staging health check attempt $i failed, retrying in 10s..."
-            sleep 10
-          done
-
-          echo "::error::Staging health check failed after 3 attempts"
-          rm -f ~/.ssh/staging_key
+          echo "::error::Publishing is allowed from refs/heads/main only."
           exit 1
 
-      - name: Run soak daily report
-        run: make soak-daily-report || echo "::warning::Soak report skipped (Prometheus not available in CI)"
-
-  deploy:
-    name: Build & Deploy to Production
-    needs: deploy-staging
-    runs-on: ubuntu-latest
-    # Loop_v1 stabilization freeze: this job reaches the production host, so it
-    # must never start without a human. That is now enforced by the trigger —
-    # the workflow is `workflow_dispatch`-only, so someone has to press the
-    # button. See docs/loop_v1_stabilization_charter.md.
-    #
-    # This comment previously claimed the `production` environment carried
-    # required-reviewer protection. It did not: as of 2026-08-10 the environment
-    # had `protection_rules: []`, so the only thing preventing an unattended SSH
-    # deploy was that DEPLOY_HOST/DEPLOY_USER/DEPLOY_KEY happened to be unset.
-    # Adding required reviewers server-side (Settings → Environments →
-    # production) is still worth doing as defence in depth, but do not treat
-    # this comment as evidence that it has been done — query
-    # `gh api repos/<owner>/<repo>/environments/production`.
-    environment:
-      name: production
-      url: https://github.com/${{ github.repository }}/actions
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
         with:
           persist-credentials: false
-          fetch-depth: 0
 
-      - name: Lowercase image name
-        # OCI/GHCR repository names must be lowercase; github.repository
-        # preserves the owner's case, so normalize before any docker ref.
-        run: echo "IMAGE_NAME=${IMAGE_NAME,,}" >> "$GITHUB_ENV"
+      - name: Name the image
+        id: image
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: echo "name=${REGISTRY}/${REPOSITORY,,}/hft-engine" >> "$GITHUB_OUTPUT"
 
-      - name: Determine deploy SHA
-        id: sha
-        run: |
-          if [ -n "${{ inputs.rollback_sha }}" ]; then
-            echo "sha=${{ inputs.rollback_sha }}" >> "$GITHUB_OUTPUT"
-            echo "mode=rollback" >> "$GITHUB_OUTPUT"
-          else
-            echo "sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
-            echo "mode=deploy" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3
+
+      - name: Build the image into the local daemon
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
+        with:
+          context: .
+          push: false
+          load: true
+          provenance: false
+          tags: ${{ steps.image.outputs.name }}:${{ github.sha }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Smoke-test the installed wheel
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.name }}:${{ github.sha }}
+        run: bash scripts/test_deployment_image.sh "$IMAGE_REF"
+
+      - name: Scan the image before anything is pushed
+        id: scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          image-ref: ${{ steps.image.outputs.name }}:${{ github.sha }}
+          format: "table"
+          exit-code: "1"
+          severity: "HIGH,CRITICAL"
+          ignore-unfixed: true
 
       - name: Log in to GHCR
+        if: inputs.dry_run != true
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3
-
-      - name: Build and push Docker image
-        if: inputs.dry_run != true
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
-        with:
-          context: .
-          push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.sha.outputs.sha }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          labels: |
-            org.opencontainers.image.revision=${{ steps.sha.outputs.sha }}
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-
-      - name: Build only (dry run)
-        if: inputs.dry_run == true
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
-        with:
-          context: .
-          push: false
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.sha.outputs.sha }}
-
-      - name: Scan Docker image for vulnerabilities
-        if: inputs.dry_run != true
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
-        with:
-          image-ref: "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.sha.outputs.sha }}"
-          format: "table"
-          exit-code: "1"
-          severity: "HIGH,CRITICAL"
-          # The debian 12 base carries HIGH/CRITICAL CVEs with no fixed
-          # version (status affected/fix_deferred/will_not_fix) — nothing to
-          # act on, and the gate re-arms the moment Debian ships a fix.
-          ignore-unfixed: true
-
-      - name: Guard — check deploy secrets
-        # `secrets` is not a valid context in step-level `if:` (the workflow
-        # fails validation before any job starts), so this guard exports an
-        # output the SSH steps key on instead.
-        id: deploy_guard
+      - name: Push the scanned image and read its digest
+        id: push
         if: inputs.dry_run != true
         env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-          DEPLOY_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.sha.outputs.sha }}
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+          IMAGE_REF: ${{ steps.image.outputs.name }}:${{ github.sha }}
         run: |
-          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_KEY" ]; then
-            echo "::warning::Deploy secrets not configured. Skipping SSH deploy."
-            echo "Image pushed to: $DEPLOY_IMAGE"
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          docker push "$IMAGE_REF"
+          reference="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE_REF")"
+          digest="${reference##*@}"
+          if [[ "$reference" != "${IMAGE_NAME}@${digest}" || ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The pushed reference is not a sha256 digest of ${IMAGE_NAME}."
+            exit 1
           fi
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
-      - name: Deploy to production host
-        if: inputs.dry_run != true && steps.deploy_guard.outputs.configured == 'true'
-        uses: ./.github/actions/ssh-deploy
+      - name: Attest build provenance for the pushed digest
+        id: attest
+        if: inputs.dry_run != true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
-          ssh-key: ${{ secrets.DEPLOY_KEY }}
-          remote-host: "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}"
-          command: >-
-            cd /opt/hft-platform &&
-            docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.sha.outputs.sha }} &&
-            docker compose -f docker-compose.yml up -d --no-deps hft-engine &&
-            sleep 5 &&
-            curl -sf http://localhost:9090/metrics > /dev/null
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
 
-      - name: Health check
-        if: inputs.dry_run != true && steps.deploy_guard.outputs.configured == 'true'
-        uses: ./.github/actions/ssh-deploy
-        with:
-          ssh-key: ${{ secrets.DEPLOY_KEY }}
-          remote-host: "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}"
-          command: >-
-            for i in 1 2 3; do
-            curl -sf http://localhost:9090/metrics | grep -q hft_ && echo "Health check passed (attempt $i)" && exit 0;
-            echo "Health check attempt $i failed, retrying in 10s...";
-            sleep 10;
-            done;
-            echo "::error::Health check failed after 3 attempts" && exit 1
-
-      - name: Rollback on failure
-        if: failure() && inputs.dry_run != true && steps.deploy_guard.outputs.configured == 'true'
-        uses: ./.github/actions/ssh-deploy
-        with:
-          ssh-key: ${{ secrets.DEPLOY_KEY }}
-          remote-host: "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}"
-          command: >-
-            cd /opt/hft-platform &&
-            docker compose -f docker-compose.yml up -d --no-deps hft-engine &&
-            sleep 5 &&
-            curl -sf http://localhost:9090/metrics > /dev/null || true
-
-      - name: Deploy Summary
-        if: always()
+      - name: Verify the attestation before the image is used
+        id: verify
+        if: inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
         run: |
-          echo "## CD Deploy Summary" >> $GITHUB_STEP_SUMMARY
-          echo "- **Mode**: ${{ steps.sha.outputs.mode }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **SHA**: \`${{ steps.sha.outputs.sha }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "- **Dry run**: ${{ inputs.dry_run || 'false' }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Image**: \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.sha.outputs.sha }}\`" >> $GITHUB_STEP_SUMMARY
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if gh attestation verify "oci://${IMAGE_NAME}@${IMAGE_DIGEST}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/deploy.yml" \
+              --source-ref refs/heads/main \
+              --source-digest "$GITHUB_SHA" \
+              --deny-self-hosted-runners; then
+              echo "reference=${IMAGE_NAME}@${IMAGE_DIGEST}" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Attestation not verifiable yet (attempt ${attempt}); retrying in 10s"
+            sleep 10
+          done
+          echo "::error::No verifiable attestation for ${IMAGE_NAME}@${IMAGE_DIGEST}."
+          exit 1
+
+      - name: Record the verified reference
+        if: steps.verify.outcome == 'success'
+        env:
+          REFERENCE: ${{ steps.verify.outputs.reference }}
+        run: |
+          {
+            echo "## Published and verified image"
+            echo "- Reference: \`${REFERENCE}\`"
+            echo "- Verify again before any host pulls it:"
+            echo "  \`gh attestation verify oci://${REFERENCE} --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/deploy.yml --source-ref refs/heads/main\`"
+          } >> "$GITHUB_STEP_SUMMARY"

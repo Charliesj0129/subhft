@@ -1,0 +1,28 @@
+{
+  "strategy_params": {
+    "spread_threshold_pts": 5,
+    "quote_cooldown_ms": 0
+  },
+  "declared_family": {
+    "product": "FUTURE",
+    "root": "TMF",
+    "family": "R1"
+  },
+  "bound_symbols": [],
+  "event": {
+    "symbol": "TXO40900U6",
+    "best_bid": 500,
+    "best_ask": 53500,
+    "imbalance": -1,
+    "bid_depth": 1,
+    "ask_depth": 1
+  },
+  "recorded_quote": {
+    "symbol": "TXO40900U6",
+    "price_scaled": -20000,
+    "side": "BUY"
+  },
+  "inferred_inputs": [
+    "event book: the book that was on the bus at 14:18:20Z is not retained; best_bid, best_ask and imbalance were chosen so that the maker's own arithmetic yields the recorded price"
+  ]
+}

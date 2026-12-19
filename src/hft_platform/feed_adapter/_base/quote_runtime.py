@@ -164,18 +164,25 @@ class BaseQuoteWatchdog:
     # ------------------------------------------------------------------ #
 
     def _watch_loop(self) -> None:
-        """Background loop that checks for data freshness."""
+        """Background loop that checks for data freshness.
+
+        One bad pass (an on_stall callback that raises) is logged and the loop goes on (HFT-T001); the outer
+        handler only reports the death of a thread that is already gone.
+        """
         try:
             while self._running:
                 time.sleep(self._check_interval_s)
-                if not self._running:
-                    break
-                last = self._last_data_ts
-                if last <= 0:
-                    continue
-                gap = time.monotonic() - last
-                if gap >= self._timeout_s:
-                    self._handle_stall(gap)
+                try:
+                    if not self._running:
+                        break
+                    last = self._last_data_ts
+                    if last <= 0:
+                        continue
+                    gap = time.monotonic() - last
+                    if gap >= self._timeout_s:
+                        self._handle_stall(gap)
+                except Exception as exc:
+                    logger.error("quote_watchdog_iteration_failed", error=str(exc), exc_info=True)
         except Exception as exc:
             logger.error("quote_watchdog_crashed", error=str(exc))
         finally:

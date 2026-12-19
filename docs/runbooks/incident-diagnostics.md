@@ -18,6 +18,20 @@ Current runtime trace stream includes:
 
 This allows one timeline to correlate market data, feature-plane, risk, and execution decisions.
 
+## Is the Trace Complete?
+
+- Critical records use their own queue. A short storage outage delays them and loses nothing.
+- A `trace_gap` record in the file means critical records are missing. Its payload gives the reason and the count.
+- `unclean_shutdown` means an earlier process died before its final write. The number of records it lost is unknown.
+- Metrics: `trace_critical_records_lost_total`, `trace_write_retries_total`, `trace_unclean_shutdowns_total`.
+- Records reach the operating system one by one but are not synced to disk, so a power failure can lose the last ones.
+
+## Critical Fault Detection
+
+`critical_fault_detected` in the log, and a `critical_fault` trace record, name the fault and its subject.
+The detector only observes. It never changes StormGuard, orders or services.
+`critical_fault_detection_bound_ms` is the longest time each detected fault can have gone unnoticed.
+
 ## Inspect Traces (CLI)
 
 - `hft diag --trace-file outputs/decision_traces/<day>.jsonl --limit 20`

@@ -1,0 +1,10 @@
+symbols:
+  - code: TMFK6
+    exchange: FUT
+    product_type: future
+    tick_size: 1
+    price_scale: 10000
+    point_value: 10
+  - code: "2330"
+    exchange: TSE
+    tick_size: 0.5
