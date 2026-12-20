@@ -358,11 +358,6 @@ def test_unrecognised_intent_type_normalizes_to_none(bogus):
     assert PlatformDegradeController._normalize_intent_type(bogus) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="platform_degrade.py:461 returns True for an intent type it cannot classify, so an unknown type that "
-    "opens risk passes the reduce-only gate instead of failing closed",
-)
 @pytest.mark.parametrize("bogus", ["EXPLODE", 99])
 def test_unrecognised_risk_opening_intent_is_rejected_while_reduce_only(monkeypatch, bogus):
     ctrl = controller(monkeypatch)

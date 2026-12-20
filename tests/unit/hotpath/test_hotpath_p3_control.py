@@ -776,3 +776,35 @@ def test_cancel_quantities_reports_what_the_status_carries(data, expected):
     from hft_platform.execution.normalizer import ExecutionNormalizer, RawExecEvent
 
     assert ExecutionNormalizer().cancel_quantities(RawExecEvent("order", data, 1)) == expected
+
+
+def test_teardown_disarms_under_the_arming_lock_and_supersedes_a_pending_arm(pipeline, monkeypatch):
+    """An arm that read the old stack's generation is refused once the stack is torn down."""
+    import threading
+
+    from hft_platform.hotpath import assembly as assembly_module
+
+    assembly = pipeline.assembly
+    generation = assembly.arm_generation
+    held: list[bool] = []
+    original = assembly_module._disarm
+
+    def disarm(engine):
+        outcome: list[bool] = []
+
+        def probe() -> None:
+            got = assembly.arming_lock.acquire(blocking=False)
+            if got:
+                assembly.arming_lock.release()
+            outcome.append(got)
+
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join()
+        held.append(not outcome[0])
+        original(engine)
+
+    monkeypatch.setattr(assembly_module, "_disarm", disarm)
+    assembly._teardown_stack()
+    assert held == [True]
+    assert assembly.arm_generation != generation

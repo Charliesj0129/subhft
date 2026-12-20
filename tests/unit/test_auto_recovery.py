@@ -891,3 +891,46 @@ async def test_only_known_mode_and_positive_ack_can_release_hold(guard, monkeypa
     assert result.armed is expected
     assert _held(guard) is not expected
     assert acknowledge.call_count == int(mode == "enforce")
+
+
+@pytest.mark.asyncio
+async def test_arm_record_and_hold_release_happen_under_the_arming_lock(guard, monkeypatch):
+    """A disarm takes the same lock, so it cannot fall between the kernel arm and the ``armed`` record."""
+    import threading
+    from unittest.mock import AsyncMock, MagicMock
+
+    coordinator = _coordinator(FakeBroker(), PositionStore(), guard, FakeTime(), order_mode="disabled")
+    hotpath = MagicMock()
+    hotpath.prepare_recovery = AsyncMock(return_value=True)
+    hotpath.arming_lock = threading.RLock()
+    hotpath.arm_generation = 1
+    hotpath._mismatch_pending = False
+    hotpath.mode = "shadow"
+    hotpath.arm_state.return_value = (None, True, True, 1)
+    coordinator._hotpath = hotpath
+    seen: list[bool] = []
+
+    def lock_free_elsewhere() -> bool:
+        outcome: list[bool] = []
+
+        def probe() -> None:
+            got = hotpath.arming_lock.acquire(blocking=False)
+            if got:
+                hotpath.arming_lock.release()
+            outcome.append(got)
+
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join()
+        return outcome[0]
+
+    release = type(guard).release_boot_recovery_hold
+
+    def recording_release(self) -> None:
+        seen.append(lock_free_elsewhere())
+        release(self)
+
+    monkeypatch.setattr(type(guard), "release_boot_recovery_hold", recording_release)
+    result = await coordinator.run_attempt()
+    assert result.armed and coordinator.armed
+    assert seen == [False]

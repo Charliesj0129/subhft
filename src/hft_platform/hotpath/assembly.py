@@ -1389,11 +1389,18 @@ class HotpathAssembly:
         logger.info("hotpath_stack_built", mode=self.mode, symbols=list(symbols), builds=self.builds)
 
     def _teardown_parts(self, stack: HotpathStack) -> list[str]:
+        """Disarm under the arming lock with a new generation, then stop producers before the kernel.
+
+        An arm that read this stack's state before the teardown is refused as superseded,
+        instead of being recorded for a stack that is going away.
+        """
         errors: list[str] = []
-        try:
-            _disarm(stack.engine)
-        except Exception as exc:
-            errors.append(f"disarm: {exc!r}")
+        with self.arming_lock:
+            self.arm_generation += 1
+            try:
+                _disarm(stack.engine)
+            except Exception as exc:
+                errors.append(f"disarm: {exc!r}")
         if stack.ingress is not None:
             stack.ingress.close()
         if stack.publisher is not None:

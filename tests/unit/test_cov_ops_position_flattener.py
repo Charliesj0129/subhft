@@ -198,11 +198,6 @@ async def test_adapter_without_submit_intent_fails_every_symbol_closed() -> None
     assert result.failed_symbols == ["A", "B"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="position_flattener.py:129-131 counts a symbol as partially_closed when its intent could not "
-    "even be built (intent is None): nothing was sent, yet it is not reported failed",
-)
 @pytest.mark.asyncio
 async def test_symbol_whose_intent_cannot_be_built_is_reported_failed_not_partially_closed(
     monkeypatch: pytest.MonkeyPatch,

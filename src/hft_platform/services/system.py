@@ -185,6 +185,11 @@ def _mtm_repeat_ticks_from_env() -> int:
     return max(0, value)
 
 
+def _reduced_on_the_same_side(initial: int, remaining: int) -> bool:
+    """A partial flatten: smaller and still on the same side. A position that crossed over was not flattened."""
+    return abs(remaining) < abs(initial) and (remaining > 0) == (initial > 0)
+
+
 def _start_fault_detector(system: Any) -> None:
     """Start the observe-only critical fault detector; a failure here never stops the engine."""
     system._fault_detector = None
@@ -727,7 +732,7 @@ class HFTSystem:
             remaining.setdefault(sym, net.get(sym, 0))
         if (remaining or unacked) and timebase.now_ns() < self._operator_flatten_deadline_ns:
             return
-        partial = sorted(sym for sym, qty in remaining.items() if abs(qty) < abs(initial[sym]))
+        partial = sorted(sym for sym, qty in remaining.items() if _reduced_on_the_same_side(initial[sym], qty))
         failed = sorted(sym for sym in remaining if sym not in partial)
         request_id = self._operator_flatten_request_id
         if unacked:

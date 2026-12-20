@@ -651,6 +651,11 @@ class AutoRecoveryCoordinator:
         )
 
     def _arm(self, cancels: int, corrections: list[dict[str, Any]], snapshot: BrokerSnapshot) -> AttemptResult:
+        """Arm the kernel and record the arm under the hot path's arming lock.
+
+        A disarm takes the same lock, so it lands either before the arm, which is then
+        refused as superseded, or after ``armed`` is recorded, which it then clears.
+        """
         if self._hotpath is not None:
             from hft_platform.hotpath.control import arm_trading
 
@@ -673,8 +678,11 @@ class AutoRecoveryCoordinator:
                     and arm_trading(state[0], reconciled=True, ledger_enforce=True, fresh_publish=state[1]) is not True
                 ):
                     return self._fail(RESULT_INTERNAL_ERROR, "hotpath_arm_refused", cancels)
-        self._guard.release_boot_recovery_hold()
-        self.armed = True
+                self._guard.release_boot_recovery_hold()
+                self.armed = True
+        else:
+            self._guard.release_boot_recovery_hold()
+            self.armed = True
         self.consecutive_failures = 0
         self.metrics.attempts.labels(result=RESULT_ARMED).inc()
         self.metrics.boot_hold.set(0)
