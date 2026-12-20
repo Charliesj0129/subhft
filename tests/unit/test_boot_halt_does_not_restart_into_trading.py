@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -330,7 +331,7 @@ class TestTheHaltActuallyHolds:
         guard.set_kill_switch_hold(True)
         # Cooldown long elapsed and every input clean -- the exact condition
         # that used to de-escalate.
-        guard._halt_entry_ts = 0.0
+        guard._halt_entry_ts = time.monotonic() - 3600.0
 
         for _ in range(10):
             guard.update()
@@ -344,13 +345,13 @@ class TestTheHaltActuallyHolds:
         guard = StormGuard()
         guard.trigger_halt("KILL_SWITCH_FILE: operator")
         guard.set_kill_switch_hold(True)
-        guard._halt_entry_ts = 0.0
+        guard._halt_entry_ts = time.monotonic() - 3600.0
         for _ in range(10):
             guard.update()
         assert guard.state == StormGuardState.HALT
 
         guard.set_kill_switch_hold(False)
-        guard._halt_entry_ts = 0.0
+        guard._halt_entry_ts = time.monotonic() - 3600.0
         for _ in range(10):
             guard.update()
 

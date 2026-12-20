@@ -3,10 +3,10 @@
 # DO NOT EDIT BY HAND. Regenerate with:
 #   uv run python scripts/ops/generate_locked_compose.py
 #
-# Generated:        2026-10-26T08:30:17Z (UTC)
-# Git SHA:          980fb194
-# Base digest:      8f767e177ea78cb8  (docker-compose.yml)
-# Prod digest:      15529f83b16a6a9e  (docker-compose.production.yml)
+# Generated:        2026-12-18T03:49:20Z (UTC)
+# Git SHA:          ddd2012ed
+# Base digest:      c171cca2a7abbe2c  (docker-compose.yml)
+# Prod digest:      3908053839e1ee05  (docker-compose.production.yml)
 # Volumes stripped: 15 (broad source-path bind mounts)
 #
 # Host paths are relative to THIS FILE's directory, not to the checkout that
@@ -53,7 +53,7 @@ services:
       - CMD-SHELL
       - wget --no-verbose --tries=1 --spider http://localhost:9093/-/healthy || exit 1
       timeout: 10s
-    image: prom/alertmanager:v0.27.0
+    image: prom/alertmanager:v0.35.1
     logging:
       driver: json-file
       options:
@@ -526,6 +526,7 @@ services:
     restart: always
     security_opt:
     - no-new-privileges:true
+    stop_grace_period: 100s
     tmpfs:
     - /tmp:size=256M
     - /app/__pycache__:size=64M
@@ -672,7 +673,7 @@ services:
         limits:
           cpus: '0.50'
           memory: 512M
-    image: grafana/loki:3.0.0
+    image: grafana/loki:3.7.11
     logging:
       driver: json-file
       options:
@@ -711,7 +712,7 @@ services:
         limits:
           cpus: '0.10'
           memory: 64M
-    image: prom/node-exporter:v1.8.2
+    image: prom/node-exporter:v1.13.1
     logging:
       driver: json-file
       options:
@@ -775,7 +776,7 @@ services:
       - CMD-SHELL
       - wget --no-verbose --tries=1 --spider http://localhost:9090/-/healthy || exit 1
       timeout: 10s
-    image: prom/prometheus:v2.55.1
+    image: prom/prometheus:v3.17.0
     logging:
       driver: json-file
       options:
@@ -874,7 +875,7 @@ services:
       - CMD-SHELL
       - REDISCLI_AUTH=${REDIS_PASSWORD} redis-cli ping | grep PONG
       timeout: 5s
-    image: redis:7.4
+    image: redis:7.4.12-alpine3.22
     logging:
       driver: json-file
       options:

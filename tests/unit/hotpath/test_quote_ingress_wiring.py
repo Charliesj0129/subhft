@@ -175,6 +175,29 @@ def test_inline_start_drains_idle_on_assembly_thread_and_stop_joins(tmp_path):
     assert not assembly.alive_threads
 
 
+def test_idle_drain_that_escapes_disarms_and_keeps_the_assembly_thread_looping(tmp_path):
+    assembly, _, _ = _inline(tmp_path)
+    calls = []
+    recovered = threading.Event()
+    generation = assembly.arm_generation
+
+    def drain_idle():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("drain handler failed")
+        recovered.set()
+
+    assembly._drain_idle = drain_idle
+    assembly.start()
+    try:
+        assert recovered.wait(5), "the assembly thread ended after an idle drain escaped"
+        assert assembly.alive_threads == [A.THREAD_NAME]
+        assert assembly.ingress_errors == 1
+        assert assembly.arm_generation > generation
+    finally:
+        assembly.stop()
+
+
 def test_roll_rejects_callback_holding_obsolete_stack(tmp_path):
     assembly, calls, old = _inline(tmp_path)
     entered = threading.Event()

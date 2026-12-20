@@ -1,0 +1,27 @@
+{
+  "strategy_id": "R47_MAKER_TMF",
+  "traded_symbol": "TMFI6",
+  "configured_symbols": [
+    "TMFR1",
+    "TXFR1"
+  ],
+  "position": {
+    "net_qty": -1,
+    "avg_price_scaled": 200000000
+  },
+  "broker_positions": [],
+  "order_mode": "sim",
+  "broker_zero_debounce_observations": 1,
+  "order_client_attributes_absent": [
+    "subscribed_codes",
+    "alias_to_actual"
+  ],
+  "quote_side_alias_map": {
+    "TMFR1": "TMFI6",
+    "TXFR1": "TXFI6"
+  },
+  "minimised_inputs": [
+    "one reconciliation cycle instead of the 19 recorded; debounce set to 1 observation",
+    "the service is given the order mode and quote-side symbol source that the fixed bootstrap passes, when its constructor accepts them"
+  ]
+}

@@ -12,6 +12,7 @@ procedures live in `docs/runbooks/` and `docs/operations/incident-response-proto
 | [2026-04-21-deploy-validation.md](2026-04-21-deploy-validation.md) | R47 Fix: Deployment and Validation Runbook |
 | [2026-04-24-r47-backtest-credibility-audit.md](2026-04-24-r47-backtest-credibility-audit.md) | R47 Backtest Credibility Audit |
 | [2026-04-24-r47-revalidation-data-inventory.md](2026-04-24-r47-revalidation-data-inventory.md) | R47 Revalidation Round: Data Inventory Verification |
+| [2026-12-13-docker-egress-lost-nftables-flush.md](2026-12-13-docker-egress-lost-nftables-flush.md) | Docker Container Egress Lost on THESHOW (nftables flush); No Page for ~32 h |
 
 ## Audits (`docs/audits/`)
 

@@ -269,6 +269,20 @@ class TestOperatorFlatten:
         assert (req.fully_closed, req.partially_closed, req.failed) == (0, 1, 1)
         assert req.failed_symbols == ["TMFK6", "TMFL6"]
 
+    def test_a_position_that_crossed_to_the_other_side_is_reported_failed_not_partial(self, gate):
+        positions = {"a": _pos("R47_MAKER_TMF", "TMFK6", 2)}
+        system = _system(gate, positions)
+        gate.submit(scope="all", deadline_s=5)
+        _tick(system)
+
+        overshot_to_short = _pos("R47_MAKER_TMF", "TMFK6", -1)
+        positions["a"] = overshot_to_short
+        _tick(system, NOW + 6_000_000_000)
+
+        req = gate.read_request()
+        assert (req.fully_closed, req.partially_closed, req.failed) == (0, 0, 1)
+        assert req.failed_symbols == ["TMFK6"]
+
     def test_a_newer_request_is_not_overwritten_with_the_older_result(self, gate):
         positions = {"a": _pos("R47_MAKER_TMF", "TMFK6", 1)}
         system = _system(gate, positions)

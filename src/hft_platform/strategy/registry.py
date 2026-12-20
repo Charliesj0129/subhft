@@ -144,21 +144,13 @@ class StrategyRegistry:
                 # live wrapper class isn't merged yet (e.g. C17/C27 post-PROMOTE
                 # scaffolds). Per-startup ERROR noise drowns real failures —
                 # scaffold gaps are expected, so downgrade them to INFO.
-                if cfg.enabled:
-                    logger.warning(
-                        "strategy_scaffold_missing_but_enabled",
-                        id=cfg.strategy_id,
-                        module=cfg.module,
-                        class_name=cfg.class_name,
-                        error=str(exc),
-                    )
-                else:
-                    logger.info(
-                        "strategy_scaffold_placeholder_skipped",
-                        id=cfg.strategy_id,
-                        module=cfg.module,
-                        class_name=cfg.class_name,
-                    )
+                logger.warning(
+                    "strategy_scaffold_missing_but_enabled",
+                    id=cfg.strategy_id,
+                    module=cfg.module,
+                    class_name=cfg.class_name,
+                    error=str(exc),
+                )
             except Exception as exc:
                 logger.error("Failed to instantiate strategy", id=cfg.strategy_id, error=str(exc))
         return strategies

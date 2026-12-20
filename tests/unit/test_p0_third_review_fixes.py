@@ -443,6 +443,36 @@ def test_a_heartbeat_write_that_fails_later_refuses_tokens_until_one_succeeds(st
     alloc.close()
 
 
+def test_a_heartbeat_write_that_raises_something_other_than_oserror_still_refuses_tokens(state_path, monkeypatch):
+    monkeypatch.setattr(order_token, "HEARTBEAT_INTERVAL_MS", 2)
+    monkeypatch.setattr(order_token, "HEARTBEAT_RETRY_MS", 2)
+    failing = threading.Event()
+    attempted = threading.Event()
+    real = order_token.touch_heartbeat
+
+    def flaky(epoch_path: str) -> None:
+        if failing.is_set():
+            attempted.set()
+            raise ValueError("embedded null byte")
+        real(epoch_path)
+
+    monkeypatch.setattr(order_token, "touch_heartbeat", flaky)
+    alloc = OrderTokenAllocator()
+    assert alloc.boot(str(state_path), lambda: _NOW) is True
+    assert alloc.next_token(_free) == "000000"
+
+    failing.set()
+    assert attempted.wait(5.0)
+    assert _wait_until(lambda: alloc.next_token(_free) is None)
+    assert alloc.last_refusal == REFUSAL_HEARTBEAT
+    assert alloc._hb_thread is not None and alloc._hb_thread.is_alive()
+    failing.clear()
+
+    assert _wait_until(lambda: alloc.next_token(_free) is not None)
+    assert alloc.last_refusal == ""
+    alloc.close()
+
+
 _FUBON_ROW: dict[str, Any] = {
     "order_no": "A0001",
     "seq_no": "S0001",

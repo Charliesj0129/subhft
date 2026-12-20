@@ -1,0 +1,23 @@
+{
+  "table": "hft.orders",
+  "wal_file": "orders_1700000000000000000.jsonl",
+  "rows": [
+    {
+      "order_id": "one",
+      "price_scaled": 1001500,
+      "qty": 1,
+      "ingest_ts": 17
+    },
+    {
+      "order_id": "two",
+      "price_scaled": 1001600,
+      "qty": 2,
+      "ingest_ts": 18
+    }
+  ],
+  "sink": {
+    "non_replicated_deduplication_window": 10000,
+    "semantics": "a block whose insert_deduplication_token the table remembers is dropped when the window is non-zero; without a token every insert is stored (measured with clickhouse-local in docs/roadmap/p0/unit-09.md)"
+  },
+  "crash": "process exits after ClickHouse accepted the insert and before the _wal_dedup marker is written"
+}

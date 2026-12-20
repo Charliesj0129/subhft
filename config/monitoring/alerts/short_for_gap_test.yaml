@@ -1,0 +1,133 @@
+# promtool unit tests for the alerts whose for: is 30s or less. rules.yaml is evaluated every 5s in production; the other test
+# files evaluate every 1m, where a for: of 30s and one of 60s behave the same. This file evaluates every 5s so that a for:
+# doubled or halved changes the evaluation on which the alert fires.
+#
+# Run:  make alert-rules-test
+
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 5s
+
+tests:
+  - interval: 5s
+    name: "HFTEngineDown fires 30s after the scrape target went down"
+    input_series:
+      - series: 'up{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x7"
+    alert_rule_test:
+      - eval_time: 25s
+        alertname: HFTEngineDown
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: HFTEngineDown
+        exp_alerts:
+          - exp_labels:
+              instance: "hft-engine:9090"
+              job: "hft-engine"
+              severity: "critical"
+            exp_annotations:
+              description: "hft-engine:9090 has been unreachable for >30s. The trading process may have crashed."
+              summary: "HFT Engine scrape target is down"
+
+  - interval: 5s
+    name: "FeedGapCritical fires one evaluation after the feed rate reads zero in trading hours"
+    input_series:
+      - series: 'feed_events_total{job="hft-engine",instance="hft-engine:9090"}'
+        values: "5+0x3"
+      - series: 'market_trading_hours_active'
+        values: "1+0x3"
+    alert_rule_test:
+      - eval_time: 5s
+        alertname: FeedGapCritical
+        exp_alerts: []
+      - eval_time: 10s
+        alertname: FeedGapCritical
+        exp_alerts:
+          - exp_labels:
+              instance: "hft-engine:9090"
+              job: "hft-engine"
+              severity: "critical"
+            exp_annotations:
+              description: "No feed events for >5s during uptime."
+              runbook_url: "docs/runbooks/FeedGapCritical.md"
+              summary: "Market Data Gap Detected"
+
+  - interval: 5s
+    name: "QueueDepthSpike fires 30s after the depth passed 1000"
+    input_series:
+      - series: 'queue_depth{queue="raw"}'
+        values: "1200+0x7"
+    alert_rule_test:
+      - eval_time: 25s
+        alertname: QueueDepthSpike
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: QueueDepthSpike
+        exp_alerts:
+          - exp_labels:
+              queue: "raw"
+              severity: "warning"
+            exp_annotations:
+              description: "Queue depth exceeded 1000 in the last 30s."
+              summary: "Queue Depth Spike"
+
+  - interval: 5s
+    name: "StrategyQuarantineUndurable fires 30s after the quarantine could not be persisted"
+    input_series:
+      - series: 'strategy_quarantine_undurable{strategy="r47"}'
+        values: "1+0x7"
+    alert_rule_test:
+      - eval_time: 25s
+        alertname: StrategyQuarantineUndurable
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: StrategyQuarantineUndurable
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              strategy: "r47"
+            exp_annotations:
+              description: "The durable record for this quarantine has not been confirmed, so a restart would silently re-arm the strategy. Do NOT restart the engine until this clears. See docs/runbooks/strategy-quarantine.md."
+              summary: "Strategy quarantine r47 is held in memory only"
+
+  - interval: 5s
+    name: "WALDiskPressureCritical fires 30s after the pressure level reached 2"
+    input_series:
+      - series: 'disk_pressure_level'
+        values: "2+0x7"
+    alert_rule_test:
+      - eval_time: 25s
+        alertname: WALDiskPressureCritical
+        exp_alerts: []
+      - eval_time: 30s
+        alertname: WALDiskPressureCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              description: "WAL disk pressure at CRITICAL or HALT level. Data may be dropped."
+              runbook_url: "docs/runbooks/WALDiskPressureCritical.md"
+              summary: "WAL disk pressure critical"
+
+  - interval: 5s
+    name: "ExecutionGatewayHeartbeatStale fires 30s after the heartbeat is over 60s old"
+    input_series:
+      - series: 'execution_gateway_heartbeat_ts{job="hft-engine",instance="hft-engine:9090"}'
+        values: "1+0x20"
+      - series: 'stormguard_mode{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x20"
+    alert_rule_test:
+      - eval_time: 90s
+        alertname: ExecutionGatewayHeartbeatStale
+        exp_alerts: []
+      - eval_time: 95s
+        alertname: ExecutionGatewayHeartbeatStale
+        exp_alerts:
+          - exp_labels:
+              instance: "hft-engine:9090"
+              job: "hft-engine"
+              severity: "critical"
+            exp_annotations:
+              description: "execution_gateway_heartbeat_ts has not been updated in >60 seconds while StormGuard was not HALTed."
+              summary: "Execution Gateway heartbeat is stale (>60s)"

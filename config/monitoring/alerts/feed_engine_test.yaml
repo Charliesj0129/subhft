@@ -3,7 +3,7 @@
 # Each alert has a case that makes it fire (the exact labels and rendered annotations) and a case that stays quiet.
 #
 # Run:  docker run --rm --entrypoint promtool -v "$PWD:/w:ro" -w /w \
-#         prom/prometheus:v2.55.1 test rules config/monitoring/alerts/feed_engine_test.yaml
+#         prom/prometheus:v3.17.0 test rules config/monitoring/alerts/feed_engine_test.yaml
 #
 # Cost: same rule as rules_test.yaml (see its header): every rule of rule_files is evaluated at every evaluation_interval
 # step up to the largest eval_time of a group. The longest group here is 10m, set by ShioajiSessionRefreshThreadDown's for: 10m.

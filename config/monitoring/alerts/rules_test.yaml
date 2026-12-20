@@ -3,8 +3,8 @@
 # Run:  make alert-rules-test   (also the `alert-rules` job of .github/workflows/ci.yml)
 #       which is, for this file:
 #         docker run --rm --entrypoint promtool -v "$PWD:/w:ro" -w /w \
-#           prom/prometheus:v2.55.1 test rules config/monitoring/alerts/rules_test.yaml
-# (v2.55.1 is the version docker-compose.yml runs.)
+#           prom/prometheus:v3.17.0 test rules config/monitoring/alerts/rules_test.yaml
+# (v3.17.0 is the version docker-compose.yml runs.)
 #
 # Cost: promtool evaluates every rule of rule_files at every evaluation_interval step up to the
 # largest eval_time of each group, so a group costs (largest eval_time / evaluation_interval) x the
@@ -57,7 +57,7 @@ tests:
     name: partial scrape is critical immediately and clears after recovery
     input_series:
       - series: 'hft_metrics_partial_scrape{job="wal-loader",instance="loader:9090"}'
-        values: "1 stale"
+        values: "1 1 stale"
     alert_rule_test:
       - eval_time: 0m
         alertname: MetricsPartialScrape
@@ -79,7 +79,7 @@ tests:
             exp_annotations:
               summary: "Metrics scrape is incomplete"
               description: "wal-loader at loader:9090 returned partial metrics in the last minute; one or more collectors may be missing."
-      - eval_time: 2m
+      - eval_time: 3m
         alertname: MetricsPartialScrape
         exp_alerts: []
 
@@ -419,6 +419,71 @@ tests:
     alert_rule_test:
       - eval_time: 120m
         alertname: ContractCacheRebuildFailing
+        exp_alerts: []
+
+  # ── ShioajiContractRefreshThreadDown ────────────────────────────
+  #
+  # THESHOW 2026-12-13: the contract-refresh thread died on its first error and the gauge stayed 1, so no rule over
+  # it could fire; the thread now writes 0 on any exit. The positive control is that gauge going to 0 and staying
+  # there: the last 1 is at 9m, the 5m window holds only zeros from 15m, and `for: 10m` runs out at 25m. The negative
+  # controls are a gauge that never leaves 1, a restart that blinks the gauge for less than the window, and a
+  # different thread being down.
+  - interval: 1m
+    name: contract-refresh-thread-down fires when the gauge stays 0
+    input_series:
+      - series: 'shioaji_thread_alive{thread="contract_refresh",conn_id="2"}'
+        values: "1x9 0x60"
+    alert_rule_test:
+      # the 5m window still holds the last 1
+      - eval_time: 12m
+        alertname: ShioajiContractRefreshThreadDown
+        exp_alerts: []
+      # the window is all 0 since 15m, but `for: 10m` has not elapsed
+      - eval_time: 20m
+        alertname: ShioajiContractRefreshThreadDown
+        exp_alerts: []
+      - eval_time: 27m
+        alertname: ShioajiContractRefreshThreadDown
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              thread: contract_refresh
+              conn_id: "2"
+            exp_annotations:
+              summary: "Shioaji contract refresh thread is dead"
+              description: "The contract-refresh thread of conn_id 2 has been gone for more than 15m. Nothing re-reads the SDK's contracts or rewrites config/contracts.json for that facade until it restarts, so the contract cache ages toward ContractCacheStale and the next universe roll reads it stale. Read the engine log for 'contract_refresh_loop_iteration_failed' and 'Exception in thread shioaji-contract-refresh', and contract_refresh_total by result."
+              runbook_url: "docs/runbooks/shioaji-contract-refresh-operations.md"
+
+  - interval: 1m
+    name: contract-refresh-thread-down stays quiet while the gauge is 1
+    input_series:
+      - series: 'shioaji_thread_alive{thread="contract_refresh",conn_id="2"}'
+        values: "1x70"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: ShioajiContractRefreshThreadDown
+        exp_alerts: []
+
+  - interval: 1m
+    name: contract-refresh-thread-down stays quiet through a restart that blinks the gauge
+    input_series:
+      - series: 'shioaji_thread_alive{thread="contract_refresh",conn_id="2"}'
+        values: "1x9 0x2 1x60"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ShioajiContractRefreshThreadDown
+        exp_alerts: []
+
+  - interval: 1m
+    name: contract-refresh-thread-down ignores other threads and a thread that never started
+    input_series:
+      - series: 'shioaji_thread_alive{thread="session_refresh",conn_id="1"}'
+        values: "0x70"
+      - series: 'shioaji_thread_alive{thread="quote_watchdog",conn_id="1"}'
+        values: "0x70"
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: ShioajiContractRefreshThreadDown
         exp_alerts: []
 
   # ── Subscription-universe roll health ───────────────────────────

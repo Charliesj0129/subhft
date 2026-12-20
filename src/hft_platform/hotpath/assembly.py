@@ -1047,6 +1047,7 @@ class HotpathAssembly:
         inline = self.config.drive == "inline"
         wait_s = FEEDBACK_PERIOD_S if inline else REANCHOR_PERIOD_S
         reanchor_at = 0
+        reanchor_period_ns = int(REANCHOR_PERIOD_S * 1_000_000_000)
         while not self._stop.is_set():
             woken = self._wake.wait(wait_s)
             if self._stop.is_set():
@@ -1058,11 +1059,16 @@ class HotpathAssembly:
                 except Exception:
                     logger.exception("hotpath_reconcile_failed", mode=self.mode)
             if inline:
-                self._drain_idle()
+                try:
+                    self._drain_idle()
+                except Exception:
+                    self.ingress_errors += 1
+                    self.disarm()
+                    logger.exception("hotpath_idle_drain_escaped", errors=self.ingress_errors)
             now = timebase.monotonic_ns()
             if now < reanchor_at:
                 continue
-            reanchor_at = now + int(REANCHOR_PERIOD_S * 1_000_000_000)
+            reanchor_at = now + reanchor_period_ns
             stack = self.stack
             if stack is not None:
                 try:
@@ -1388,11 +1394,18 @@ class HotpathAssembly:
         logger.info("hotpath_stack_built", mode=self.mode, symbols=list(symbols), builds=self.builds)
 
     def _teardown_parts(self, stack: HotpathStack) -> list[str]:
+        """Disarm under the arming lock with a new generation, then stop producers before the kernel.
+
+        An arm that read this stack's state before the teardown is refused as superseded,
+        instead of being recorded for a stack that is going away.
+        """
         errors: list[str] = []
-        try:
-            _disarm(stack.engine)
-        except Exception as exc:
-            errors.append(f"disarm: {exc!r}")
+        with self.arming_lock:
+            self.arm_generation += 1
+            try:
+                _disarm(stack.engine)
+            except Exception as exc:
+                errors.append(f"disarm: {exc!r}")
         if stack.ingress is not None:
             stack.ingress.close()
         if stack.publisher is not None:

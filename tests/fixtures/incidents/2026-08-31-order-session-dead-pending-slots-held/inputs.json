@@ -1,0 +1,21 @@
+{
+  "symbol": "TMFI6",
+  "strategy_max_pos": 1,
+  "breaker_threshold": 50,
+  "later_books": 6,
+  "first_bid": 200000000,
+  "first_ask": 200060000,
+  "step_scaled": 10000,
+  "buy_error": {
+    "kind": "TokenError",
+    "message": "401 Token is expired"
+  },
+  "sell_error": {
+    "kind": "ConnectionError",
+    "message": "SessionNotEstablished"
+  },
+  "minimised_inputs": [
+    "sell_error: the incident log records error name SessionNotEstablished and is_transient=true but not the SDK message or class; a ConnectionError carrying that name preserves the recorded classification"
+  ],
+  "spread_threshold_pts": 5
+}
