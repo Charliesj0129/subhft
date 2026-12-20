@@ -22,18 +22,30 @@ Limits:
   the last tick is not a detection delay.
 * A broker session that dies without an SDK notification, a failed login flag or
   a failed order is not visible in process at all.
+* A critical thread is watched by name only once it has been seen. The hot path's
+  kernel, risk publisher and command consumer are watched through the threads their
+  current stack holds, so one that died before the detector started is reported.
+
+Counters are read from zero, not from their value when the detector starts, so a
+loss that happened during startup is reported at the first check. Each detection
+is also appended to a dated file under ``HFT_FAULT_EVIDENCE_DIR``, so a restart
+does not erase the record that it happened.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from structlog import get_logger
 
@@ -48,8 +60,12 @@ from hft_platform.observability.metrics import (
 
 logger = get_logger("observability.fault_detector")
 
+_TZ_TAIPEI = ZoneInfo("Asia/Taipei")
 CHECK_INTERVAL_S = 0.02
 LOOP_STALL_S = 0.05
+DEFAULT_EVIDENCE_DIR = "outputs/fault_detections"
+EVIDENCE_MAX_BYTES = 10_000_000
+UNTRACED_FAULTS = frozenset({"trace_writer_failure"})
 TRACE_WRITE_BLOCKED_S = 1.0
 ORDER_SESSION_ERRORS = 3
 HALT_STOPPED_TASKS = frozenset({"order", "exec_gateway"})
@@ -139,19 +155,71 @@ class LoopStallProbe:
 
 
 class IncreaseProbe:
-    """Report each increase of a counter once, under a subject that names the new total."""
+    """Report each increase of a counter once, under a subject that names the new total.
+
+    Counting starts from zero, so a total that grew before the first check is
+    reported by that check. The counters read here are process-local and start
+    at zero with the process.
+    """
 
     __slots__ = ("_read", "_last")
 
     def __init__(self, read: Callable[[], Mapping[str, float]]) -> None:
         self._read = read
-        self._last = dict(read())
+        self._last: dict[str, float] = {}
 
     def __call__(self) -> Subjects:
         current = self._read()
         grown = {f"{name}:{int(total)}": None for name, total in current.items() if total > self._last.get(name, 0)}
         self._last = dict(current)
         return grown
+
+
+class EvidenceLog:
+    """Append each detection to ``<directory>/<YYYYMMDD>.jsonl`` (Taipei date) on the detector thread.
+
+    Counters, gauges and the active set live in the process and are gone after a
+    restart; this file is not. A failed or refused write is counted in ``lost`` and
+    logged once until a write succeeds again; it never stops the detector. A day's
+    file stops growing at ``max_bytes``.
+    """
+
+    __slots__ = ("_directory", "_max_bytes", "_failing", "lost", "written")
+
+    def __init__(self, directory: str | os.PathLike[str], max_bytes: int = EVIDENCE_MAX_BYTES) -> None:
+        self._directory = Path(directory)
+        self._max_bytes = max(1, max_bytes)
+        self._failing = False
+        self.lost = 0
+        self.written = 0
+
+    def write(self, detection: FaultDetection, bound_ms: float) -> None:
+        record = {
+            "wall_ns": time.time_ns(),
+            "fault": detection.fault,
+            "subject": detection.subject,
+            "bound_ms": bound_ms,
+            "pid": os.getpid(),
+        }
+        line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8", "backslashreplace")
+        path = self._directory / f"{datetime.now(tz=_TZ_TAIPEI):%Y%m%d}.jsonl"
+        try:
+            self._directory.mkdir(parents=True, exist_ok=True)
+            if (path.stat().st_size if path.exists() else 0) + len(line) > self._max_bytes:
+                raise OSError("fault evidence file is full")
+            with path.open("ab", buffering=0) as stream:
+                if stream.write(line) != len(line):
+                    raise OSError("short fault evidence write")
+        except OSError as exc:
+            self.lost += 1
+            if not self._failing:
+                self._failing = True
+                logger.error("critical_fault_evidence_write_failed", path=str(path), error=str(exc))
+            return
+        self.written += 1
+        if self._failing:
+            self._failing = False
+            logger.info("critical_fault_evidence_write_recovered", lost=self.lost)
 
 
 class CriticalFaultDetector:
@@ -164,6 +232,7 @@ class CriticalFaultDetector:
         interval_s: float = CHECK_INTERVAL_S,
         clock: Callable[[], float] = time.monotonic,
         on_fault: Callable[[FaultDetection], None] | None = None,
+        evidence: EvidenceLog | None = None,
     ) -> None:
         unknown = set(probes) - set(CRITICAL_FAULTS)
         if unknown:
@@ -172,6 +241,7 @@ class CriticalFaultDetector:
         self._interval_s = max(0.001, interval_s)
         self._clock = clock
         self._on_fault = on_fault
+        self._evidence = evidence
         self._active: dict[str, dict[str, float]] = {fault: {} for fault in self._probes}
         self._last_ok = dict.fromkeys(self._probes, clock())
         self._last_check = clock()
@@ -271,9 +341,14 @@ class CriticalFaultDetector:
         return fresh
 
     def _publish(self, detection: FaultDetection) -> None:
+        """Trace, log and keep evidence of one detection.
+
+        A fault in ``UNTRACED_FAULTS`` is about the trace itself: a record of it would be
+        refused, counted as one more loss and detected again on the next check.
+        """
         bound_ms = round(detection.bound_s * 1000.0, 3)
         sampler = trace_module.current_trace_sampler()
-        if sampler is not None:
+        if sampler is not None and detection.fault not in UNTRACED_FAULTS:
             self._sequence += 1
             sampler.emit_always(
                 stage="critical_fault",
@@ -282,6 +357,8 @@ class CriticalFaultDetector:
             )
         report = logger.warning if detection.fault == "event_loop_stall" else logger.critical
         report("critical_fault_detected", fault=detection.fault, subject=detection.subject, bound_ms=bound_ms)
+        if self._evidence is not None:
+            self._evidence.write(detection, bound_ms)
 
 
 def task_probe(system: Any) -> Probe:
@@ -315,6 +392,43 @@ def thread_probe(names: frozenset[str] = CRITICAL_THREADS) -> Probe:
             if count > expected[name]:
                 expected[name] = count
         return {name: None for name, count in expected.items() if alive[name] < count}
+
+    return check
+
+
+HOTPATH_LOOPS = (("engine", "kernel"), ("publisher", "risk_publisher"), ("consumer", "command_consumer"))
+
+
+def hotpath_probe(assembly: Any) -> Probe:
+    """Hot path loops of the current stack whose thread was started and has ended.
+
+    A stack being torn down is detached from the assembly before its threads stop,
+    so an intended stop is never seen here. A thread not started yet holds no
+    reference and is not a fault.
+    """
+
+    def check() -> Subjects:
+        stack = getattr(assembly, "stack", None)
+        if stack is None:
+            return NO_FAULT
+        dead: dict[str, float | None] = {}
+        for attribute, subject in HOTPATH_LOOPS:
+            thread = getattr(getattr(stack, attribute, None), "_thread", None)
+            if isinstance(thread, threading.Thread) and not thread.is_alive():
+                dead[f"hotpath_{subject}"] = None
+        if dead and getattr(assembly, "stack", None) is not stack:
+            return NO_FAULT
+        return dead
+
+    return check
+
+
+def merged_probe(*probes: Probe) -> Probe:
+    def check() -> Subjects:
+        found: dict[str, float | None] = {}
+        for probe in probes:
+            found.update(probe())
+        return found
 
     return check
 
@@ -431,8 +545,12 @@ def trace_probe() -> Probe:
 
 
 def _critical_trace_losses() -> Mapping[str, float]:
+    """Critical records this process lost, and earlier processes that ended without draining their trace."""
     sampler = trace_module.current_trace_sampler()
-    return {"records_lost": sampler.critical_lost_total if sampler is not None else 0}
+    return {
+        "records_lost": sampler.critical_lost_total if sampler is not None else 0,
+        "unclean_shutdown": MetricsRegistry.get().trace_unclean_shutdowns_total._value.get(),
+    }
 
 
 def _env_seconds(name: str, default: float) -> float:
@@ -442,6 +560,14 @@ def _env_seconds(name: str, default: float) -> float:
     except ValueError:
         return default
     return value / 1000.0 if 1.0 <= value <= 60_000.0 else default
+
+
+def evidence_log_from_env() -> EvidenceLog | None:
+    """``HFT_FAULT_EVIDENCE_DIR``; empty, ``0`` or ``off`` keeps detections in memory, logs and trace only."""
+    directory = os.getenv("HFT_FAULT_EVIDENCE_DIR", DEFAULT_EVIDENCE_DIR).strip()
+    if directory.lower() in {"", "0", "false", "no", "off"}:
+        return None
+    return EvidenceLog(directory)
 
 
 def build_fault_detector(
@@ -460,7 +586,9 @@ def build_fault_detector(
         {
             "event_loop_stall": LoopStallProbe(loop, _env_seconds("HFT_FAULT_LOOP_STALL_MS", LOOP_STALL_S)),
             "critical_task_dead": task_probe(system),
-            "critical_thread_dead": thread_probe(),
+            "critical_thread_dead": merged_probe(
+                thread_probe(), hotpath_probe(getattr(system, "hotpath_assembly", None))
+            ),
             "stormguard_halt": halt_probe(system.storm_guard),
             "feed_silence": feed_probe(system.md_service, system.storm_guard, lambda: trading_hours._value.get() == 1),
             "broker_session_loss": session_probe(clients, system.order_adapter, session_down._value.get),
@@ -470,4 +598,5 @@ def build_fault_detector(
         },
         interval_s=_env_seconds("HFT_FAULT_CHECK_INTERVAL_MS", CHECK_INTERVAL_S),
         on_fault=on_fault,
+        evidence=evidence_log_from_env(),
     )

@@ -17,8 +17,10 @@ after the detection are outside it too.
 It is reported and must be detected, but it has no 100 ms bound: the detector
 cannot run before the GIL is released.
 
-Run it on an idle machine. Exit status 1 means a missed fault, a counter
-mismatch, or a bounded fault with a P99 above 100 ms.
+Run it on an idle machine. Exit status 1 means a missed fault, a counter that
+does not equal the number of injections, a detection of a fault that was not
+injected, a detection timed before its own fault, or a bounded fault with a P99
+above 100 ms.
 """
 
 from __future__ import annotations
@@ -108,7 +110,9 @@ class Bench:
             storm_guard=self.guard,
             md_service=SimpleNamespace(last_event_mono=float("inf")),
             recorder=SimpleNamespace(),
-            risk_engine=SimpleNamespace(admission=SimpleNamespace(durable_journal=SimpleNamespace(_writer=self.writer))),
+            risk_engine=SimpleNamespace(
+                admission=SimpleNamespace(durable_journal=SimpleNamespace(_writer=self.writer))
+            ),
             hotpath_assembly=None,
             _iter_supervised_services=lambda: [("strat", "StrategyRunner", None)],
         )
@@ -335,6 +339,7 @@ def _quiet_logs() -> None:
 def run_worker(samples: int, seed: int) -> dict[str, Any]:
     os.environ["HFT_FAULT_DETECT_ENABLED"] = "1"
     with tempfile.TemporaryDirectory(prefix="unit01-fault-") as directory:
+        os.environ["HFT_FAULT_EVIDENCE_DIR"] = os.path.join(directory, "evidence")
         previous = trace_module._SAMPLER, trace_module.WRITER_ERROR_BACKOFF_S
         bench = Bench(seed, directory)
         bench.detector.start()
@@ -355,6 +360,7 @@ def _summary(name: str, parts: list[tuple[list[int], int, int]]) -> dict[str, An
     row: dict[str, Any] = {
         "samples": int(delays.size) + missed,
         "missed": missed,
+        "early": int((delays < 0).sum()),
         "counted": sum(part[2] for part in parts),
         "bounded": INJECTIONS[name].bounded,
     }
@@ -392,10 +398,14 @@ def problems(report: dict[str, Any]) -> list[str]:
     for name, row in report["faults"].items():
         if row["missed"]:
             found.append(f"{name}: {row['missed']} missed")
-        if row["counted"] < row["samples"]:
+        if row["counted"] != row["samples"]:
             found.append(f"{name}: counter shows {row['counted']} of {row['samples']}")
+        if row.get("early"):
+            found.append(f"{name}: {row['early']} detections timed before their fault")
         if row["bounded"] and row.get("p99_ms", float("inf")) > TARGET_MS:
             found.append(f"{name}: P99 {row.get('p99_ms')} ms is above {TARGET_MS} ms")
+    if report.get("unexpected_detections"):
+        found.append(f"{report['unexpected_detections']} detections of faults that were not injected")
     return found
 
 
@@ -409,7 +419,9 @@ def _positive(value: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--samples", type=_positive, default=20, help="injections per fault, up to 1000000")
-    parser.add_argument("--workers", type=_positive, default=1, help="independent processes; use at most half the cores")
+    parser.add_argument(
+        "--workers", type=_positive, default=1, help="independent processes; use at most half the cores"
+    )
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
     report = run(args.samples, min(args.workers, args.samples), args.seed)

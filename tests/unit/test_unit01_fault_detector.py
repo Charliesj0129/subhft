@@ -20,6 +20,15 @@ from hft_platform.risk.ledger_journal import LedgerJournal
 from hft_platform.risk.storm_guard import StormGuard
 
 
+@pytest.fixture(autouse=True)
+def _evidence_in_tmp(tmp_path, monkeypatch):
+    monkeypatch.setenv("HFT_FAULT_EVIDENCE_DIR", str(tmp_path / "evidence"))
+
+
+def _drain_totals_left_by_other_tests(probe) -> None:
+    probe()
+
+
 class Clock:
     def __init__(self) -> None:
         self.now = 100.0
@@ -259,6 +268,7 @@ def test_wal_probe_sees_each_failed_fallback_and_lost_fill():
         writer=SimpleNamespace(_wal_batch_writer=SimpleNamespace(_write_failing=False)),
     )
     probe = module.wal_probe(recorder, metrics)
+    _drain_totals_left_by_other_tests(probe)
     assert probe() == {}
     metrics.recorder_exec_wal_fallback_failure_total.labels(topic="fills").inc()
     first = set(probe())
@@ -279,6 +289,7 @@ def test_trace_probe_sees_a_failing_writer_and_a_lost_record(tmp_path, monkeypat
     sampler = DecisionTraceSampler(True, 1, str(tmp_path), 10_000_000)
     monkeypatch.setattr(trace_module, "_SAMPLER", sampler)
     probe = module.trace_probe()
+    _drain_totals_left_by_other_tests(probe)
     assert probe() == {}
     sampler.emit_always(stage="fill", trace_id="x", payload={})
     assert not sampler.flush()
@@ -363,3 +374,145 @@ def test_benchmark_smoke_detects_every_injected_fault():
     assert report["missed"] == 0
     assert set(report["faults"]) == set(unit01_fault_detection.INJECTIONS)
     assert {unit01_fault_detection.INJECTIONS[name].fault for name in report["faults"]} == set(CRITICAL_FAULTS)
+
+
+def test_increase_probe_reports_a_total_that_grew_before_the_first_check():
+    totals = {"lost": 2.0}
+    probe = module.IncreaseProbe(lambda: totals)
+    assert probe() == {"lost:2": None}
+    assert probe() == {}
+    totals["lost"] = 3.0
+    assert probe() == {"lost:3": None}
+
+
+def test_unclean_trace_shutdown_reported_before_the_detector_started_is_detected():
+    metrics = MetricsRegistry.get()
+    probe = module.trace_probe()
+    _drain_totals_left_by_other_tests(probe)
+    metrics.trace_unclean_shutdowns_total.inc()
+    late = module.trace_probe()
+    assert any(subject.startswith("unclean_shutdown:") for subject in late())
+    assert any(subject.startswith("unclean_shutdown:") for subject in probe())
+
+
+def test_trace_writer_failure_is_not_traced_so_it_cannot_retrigger_itself(tmp_path, monkeypatch):
+    def broken(self, **kwargs):
+        raise OSError("disk")
+
+    monkeypatch.setattr(DecisionTraceSampler, "_write_record", broken)
+    monkeypatch.setattr(trace_module, "WRITER_ERROR_BACKOFF_S", 60.0)
+    sampler = DecisionTraceSampler(True, 1, str(tmp_path), 10_000_000, critical_capacity=1)
+    monkeypatch.setattr(trace_module, "_SAMPLER", sampler)
+    detector = CriticalFaultDetector({"trace_writer_failure": module.trace_probe()})
+    sampler.emit_always(stage="fill", trace_id="a", payload={})
+    assert not sampler.flush(timeout=1.0)
+    sampler.emit_always(stage="fill", trace_id="b", payload={})
+    sampler.emit_always(stage="fill", trace_id="c", payload={})
+    lost = sampler.critical_lost_total
+    assert lost >= 1
+    first = detector.check_once()
+    assert {d.subject for d in first} >= {"write_failing", f"records_lost:{lost}"}
+    for _ in range(5):
+        assert detector.check_once() == []
+    assert sampler.critical_lost_total == lost
+    sampler.close(timeout=0.1)
+
+
+def test_detections_are_written_to_an_evidence_file_that_outlives_the_detector(tmp_path):
+    evidence = module.EvidenceLog(tmp_path / "evidence")
+    detector = CriticalFaultDetector({"stormguard_halt": lambda: {"halt": None}}, evidence=evidence)
+    detector.check_once()
+    detector.check_once()
+    [path] = list((tmp_path / "evidence").glob("*.jsonl"))
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [(row["fault"], row["subject"]) for row in rows] == [("stormguard_halt", "halt")]
+    assert evidence.written == 1 and evidence.lost == 0
+
+
+def test_evidence_write_failure_is_counted_and_never_stops_detection(tmp_path):
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("")
+    evidence = module.EvidenceLog(blocker)
+    detector = CriticalFaultDetector({"stormguard_halt": lambda: {"halt": None}}, evidence=evidence)
+    assert [d.fault for d in detector.check_once()] == ["stormguard_halt"]
+    assert evidence.lost == 1 and evidence.written == 0
+
+
+def test_full_evidence_file_refuses_more_records(tmp_path):
+    evidence = module.EvidenceLog(tmp_path, max_bytes=1)
+    evidence.write(module.FaultDetection("stormguard_halt", "halt", 0.0, 0.0), 0.0)
+    assert evidence.lost == 1
+
+
+def test_evidence_can_be_turned_off(monkeypatch):
+    monkeypatch.setenv("HFT_FAULT_EVIDENCE_DIR", "off")
+    assert module.evidence_log_from_env() is None
+    monkeypatch.delenv("HFT_FAULT_EVIDENCE_DIR")
+    log = module.evidence_log_from_env()
+    assert log is not None and str(log._directory) == module.DEFAULT_EVIDENCE_DIR
+
+
+def _dead_thread() -> threading.Thread:
+    thread = threading.Thread(target=lambda: None, daemon=True)
+    thread.start()
+    thread.join()
+    return thread
+
+
+def test_hotpath_probe_watches_the_kernel_risk_publisher_and_command_consumer():
+    hold = threading.Event()
+    running = threading.Thread(target=hold.wait, daemon=True)
+    running.start()
+    stack = SimpleNamespace(
+        engine=SimpleNamespace(_thread=running),
+        publisher=SimpleNamespace(_thread=running),
+        consumer=SimpleNamespace(_thread=None),
+    )
+    assembly = SimpleNamespace(stack=stack)
+    probe = module.hotpath_probe(assembly)
+    assert probe() == {}
+    stack.publisher._thread = _dead_thread()
+    stack.consumer._thread = _dead_thread()
+    assert set(probe()) == {"hotpath_risk_publisher", "hotpath_command_consumer"}
+    assembly.stack = None
+    assert probe() == {}
+    assert module.hotpath_probe(None)() == {}
+    hold.set()
+
+
+def test_hotpath_stack_detached_during_the_check_is_not_a_fault():
+    stack = SimpleNamespace(engine=SimpleNamespace(_thread=_dead_thread()), publisher=None, consumer=None)
+
+    class Assembly:
+        reads = 0
+
+        @property
+        def stack(self):
+            self.reads += 1
+            return stack if self.reads == 1 else None
+
+    assert module.hotpath_probe(Assembly())() == {}
+
+
+@pytest.mark.asyncio
+async def test_built_detector_reports_a_hotpath_loop_that_died_before_it_started(monkeypatch):
+    monkeypatch.setenv("HFT_FAULT_DETECT_ENABLED", "1")
+    system = _system()
+    system.hotpath_assembly = SimpleNamespace(
+        stack=SimpleNamespace(engine=SimpleNamespace(_thread=_dead_thread()), publisher=None, consumer=None),
+        journal=None,
+    )
+    detector = module.build_fault_detector(system, asyncio.get_running_loop())
+    assert detector is not None
+    detector.check_once()
+    assert "hotpath_kernel" in detector.active("critical_thread_dead")
+
+
+def test_benchmark_verdict_rejects_overcounts_false_detections_and_early_timings():
+    from scripts.roadmap import unit01_fault_detection as bench
+
+    row = {"samples": 3, "missed": 0, "early": 0, "counted": 3, "bounded": True, "p99_ms": 1.0}
+    assert bench.problems({"faults": {"x": dict(row)}, "unexpected_detections": 0}) == []
+    assert bench.problems({"faults": {"x": row | {"counted": 4}}, "unexpected_detections": 0})
+    assert bench.problems({"faults": {"x": row | {"early": 1}}, "unexpected_detections": 0})
+    assert bench.problems({"faults": {"x": dict(row)}, "unexpected_detections": 1})

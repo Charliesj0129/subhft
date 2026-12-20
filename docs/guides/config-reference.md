@@ -110,6 +110,7 @@
 - `HFT_FAULT_DETECT_ENABLED=1|0`
 - `HFT_FAULT_CHECK_INTERVAL_MS=20`
 - `HFT_FAULT_LOOP_STALL_MS=50`
+- `HFT_FAULT_EVIDENCE_DIR=outputs/fault_detections` (`off` to disable)
 
 ### 3.9 Gateway / CE-M2/HA
 - `HFT_GATEWAY_ENABLED`（單節點 shadow 部署建議維持 `0`）
