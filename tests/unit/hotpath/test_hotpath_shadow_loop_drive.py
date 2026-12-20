@@ -224,3 +224,65 @@ def test_loop_drive_kernel_reads_the_cooldown_at_the_time_python_decides(pipelin
     assert max(strat._last_quote_ns.values()) > last_q
     assert rig.state_diff() == {}
     assert rig.assembly.stack.comparator.mismatches == 0
+
+
+def _slow_python_handler(rig: Any, monkeypatch: pytest.MonkeyPatch, run_ns: int) -> None:
+    """R47's handler takes run_ns between the kernel's drain and the point where Python reaches its quote."""
+    strat = rig.strat
+    original = strat._generate_quotes
+
+    def slow(symbol: Any, event: Any, pe: Any) -> None:
+        rig.advance(run_ns)
+        original(symbol, event, pe)
+
+    monkeypatch.setattr(strat, "_generate_quotes", slow)
+
+
+def _quote_then_release(rig: Any) -> tuple[int, int]:
+    strat = rig.strat
+    for index in range(5):
+        rig.advance(10_000_000)
+        rig._run(_python_book(rig, _book(rig, index)))
+    last_q = max(strat._last_quote_ns.values())
+    assert last_q > 0
+    for side in (Side.BUY, Side.SELL):
+        _reject(rig, side)
+    return last_q, int(strat._QUOTE_COOLDOWN_NS)
+
+
+@pytest.mark.parametrize("drain_before_end_ns", [100_000, -100_000])
+def test_loop_drive_python_quotes_at_the_instant_the_kernel_decided(
+    pipeline: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    drain_before_end_ns: int,
+) -> None:
+    """Stats land within R47's handler run time of the cooldown's end; both sides must make the same call.
+
+    The track gate releases every quote in the minutes before a session close, so R47 re-quotes the moment
+    its cooldown ends and every stats event sits on that boundary. Python used to read the clock again
+    once its handler reached the quote, a few hundred microseconds after the kernel had decided.
+    """
+    rig = pipeline
+    strat = rig.strat
+    last_q, cooldown = _quote_then_release(rig)
+    _slow_python_handler(rig, monkeypatch, 300_000)
+    quotes_before = strat._quotes_sent
+    rig.advance(last_q + cooldown - drain_before_end_ns - rig.clock.wall)
+    rig._run(_python_book(rig, _book(rig, 5)))
+    rig.assembly.stack.comparator.consume(rig.eng.take_decisions())
+    assert (strat._quotes_sent > quotes_before) is (drain_before_end_ns < 0)
+    assert rig.state_diff() == {}
+    assert rig.assembly.stack.comparator.mismatches == 0
+
+
+def test_r47_reads_the_handed_clock_only_for_the_event_it_was_handed_with(pipeline: Any) -> None:  # noqa: F811
+    rig = pipeline
+    strat = rig.strat
+    rig.advance(10_000_000)
+    rig._run(_python_book(rig, _book(rig, 0)))
+    handed = strat._decision_clock
+    assert handed is not None
+    event, wall_ns = handed
+    assert strat._decision_now_ns(event) == wall_ns
+    rig.advance(5_000_000)
+    assert strat._decision_now_ns(_stats()) == rig.clock.wall

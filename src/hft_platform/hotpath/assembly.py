@@ -729,7 +729,7 @@ class HotpathAssembly:
         if isinstance(event, LOBStatsEvent):
             symbol = event.symbol
             if stack.packer is None and symbol in stack.engine.symbol_ids:
-                self._drain_on_loop(stack)
+                self._drain_on_loop(stack, event)
             sells = set(self.strategy._inflight_sell_oids.get(symbol, ()))
             oid = self.strategy._active_sell_oid.get(symbol)
             if oid:
@@ -737,19 +737,24 @@ class HotpathAssembly:
             return sells
         return None
 
-    def _drain_on_loop(self, stack: Any) -> None:
+    def _drain_on_loop(self, stack: Any, event: Any) -> None:
         """Run the loop-driven kernel over every queued row at the loop's clock, right before R47 decides.
 
-        Python R47 reads timebase.now_ns() for its quote cooldown a few microseconds later, so the kernel's
-        cooldown sees the same time instead of the time some other thread happened to drain at.
+        The kernel's quote cooldown reads the wall time taken here, and R47 is handed that same reading for
+        this stats event. Python otherwise reads the clock again once its handler reaches the quote, so a
+        stats event arriving within that handler's run time of the cooldown's end would quote on one side
+        only. R47 uses the reading only while it decides this very event object, so a missed hand-off can
+        never leave it on a stale clock.
         """
         if self._seeding:
             return
         with self._ingress_lock:
             if self._stop.is_set() or stack is not self.stack:
                 return
-            stack.engine.set_clock(timebase.now_ns(), timebase.monotonic_ns())
+            wall_ns = timebase.now_ns()
+            stack.engine.set_clock(wall_ns, timebase.monotonic_ns())
             stack.engine.drain()
+            self.strategy._decision_clock = (event, wall_ns)
 
     @_shadow_guarded()
     def on_strategy_skipped(self, strategy: Any) -> None:
