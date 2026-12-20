@@ -182,6 +182,23 @@ def test_drainer_fdatasync_error_keeps_records_in_ring_and_trips_breaker(paths, 
     assert recovered.records[1, 1] == J.OP_ADMIT
 
 
+def test_a_dead_drainer_latches_the_journal_full_and_refuses_new_records(paths, monkeypatch):
+    def failing(fd: int) -> None:
+        raise OSError(5, "EIO")
+
+    journal = _open(paths, capacity=16)
+    monkeypatch.setattr(J, "_fdatasync", failing)
+    journal.fsync = True
+    assert journal.append(J.OP_EPOCH_START, 0, journal.epoch, 0, 0, time.monotonic_ns()) == 1
+    journal.start()
+    assert _wait(lambda: journal.drainer_error is not None)
+    assert journal.full
+    with pytest.raises(J.JournalFullError):
+        journal.append(J.OP_ADMIT, 1, 0, 1, 10_000, 1)
+    assert journal.refused == 1
+    journal.close(drain=False)
+
+
 def test_recover_process_crash_takes_undrained_records_from_ring(paths):
     journal = _open(paths, capacity=64)
     journal.start()

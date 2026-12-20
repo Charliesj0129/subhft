@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -165,7 +166,7 @@ class TestManualLatchHold:
         guard = StormGuard()
         guard.trigger_halt("MANUAL_LATCH: daily_loss=DAILY_LOSS_LIMIT")
         guard.set_manual_latch_hold(True)
-        guard._halt_entry_ts = 0.0
+        guard._halt_entry_ts = time.monotonic() - 3600.0
         for _ in range(10):
             guard.update()
         assert guard.state == StormGuardState.HALT
@@ -175,7 +176,7 @@ class TestManualLatchHold:
         guard.trigger_halt("MANUAL_LATCH: daily_loss=DAILY_LOSS_LIMIT")
         guard.set_manual_latch_hold(True)
         guard.set_manual_latch_hold(False)
-        guard._halt_entry_ts = 0.0
+        guard._halt_entry_ts = time.monotonic() - 3600.0
         for _ in range(10):
             guard.update()
         assert guard.state != StormGuardState.HALT

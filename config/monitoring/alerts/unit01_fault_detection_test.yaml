@@ -1,0 +1,144 @@
+# promtool unit tests for the in-process fault detector and the critical trace loss alerts.
+# Run: make alert-rules-test
+
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 5s
+
+tests:
+  - name: an active fault pages after 10s and names the fault
+    interval: 5s
+    input_series:
+      - series: 'critical_fault_active{job="hft-engine",instance="engine:9090",fault="critical_task_dead"}'
+        values: "0 1x6 0x4"
+      - series: 'critical_fault_active{job="hft-engine",instance="engine:9090",fault="feed_silence"}'
+        values: "1x11"
+    alert_rule_test:
+      - eval_time: 10s
+        alertname: CriticalFaultActive
+        exp_alerts: []
+      - eval_time: 15s
+        alertname: CriticalFaultActive
+        exp_alerts:
+          - exp_labels: {severity: critical, job: hft-engine, instance: "engine:9090", fault: critical_task_dead}
+            exp_annotations:
+              summary: "Critical fault active: critical_task_dead"
+              description: "The in-process detector has seen critical_task_dead for >10s. The log line critical_fault_detected names the subject."
+      - eval_time: 45s
+        alertname: CriticalFaultActive
+        exp_alerts: []
+
+  - name: a stall shorter than the for duration stays quiet
+    interval: 5s
+    input_series:
+      - series: 'critical_fault_active{job="hft-engine",instance="engine:9090",fault="event_loop_stall"}'
+        values: "0 1 0x8"
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: CriticalFaultActive
+        exp_alerts: []
+
+  - name: a running detector that stops checking pages
+    interval: 5s
+    input_series:
+      - series: 'critical_fault_check_gap_ms_count{job="hft-engine",instance="engine:9090"}'
+        values: "0+250x12 3000x36"
+      - series: 'critical_fault_detector_running{job="hft-engine",instance="engine:9090"}'
+        values: "1x48"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: CriticalFaultDetectorStalled
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: CriticalFaultDetectorStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, job: hft-engine, instance: "engine:9090"}
+            exp_annotations:
+              summary: "Critical fault detector has stopped checking"
+              description: "The detector was started and never stopped, but completed no check in the last minute. In-process faults are not being detected."
+
+  - name: a detector that was stopped on purpose stays quiet
+    interval: 5s
+    input_series:
+      - series: 'critical_fault_check_gap_ms_count{job="hft-engine",instance="engine:9090"}'
+        values: "3000x48"
+      - series: 'critical_fault_detector_running{job="hft-engine",instance="engine:9090"}'
+        values: "0x48"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: CriticalFaultDetectorStalled
+        exp_alerts: []
+
+  - name: slow checks warn
+    interval: 15s
+    input_series:
+      - series: 'critical_fault_check_gap_ms_bucket{job="hft-engine",instance="engine:9090",le="100.0"}'
+        values: "0+10x60"
+      - series: 'critical_fault_check_gap_ms_bucket{job="hft-engine",instance="engine:9090",le="250.0"}'
+        values: "0+100x60"
+      - series: 'critical_fault_check_gap_ms_bucket{job="hft-engine",instance="engine:9090",le="+Inf"}'
+        values: "0+100x60"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: CriticalFaultDetectionSlow
+        exp_alerts:
+          - exp_labels: {severity: warning, job: hft-engine, instance: "engine:9090"}
+            exp_annotations:
+              summary: "Critical fault detection is slower than 100 ms"
+              description: "The P99 gap between detector checks has been above 100 ms for 5m, so the 100 ms detection target does not hold."
+
+  - name: checks with a P99 under 100 ms stay quiet
+    interval: 15s
+    input_series:
+      - series: 'critical_fault_check_gap_ms_bucket{job="hft-engine",instance="engine:9090",le="100.0"}'
+        values: "0+995x60"
+      - series: 'critical_fault_check_gap_ms_bucket{job="hft-engine",instance="engine:9090",le="250.0"}'
+        values: "0+1000x60"
+      - series: 'critical_fault_check_gap_ms_bucket{job="hft-engine",instance="engine:9090",le="+Inf"}'
+        values: "0+1000x60"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: CriticalFaultDetectionSlow
+        exp_alerts: []
+
+  - name: a failing probe warns and a healthy one stays quiet
+    interval: 15s
+    input_series:
+      - series: 'critical_fault_probe_errors_total{job="hft-engine",instance="engine:9090",fault="feed_silence"}'
+        values: "0 0 1x20"
+      - series: 'critical_fault_probe_errors_total{job="hft-engine",instance="engine:9090",fault="journal_failure"}'
+        values: "0x22"
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: CriticalFaultProbeFailing
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: CriticalFaultProbeFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, job: hft-engine, instance: "engine:9090", fault: feed_silence}
+            exp_annotations:
+              summary: "Critical fault probe failing: feed_silence"
+              description: "The check for feed_silence raised, so that fault may go unseen."
+
+  - name: a lost critical trace record warns from the first loss
+    interval: 15s
+    input_series:
+      - series: 'trace_critical_records_lost_total{job="hft-engine",instance="engine:9090",reason="full"}'
+        values: "0 0 1x30"
+      - series: 'trace_critical_records_lost_total{job="hft-engine",instance="engine:9090",reason="write"}'
+        values: "0x32"
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: CriticalTraceRecordLost
+        exp_alerts: []
+      - eval_time: 45s
+        alertname: CriticalTraceRecordLost
+        exp_alerts:
+          - exp_labels: {severity: warning, job: hft-engine, instance: "engine:9090", reason: full}
+            exp_annotations:
+              summary: "Critical trace records lost (full)"
+              description: "The decision trace is incomplete: critical records were lost, reason full."
+      - eval_time: 7m
+        alertname: CriticalTraceRecordLost
+        exp_alerts: []

@@ -1,0 +1,176 @@
+# promtool unit tests for the alert path and for a feed that cannot log in.
+#
+#   AlertDeliveryFailing    Alertmanager gave up on a notification (alertmanager_notifications_failed_total)
+#   ScrapeTargetDown        must cover the alertmanager scrape job, or the series above can vanish unnoticed
+#   QuotePoolFullyLoggedOut no quote facade logged in for 15m, deliberately NOT gated on market_trading_hours_active
+#
+# Why the last one is not gated: on 2026-12-13 the production host lost all container egress while the engine kept
+# running. market_trading_hours_active is written only by the market-data watchdog while FeedState is CONNECTED, so
+# when the feed went down off-hours the gauge froze at 0 and every rule gated on `== 1` (FeedGapCritical,
+# QuoteFacadeLoggedOut, QuoteFacadeDataStalled, ...) stayed silent through the next session. Time of day is applied
+# by the Alertmanager route (taipei_off_hours mute), which does not depend on the engine.
+#
+# Run:  docker run --rm --entrypoint promtool -v "$PWD:/w:ro" -w /w \
+#         prom/prometheus:v2.55.1 test rules config/monitoring/alerts/alert_delivery_health_test.yaml
+#
+# Cost: every rule of rule_files is evaluated at every evaluation_interval step up to the largest eval_time of a
+# group (see rules_test.yaml). The longest group here is 20m.
+
+rule_files:
+  - rules.yaml
+  - slo_recording_rules.yaml
+  - replay_parity_alert.yml
+
+evaluation_interval: 1m
+
+tests:
+  # ── AlertDeliveryFailing ─────────────────────────────────────────────────────────────────────────────────────────
+  # alertmanager_notifications_failed_total{integration,reason} is created at 0 for every pair when Alertmanager starts
+  # (checked on prom/alertmanager:v0.27.0), so the first failed flush is a visible 0 -> 1 step. It moves once per
+  # flush that exhausted its retries, about once per group_interval while the receiver stays unreachable.
+  - interval: 1m
+    name: alert delivery failing fires once failures keep arriving for 10m
+    input_series:
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager", instance="alertmanager:9093", integration="webhook", reason="other"}'
+        values: "0 0 1+1x25"
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager", instance="alertmanager:9093", integration="webhook", reason="serverError"}'
+        values: "0+0x27"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AlertDeliveryFailing
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: AlertDeliveryFailing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              integration: webhook
+            exp_annotations:
+              summary: "Alertmanager is failing to deliver notifications (webhook)"
+              description: "Alertmanager gave up on a notification after retrying, repeatedly for 10m: firing alerts are NOT reaching the owner. Alertmanager, hft-bot and the Telegram call all run on the subhft_default Docker network, so lost container egress (2026-12-13: nftables flush ruleset removed Docker's NAT rules) fails every receiver at once while the host looks healthy. This alert cannot page through the path it watches: read it on the Prometheus /alerts page."
+              runbook_url: "docs/runbooks/TelegramAlertTriage.md#alert-delivery-failing"
+
+  - interval: 1m
+    name: alert delivery failing stays quiet for a healthy path and for one failed flush that recovers
+    input_series:
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager", instance="alertmanager:9093", integration="webhook", reason="other"}'
+        values: "0+0x27"
+      - series: 'alertmanager_notifications_failed_total{job="alertmanager", instance="alertmanager:9093", integration="email", reason="other"}'
+        values: "0 0 1+0x25"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: AlertDeliveryFailing
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: AlertDeliveryFailing
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: AlertDeliveryFailing
+        exp_alerts: []
+
+  # A scrape job nobody watches is the other way this alert goes dark: with the series gone the rule reads as healthy.
+  - interval: 1m
+    name: scrape target down covers the alertmanager job
+    input_series:
+      - series: 'up{job="alertmanager", instance="alertmanager:9093"}'
+        values: "0+0x20"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ScrapeTargetDown
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: ScrapeTargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: alertmanager
+              instance: alertmanager:9093
+            exp_annotations:
+              summary: "Scrape target alertmanager is down"
+              description: "alertmanager:9093 (job alertmanager) has been unscrapable for >10m; every alert on its metrics is silently empty until it is back."
+
+  # ── QuotePoolFullyLoggedOut ──────────────────────────────────────────────────────────────────────────────────────
+  # The 2026-12-13 shape: every facade logged out, and market_trading_hours_active frozen at its last value (0, because the
+  # feed went down on a Sunday afternoon). The rule must fire anyway.
+  - interval: 1m
+    name: quote pool fully logged out fires with the trading-hours gauge frozen at 0
+    input_series:
+      - series: 'hft_quote_conn_logged_in{job="hft-engine", instance="hft-engine:9090", conn_id="0"}'
+        values: "0+0x20"
+      - series: 'hft_quote_conn_logged_in{job="hft-engine", instance="hft-engine:9090", conn_id="1"}'
+        values: "0+0x20"
+      - series: 'hft_quote_conn_logged_in{job="hft-engine", instance="hft-engine:9090", conn_id="2"}'
+        values: "0+0x20"
+      - series: 'hft_quote_conn_logged_in{job="hft-engine", instance="hft-engine:9090", conn_id="3"}'
+        values: "0+0x20"
+      - series: 'market_trading_hours_active{job="hft-engine", instance="hft-engine:9090"}'
+        values: "0+0x20"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: QuotePoolFullyLoggedOut
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: QuotePoolFullyLoggedOut
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "No quote connection has been logged in for 15m"
+              description: "hft_quote_conn_logged_in is 0 on every quote facade: the feed cannot log in to the broker, so no quotes arrive. Not gated on market_trading_hours_active, which freezes while the feed is down; the Alertmanager critical route mutes it outside TAIFEX sessions. Check container egress first (every container on subhft_default lost it on 2026-12-13), then the broker login errors in the engine log."
+              runbook_url: "docs/runbooks/feed-reconnect.md"
+
+  - interval: 1m
+    name: quote pool fully logged out also fires inside trading hours
+    input_series:
+      - series: 'hft_quote_conn_logged_in{job="hft-engine", instance="hft-engine:9090", conn_id="0"}'
+        values: "0+0x20"
+      - series: 'hft_quote_conn_logged_in{job="hft-engine", instance="hft-engine:9090", conn_id="1"}'
+        values: "0+0x20"
+      - series: 'market_trading_hours_active{job="hft-engine", instance="hft-engine:9090"}'
+        values: "1+0x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: QuotePoolFullyLoggedOut
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "No quote connection has been logged in for 15m"
+              description: "hft_quote_conn_logged_in is 0 on every quote facade: the feed cannot log in to the broker, so no quotes arrive. Not gated on market_trading_hours_active, which freezes while the feed is down; the Alertmanager critical route mutes it outside TAIFEX sessions. Check container egress first (every container on subhft_default lost it on 2026-12-13), then the broker login errors in the engine log."
+              runbook_url: "docs/runbooks/feed-reconnect.md"
+
+  - interval: 1m
+    name: quote pool fully logged out stays quiet while one facade is logged in or the outage is short
+    input_series:
+      # one of three facades up for the whole run: QuoteFacadeLoggedOut's job, not this one
+      - series: 'hft_quote_conn_logged_in{job="hft-engine", instance="hft-engine:9090", conn_id="0"}'
+        values: "1+0x20"
+      - series: 'hft_quote_conn_logged_in{job="hft-engine", instance="hft-engine:9090", conn_id="1"}'
+        values: "0+0x20"
+      - series: 'hft_quote_conn_logged_in{job="hft-engine", instance="hft-engine:9090", conn_id="2"}'
+        values: "0+0x20"
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: QuotePoolFullyLoggedOut
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: QuotePoolFullyLoggedOut
+        exp_alerts: []
+
+  - interval: 1m
+    name: quote pool fully logged out stays quiet when the pool is back before 15m
+    input_series:
+      - series: 'hft_quote_conn_logged_in{job="hft-engine", instance="hft-engine:9090", conn_id="0"}'
+        values: "0x9 1x15"
+      - series: 'hft_quote_conn_logged_in{job="hft-engine", instance="hft-engine:9090", conn_id="1"}'
+        values: "0x9 1x15"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: QuotePoolFullyLoggedOut
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: QuotePoolFullyLoggedOut
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: QuotePoolFullyLoggedOut
+        exp_alerts: []

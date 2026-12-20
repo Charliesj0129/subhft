@@ -449,6 +449,7 @@ class PlatformDegradeController:
         return True
 
     def allow_intent(self, *, intent_type: IntentType | int | str, opens_risk: bool) -> bool:
+        """While reduce-only, an intent type this gate cannot classify is refused: it fails closed."""
         if self._shadow_mode:
             return True
         normalized_intent = self._normalize_intent_type(intent_type)
@@ -458,7 +459,7 @@ class PlatformDegradeController:
             return True
         if normalized_intent == IntentType.NEW:
             return not opens_risk
-        return True
+        return False
 
     def update_reference_positions(self, *, local_map: dict[str, int], broker_map: dict[str, int]) -> None:
         reference_positions: dict[str, int] = {}

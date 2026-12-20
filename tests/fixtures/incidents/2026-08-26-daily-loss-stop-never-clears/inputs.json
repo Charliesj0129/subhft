@@ -1,0 +1,52 @@
+{
+  "strategy_id": "R47_MAKER_TMF",
+  "symbol": "TMFI6",
+  "limits": {
+    "global_defaults": {
+      "max_daily_loss": 500000000
+    },
+    "intraday_pnl": {
+      "scope": "global",
+      "soft_limit_ntd": 500,
+      "hard_limit_ntd": 1000,
+      "peak_drawdown_pct": 0.4,
+      "soft_recovery_ntd": 300,
+      "drawdown_recovery_pct": 0.2,
+      "soft_limit_cooldown_s": 60,
+      "peak_drawdown_min_peak_ntd": 700,
+      "price_scale": 10000,
+      "point_value": 10
+    }
+  },
+  "trip": {
+    "at_utc": "2026-08-26T14:24:35+00:00",
+    "realized_ntd": -1100
+  },
+  "ticks": [
+    {
+      "at_utc": "2026-08-26T14:24:36+00:00",
+      "unrealized_ntd": 0
+    },
+    {
+      "at_utc": "2026-08-26T20:59:59+00:00",
+      "unrealized_ntd": 0
+    },
+    {
+      "at_utc": "2026-08-26T21:00:01+00:00",
+      "unrealized_ntd": 0
+    },
+    {
+      "at_utc": "2026-08-26T21:30:00+00:00",
+      "unrealized_ntd": 0
+    },
+    {
+      "at_utc": "2026-08-27T17:30:00+00:00",
+      "unrealized_ntd": 0
+    }
+  ],
+  "boundary_utc": "2026-08-26T21:00:00+00:00",
+  "retained_config": "limits: the soft and hard stop, recovery and cooldown are the public source defaults (500, 1000, 300 NTD, 60 s); the peak rule keeps its 0.4 and 0.2 ratios and a minimum peak of 700 NTD; the production amounts are not kept",
+  "minimised_inputs": [
+    "the mark-to-market feed is modelled as a flat, complete valuation each tick; the position and prices of the day are not retained"
+  ]
+}

@@ -1,0 +1,238 @@
+# promtool unit tests for the 14 recording rules of rules.yaml and slo_recording_rules.yaml: each recorded series is queried
+# with promql_expr_test and compared with a value worked out by hand from the input buckets and counters.
+#
+# Run:  make alert-rules-test
+
+rule_files:
+  - rules.yaml
+  - slo_recording_rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    name: "place and cancel order latency quantiles are recorded per stage in milliseconds"
+    input_series:
+      - series: 'pipeline_latency_ns_bucket{le="1000000",stage="api_place_order"}'
+        values: "0 90000+0x4"
+      - series: 'pipeline_latency_ns_bucket{le="5000000",stage="api_place_order"}'
+        values: "0 171000+0x4"
+      - series: 'pipeline_latency_ns_bucket{le="10000000",stage="api_place_order"}'
+        values: "0 180000+0x4"
+      - series: 'pipeline_latency_ns_bucket{le="+Inf",stage="api_place_order"}'
+        values: "0 180000+0x4"
+      - series: 'pipeline_latency_ns_bucket{le="1000000",stage="api_cancel_order"}'
+        values: "0 72000+0x4"
+      - series: 'pipeline_latency_ns_bucket{le="5000000",stage="api_cancel_order"}'
+        values: "0 144000+0x4"
+      - series: 'pipeline_latency_ns_bucket{le="10000000",stage="api_cancel_order"}'
+        values: "0 180000+0x4"
+      - series: 'pipeline_latency_ns_bucket{le="+Inf",stage="api_cancel_order"}'
+        values: "0 180000+0x4"
+    promql_expr_test:
+      - expr: order:api_place_order_latency:p50_ms
+        eval_time: 3m
+        exp_samples:
+          - labels: 'order:api_place_order_latency:p50_ms'
+            value: 1
+      - expr: order:api_place_order_latency:p95_ms
+        eval_time: 3m
+        exp_samples:
+          - labels: 'order:api_place_order_latency:p95_ms'
+            value: 5
+      - expr: order:api_place_order_latency:p99_ms
+        eval_time: 3m
+        exp_samples:
+          - labels: 'order:api_place_order_latency:p99_ms'
+            value: 9
+      - expr: order:api_cancel_order_latency:p50_ms
+        eval_time: 3m
+        exp_samples:
+          - labels: 'order:api_cancel_order_latency:p50_ms'
+            value: 2
+      - expr: order:api_cancel_order_latency:p95_ms
+        eval_time: 3m
+        exp_samples:
+          - labels: 'order:api_cancel_order_latency:p95_ms'
+            value: 8.75
+      - expr: order:api_cancel_order_latency:p99_ms
+        eval_time: 3m
+        exp_samples:
+          - labels: 'order:api_cancel_order_latency:p99_ms'
+            value: 9.75
+
+  - interval: 1m
+    name: "order api latency over 500 ms and over 1 s is the count rate minus the bucket rate"
+    input_series:
+      - series: 'pipeline_latency_ns_count{stage="api_place_order"}'
+        values: "0 1800+0x4"
+      - series: 'pipeline_latency_ns_count{stage="api_cancel_order"}'
+        values: "0 1800+0x4"
+      - series: 'pipeline_latency_ns_count{stage="normalize"}'
+        values: "0 1800+0x4"
+      - series: 'pipeline_latency_ns_bucket{stage="api_place_order",le="5e+08"}'
+        values: "0 900+0x4"
+      - series: 'pipeline_latency_ns_bucket{stage="api_cancel_order",le="5e+08"}'
+        values: "0 900+0x4"
+      - series: 'pipeline_latency_ns_bucket{stage="api_place_order",le="1e+09"}'
+        values: "0 1350+0x4"
+      - series: 'pipeline_latency_ns_bucket{stage="api_cancel_order",le="1e+09"}'
+        values: "0 1350+0x4"
+    promql_expr_test:
+      - expr: order:api_latency_over_500ms:rate30m
+        eval_time: 3m
+        exp_samples:
+          - labels: 'order:api_latency_over_500ms:rate30m'
+            value: 1
+      - expr: order:api_latency_over_1s:rate30m
+        eval_time: 3m
+        exp_samples:
+          - labels: 'order:api_latency_over_1s:rate30m'
+            value: 0.5
+
+  - interval: 1m
+    name: "feed availability is 1 while events arrive"
+    input_series:
+      - series: 'feed_events_total{symbol="TXFL6"}'
+        values: "0+10x7"
+    promql_expr_test:
+      - expr: slo:feed_availability:ratio_rate5m
+        eval_time: 6m
+        exp_samples:
+          - labels: 'slo:feed_availability:ratio_rate5m'
+            value: 1
+
+  - interval: 1m
+    name: "feed availability is 0 when no event arrived in 5m"
+    input_series:
+      - series: 'feed_events_total{symbol="TXFL6"}'
+        values: "10+0x7"
+    promql_expr_test:
+      - expr: slo:feed_availability:ratio_rate5m
+        eval_time: 6m
+        exp_samples:
+          - labels: 'slo:feed_availability:ratio_rate5m'
+            value: 0
+
+  - interval: 1m
+    name: "order success is the share of actions among actions and rejects"
+    input_series:
+      - series: 'order_actions_total{action="place"}'
+        values: "0 1800+0x4"
+      - series: 'order_reject_total{reason="price"}'
+        values: "0 1800+0x4"
+    promql_expr_test:
+      - expr: slo:order_success:ratio_rate5m
+        eval_time: 3m
+        exp_samples:
+          - labels: 'slo:order_success:ratio_rate5m'
+            value: 0.5
+      - expr: slo:order_success:ratio_rate30m
+        eval_time: 3m
+        exp_samples:
+          - labels: 'slo:order_success:ratio_rate30m'
+            value: 0.5
+
+  - interval: 1m
+    name: "order success is 0 when nothing was ordered"
+    input_series:
+      - series: 'order_actions_total{action="place"}'
+        values: "7+0x4"
+      - series: 'order_reject_total{reason="price"}'
+        values: "7+0x4"
+    promql_expr_test:
+      - expr: slo:order_success:ratio_rate5m
+        eval_time: 3m
+        exp_samples:
+          - labels: 'slo:order_success:ratio_rate5m'
+            value: 0
+      - expr: slo:order_success:ratio_rate30m
+        eval_time: 3m
+        exp_samples:
+          - labels: 'slo:order_success:ratio_rate30m'
+            value: 0
+
+  - interval: 1m
+    name: "one action in the window is a ratio of 1 on both windows"
+    input_series:
+      - series: 'order_actions_total{action="place"}'
+        values: "0 1+0x4"
+      - series: 'order_reject_total{reason="price"}'
+        values: "0+0x4"
+    promql_expr_test:
+      - expr: slo:order_success:ratio_rate5m
+        eval_time: 3m
+        exp_samples:
+          - labels: 'slo:order_success:ratio_rate5m'
+            value: 1
+      - expr: slo:order_success:ratio_rate30m
+        eval_time: 3m
+        exp_samples:
+          - labels: 'slo:order_success:ratio_rate30m'
+            value: 1
+
+  - interval: 1m
+    name: "recorder success is 1 minus failures over flushed batches"
+    input_series:
+      - series: 'recorder_failures_total'
+        values: "0 150+0x4"
+      - series: 'recorder_batches_flushed_total'
+        values: "0 300+0x4"
+    promql_expr_test:
+      - expr: slo:recorder_success:ratio_rate5m
+        eval_time: 3m
+        exp_samples:
+          - labels: 'slo:recorder_success:ratio_rate5m'
+            value: 0.5
+
+  - interval: 1m
+    name: "recorder success is 1 when nothing flushed or failed"
+    input_series:
+      - series: 'recorder_failures_total'
+        values: "0+0x4"
+      - series: 'recorder_batches_flushed_total'
+        values: "0+0x4"
+    promql_expr_test:
+      - expr: slo:recorder_success:ratio_rate5m
+        eval_time: 3m
+        exp_samples:
+          - labels: 'slo:recorder_success:ratio_rate5m'
+            value: 1
+
+  - interval: 1m
+    name: "normalize latency p99 is recorded in microseconds from the normalize stage only"
+    input_series:
+      - series: 'pipeline_latency_ns_bucket{le="10000",stage="normalize"}'
+        values: "0 98+0x4"
+      - series: 'pipeline_latency_ns_bucket{le="100000",stage="normalize"}'
+        values: "0 100+0x4"
+      - series: 'pipeline_latency_ns_bucket{le="+Inf",stage="normalize"}'
+        values: "0 100+0x4"
+      - series: 'pipeline_latency_ns_bucket{le="10000",stage="api_place_order"}'
+        values: "0 0+0x4"
+      - series: 'pipeline_latency_ns_bucket{le="100000",stage="api_place_order"}'
+        values: "0 0+0x4"
+      - series: 'pipeline_latency_ns_bucket{le="+Inf",stage="api_place_order"}'
+        values: "0 100+0x4"
+    promql_expr_test:
+      - expr: slo:normalize_latency_p99_us
+        eval_time: 3m
+        exp_samples:
+          - labels: 'slo:normalize_latency_p99_us'
+            value: 55
+
+  - interval: 1m
+    name: "end to end order latency p95 is recorded in milliseconds"
+    input_series:
+      - series: 'e2e_order_latency_ns_bucket{le="1000000"}'
+        values: "0 90+0x4"
+      - series: 'e2e_order_latency_ns_bucket{le="10000000"}'
+        values: "0 100+0x4"
+      - series: 'e2e_order_latency_ns_bucket{le="+Inf"}'
+        values: "0 100+0x4"
+    promql_expr_test:
+      - expr: slo:e2e_order_latency:p95_ms_rate5m
+        eval_time: 3m
+        exp_samples:
+          - labels: 'slo:e2e_order_latency:p95_ms_rate5m'
+            value: 5.5

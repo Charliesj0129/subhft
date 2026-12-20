@@ -1,0 +1,45 @@
+{
+  "strategy_id": "R47_MAKER_TMF",
+  "symbol": "TMFI6",
+  "limits": {
+    "global_defaults": {
+      "max_daily_loss": 500000000
+    },
+    "intraday_pnl": {
+      "scope": "global",
+      "soft_limit_ntd": 500,
+      "hard_limit_ntd": 1000,
+      "peak_drawdown_pct": 0.4,
+      "soft_recovery_ntd": 300,
+      "drawdown_recovery_pct": 0.2,
+      "soft_limit_cooldown_s": 60,
+      "peak_drawdown_min_peak_ntd": 700,
+      "price_scale": 10000,
+      "point_value": 10
+    }
+  },
+  "sequence": [
+    {
+      "event": "mark_to_market",
+      "unrealized_ntd": 400
+    },
+    {
+      "event": "intent"
+    },
+    {
+      "event": "closing_fill",
+      "realized_ntd": 450
+    },
+    {
+      "event": "intent"
+    },
+    {
+      "event": "mark_to_market",
+      "unrealized_ntd": 0
+    },
+    {
+      "event": "intent"
+    }
+  ],
+  "retained_config": "limits: the soft and hard stop, recovery and cooldown are the public source defaults (500, 1000, 300 NTD, 60 s); the peak rule keeps its 0.4 and 0.2 ratios and a minimum peak of 700 NTD; the production amounts are not kept"
+}

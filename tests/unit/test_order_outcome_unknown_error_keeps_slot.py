@@ -96,7 +96,7 @@ def _adapter(tmp_config: str, *, place_order: Any) -> OrderAdapter:
     adapter._add_to_dlq = AsyncMock()
     adapter._audit_writer = MagicMock()
     adapter.set_rejection_sink(asyncio.Queue(maxsize=64))
-    adapter._api_timeout_s = 0.05
+    adapter._api_timeout_s = 0.5
     return adapter
 
 

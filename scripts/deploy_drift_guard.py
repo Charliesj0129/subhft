@@ -17,6 +17,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import deploy_drift_host as host_check
+
+DEFAULT_HOST_MANIFEST = "ops/deploy_drift/approved_drift.yaml"
+
 STATUS_PASS = "pass"
 STATUS_WARN = "warn"
 STATUS_FAIL = "fail"
@@ -566,9 +572,7 @@ def _write_check_markdown(report: dict[str, Any], path: Path) -> None:
     lines.append("| id | status | severity | message |")
     lines.append("|---|---|---|---|")
     for c in report.get("checks", []):
-        lines.append(
-            f"| `{c.get('id')}` | `{c.get('status')}` | `{c.get('severity')}` | {c.get('message')} |"
-        )
+        lines.append(f"| `{c.get('id')}` | `{c.get('status')}` | `{c.get('severity')}` | {c.get('message')} |")
     lines.append("")
     lines.append("## Runtime Drift")
     lines.append("")
@@ -820,6 +824,42 @@ def _run_prepare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_host_check(args: argparse.Namespace) -> int:
+    """Compare the production host with a commit, read-only. Exit 0 clean, 1 uncontrolled drift, 2 unknown state."""
+    project_root = Path(args.project_root).resolve()
+    manifest_path = Path(args.manifest)
+    config = host_check.HostCheckConfig(
+        repo_root=project_root,
+        commit=args.commit,
+        manifest_path=manifest_path if manifest_path.is_absolute() else project_root / manifest_path,
+        ssh_host=args.ssh_host,
+        ssh_options=tuple(args.ssh_option),
+        remote_root=args.remote_root,
+        compose_file=args.compose_file,
+        window_minutes=args.ledger_window_minutes,
+        timeout_s=args.timeout,
+    )
+    replay = None
+    if args.replay:
+        try:
+            replay = json.loads(Path(args.replay).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"[drift] cannot read capture {args.replay}: {exc}", file=sys.stderr)
+            return host_check.EXIT_UNKNOWN
+    result = host_check.run_host_check(config, dt.datetime.now(dt.timezone.utc), replay=replay)
+    print(json.dumps(result.report, indent=2, sort_keys=True, ensure_ascii=False))
+    stem = Path(args.output_dir) / "host_checks" / f"host_check_{_stamp()}"
+    try:
+        _write_json(stem.with_suffix(".json"), result.report)
+        if replay is None and result.capture is not None:
+            _write_json(stem.with_suffix(".capture.json"), result.capture)
+    except OSError as exc:
+        print(f"[drift] cannot write the report under {args.output_dir}: {exc}", file=sys.stderr)
+        return host_check.EXIT_UNKNOWN
+    print(f"[drift] host check {result.report['status']}: {stem.with_suffix('.json')}", file=sys.stderr)
+    return result.exit_code
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Deployment drift checker and pre-sync artifact helper")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -880,6 +920,31 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Actually create rollback tag and branch",
     )
 
+    hostcheck = sub.add_parser(
+        "host-check",
+        help="Read-only: compare the production host with a commit over ssh (exit 0 clean, 1 drift, 2 unknown)",
+    )
+    hostcheck.add_argument("--commit", required=True, help="Commit-ish the host is expected to match")
+    hostcheck.add_argument("--project-root", default=".", help="Repository holding the commit")
+    hostcheck.add_argument("--output-dir", default="outputs/deploy_guard", help="Output directory")
+    hostcheck.add_argument("--manifest", default=DEFAULT_HOST_MANIFEST, help="Approved-drift manifest")
+    hostcheck.add_argument(
+        "--ssh-host", default=host_check.DEFAULT_SSH_HOST, help="ssh destination, as in 'ssh theshow'"
+    )
+    hostcheck.add_argument(
+        "--ssh-option", action="append", default=[], help="Extra ssh option placed before the host (repeatable)"
+    )
+    hostcheck.add_argument("--remote-root", default=host_check.DEFAULT_REMOTE_ROOT, help="Repository path on the host")
+    hostcheck.add_argument("--compose-file", default=host_check.DEFAULT_COMPOSE_FILE, help="Compose file the host runs")
+    hostcheck.add_argument(
+        "--ledger-window-minutes",
+        type=int,
+        default=host_check.DEFAULT_LEDGER_WINDOW_MINUTES,
+        help="A ledger row accounts for files modified up to this long before it",
+    )
+    hostcheck.add_argument("--timeout", type=int, default=host_check.DEFAULT_SSH_TIMEOUT_S, help="Seconds per ssh call")
+    hostcheck.add_argument("--replay", default=None, help="Evaluate a saved capture JSON instead of calling ssh")
+
     return parser
 
 
@@ -891,6 +956,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_check(args)
     if args.command == "prepare":
         return _run_prepare(args)
+    if args.command == "host-check":
+        return _run_host_check(args)
     raise ValueError(args.command)
 
 

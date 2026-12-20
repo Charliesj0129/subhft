@@ -9,6 +9,7 @@ prometheus_client and the text exposition format name them, not from any string 
 from __future__ import annotations
 
 import ast
+import posixpath
 import re
 from pathlib import Path
 
@@ -23,6 +24,8 @@ EXTERNAL_SERIES = {
     "up": "Prometheus scrape status",
     "node_filesystem_avail_bytes": "node-exporter",
     "node_filesystem_size_bytes": "node-exporter",
+    "node_textfile_mtime_seconds": "node-exporter textfile collector (docker-compose.yml sets --collector.textfile.directory)",
+    "alertmanager_notifications_failed_total": "Alertmanager, scraped by the prometheus.yml job alertmanager",
 }
 KNOWN_DARK_READS: dict[tuple[str, str], str] = {}
 
@@ -476,3 +479,71 @@ def test_unwritten_collector_check_reports_a_registered_but_untouched_counter() 
     assert unwritten_alert_reads(rules, collectors, attribute_uses([registry, writer])) == [
         "MetricsRegistry.orphan_total is read by A but no code ever touches it"
     ]
+
+
+COMPOSE_FILES = ("docker-compose.yml", "docker-compose.prod.locked.yml")
+_TEXTFILE_FLAG = "--collector.textfile.directory="
+_TEXTFILE_SELECTOR = re.compile(r"node_textfile_mtime_seconds\s*\{([^}]*)\}")
+_FILE_MATCHER = re.compile(r'\bfile\s*(=~|!~|!=|=)\s*"([^"]*)"')
+
+
+def textfile_directory(compose: Path) -> str:
+    command = yaml.safe_load(compose.read_text(encoding="utf-8"))["services"]["node-exporter"]["command"]
+    directories = [arg[len(_TEXTFILE_FLAG) :] for arg in command if str(arg).startswith(_TEXTFILE_FLAG)]
+    assert len(directories) == 1, f"{compose.name}: node-exporter must set {_TEXTFILE_FLAG} exactly once"
+    return directories[0]
+
+
+def textfile_label_findings(source: str, text: str, directory: str) -> list[str]:
+    findings = []
+    for selector in _TEXTFILE_SELECTOR.findall(text):
+        for operator, value in _FILE_MATCHER.findall(selector):
+            if operator != "=" or posixpath.dirname(value) != directory or posixpath.basename(value) == "":
+                findings.append(
+                    f"{source}: node_textfile_mtime_seconds file{operator}{value!r} is not an exact path directly under {directory}"
+                )
+    return findings
+
+
+def textfile_selector_texts(alerts_dir: Path) -> list[tuple[str, str]]:
+    texts = [
+        (f"{rule['_file']}:{rule.get('alert') or rule.get('record')}", str(rule.get("expr", "")))
+        for rule in _rules(alerts_dir)
+    ]
+    for path in sorted(alerts_dir.glob("*_test.yaml")):
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for group in doc.get("tests", []) or []:
+            for item in group.get("input_series", []) or []:
+                texts.append((f"{path.name}:{group.get('name')}", str(item.get("series", ""))))
+    return texts
+
+
+def test_both_compose_files_give_node_exporter_the_same_textfile_directory() -> None:
+    directories = {name: textfile_directory(REPO_ROOT / name) for name in COMPOSE_FILES}
+    assert len(set(directories.values())) == 1, directories
+    assert next(iter(directories.values())).startswith("/")
+
+
+def test_textfile_mtime_selectors_name_the_full_path_node_exporter_reports() -> None:
+    directory = textfile_directory(REPO_ROOT / "docker-compose.yml")
+    texts = textfile_selector_texts(RULE_DIR)
+    selectors = [source for source, text in texts if _TEXTFILE_SELECTOR.search(text)]
+    assert any(source.startswith("replay_parity_alert.yml:") for source in selectors)
+    assert any(source.startswith("replay_parity_gap_test.yaml:") for source in selectors)
+    findings = [finding for source, text in texts for finding in textfile_label_findings(source, text, directory)]
+    assert findings == []
+
+
+def test_a_textfile_label_that_is_not_the_full_path_is_reported() -> None:
+    directory = "/var/lib/node-exporter/textfile"
+    good = 'time() - node_textfile_mtime_seconds{file="/var/lib/node-exporter/textfile/a.prom"} > 1'
+    assert textfile_label_findings("good", good, directory) == []
+    for bad in (
+        'node_textfile_mtime_seconds{file="a.prom"}',
+        'node_textfile_mtime_seconds{file="/var/lib/node_exporter/textfile_collector/a.prom"}',
+        'node_textfile_mtime_seconds{file="/var/lib/node-exporter/textfile/sub/a.prom"}',
+        'node_textfile_mtime_seconds{file="/var/lib/node-exporter/textfile/"}',
+        'node_textfile_mtime_seconds{file=~".*a.prom"}',
+        'node_textfile_mtime_seconds{job="x", file!="/var/lib/node-exporter/textfile/a.prom"}',
+    ):
+        assert len(textfile_label_findings("bad", bad, directory)) == 1, bad

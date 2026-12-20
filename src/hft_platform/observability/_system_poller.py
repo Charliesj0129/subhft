@@ -10,10 +10,14 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any
 
+from structlog import get_logger
+
 if TYPE_CHECKING:
     from hft_platform.observability.metrics import MetricsRegistry
 
 __all__ = ["SystemPoller"]
+
+logger = get_logger("observability.system_poller")
 
 
 class SystemPoller:
@@ -50,6 +54,6 @@ class SystemPoller:
                     cpu_gauge.set(psutil.cpu_percent())
                 if mem_gauge is not None:
                     mem_gauge.set(psutil.virtual_memory().percent)
-            except Exception as _exc:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("system_poll_failed", error_type=type(exc).__name__, error=str(exc))
             time.sleep(self._interval_s)

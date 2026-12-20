@@ -88,7 +88,11 @@ class PositionFlattener:
         symbols: list[str],
         positions: dict[str, int],
     ) -> FlattenResult:
-        """Core flatten logic: cancel pending, then close all positions."""
+        """Cancel pending orders, then close every position.
+
+        A failed submit is retried once; a symbol whose retry succeeds counts as partly
+        closed. A symbol whose intent could not even be built sent nothing and failed.
+        """
         result = FlattenResult()
 
         try:
@@ -124,10 +128,10 @@ class PositionFlattener:
                         result.submitted += 1
                     except Exception as e:
                         logger.error("flatten_symbol_failed", symbol=symbol, error=str(e))
-                        # Retry once
                         try:
-                            if intent is not None:
-                                await self._submit_intent(intent)
+                            if intent is None:
+                                raise RuntimeError("flatten intent could not be built") from e
+                            await self._submit_intent(intent)
                             result.partially_closed += 1
                         except Exception:
                             result.failed += 1

@@ -135,6 +135,12 @@ reason = "runs on every commit at the pre-commit commit-msg stage; CI sees squas
 script = "scripts/check_agent_docs.py"
 ci = true
 
+[gate.critical-tests-check]
+script = "scripts/critical_tests.py"
+ci = true
+via = "test-critical"
+tests = ["tests/unit/test_critical_tests.py"]
+
 [gate.ci-parity-check]
 script = "scripts/check_ci_local_parity.py"
 ci = true

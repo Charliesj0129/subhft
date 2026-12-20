@@ -1009,8 +1009,6 @@ def _resolve_session_window(
 
     if start is not None:
         end = now if now > start else (start + default_delta)
-        if end <= start:
-            end = start + default_delta
         return start, end
 
     if end is not None:

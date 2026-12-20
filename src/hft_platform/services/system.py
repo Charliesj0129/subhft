@@ -185,6 +185,31 @@ def _mtm_repeat_ticks_from_env() -> int:
     return max(0, value)
 
 
+def _reduced_on_the_same_side(initial: int, remaining: int) -> bool:
+    """A partial flatten: smaller and still on the same side. A position that crossed over was not flattened."""
+    return abs(remaining) < abs(initial) and (remaining > 0) == (initial > 0)
+
+
+def _start_fault_detector(system: Any) -> None:
+    """Start the observe-only critical fault detector; a failure here never stops the engine."""
+    system._fault_detector = None
+    try:
+        from hft_platform.observability.fault_detector import build_fault_detector
+
+        detector = build_fault_detector(system, asyncio.get_running_loop())
+        if detector is not None:
+            detector.start()
+            system._fault_detector = detector
+    except Exception as exc:
+        logger.error("critical_fault_detector_unavailable", error_type=type(exc).__name__, error=str(exc))
+
+
+def _stop_fault_detector(system: Any) -> None:
+    detector = getattr(system, "_fault_detector", None)
+    if detector is not None:
+        detector.stop()
+
+
 def _bind_hotpath_recovery(system: Any) -> None:
     """Couple an enforcing hot path to automatic recovery; a shadow hot path is a pure observer and is never bound."""
     from hft_platform.hotpath.assembly import MODE_ENFORCE
@@ -707,7 +732,7 @@ class HFTSystem:
             remaining.setdefault(sym, net.get(sym, 0))
         if (remaining or unacked) and timebase.now_ns() < self._operator_flatten_deadline_ns:
             return
-        partial = sorted(sym for sym, qty in remaining.items() if abs(qty) < abs(initial[sym]))
+        partial = sorted(sym for sym, qty in remaining.items() if _reduced_on_the_same_side(initial[sym], qty))
         failed = sorted(sym for sym in remaining if sym not in partial)
         request_id = self._operator_flatten_request_id
         if unacked:
@@ -926,6 +951,7 @@ class HFTSystem:
         # container restart policy recovers a spinning/hung loop). Constructed
         # and started in run(); referenced by stop_async() for clean teardown.
         self._loop_watchdog: LoopStallWatchdog | None = None
+        self._fault_detector: Any = None
         self._recorder_seen_tick = False
         self._recorder_seen_bidask = False
         self._md_record_direct = os.getenv("HFT_MD_RECORD_DIRECT", "1").lower() not in {"0", "false", "no", "off"}
@@ -1476,6 +1502,7 @@ class HFTSystem:
             # it is a measurement, and a measurement dying must never HALT the
             # platform. It is cancelled with the rest of self.tasks on shutdown.
             self._start_service("loop_probe", self._probe_event_loop_lag())
+            _start_fault_detector(self)
 
             # Start Monitor/Supervisor Loop
             await self._supervise()
@@ -3240,6 +3267,7 @@ class HFTSystem:
     async def stop_async(self):
         """Async stop with proper task cleanup."""
         self.running = False
+        _stop_fault_detector(self)
         # Stop the stall watchdog first so an intentional, possibly slow
         # shutdown drain below is never mistaken for a loop stall and killed.
         _watchdog = getattr(self, "_loop_watchdog", None)
@@ -3453,6 +3481,7 @@ class HFTSystem:
     def stop(self):
         """Synchronous stop (schedules async cleanup if loop is running)."""
         self.running = False
+        _stop_fault_detector(self)
         _watchdog = getattr(self, "_loop_watchdog", None)
         if _watchdog is not None:
             _watchdog.stop()

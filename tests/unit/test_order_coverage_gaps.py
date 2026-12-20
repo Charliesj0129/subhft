@@ -227,7 +227,7 @@ async def test_sweep_stale_live_orders_evicts_expired_entries(tmp_config):
     """sweep_stale_live_orders evicts entries older than TTL."""
     adapter = _make_adapter(tmp_config)
     adapter._live_orders_ttl_s = 60.0
-    adapter._live_orders_last_sweep_s = 0.0  # force sweep
+    adapter._live_orders_last_sweep_s = float("-inf")  # force sweep
 
     old_ts = time.monotonic() - 120.0  # 2 minutes ago, past TTL
     adapter._live_orders_inserted_at["stale_key"] = old_ts
@@ -259,7 +259,7 @@ async def test_sweep_stale_live_orders_rate_limited(tmp_config):
 async def test_sweep_stale_live_orders_prunes_orphaned_timestamps(tmp_config):
     """Orphaned _live_orders_inserted_at entries (key not in live_orders) are pruned."""
     adapter = _make_adapter(tmp_config)
-    adapter._live_orders_last_sweep_s = 0.0  # force sweep
+    adapter._live_orders_last_sweep_s = float("-inf")  # force sweep
 
     # Orphan: timestamp exists but not in live_orders
     adapter._live_orders_inserted_at["orphan_key"] = time.monotonic()
@@ -285,7 +285,7 @@ async def test_sweep_stale_live_orders_over_hard_cap_keeps_live_orders_and_refus
     sink: asyncio.Queue = asyncio.Queue()
     adapter.set_rejection_sink(sink)
     adapter._live_orders_max_size = 3
-    adapter._live_orders_last_sweep_s = 0.0
+    adapter._live_orders_last_sweep_s = float("-inf")
     adapter._live_orders_ttl_s = 9999.0
 
     now = time.monotonic()
@@ -322,7 +322,7 @@ async def test_sweep_stale_live_orders_over_hard_cap_keeps_live_orders_and_refus
 async def test_sweep_stale_live_orders_clears_expired_pending_fill(tmp_config):
     """Orphaned pending-fill entries past TTL are evicted during sweep."""
     adapter = _make_adapter(tmp_config)
-    adapter._live_orders_last_sweep_s = 0.0
+    adapter._live_orders_last_sweep_s = float("-inf")
     adapter._pending_fill_ttl_s = 60.0
 
     # Register a pending fill entry that has expired

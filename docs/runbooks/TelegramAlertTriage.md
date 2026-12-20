@@ -23,6 +23,7 @@ Primary alerts in this incident class:
 | `FeatureQualityFlagsSpike` | Feature pipeline emitted partial or degraded quality flags. | Usually input/feed quality risk |
 | `AlphaSignalSilent` | A strategy stopped emitting alpha signals after it had emitted before. | Strategy liveness risk |
 | `HostDiskSpaceCritical` | Node exporter host filesystem signal crossed threshold. | Host operations risk |
+| `AlertDeliveryFailing` | Alertmanager is giving up on notifications: firing alerts are not reaching Telegram. | Alerting surface down: treat every other alert as unseen |
 
 ## Safety Rules
 
@@ -110,6 +111,64 @@ Expected result after successful rearm:
 platform_reduce_only_active 0.0
 manual_rearm_required{scope="platform"} 0.0
 ```
+
+## Alert Delivery Failing
+
+`AlertDeliveryFailing` (critical) fires when `alertmanager_notifications_failed_total` keeps rising for 10 minutes: Alertmanager
+retried and gave up on a notification, again and again. Also use this section when Prometheus shows firing alerts but
+Telegram has been silent for longer than a quiet market explains.
+
+What happened on 2026-12-13 (the reason this alert exists): a separate project's installer ran
+`systemctl enable --now nftables.service` on the production host. Ubuntu's `/etc/nftables.conf` begins with
+`flush ruleset`, which removed the NAT and FORWARD rules Docker had installed through iptables-nft. Every container on
+`subhft_default` (hft-engine, hft-bot, and the rest) then timed out on outbound TCP while the host itself was fine.
+Docker healthchecks stayed healthy (they probe localhost). Prometheus fired `ShioajiLoginFailuresDetected` and
+`PlatformReduceOnlyActive`, but Alertmanager reached hft-bot and hft-bot could not reach Telegram, so the bridge
+answered 503 and nobody was told for about 32 hours.
+
+First checks, read-only, from the production host:
+
+```bash
+curl -fsS http://localhost:9091/api/v1/alerts     # what Prometheus is firing right now
+curl -fsS http://localhost:9093/api/v2/alerts     # what Alertmanager is holding
+docker compose logs --tail=100 alertmanager | grep -i notify
+docker compose logs --tail=100 hft-bot | grep -iE 'telegram|webhook'
+docker compose exec hft-bot python -c "import socket; socket.create_connection(('api.telegram.org', 443), 5)"
+```
+
+Reading the result:
+
+| Evidence | Classification |
+|----------|----------------|
+| The connect from hft-bot times out, the same connect from the host works | Container egress lost. Compare the host's `nft list ruleset` with the Docker chains it should hold; `systemctl is-enabled nftables.service` shows whether something re-enabled the flush at boot. |
+| hft-bot answers 503, logs a Telegram API error | Telegram or token side, not the network. |
+| `dial tcp: lookup hft-bot` in the Alertmanager log | hft-bot is down or off the network. |
+
+Restoring egress is a host change (stop the flush, then let Docker re-create its rules, which a Docker daemon restart does
+and which restarts containers unless live-restore is enabled; not verified on this host). Do it with the owner, after
+setting a silence, like any deploy.
+
+What this alert cannot do, stated plainly:
+
+- **It cannot page through the path it watches.** Alertmanager, hft-bot and the Telegram call all run inside the same Docker
+  network, so the egress loss that breaks delivery also breaks the alert about it. It is visible on the Prometheus
+  `/alerts` page and reaches Telegram only after egress is back.
+- **The counter only moves when a delivery is attempted.** The critical and warning routes mute `taipei_off_hours`, so a
+  path that breaks while only muted alerts are firing (the 2026-12-13 outage began on a Sunday afternoon) shows no failure
+  until an unmuted alert tries to send. `AlertDeliveryFailing` itself is on the unmuted infrastructure route.
+- **It needs its inputs deployed.** The `alertmanager` scrape job in `config/monitoring/prometheus.yml` and the rule in
+  `config/monitoring/alerts/rules.yaml` must be on the host. The production `prometheus.yml` is host-authoritative: merge the
+  job into it, never overwrite it. Prometheus does not report a `rule_files` path that matches nothing, so after a deploy
+  read `/api/v1/rules` and `/api/v1/targets` and confirm `alertmanager` is a target and the alert is listed.
+
+### Out-of-band gap: needs an owner decision
+
+Nothing in this repository can tell the owner that the alert path itself is down, because every alert channel it has runs
+on the one Docker network. The usual fix is a dead-man's switch: an alert that is always firing, delivered to a service
+outside the platform that notifies when the heartbeat stops. For it to cover this failure it must leave the host through a
+path that does not depend on Docker's NAT, for example a host-level timer or cron job (not a container) that posts the
+heartbeat, or that queries Prometheus and calls Telegram directly. That adds a host crontab or systemd unit and an external
+account, which are owner decisions; this change implements none of it.
 
 ## Alertmanager Retries and Duplicate Telegram Messages
 

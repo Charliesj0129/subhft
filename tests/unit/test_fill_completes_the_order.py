@@ -108,7 +108,7 @@ def _drain(sink: asyncio.Queue) -> list[RiskFeedback]:
 
 
 def _arm_sweep(adapter: OrderAdapter) -> None:
-    adapter._live_orders_last_sweep_s = 0.0
+    adapter._live_orders_last_sweep_s = float("-inf")
 
 
 # --------------------------------------------------------------------------- #
