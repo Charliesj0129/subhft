@@ -9,7 +9,7 @@
 ```
 Base YAML (config/base/main.yaml)
   → Env YAML (config/env/{mode}/main.yaml)
-    → config/settings.py
+    → optional local settings.py overrides
       → 環境變數 (HFT_*, CLICKHOUSE_*, REDIS_*, ...)
         → CLI 參數 (--mode, --symbols, ...)
 ```
@@ -214,6 +214,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_QUOTE_VERSION_STRICT` | `0` | 禁止 watchdog 自動降版（同 Section 2） | — |
 | `HFT_API_MAX_INFLIGHT` | `16` | 下單 API 同時 in-flight 上限 | API 延遲升高時下調 |
 | `HFT_API_QUEUE_MAX` | `1024` | 下單 API 佇列上限 | 佇列爆滿時排查風控/下單耗時 |
+| `HFT_CONTRACT_REFRESH_S` | `86400` | 合約定期刷新的週期（秒）：每個 facade 每隔這麼久重新讀取一次合約；失敗的 pass 改走 5、10、20、40 分鐘的退避重試，不必等滿一個週期。`hft ops contracts-status` 也以它作為合約狀態檔的過期門檻（未設時用 `--stale-after-s`） | 一般不需調整；見 [shioaji-contract-refresh-operations](../runbooks/shioaji-contract-refresh-operations.md) |
 | `HFT_CONTRACT_REFRESH_RESUBSCRIBE_POLICY` | `diff` | contract refresh 後重訂閱策略：`none`/`diff`/`all` | 預設 `diff` 確保 rollover 日自動轉訂新月合約；遇 broker 回傳異常合約清單（runbook Mode 2）時臨時改 `none` |
 | `HFT_QUOTE_CONNECTIONS` | `1` | Quote 連線池的 facade 數量；符號宇宙依此切分成各自的 shard | 生產（THESHOW）為 `4`。每個 facade 有自己的 session-refresh 執行緒與 watchdog，所以此值同時決定下列 §7.1 各旋鈕要序列化幾個登入 |
 | `HFT_FACADE_RECONNECT_PRE_OPEN_LEAD_S` | `900` | facade 重連的開盤前提前量（秒）。已登出的 facade 在「盤中，或 `lead` 秒後即開盤」時才允許復原（`QuoteConnectionPool.reconnect_allowed`）；預設值對應 08:45 開盤前的 08:30 | 行事曆無法回答時一律放行（fail-open）。換月日的合約換月（universe roll）也在這個窗口前後被採用，見 [SymbolsYamlRegeneration](../runbooks/SymbolsYamlRegeneration.md) |
@@ -243,6 +244,8 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
 | `HFT_GATEWAY_ENABLED` | `0` | `1` = 啟用 CE-M2 Order/Risk Gateway（多節點路由） | 單節點部署保持 `0` |
+| `HFT_PENDING_LEDGER` | `off` | 共用 pending-exposure admission（`risk/admission.py` 的 `SharedAdmission`），gateway on/off 兩條路徑用同一物件。`off` = 不建立 admission，組裝與先前完全相同；`enforce` = 每筆 NEW 在進入 `order_queue` 或 `OrderAdapter.execute` 前原子保留 pending 數量（反向在途單不互抵、HALT 時只允許不跨過 0 的減倉、DLQ 重送時排除自身保留量重新驗證），並停用 gateway `ExposureStore` 的依年齡釋放（`HFT_EXPOSURE_ORDER_TTL_S` 失效）。帳號於每次 admission 由 `get_default_account_id()` 取得，空值即拒單；其他值在開機時拒絕啟動 | 僅開機讀取。`enforce` 會在送出 NEW 前等待預留紀錄落盤，異常時拒絕新增委託。成交套用與終態證據決定釋放時機。重啟仍需對帳，詳見[預留帳本](../modules/pending-exposure-ledger.md) |
+| `HFT_TRADING_ACCOUNTS` | 空值 | 逗號分隔的交易帳號清單（與 settings `trading_accounts` 合併）。`HFT_PENDING_LEDGER=enforce` 時超過一個不同帳號即拒絕啟動 | 單帳號部署可不設 |
 | `HFT_GATEWAY_HA_ENABLED` | `0` | `1` = 啟用 active/standby leader lease gating | 單節點維持 `0` |
 | `HFT_GATEWAY_LEADER_LEASE_PATH` | `.state/gateway_leader.lock` | Gateway leader lease 檔案路徑 | 主備需共享同一路徑 |
 | `HFT_GATEWAY_LEADER_LEASE_REFRESH_S` | `0.5` | Leader lease heartbeat 週期（秒） | 小於 0.5 可加速切換但增加 I/O |
@@ -295,6 +298,9 @@ Shadow deployment note:
 | `HFT_PLATFORM_AUTO_RECOVERY_COOLDOWN_S` | `60` | 所有觸發條件清除後等待秒數，確認穩定才恢復 | 過短可能造成 flapping |
 | `HFT_RECORDER_DATA_LOSS_BOOT_GRACE_S` | `60` | 開機後此秒數內暫不 latch `recorder_data_loss`（2026-06-18 boot-latch 事故：開機瞬態 DATA_LOSS 誤觸永久 reduce-only/HALT） | `0` = 停用（回到立即 latch）；真實 data loss 超過窗口仍會 latch |
 | `HFT_MANUAL_LATCH_DIR` | `.state/manual_latches` | 需人工解除的 latch（`daily_loss`、`reconciliation_mismatch`）各存成一個 JSON 檔，另有 `audit.jsonl`；見 `docs/runbooks/halt-recovery.md` | 必須指向重啟後仍保留的路徑，否則 latch 會隨容器消失 |
+| `HFT_AUTO_RECOVERY_ENABLED` | `1` | 未設定或 `1` = 啟用 HALT/order outcome 的自動恢復協調器（`execution/auto_recovery.py`，`HFT_ORDER_MODE=disabled` 時不啟動）；`0`/`false`/`no`/`off` = 回到舊的人工 latch | 見 `docs/runbooks/halt-recovery.md` |
+| `HFT_AUTO_RECOVERY_QUIESCENCE_MS` | `2000` | 自動恢復前要求的靜默窗口（ms），最小 `100`；格式錯或過小會記 `auto_recovery_config_invalid` 並用預設值 | 應高於實測 submit-ack P99（約 700 ms） |
+| `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS` | `60000` | 自動恢復重試的最大退避（ms），最小 `1000` | 見 `docs/runbooks/halt-recovery.md` |
 | `HFT_PLATFORM_REDUCE_ONLY_FEED_GAP_S` | `600` | Active-symbol-aware feed-gap 觸發 `feed_reconnect_unhealthy` 的秒數門檻；2026-04 由 120s 提升為 600s，配合 800 標的訂閱宇宙與 illiquid 期權容忍度 | 視訂閱集流動性調整；過低易在 night session 誤觸發 |
 | `HFT_PLATFORM_REDUCE_ONLY_FEED_GAP_ROOTS` | `TXF,MXF,TMF` | 只有這些商品根（各月份）的 latched 期貨會計入上面那個 feed gap。2026-10-30 EXFK6 在行情正常時靜默 600 s，觸發全平台 reduce-only；EXF 在 10/05–10/30 有 9 次單獨盤中靜默 ≥ 300 s，而 TXF/MXF/TMF 的長空窗都是同時發生（真斷線） | 逗號分隔、不分大小寫；空白或空字串 = 預設值（不會變成「全部」）。策略交易其他商品根時要把它加進來 |
 
@@ -311,6 +317,7 @@ Shadow deployment note:
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
 | `HFT_EXPOSURE_MAX_SYMBOLS` | `10000` | ExposureStore 最大標的數（記憶體基數上限） | 標的少時可縮小至 1000 |
+| `HFT_EXPOSURE_MAX_ORDERS` | `10000` | ExposureStore 具名訂單預留數上限 | 滿載時拒絕新增具名預留；未知訂單不依 TTL 釋放 |
 | `HFT_RECORDER_MODE` | `direct` | `wal_first` = WAL-only 寫入路徑（CE-M3） | 生產環境建議 `wal_first` |
 | `HFT_TS_TZ` | `Asia/Taipei` | 時區假設（無時區時間戳解析） | 跨區部署務必顯式設定 |
 | `HFT_RECONNECT_TZ` | `Asia/Taipei` | reconnect 時段判斷時區 | 與 `HFT_TS_TZ` 保持一致 |
@@ -332,8 +339,14 @@ Shadow deployment note:
 | `HFT_STORMGUARD_ORDER_RTT_STORM_WINDOW_S` | `60` | 上述幾筆須落在幾秒內 | 配合 count |
 | `HFT_STORMGUARD_ORDER_RTT_STORM_DWELL_S` | `300` | 最後一筆慢單後要安靜幾秒 STORM 才結束 | 越長擺盪越少、停報價越久 |
 | `HFT_RECON_LATCH_RELEASE_AFTER_CLEAN` | `2` | 連續幾次乾淨對帳自動解除 `reconciliation_mismatch` latch | 至少 1 |
-| `HFT_DIAG_TRACE_ENABLED` | `0` | `1` = 啟用事件決策 trace 採樣 | 僅事故期間啟用 |
-| `HFT_DIAG_TRACE_SAMPLE_EVERY` | `100` | 每 N 事件採樣一筆決策 trace | 流量大時可提高 |
+| `HFT_DIAG_TRACE_ENABLED` | `0` | `1` = 啟用背景決策 trace，關鍵事件不取樣 | 僅事故期間啟用 |
+| `HFT_DIAG_TRACE_SAMPLE_EVERY` | `100` | 每 N 筆非關鍵事件記錄一筆 | 流量大時可提高 |
+| `HFT_DIAG_TRACE_BUFFER_CAPACITY` | `8192` | 背景決策 trace 緩衝筆數，下限 1，無法解析的值使用預設值 | 滿載時丟棄新事件，累計於 `trace_buffer_dropped_total` |
+| `HFT_DIAG_TRACE_CRITICAL_CAPACITY` | `65536` | 關鍵 trace 專用佇列筆數，下限 1，無法解析的值使用預設值 | 滿載時丟棄新事件，累計於 `trace_critical_records_lost_total` |
+| `HFT_FAULT_DETECT_ENABLED` | `1` | 程序內關鍵故障偵測（`observability/fault_detector.py`），只觀測、記錄與告警 | `0` = 停用 |
+| `HFT_FAULT_CHECK_INTERVAL_MS` | `20` | 偵測間隔（毫秒，1 至 60000） | 越大負擔越小、偵測越慢 |
+| `HFT_FAULT_LOOP_STALL_MS` | `50` | event loop 多久沒有回應算停頓（毫秒，1 至 60000） | 加上偵測間隔須低於 100 ms |
+| `HFT_FAULT_EVIDENCE_DIR` | `outputs/fault_detections` | 每次偵測到故障就在這裡的當日 `YYYYMMDD.jsonl` 加一行，重啟後仍留著；單檔 10 MB 為上限 | 空字串、`0` 或 `off` = 不寫檔 |
 | `HFT_ALPHA_AUDIT_ENABLED` | `0` | `1` = 啟用 Alpha 審計模式（release gate 必須設置） | `release-first-ops-gate` 前必須設為 `1` |
 | `HFT_FRONT_MONTH_WATCH_S` | `60` | 近月一致性檢查間隔（秒）：行情是否訂到交易所規則的近月、各策略是否在近月；輸出 `front_month_*` gauge（`ops/front_month_watch.py`） | `0` = 停用（`FrontMonthWatchStalled` 會告警） |
 
@@ -393,6 +406,12 @@ Shadow deployment note:
 
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
+| `HFT_AUTO_RECOVERY_ENABLED` | `1` | 啟動時由復原協調器維持 HALT，待委託和部位核對完成才解除啟動限制 | `0`、`false`、`no` 或 `off` 改走人工解除流程，見[重啟復原](../runbooks/halt-recovery.md) |
+| `HFT_AUTO_RECOVERY_QUIESCENCE_MS` | `2000` | 兩次一致且無未結委託的快照至少須相隔的毫秒數 | 下限 100 ms |
+| `HFT_AUTO_RECOVERY_POLL_MS` | `1000` | 復原期間查詢快照的間隔（毫秒） | 下限 10 ms，上限為快照靜止窗口 |
+| `HFT_AUTO_RECOVERY_MAX_WAIT_MS` | `30000` | 單次復原等待快照穩定的時限（毫秒） | 至少 1000 ms，且不得小於快照靜止窗口的兩倍 |
+| `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS` | `60000` | 復原失敗後的重試間隔上限（毫秒） | 從 1000 ms 起逐次加倍，設定下限 1000 ms |
+| `HFT_AUTO_RECOVERY_QUERY_TIMEOUT_MS` | `15000` | 復原時單次查詢的逾時上限（毫秒） | 下限 1000 ms |
 | `HFT_STARTUP_RECON_ENABLED` | `1` | `1` = 啟動時與 broker 對帳，差異超過閾值則拒啟 | 維持 `1`；停用僅限 sim |
 | `HFT_STARTUP_RECON_QTY_THRESHOLD` | `10` | 股票部位差異容忍上限（股） | 高頻策略可調低 |
 | `HFT_STARTUP_RECON_FUTURES_QTY_THRESHOLD` | `2` | 期貨部位差異容忍上限（口） | 1 口策略可調至 `1` |

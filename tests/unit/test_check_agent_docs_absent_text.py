@@ -8,6 +8,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("check_agent_docs", ROOT / "scripts/check_agent_docs.py")
 cad = importlib.util.module_from_spec(_spec)
@@ -15,8 +17,31 @@ sys.modules["check_agent_docs"] = cad
 _spec.loader.exec_module(cad)
 
 
-def test_agent_docs_check_passes_with_no_skills_and_no_memory(tmp_path):
+@pytest.fixture(autouse=True)
+def project_docs(tmp_path):
+    (tmp_path / "CLAUDE.md").write_text("@AGENTS.md\n")
     (tmp_path / "AGENTS.md").write_text("# rules\n")
+
+
+@pytest.mark.parametrize("name", ["AGENTS.md", "CLAUDE.md"])
+def test_required_project_doc_missing(tmp_path, name, capsys):
+    (tmp_path / name).unlink()
+    assert cad.main(["--root", str(tmp_path)]) == 1
+    assert name in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text", ["", "See @AGENTS.md", "@AGENTS.md.bak", "```\n@AGENTS.md\n```"])
+def test_claude_requires_shared_rules_import(tmp_path, text):
+    (tmp_path / "CLAUDE.md").write_text(text)
+    assert cad.main(["--root", str(tmp_path)]) == 1
+
+
+def test_empty_shared_rules_fail(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("  \n")
+    assert cad.main(["--root", str(tmp_path)]) == 1
+
+
+def test_agent_docs_check_passes_with_no_skills_and_no_memory(tmp_path):
     assert cad.main(["--root", str(tmp_path)]) == 0
 
 

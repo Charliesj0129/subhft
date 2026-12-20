@@ -13,6 +13,9 @@ Evidence commands (ADR-005 section 6):
   evidence init                 Create the evidence layout and git init it locally
   evidence import-kills         Archive pre-ledger kills into legacy/kills.jsonl
   evidence audit-stale          Mark runs a registered defect affects (ledger/stale.jsonl)
+  evidence verify [RUN_ID ...]  Check sealed evidence against its manifests
+  evidence compare A B          Compare two sealed runs: inputs first, then every result field
+  evidence reproduce RUN_ID     Rerun a sealed run and record whether it reproduced
 
 `hft alpha` research subcommands (forwarded by the platform CLI, ADR-005):
   alpha {scaffold|search|mine|screen|validate|validate-batch|pipeline|
@@ -60,15 +63,18 @@ _HYPOTHESIS_CMD = "hypothesis-queue"
 _AUTO_SCAFFOLD_CMD = "auto-scaffold"
 _EVIDENCE_CMDS = frozenset({"status", "evidence"})
 _ALPHA_CMD = "alpha"
+_CAPABILITY_CMD = "capability"
 
 _USAGE = """\
 Usage: python -m research <command> [options]
 
 Factory:  audit | index
 Pipeline: run  | triage
-Evidence: status | evidence {init|import-kills|audit-stale}
+Evidence: status | evidence {init|import-kills|audit-stale|verify|compare|reproduce}
 Alpha:    alpha {scaffold|search|mine|screen|validate|validate-batch|pipeline|
           batch-correlation|promote-batch} (as `hft alpha`)
+Capability: capability judge-oc --spec <yaml> --out <dir> [--workers N] [--scale F]
+Capability v2: capability judge-oc-v2-truth --spec <yaml> | judge-oc-v2 --spec <yaml> --out <dir>
 Scaffold: scaffold <alpha_id>
 Paper:    fetch-paper <arxiv_id> | search-papers <query>
 Paper-prototype: paper-to-prototype <paper_ref>
@@ -109,6 +115,11 @@ def main() -> int:
         from research.registry.alpha_cli import main as _alpha_main
 
         return int(_alpha_main(sys.argv[2:]))
+
+    if cmd == _CAPABILITY_CMD:
+        from research.registry.capability_judge_oc import main as _capability_main
+
+        return int(_capability_main(sys.argv[2:]))
 
     if cmd == _SCAFFOLD_CMD:
         # Remove "scaffold" so alpha_scaffold's positional arg is alpha_id at [1].

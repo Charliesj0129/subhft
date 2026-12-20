@@ -73,7 +73,7 @@ Each word means one thing and is written by one place.
 | `NEW` ... `SHORTLISTED` | candidate status | `research/candidate_loop/schema.py` | the loop's own ranking (`REJECTED`, `WATCHLIST`, `SHORTLISTED`); `PROMOTED` in old rows reads as `SHORTLISTED` |
 | `governed` / `exploratory` | run mode | `src/hft_platform/alpha/evidence.py` | only governed runs reach the ledger and count as evidence |
 
-Verdict rules v1 (`VERDICT_RULES_VERSION = "v1"`), over blocking checks only:
+Verdict rules v2 (`VERDICT_RULES_VERSION = "v2"`, ADR-007), over blocking checks only:
 
 ```
 any ERROR, or NOT_APPLICABLE the profile does not defer -> INVALID
@@ -84,9 +84,13 @@ FAIL underpowered, or INSUFFICIENT_SAMPLE without n    -> INCONCLUSIVE
 otherwise                                              -> PASS
 ```
 
-A FAIL is powered when the check says so; otherwise it counts as powered only when
-`min_sample_size` passed. Gate D runs only after a Gate C PASS, so its FAILs are
-powered. Never relax a pre-registered floor or gate to change a verdict.
+A FAIL is powered only when `min_sample_size` passed and the check's own evidence
+test, when it has one (`src/hft_platform/alpha/_sub_gates/power.py`), agrees: an
+estimate gate needs its one-sided 99.5% bound to fail the threshold; a robustness
+gate (drawdown, dominance, concentration, monthly spread, inventory, parity) blocks
+a PASS but never kills on its own and shows as `<check>:not_robust`. A check with no
+evidence test relies on `min_sample_size` alone. Gate D runs only after a Gate C
+PASS, so its FAILs are powered. Never relax a pre-registered floor or gate to change a verdict.
 
 ---
 

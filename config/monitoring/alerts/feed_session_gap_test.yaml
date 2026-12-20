@@ -1,0 +1,695 @@
+# promtool unit tests for feed, session and callback alerts of rules.yaml that had no case which makes them fire.
+# Each alert has a case that fires and a near miss that stays quiet: a value on the threshold, a rise that left the window,
+# a condition shorter than for:, or the market-hours gate closed.
+#
+# Run:  make alert-rules-test
+
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    name: "FeedReconnectTimeoutDetected fires when the counter rises and is quiet once the rise left the 5m window"
+    input_series:
+      - series: 'feed_reconnect_timeout_total'
+        values: "0 1+0x9"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FeedReconnectTimeoutDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Reconnect timed out at least once in the last 5m."
+              summary: "Feed reconnect timeout detected"
+      - eval_time: 8m
+        alertname: FeedReconnectTimeoutDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeedReconnectExceptionDetected fires when the counter rises and is quiet once the rise left the 5m window"
+    input_series:
+      - series: 'feed_reconnect_exception_total'
+        values: "0 1+0x9"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FeedReconnectExceptionDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Reconnect raised exception at least once in the last 5m."
+              summary: "Feed reconnect exception detected"
+      - eval_time: 8m
+        alertname: FeedReconnectExceptionDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeedResubscribeFailing fires when the counter rises and is quiet once the rise left the 10m window"
+    input_series:
+      - series: 'feed_resubscribe_total{result="error"}'
+        values: "0 1+0x14"
+      - series: 'feed_resubscribe_total{result="ok"}'
+        values: "0+1x14"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FeedResubscribeFailing
+        exp_alerts:
+          - exp_labels:
+              result: "error"
+              severity: "warning"
+            exp_annotations:
+              description: "A resubscribe attempt raised in the last 10m. Subscriptions may be\nshort of the configured basket; compare\nhft_quote_conn_subscribed_count against the expected total before\ntrusting the feed for a session.\n"
+              summary: "Feed resubscribe raised"
+      - eval_time: 13m
+        alertname: FeedResubscribeFailing
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ShioajiLoginFailuresDetected fires when the counter rises and is quiet once the rise left the 10m window"
+    input_series:
+      - series: 'shioaji_login_fail_total'
+        values: "0 1+0x14"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ShioajiLoginFailuresDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Login attempts exhausted retries in the last 10m."
+              summary: "Shioaji login failures detected"
+      - eval_time: 13m
+        alertname: ShioajiLoginFailuresDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeedSessionConflictDetected fires when the counter rises and is quiet once the rise left the 10m window"
+    input_series:
+      - series: 'feed_session_conflict_total'
+        values: "0 1+0x14"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FeedSessionConflictDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Another runtime owner was detected for Redis feed session lease in the last 10m."
+              summary: "Feed session ownership conflict detected"
+      - eval_time: 13m
+        alertname: FeedSessionConflictDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ShioajiSessionLockConflictDetected fires when the counter rises and is quiet once the rise left the 10m window"
+    input_series:
+      - series: 'shioaji_session_lock_conflicts_total'
+        values: "0 1+0x14"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ShioajiSessionLockConflictDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Potential multi-runtime broker session lock conflict detected in the last 10m."
+              summary: "Shioaji session lock conflict detected"
+      - eval_time: 13m
+        alertname: ShioajiSessionLockConflictDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: "RawQueueDropsDetected fires when the counter rises and is quiet once the rise left the 5m window"
+    input_series:
+      - series: 'raw_queue_dropped_total'
+        values: "0 1+0x9"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RawQueueDropsDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Market data callback queue dropped payloads in the last 5m."
+              summary: "Raw queue drops detected"
+      - eval_time: 8m
+        alertname: RawQueueDropsDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: "CallbackParseMissDetected fires when the counter rises and is quiet once the rise left the 10m window"
+    input_series:
+      - series: 'market_data_callback_parse_total{result="miss"}'
+        values: "0 1+0x14"
+      - series: 'market_data_callback_parse_total{result="hit"}'
+        values: "0+1x14"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: CallbackParseMissDetected
+        exp_alerts:
+          - exp_labels:
+              result: "miss"
+              severity: "warning"
+            exp_annotations:
+              description: "market_data callback parser miss increased in the last 10m."
+              summary: "Callback parser miss detected"
+      - eval_time: 13m
+        alertname: CallbackParseMissDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeedSubscriptionPermanentlyFailed fires once its condition has held for 15m"
+    input_series:
+      - series: 'feed_subscription_permanent_failures_total{symbol="TXFL6"}'
+        values: "1+0x16"
+      - series: 'market_trading_hours_active'
+        values: "1+0x16"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: FeedSubscriptionPermanentlyFailed
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: FeedSubscriptionPermanentlyFailed
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              symbol: "TXFL6"
+            exp_annotations:
+              description: "symbol=\"TXFL6\" crossed HFT_SUB_RETRY_MAX_ATTEMPTS and\nstopped retrying. Most common cause: the running universe holds a\nsettled month code the broker has dropped, so subscribe returns\n\"Contract not found\". Pool-mode engines roll the universe themselves\n(QuoteConnectionPool.roll_universe) and drop this series when a roll\nremoves the code, so a firing alert means no roll has removed it:\ncheck hft_quote_pool_universe_source and\nUniverseRollNotValidating before regenerating anything by hand.\n"
+              runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+              summary: "Symbol subscription permanently failed (likely a settled contract still in the universe)"
+
+  - interval: 1m
+    name: "FeedSubscriptionPermanentlyFailed stays quiet outside trading hours"
+    input_series:
+      - series: 'feed_subscription_permanent_failures_total{symbol="TXFL6"}'
+        values: "1+0x19"
+      - series: 'market_trading_hours_active'
+        values: "0+0x19"
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: FeedSubscriptionPermanentlyFailed
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeedSubscriptionPermanentlyFailed stays quiet while no subscription has failed"
+    input_series:
+      - series: 'feed_subscription_permanent_failures_total{symbol="TXFL6"}'
+        values: "0+0x19"
+      - series: 'market_trading_hours_active'
+        values: "1+0x19"
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: FeedSubscriptionPermanentlyFailed
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeedTimeSkewCritical fires after the skew counter has risen for 10m in trading hours"
+    input_series:
+      - series: 'feed_time_skew_over_threshold_total{severity="critical_60s",topic="tick"}'
+        values: "0+1x12"
+      - series: 'feed_time_skew_over_threshold_total{severity="critical_60s",topic="snapshot"}'
+        values: "0+1x12"
+      - series: 'market_trading_hours_active'
+        values: "1+0x12"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FeedTimeSkewCritical
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: FeedTimeSkewCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              topic: "tick"
+            exp_annotations:
+              description: "topic=\"tick\" saw exchange/local timestamp skew above\n60s in the last 10m. The normalizer clamps local_ts to\nexch_ts + HFT_TS_MAX_LAG_S, so downstream ordering is protected, but\nthe recorded exch_ts for this topic is not trustworthy for latency\nor research use while this fires. Most common cause is a broker\nts_epoch problem on a specific contract — the \"feed_time_skew\"\nwarning log carries symbol and raw_delta_ns.\n"
+              summary: "Exchange timestamps are more than 60s behind local time"
+
+  - interval: 1m
+    name: "FeedTimeSkewCritical stays quiet when only the snapshot topic rises"
+    input_series:
+      - series: 'feed_time_skew_over_threshold_total{severity="critical_60s",topic="tick"}'
+        values: "5+0x16"
+      - series: 'feed_time_skew_over_threshold_total{severity="critical_60s",topic="snapshot"}'
+        values: "0+1x16"
+      - series: 'market_trading_hours_active'
+        values: "1+0x16"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FeedTimeSkewCritical
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeedTimeSkewCritical stays quiet outside trading hours"
+    input_series:
+      - series: 'feed_time_skew_over_threshold_total{severity="critical_60s",topic="tick"}'
+        values: "0+1x16"
+      - series: 'market_trading_hours_active'
+        values: "0+0x16"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: FeedTimeSkewCritical
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ContractsStaleVsBrokerAnnouncement fires once its condition has held for 15m"
+    input_series:
+      - series: 'contract_update_last_event_ts'
+        values: "1781000000+0x16"
+      - series: 'contract_cache_last_success_ts'
+        values: "1780990000+0x16"
+      - series: 'contract_event_callback_registered{facade="0"}'
+        values: "1+0x16"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: ContractsStaleVsBrokerAnnouncement
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ContractsStaleVsBrokerAnnouncement
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "The broker announced a contract change at\n2026-06-09 10:13:20 +0000 UTC, which is later than our last\ncontract load. Check contract_update_events_total{action,security_type}\n— action=\"force\" means the broker considers the change mandatory,\naction=\"check\" means it expects the client to compare check_file_ts.\nRemediation today is an engine restart, which reloads contracts at\nlogin; the hourly poll cannot do it.\n"
+              summary: "Broker announced a contract change after our last contract load"
+
+  - interval: 1m
+    name: "ContractsStaleVsBrokerAnnouncement stays quiet when the contract load is not older than the announcement"
+    input_series:
+      - series: 'contract_update_last_event_ts'
+        values: "1781000000+0x19"
+      - series: 'contract_cache_last_success_ts'
+        values: "1781000000+0x19"
+      - series: 'contract_event_callback_registered{facade="0"}'
+        values: "1+0x19"
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: ContractsStaleVsBrokerAnnouncement
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ContractsStaleVsBrokerAnnouncement stays quiet when no facade registered the callback"
+    input_series:
+      - series: 'contract_update_last_event_ts'
+        values: "1781000000+0x19"
+      - series: 'contract_cache_last_success_ts'
+        values: "1780990000+0x19"
+      - series: 'contract_event_callback_registered{facade="0"}'
+        values: "0+0x19"
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: ContractsStaleVsBrokerAnnouncement
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ContractEventCallbackUnregistered fires once its condition has held for 10m"
+    input_series:
+      - series: 'contract_event_callback_registered{facade="0"}'
+        values: "1+0x11"
+      - series: 'contract_event_callback_registered{facade="1"}'
+        values: "1+0x11"
+      - series: 'contract_event_callback_registered{facade="2"}'
+        values: "1+0x11"
+      - series: 'contract_event_callback_registered{facade="3"}'
+        values: "0+0x11"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ContractEventCallbackUnregistered
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ContractEventCallbackUnregistered
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Only 3 of 4 facades have the SYS/CONTRACT push callback\nregistered. Registration happens once per facade when its contract\nrefresh thread starts and is non-fatal on failure, so this can persist\nsilently. With the hourly poll removed, an unregistered facade has no\nway to learn that contracts changed between logins. Grep the engine\nlog for \"Failed contract event callback registration\" and\n\"contract_event_callback_unsupported\"; the latter means the SDK build\ndoes not expose set_contract_event_callback at all.\n"
+              summary: "A facade is not registered for broker contract-change pushes"
+
+  - interval: 1m
+    name: "ContractRefreshRetriesFailing fires for the facade whose fourth pass in a row failed once for: 5m has elapsed"
+    input_series:
+      - series: 'contract_refresh_consecutive_failures{conn_id="0"}'
+        values: "0 1 2 3 4+0x30"
+      - series: 'contract_refresh_consecutive_failures{conn_id="1"}'
+        values: "0+0x34"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ContractRefreshRetriesFailing
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: ContractRefreshRetriesFailing
+        exp_alerts:
+          - exp_labels:
+              conn_id: "0"
+              severity: "warning"
+            exp_annotations:
+              description: "conn_id 0: 4 contract refresh passes in a row\nhave failed, the first one and then each retry of it. The pass is retried with a growing\ndelay (5, 10, 20, 40 minutes, then hourly), so this is a fault that the backoff did not\nclear on this facade: config/contracts.json and the symbol list are not being rewritten.\nRead the engine log for \"contract_refresh_loop_iteration_failed\" and\n\"contract_refresh_integrity_failed\", and the refresh status file's `error`.\n"
+              runbook_url: "docs/runbooks/shioaji-contract-refresh-operations.md"
+              summary: "Contract refresh keeps failing through its retries on conn_id 0"
+
+  - interval: 1m
+    name: "ContractRefreshRetriesFailing stays quiet when four facades each failed a pass and one retry"
+    input_series:
+      - series: 'contract_refresh_consecutive_failures{conn_id="0"}'
+        values: "0 1 2+0x30"
+      - series: 'contract_refresh_consecutive_failures{conn_id="1"}'
+        values: "0 1 2+0x30"
+      - series: 'contract_refresh_consecutive_failures{conn_id="2"}'
+        values: "0 1 2+0x30"
+      - series: 'contract_refresh_consecutive_failures{conn_id="3"}'
+        values: "0 1 2+0x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ContractRefreshRetriesFailing
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ContractRefreshRetriesFailing stays quiet at a failed first pass and two failed retries, and at first boot"
+    input_series:
+      - series: 'contract_refresh_consecutive_failures{conn_id="0"}'
+        values: "0 1 2 3+0x30"
+      - series: 'contract_refresh_consecutive_failures{conn_id="1"}'
+        values: "0+0x33"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ContractRefreshRetriesFailing
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ContractRefreshRetriesFailing keeps firing for a facade that keeps failing while a sibling succeeds"
+    input_series:
+      - series: 'contract_refresh_consecutive_failures{conn_id="0"}'
+        values: "0 1 2 3 4 5+0x30"
+      - series: 'contract_refresh_consecutive_failures{conn_id="1"}'
+        values: "0 1 2 0+0x30"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ContractRefreshRetriesFailing
+        exp_alerts:
+          - exp_labels:
+              conn_id: "0"
+              severity: "warning"
+            exp_annotations:
+              description: "conn_id 0: 5 contract refresh passes in a row\nhave failed, the first one and then each retry of it. The pass is retried with a growing\ndelay (5, 10, 20, 40 minutes, then hourly), so this is a fault that the backoff did not\nclear on this facade: config/contracts.json and the symbol list are not being rewritten.\nRead the engine log for \"contract_refresh_loop_iteration_failed\" and\n\"contract_refresh_integrity_failed\", and the refresh status file's `error`.\n"
+              runbook_url: "docs/runbooks/shioaji-contract-refresh-operations.md"
+              summary: "Contract refresh keeps failing through its retries on conn_id 0"
+
+  - interval: 1m
+    name: "ContractRefreshRetriesFailing stands down once the facade's pass succeeds"
+    input_series:
+      - series: 'contract_refresh_consecutive_failures{conn_id="0"}'
+        values: "0 1 2 3 4+0x8 0+0x20"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ContractRefreshRetriesFailing
+        exp_alerts:
+          - exp_labels:
+              conn_id: "0"
+              severity: "warning"
+            exp_annotations:
+              description: "conn_id 0: 4 contract refresh passes in a row\nhave failed, the first one and then each retry of it. The pass is retried with a growing\ndelay (5, 10, 20, 40 minutes, then hourly), so this is a fault that the backoff did not\nclear on this facade: config/contracts.json and the symbol list are not being rewritten.\nRead the engine log for \"contract_refresh_loop_iteration_failed\" and\n\"contract_refresh_integrity_failed\", and the refresh status file's `error`.\n"
+              runbook_url: "docs/runbooks/shioaji-contract-refresh-operations.md"
+              summary: "Contract refresh keeps failing through its retries on conn_id 0"
+
+      - eval_time: 14m
+        alertname: ContractRefreshRetriesFailing
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ContractEventCallbackUnregistered fires when no facade registered, not only when some did"
+    input_series:
+      - series: 'contract_event_callback_registered{facade="0"}'
+        values: "0+0x11"
+      - series: 'contract_event_callback_registered{facade="1"}'
+        values: "0+0x11"
+      - series: 'contract_event_callback_registered{facade="2"}'
+        values: "0+0x11"
+      - series: 'contract_event_callback_registered{facade="3"}'
+        values: "0+0x11"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ContractEventCallbackUnregistered
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ContractEventCallbackUnregistered
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Only 0 of 4 facades have the SYS/CONTRACT push callback\nregistered. Registration happens once per facade when its contract\nrefresh thread starts and is non-fatal on failure, so this can persist\nsilently. With the hourly poll removed, an unregistered facade has no\nway to learn that contracts changed between logins. Grep the engine\nlog for \"Failed contract event callback registration\" and\n\"contract_event_callback_unsupported\"; the latter means the SDK build\ndoes not expose set_contract_event_callback at all.\n"
+              summary: "A facade is not registered for broker contract-change pushes"
+
+  - interval: 1m
+    name: "ContractEventCallbackUnregistered stays quiet before any facade has set the gauge (first boot, engine restart)"
+    input_series:
+      - series: 'up{job="hft-engine"}'
+        values: "1+0x30"
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: ContractEventCallbackUnregistered
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ContractEventCallbackUnregistered stays quiet when all four facades registered"
+    input_series:
+      - series: 'contract_event_callback_registered{facade="0"}'
+        values: "1+0x14"
+      - series: 'contract_event_callback_registered{facade="1"}'
+        values: "1+0x14"
+      - series: 'contract_event_callback_registered{facade="2"}'
+        values: "1+0x14"
+      - series: 'contract_event_callback_registered{facade="3"}'
+        values: "1+0x14"
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: ContractEventCallbackUnregistered
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeedReconnectFailureRatioHigh fires when a quarter of the reconnects in the last hour failed"
+    input_series:
+      - series: 'feed_reconnect_total{result="ok"}'
+        values: "0 6+0x12"
+      - series: 'feed_reconnect_total{result="fail"}'
+        values: "0 2+0x12"
+      - series: 'feed_reconnect_total{result="exception"}'
+        values: "0+0x12"
+      - series: 'market_trading_hours_active'
+        values: "1+0x12"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FeedReconnectFailureRatioHigh
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: FeedReconnectFailureRatioHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Reconnect fail+exception ratio exceeded 20% over the last 1h."
+              summary: "Feed reconnect failure ratio high"
+
+  - interval: 1m
+    name: "FeedReconnectFailureRatioHigh stays quiet at a ratio just below 20 percent"
+    input_series:
+      - series: 'feed_reconnect_total{result="ok"}'
+        values: "0 9+0x21"
+      - series: 'feed_reconnect_total{result="fail"}'
+        values: "0 2+0x21"
+      - series: 'feed_reconnect_total{result="exception"}'
+        values: "0+0x21"
+      - series: 'market_trading_hours_active'
+        values: "1+0x21"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: FeedReconnectFailureRatioHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FeedReconnectFailureRatioHigh stays quiet outside trading hours"
+    input_series:
+      - series: 'feed_reconnect_total{result="ok"}'
+        values: "0 6+0x21"
+      - series: 'feed_reconnect_total{result="fail"}'
+        values: "0 2+0x21"
+      - series: 'feed_reconnect_total{result="exception"}'
+        values: "0+0x21"
+      - series: 'market_trading_hours_active'
+        values: "0+0x21"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: FeedReconnectFailureRatioHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "QuoteWatchdogCallbackReregisterHigh fires when 15 re-registrations happened within the hour"
+    input_series:
+      - series: 'quote_watchdog_recovery_attempts_total{action="callback_reregister"}'
+        values: "0 15+0x12"
+      - series: 'quote_watchdog_recovery_attempts_total{action="relogin"}'
+        values: "0 50+0x12"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: QuoteWatchdogCallbackReregisterHigh
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: QuoteWatchdogCallbackReregisterHigh
+        exp_alerts:
+          - exp_labels:
+              action: "callback_reregister"
+              severity: "warning"
+            exp_annotations:
+              description: "No quote data callback re-register attempts exceeded threshold in the last 1h."
+              summary: "Quote watchdog callback re-register spikes"
+
+  - interval: 1m
+    name: "QuoteWatchdogCallbackReregisterHigh stays quiet at exactly 10 re-registrations and ignores other actions"
+    input_series:
+      - series: 'quote_watchdog_recovery_attempts_total{action="callback_reregister"}'
+        values: "0 10+0x21"
+      - series: 'quote_watchdog_recovery_attempts_total{action="relogin"}'
+        values: "0 50+0x21"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: QuoteWatchdogCallbackReregisterHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ShioajiCaExpiringSoon fires once its condition has held for 15m"
+    input_series:
+      - series: 'shioaji_ca_days_to_expiry'
+        values: "13+0x16"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: ShioajiCaExpiringSoon
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ShioajiCaExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "shioaji_ca_days_to_expiry is under 14 (negative once expired). An expired CA rejects every live order. Renew the certificate and replace the .pfx the engine activates before it lapses. The engine logs `ca_expiry_soon` below 30 days and `ca_expired` at zero; `ca_expiry_read_failed` means the gauge is frozen at an older reading."
+              runbook_url: "docs/runbooks/live-trading-activation-sop.md#stage-a-local-ca-activation"
+              summary: "The broker CA certificate expires in under 14 days"
+
+  - interval: 1m
+    name: "ShioajiCaExpiringSoon stays quiet at exactly 14 days left"
+    input_series:
+      - series: 'shioaji_ca_days_to_expiry'
+        values: "14+0x19"
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: ShioajiCaExpiringSoon
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ShioajiPendingQuoteStall fires once its condition has held for 5m"
+    input_series:
+      - series: 'shioaji_quote_pending_age_seconds'
+        values: "330+0x6"
+      - series: 'market_trading_hours_active'
+        values: "1+0x6"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ShioajiPendingQuoteStall
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ShioajiPendingQuoteStall
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "pending_quote_resubscribe age > 300s for more than 5m during trading hours. The age gauge counts up continuously from the last session close, so this rule is gated on market_trading_hours_active (calendar-aware, holidays included) — without that gate it fired every weekend and holiday."
+              summary: "Shioaji pending quote state stalled"
+
+  - interval: 1m
+    name: "ShioajiPendingQuoteStall stays quiet at exactly 300 seconds"
+    input_series:
+      - series: 'shioaji_quote_pending_age_seconds'
+        values: "300+0x9"
+      - series: 'market_trading_hours_active'
+        values: "1+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ShioajiPendingQuoteStall
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ShioajiPendingQuoteStall stays quiet outside trading hours"
+    input_series:
+      - series: 'shioaji_quote_pending_age_seconds'
+        values: "400+0x9"
+      - series: 'market_trading_hours_active'
+        values: "0+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ShioajiPendingQuoteStall
+        exp_alerts: []
+
+  - interval: 1m
+    name: "QuoteFacadeLoggedOut fires once its condition has held for 5m"
+    input_series:
+      - series: 'hft_quote_conn_logged_in{facade="0"}'
+        values: "1+0x6"
+      - series: 'hft_quote_conn_logged_in{facade="1"}'
+        values: "1+0x6"
+      - series: 'hft_quote_conn_logged_in{facade="2"}'
+        values: "1+0x6"
+      - series: 'hft_quote_conn_logged_in{facade="3"}'
+        values: "0+0x6"
+      - series: 'market_trading_hours_active'
+        values: "1+0x6"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: QuoteFacadeLoggedOut
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: QuoteFacadeLoggedOut
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "At least one quote connection reports hft_quote_conn_logged_in=0 while the market is open. FeedState stays CONNECTED as long as any facade is up, so a partially logged-out pool silently loses whatever symbols that facade carried. Expressed as count-minus-sum so it adapts to the configured pool size instead of hardcoding 4."
+              runbook_url: "docs/runbooks/feed-reconnect.md"
+              summary: "A quote facade is logged out during trading hours"
+
+  - interval: 1m
+    name: "QuoteFacadeLoggedOut stays quiet when every facade is logged in"
+    input_series:
+      - series: 'hft_quote_conn_logged_in{facade="0"}'
+        values: "1+0x9"
+      - series: 'hft_quote_conn_logged_in{facade="1"}'
+        values: "1+0x9"
+      - series: 'hft_quote_conn_logged_in{facade="2"}'
+        values: "1+0x9"
+      - series: 'hft_quote_conn_logged_in{facade="3"}'
+        values: "1+0x9"
+      - series: 'market_trading_hours_active'
+        values: "1+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: QuoteFacadeLoggedOut
+        exp_alerts: []
+
+  - interval: 1m
+    name: "QuoteFacadeLoggedOut stays quiet outside trading hours"
+    input_series:
+      - series: 'hft_quote_conn_logged_in{facade="0"}'
+        values: "1+0x9"
+      - series: 'hft_quote_conn_logged_in{facade="1"}'
+        values: "1+0x9"
+      - series: 'hft_quote_conn_logged_in{facade="2"}'
+        values: "1+0x9"
+      - series: 'hft_quote_conn_logged_in{facade="3"}'
+        values: "0+0x9"
+      - series: 'market_trading_hours_active'
+        values: "0+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: QuoteFacadeLoggedOut
+        exp_alerts: []

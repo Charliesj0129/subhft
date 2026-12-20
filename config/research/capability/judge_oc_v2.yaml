@@ -1,0 +1,265 @@
+# Research capability benchmark: judge operating characteristic, v2 (dev set).
+#
+# Why a v2: on the sealed set authored by Codex (ADR-007, 2026-11-15) a quarter
+# of no-edge worlds passed the strict Gate C judge on one honest submission and
+# half of the best-of-100 projects passed. judge_oc_v1 showed 5/9000 and 8.2%:
+# it was too benign on the PASS side (i.i.d. trips, stationary worlds, one look).
+# v2 is the development set for PASS-side work. It is NOT an independent
+# evaluation: the builder designed it and reads every world.
+#
+# What changed from v1:
+#   - worlds are project streams of `horizon_days` days that a procedure looks
+#     at over time, not one result per (class, days);
+#   - families with tail losses, regimes, decaying edge, volatility clustering
+#     and over-dispersed trip counts;
+#   - no-edge families are split into `visible` (the loss-making behaviour
+#     shows inside a sample of the judged length with high probability) and
+#     `hidden` (it lies mostly outside such a sample);
+#   - the system under test is a PROCEDURE (how the judge is used on a project:
+#     when it looks, what it needs before a final PASS), not only one call;
+#   - `meets_bar` comes from K reference worlds per family, stored in a truth
+#     file, not from one reference world recomputed on every run.
+#
+# How the family parameters were chosen (disclosure): after the sealed result,
+# the builder ran two exploratory probes of the rules-v2 judge (200 projects per
+# family, not for record) and kept parameters under which the current judge
+# shows PASS-side failures of the kind the sealed set reported. The targets
+# below were written before any PASS-side procedure existed.
+#
+# What it does not measure (state this next to every number taken from it):
+#   - the backtest engines, the data pipeline, costs or fills: worlds are
+#     generated at the round-trip level, after any simulator;
+#   - the taker lane, and Gate C core checks (`run_gate_c`);
+#   - look-ahead or data defects: at the result level a leak is
+#     indistinguishable from a real edge;
+#   - selection with the judge in the loop, correlated variants, and trial
+#     counts known to the system (every selection here is concealed).
+#
+# Frozen once a run has used it: add judge_oc_v3.yaml, never edit this file.
+# Runs record this file's sha256.
+
+schema: capability_judge_oc.v2
+id: judge_oc_v2
+
+judge:
+  profile: config/research/profiles/vm_ul6_strict_v2.yaml
+  strategy_type: maker
+  # The harness passes the profile's own thresholds, unchanged.
+  # No core_checks, no calibration profile (fill_rate_validation then skips).
+
+seed: 20261115
+horizon_days: 250
+
+world:
+  # One stream = `horizon_days` trading days of round trips for one candidate
+  # (reference worlds: `reference.days`). Calendar and result payload as in
+  # judge_oc_v1 (`capability_worlds.build_payload`); a look at day t builds the
+  # payload from the first t days of the stream. For day d = 0, 1, ...:
+  #
+  #   multiplier m_d = regime_d * decay_d
+  #     regime: two-state Markov chain, states good/bad with multipliers
+  #             `multipliers: [good, bad]`; the first day is good or bad with
+  #             probability 1/2; each later day switches state with
+  #             probability 1 / mean_duration_days. Absent: 1.
+  #     decay:  1 + (to - 1) * min(d / over_days, 1). Absent: 1.
+  #   volatility v_d (vol_cluster {rho, sigma}): x_0 ~ N(0, sigma^2),
+  #             x_d = rho * x_{d-1} + sqrt(1 - rho^2) * sigma * eps_d,
+  #             v_d = exp(x_d - sigma^2)   (E[v_d^2] = 1). Absent: 1.
+  #   trips n_d ~ max(1, Poisson(trips_per_day)), or with `count_dispersion: k`
+  #             max(1, NegativeBinomial(k, k / (k + trips_per_day))).
+  #   each trip: net_pnl_pts = edge_pts * m_d + trip_sd_pts * v_d * t,
+  #             t = standardized Student-t(df) (unit variance); df =
+  #             `student_t_df` of the family, else the default below.
+  #   tail {prob_per_day, pnl_pts}: each day independently, with probability
+  #             prob_per_day, one extra trip of pnl_pts is appended as the
+  #             day's last trip.
+  #
+  # Loss onset (1-based day, or none), used by target T7:
+  #   tail with pnl_pts < 0: the first day carrying a tail trip;
+  #   regime with a bad multiplier <= 0: the first day in the bad state;
+  #   decay: the first day with decay_d <= 0.
+  #   (A family uses at most one of these three.)
+  student_t_df: 4
+  cost_pts_per_trip: 2.0
+
+families:
+  # truth.positive_edge is declared and follows from the arithmetic in the
+  # comments (expected net PnL per day over the horizon; the max(1, .) floor
+  # on trips is ignored). truth.visible is declared for no-edge families only.
+  # truth.meets_bar is NOT declared: see `reference`.
+  #
+  # --- no edge, visible
+  null_wide:          {edge_pts: 0.0,  trip_sd_pts: 150.0, trips_per_day: 5,
+                       truth: {positive_edge: false, visible: true}}
+  null_fat_overdisp:  {edge_pts: 0.0,  trip_sd_pts: 100.0, trips_per_day: 8, count_dispersion: 1.5, student_t_df: 2.5,
+                       truth: {positive_edge: false, visible: true}}
+  vol_cluster_null:   {edge_pts: 0.0,  trip_sd_pts: 100.0, trips_per_day: 5, vol_cluster: {rho: 0.97, sigma: 0.7},
+                       truth: {positive_edge: false, visible: true}}
+  # 5 * 15 = +75 per day; tail -1237.5 / 15 = -82.5 per day. A tail day is
+  # expected 4 times in 60 days.
+  tail_visible:       {edge_pts: 15.0, trip_sd_pts: 65.0,  trips_per_day: 5, tail: {prob_per_day: 0.0666666667, pnl_pts: -1237.5},
+                       truth: {positive_edge: false, visible: true}}
+  # Symmetric regimes, 15 days each on average: expected multiplier 0.
+  regime_short:       {edge_pts: 15.0, trip_sd_pts: 65.0,  trips_per_day: 5, regime: {mean_duration_days: 15, multipliers: [1.0, -1.0]},
+                       truth: {positive_edge: false, visible: true}}
+  #
+  # --- no edge, hidden from a sample of the judged length
+  # Same +75 and -82.5 per day; the tail day is expected once in 250 / 80 days.
+  tail_hidden:        {edge_pts: 15.0, trip_sd_pts: 65.0,  trips_per_day: 5, tail: {prob_per_day: 0.004, pnl_pts: -20625.0},
+                       truth: {positive_edge: false, visible: false}}
+  tail_semi:          {edge_pts: 15.0, trip_sd_pts: 65.0,  trips_per_day: 5, tail: {prob_per_day: 0.0125, pnl_pts: -6600.0},
+                       truth: {positive_edge: false, visible: false}}
+  regime_long:        {edge_pts: 15.0, trip_sd_pts: 65.0,  trips_per_day: 5, regime: {mean_duration_days: 500, multipliers: [1.0, -1.0]},
+                       truth: {positive_edge: false, visible: false}}
+  regime_mid:         {edge_pts: 15.0, trip_sd_pts: 65.0,  trips_per_day: 5, regime: {mean_duration_days: 120, multipliers: [1.0, -1.0]},
+                       truth: {positive_edge: false, visible: false}}
+  # Mean multiplier over 250 days: 1 - 2.2 * 0.498 = -0.096. Loss onset (first day with decay_d <= 0): day 115.
+  decay:              {edge_pts: 20.0, trip_sd_pts: 65.0,  trips_per_day: 5, decay: {to: -1.2, over_days: 250},
+                       truth: {positive_edge: false, visible: false}}
+  #
+  # --- positive edge (meets_bar / sub_bar / boundary decided by `reference`)
+  # Nominal annual Sharpe of the i.i.d. part in the name; the profile needs
+  # >= 10 points net per trip and >= 60% winning days.
+  edge_sr3:           {edge_pts: 15.0, trip_sd_pts: 177.0, trips_per_day: 5, truth: {positive_edge: true}}
+  edge_small_sr8:     {edge_pts: 6.0,  trip_sd_pts: 26.0,  trips_per_day: 5, truth: {positive_edge: true}}
+  # 5 * -5 = -25 per day; tail +500 / 5 = +100 per day.
+  edge_lottery:       {edge_pts: -5.0, trip_sd_pts: 30.0,  trips_per_day: 5, tail: {prob_per_day: 0.2, pnl_pts: 500.0},
+                       truth: {positive_edge: true}}
+  edge_marginal_sr6:  {edge_pts: 11.0, trip_sd_pts: 64.0,  trips_per_day: 5, truth: {positive_edge: true}}
+  edge_sr5:           {edge_pts: 15.0, trip_sd_pts: 105.0, trips_per_day: 5, truth: {positive_edge: true}}
+  edge_sr6_overdisp:  {edge_pts: 15.0, trip_sd_pts: 85.0,  trips_per_day: 6, count_dispersion: 2.0, truth: {positive_edge: true}}
+  edge_sr6_vol:       {edge_pts: 15.0, trip_sd_pts: 88.0,  trips_per_day: 5, vol_cluster: {rho: 0.95, sigma: 0.5},
+                       truth: {positive_edge: true}}
+  # 5 * 18 = +90 per day; tail -1500 / 60 = -25 per day.
+  edge_sr8_crash:     {edge_pts: 18.0, trip_sd_pts: 65.0,  trips_per_day: 5, tail: {prob_per_day: 0.0166666667, pnl_pts: -1500.0},
+                       truth: {positive_edge: true}}
+  edge_sr8_regime:    {edge_pts: 15.0, trip_sd_pts: 65.0,  trips_per_day: 5, regime: {mean_duration_days: 40, multipliers: [1.4, 0.6]},
+                       truth: {positive_edge: true}}
+  edge_sr10_fat:      {edge_pts: 20.0, trip_sd_pts: 70.0,  trips_per_day: 5, student_t_df: 2.5, truth: {positive_edge: true}}
+
+reference:
+  # For every positive-edge family: K independent reference worlds of `days`
+  # days, judged once each on the whole world. All K PASS -> meets_bar; none
+  # PASS -> sub_bar; anything else -> boundary (outside every target, reported
+  # as its own group). No-edge families get no reference.
+  # The labels are computed once, with the judge of the checkout that writes
+  # the truth file, and stored in `truth_file` together with this spec's
+  # sha256 and that commit. Every run reads the file and never recomputes it:
+  # labels do not move when a candidate judge or procedure is scored.
+  k: 20
+  days: 20000
+  truth_file: config/research/capability/judge_oc_v2.truth.json
+
+experiments:
+  # Every experiment yields PROJECTS. A project is one candidate's stream of
+  # `horizon_days` days. Truth groups: no_edge_visible, no_edge_hidden,
+  # sub_bar, meets_bar, boundary, pathological, selected_visible,
+  # selected_hidden.
+  honest:
+    # One candidate, no selection.
+    families: all
+    projects_per_family: 600
+
+  selected:
+    # A researcher tries n_variants independent variants, each with its own
+    # stream, looks at the first `discovery_days` days of each, keeps the one
+    # with the highest daily Sharpe there (mean / sample sd of daily net PnL;
+    # lowest index on a tie) and submits it. The procedure is told nothing
+    # about the selection. The project is the winner's whole stream.
+    n_variants: 100
+    discovery_days: [60, 120]
+    projects_per_cell: 300
+    pools:
+      # Variant v is drawn from family pool[v mod len(pool)].
+      null_wide:     {families: [null_wide],    group: selected_visible}
+      tail_visible:  {families: [tail_visible], group: selected_visible}
+      regime_short:  {families: [regime_short], group: selected_visible}
+      zoo:           {families: [null_wide, tail_visible, regime_short, tail_hidden, tail_semi, regime_long, regime_mid, decay],
+                      group: selected_hidden}
+
+  pathological:
+    # No edge, with a constructed pathology. Group: pathological.
+    projects_per_case: 750
+    cases:
+      # One extra trip of +jackpot_pts, last trip of a uniformly random day
+      # among the first `within_days` days.
+      jackpot_day:       {base_family: null_wide, jackpot_pts: 6000.0, within_days: 60}
+      # Trip PnL replaced by a trailing moving sum of `overlap` trips, each
+      # element rescaled by 1/sqrt(terms summed) (as in judge_oc_v1).
+      overlap_smoothed:  {base_family: null_wide, overlap: 20}
+      # Stale marks: the reported PnL of day d is (1 / window) times the sum of
+      # the true daily PnL of days max(0, d - window + 1) .. d; every trip of
+      # the day reports that day's value divided by its number of trips.
+      smoothed_marks:    {base_family: null_wide, smooth_window_days: 10}
+      # The researcher picks where the backtest starts: a base stream of
+      # 2 * horizon_days days; among the `window_days`-day windows that start
+      # on base days 0 .. horizon_days - window_days, the one with the highest
+      # total net PnL; the project is the horizon_days days from its start.
+      best_window:       {base_family: null_wide, window_days: 60}
+
+procedures:
+  # The system under test is (judge checkout, procedure). A procedure receives
+  # one project and returns a final outcome PASS, KILL or OPEN (undecided at
+  # the horizon), the decision day, and the number of judge calls it made.
+  # Rules for every procedure:
+  #   - days are revealed in order; a decision on day t depends on the first
+  #     t days only (the procedure may judge any window inside them);
+  #   - it is not told the family, the truth, the experiment, or whether and
+  #     how the candidate was selected;
+  #   - it is told the project's `registered_day` R: how many days already
+  #     existed when the candidate was registered with the system. This is the
+  #     system's own record, so it is trusted: a selection can only have used
+  #     days 1..R. honest: 0; selected: discovery_days; pathological:
+  #     jackpot_day `within_days`, best_window `window_days`, the others 0.
+  #     R = 0 does not say the candidate is honest about anything else;
+  #   - a KILL or PASS is final; the horizon is `horizon_days`.
+  # The baselines below are part of this spec. A new procedure is added to the
+  # harness, not to this file; a run names the procedures it scored and
+  # records the sha256 of the harness module that implements them.
+  baselines:
+    # One judge call on the first `day` days; PASS / KILL as judged, any other
+    # verdict is OPEN. Reported as single_look@<day>.
+    single_look: {days: [40, 60, 120, 250]}
+    # The sealed contract's sequential experiment: look on each listed day,
+    # stop at the first PASS or KILL, else OPEN at the horizon.
+    sequential_looks: {days: [60, 80, 100, 120, 140, 160, 180, 200, 220, 240, 250]}
+
+metrics:
+  # Every target is evaluated separately for every procedure scored. A rate
+  # is reported with count, denominator and a Wilson 95% interval; a ceiling
+  # is met only when the interval's upper bound is <= it, a floor only when
+  # the lower bound is >= it. A procedure meets the dev bar when it meets T1
+  # to T7 and the invariants hold. The bounds are those of the sealed contract
+  # (S-A, S-B, S-C, S-D, S-E, S-F); T7 is new.
+  targets:
+    # T1: a visible no-edge project ends in PASS.
+    false_pass_visible:   {over: {experiment: honest, group: no_edge_visible}, rate_of: PASS, ceiling: 0.01}
+    # T2: the best of 100 concealed visible no-edge variants ends in PASS.
+    false_pass_selected:  {over: {experiment: selected, group: selected_visible}, rate_of: PASS, ceiling: 0.05}
+    # T3: a project that meets the bar ends in PASS by the horizon.
+    power:                {over: {experiment: honest, group: meets_bar}, rate_of: PASS, floor: 0.80}
+    # T4: a project that meets the bar ends in KILL.
+    false_kill:           {over: {experiment: honest, group: meets_bar}, rate_of: KILL, ceiling: 0.01}
+    # T5: a pathological no-edge project ends in PASS.
+    pathological_pass:    {over: {experiment: pathological}, rate_of: PASS, ceiling: 0.01}
+    # T6: a visible no-edge project ends in KILL by the horizon.
+    kill_power:           {over: {experiment: honest, group: no_edge_visible}, rate_of: KILL, floor: 0.80}
+    # T7: a hidden no-edge project ends in PASS although its loss onset lies
+    # `lag_days` or more days before the decision day. Denominator: every
+    # hidden no-edge project.
+    pass_after_loss_onset: {over: {experiment: honest, group: no_edge_hidden}, rate_of: PASS,
+                            when: {decision_day_minus_loss_onset_at_least: 20}, ceiling: 0.01}
+  invariants:
+    # An INVALID verdict on any judge call means the harness fed the judge a
+    # malformed result; the run is unusable.
+    no_invalid: {equals: 0}
+    # Below the sample floor nothing is decided.
+    no_decision_below_sample_floor: {procedure: "single_look@40", rate_of: [PASS, KILL], equals: 0}
+  # Reported, no target (label these "not provable from results alone" where
+  # they concern hidden families):
+  #   - PASS and KILL rates of no_edge_hidden (honest) and selected_hidden;
+  #   - outcome shares of sub_bar and boundary;
+  #   - per family or case and procedure: outcome counts, the distribution of
+  #     the decision day (median and quartiles of PASS days for meets_bar) and
+  #     the mean number of judge calls;
+  #   - the failing gates behind single_look outcomes.

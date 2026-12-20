@@ -8,10 +8,10 @@
 !.env.example
 certs/
 
-__pycache__/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
 .coverage
 coverage.xml
 htmlcov/
@@ -37,15 +37,15 @@ ch_data_cold/
 grafana_data/
 prometheus_data/
 
-*.pyc
-*.pyo
+**/*.pyc
+**/*.pyo
 **/*.pyd
 **/*.so
 **/*.dylib
 
 dist/
 build/
-*.egg-info/
+**/*.egg-info
 
 # Secrets and credentials must never enter the build context (a COPY of a parent
 # directory, or a future broad COPY, would otherwise bake them into a layer).

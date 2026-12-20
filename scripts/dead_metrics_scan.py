@@ -7,18 +7,24 @@ Report mode by default (exit 0, findings listed). ``--strict`` exits 1 when anyt
 A metric is *defined* by ``self.<attr> = Counter|Gauge|Histogram|...(_pn("<name>"), ...)`` in
 ``observability/metrics.py``. It is *used* when ``<attr>`` appears as an attribute anywhere else in
 ``src/hft_platform`` (including a pre-bound ``child = metrics.<attr>.labels(...)``) or inside
-``metrics.py`` outside its own assignment.
+``metrics.py`` outside its own assignment. It is *written* when a mutation (``inc``, ``dec``, ``set``, ``observe``,
+``set_to_current_time``, ``time``) is traced to it through the attribute, a getattr, a local or attribute alias
+(``child = metrics.<attr>.labels(...)``, a dict of children, a ``cast``), or a helper that takes the collector or its
+name as an argument.
 
 Categories (a finding names one):
   unreferenced_metric           defined, but nothing reads the attribute, ``getattr``s it or names it in a string
-  dynamic_only_metric           reached only through ``getattr(obj, "<attr>")`` or another string literal; usually
-                                alive (informational), listed so a reader can confirm it is really written
+  unwritten_metric              referenced, but no mutation of it could be traced: the series never moves
+  dynamic_only_metric           reached only through ``getattr(obj, "<attr>")`` or another string literal and traced to a
+                                writer; informational, listed so a reader can confirm the writer
   alert_on_unreferenced_metric  an active (not commented out) alert or recording rule whose ``expr`` uses an
-                                ``unreferenced_metric``: the series never moves, so the rule cannot do its job
+                                ``unreferenced_metric`` or an ``unwritten_metric``: the series never moves, so the rule
+                                cannot do its job
 
-What it cannot see (so a clean report is not proof): a metric that is bound to a variable and then never
-``inc``/``set``/``observe``d, attributes built with ``getattr(obj, f"...")``, series produced outside the registry
-(textfile collectors, exporters), and ``HFT_METRICS_PREFIX`` (alert expressions are compared unprefixed).
+What it cannot see (so a clean report is not proof): a mutation that is traced but never reached at run time,
+attributes built with ``getattr(obj, f"...")``, series produced outside the registry (textfile collectors,
+exporters), and ``HFT_METRICS_PREFIX`` (alert expressions are compared unprefixed). The run-time proof is
+``scripts/critical_metrics_check.py --drive``.
 """
 
 from __future__ import annotations
@@ -35,7 +41,7 @@ from typing import Any, Iterable
 
 import yaml
 
-CATEGORIES = ("unreferenced_metric", "dynamic_only_metric", "alert_on_unreferenced_metric")
+CATEGORIES = ("unreferenced_metric", "unwritten_metric", "dynamic_only_metric", "alert_on_unreferenced_metric")
 INFORMATIONAL = ("dynamic_only_metric",)  # listed for a reader to confirm; never fails --strict
 METRIC_KINDS = {"Counter", "Gauge", "Histogram", "Summary", "Info", "Enum"}
 DYNAMIC_ACCESSORS = {"getattr", "hasattr", "setattr"}
@@ -44,6 +50,12 @@ SRC_RELPATH = Path("src/hft_platform")
 RULE_DIRS = ("config/monitoring/alerts", "config/monitoring/recording_rules")
 DASHBOARD_DIRS = ("config/monitoring/dashboards", "config/monitoring/grafana")
 SERIES_SUFFIXES = ("_bucket", "_sum", "_count", "_total", "_created")
+MUTATORS = frozenset({"inc", "dec", "set", "observe", "set_to_current_time", "time"})
+PASSTHROUGH_CALLS = frozenset({"cast"})
+REGISTRY_INIT_FUNCTIONS = frozenset({"__init__", "_init_collectors"})
+SELF_PARAMS = frozenset({"self", "cls"})
+CONTAINER_ADDERS = frozenset({"append", "add", "appendleft", "extend"})
+MAX_ALIAS_ROUNDS = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +167,238 @@ def scan_references(src_root: Path, metrics_py: Path, attrs: Iterable[str], root
     return refs
 
 
+@dataclass(frozen=True, slots=True)
+class Writer:
+    file: str
+    line: int
+    via: str
+    registry_init: bool = False
+
+
+@dataclass(slots=True)
+class _Facts:
+    """What one module contributes to the writer trace: assignments, mutation calls and calls, each with its scope."""
+
+    rel: str
+    in_registry: bool
+    assigns: list[tuple[str, list[ast.expr], ast.expr]] = field(default_factory=list)
+    mutations: list[tuple[str, int, ast.expr, str]] = field(default_factory=list)
+    calls: list[tuple[str, int, str, list[ast.expr]]] = field(default_factory=list)
+    parent: dict[str, str] = field(default_factory=dict)
+    params: dict[str, list[str]] = field(default_factory=dict)
+    functions: dict[str, str] = field(default_factory=dict)
+    dynamic_param_mutators: set[str] = field(default_factory=set)
+    returns: list[tuple[str, ast.expr]] = field(default_factory=list)
+
+
+def _identity(expr: ast.expr | None) -> list[tuple[str, str]]:
+    """Keys naming the object an expression evaluates to: ('attr', name) or ('name', name)."""
+    if expr is None:
+        return []
+    if isinstance(expr, ast.Attribute):
+        return [("attr", expr.attr)]
+    if isinstance(expr, ast.Name):
+        return [("name", expr.id)]
+    if isinstance(expr, ast.Subscript):
+        return _identity(expr.value)
+    if isinstance(expr, ast.Call):
+        func = expr.func
+        if isinstance(func, ast.Name) and func.id == "getattr" and len(expr.args) >= 2:
+            name = expr.args[1]
+            return [("attr", name.value)] if isinstance(name, ast.Constant) and isinstance(name.value, str) else []
+        if isinstance(func, ast.Name) and func.id in PASSTHROUGH_CALLS and expr.args:
+            return _identity(expr.args[-1])
+        if isinstance(func, ast.Attribute):
+            return _identity(func.value)
+        return []
+    if isinstance(expr, ast.IfExp):
+        return _identity(expr.body) + _identity(expr.orelse)
+    if isinstance(expr, ast.BoolOp):
+        return [key for value in expr.values for key in _identity(value)]
+    if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
+        return [key for element in expr.elts for key in _identity(element)]
+    if isinstance(expr, ast.Dict):
+        return [key for value in expr.values for key in _identity(value)]
+    if isinstance(expr, ast.Starred):
+        return _identity(expr.value)
+    if isinstance(expr, ast.NamedExpr):
+        return _identity(expr.value)
+    return []
+
+
+def _target_keys(target: ast.expr) -> list[tuple[str, str]]:
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [key for element in target.elts for key in _target_keys(element)]
+    if isinstance(target, ast.Starred):
+        return _target_keys(target.value)
+    return _identity(target) if isinstance(target, (ast.Name, ast.Attribute, ast.Subscript)) else []
+
+
+def _call_name(call: ast.Call) -> str:
+    if isinstance(call.func, ast.Name):
+        return call.func.id
+    if isinstance(call.func, ast.Attribute):
+        return call.func.attr
+    return ""
+
+
+def _collect_facts(tree: ast.AST, rel: str, in_registry: bool) -> _Facts:
+    facts = _Facts(rel, in_registry)
+
+    def visit(node: ast.AST, scope: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            child_scope = scope
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                name = getattr(child, "name", "<lambda>")
+                child_scope = f"{rel}:{child.lineno}:{name}"
+                facts.parent[child_scope] = scope
+                facts.params[child_scope] = [a.arg for a in (*child.args.posonlyargs, *child.args.args)]
+                facts.functions[child_scope] = name
+            if isinstance(child, ast.Assign):
+                facts.assigns.append((scope, list(child.targets), child.value))
+            elif isinstance(child, ast.AnnAssign) and child.value is not None:
+                facts.assigns.append((scope, [child.target], child.value))
+            elif isinstance(child, ast.NamedExpr):
+                facts.assigns.append((scope, [child.target], child.value))
+            elif isinstance(child, (ast.For, ast.AsyncFor, ast.comprehension)):
+                facts.assigns.append((scope, [child.target], child.iter))
+            elif isinstance(child, ast.Return) and child.value is not None:
+                facts.returns.append((scope, child.value))
+            elif isinstance(child, ast.Call):
+                name = _call_name(child)
+                if isinstance(child.func, ast.Attribute) and name in MUTATORS:
+                    facts.mutations.append((scope, child.lineno, child.func.value, name))
+                if isinstance(child.func, ast.Attribute) and name in CONTAINER_ADDERS and child.args:
+                    facts.assigns.append((scope, [child.func.value], child.args[-1]))
+                if (
+                    isinstance(child.func, ast.Name)
+                    and child.func.id == "getattr"
+                    and len(child.args) >= 2
+                    and isinstance(child.args[1], ast.Name)
+                    and child.args[1].id in facts.params.get(scope, [])
+                ):
+                    facts.dynamic_param_mutators.add(scope)
+                if name:
+                    facts.calls.append((scope, child.lineno, name, list(child.args)))
+            visit(child, child_scope)
+
+    visit(tree, rel)
+    return facts
+
+
+class _Trace:
+    """Alias and helper resolution over every module's facts; each method is one pass of the trace."""
+
+    def __init__(self, all_facts: list[_Facts], wanted: set[str]) -> None:
+        self.all_facts = all_facts
+        self.wanted = wanted
+        self.attr_alias: dict[str, set[str]] = defaultdict(set)
+        self.name_alias: dict[tuple[str, str], set[str]] = defaultdict(set)
+        self.returned: dict[str, set[str]] = defaultdict(set)
+        self.parents = {scope: parent for facts in all_facts for scope, parent in facts.parent.items()}
+
+    def resolve(self, keys: list[tuple[str, str]], scope: str) -> set[str]:
+        found: set[str] = set()
+        for kind, ident in keys:
+            if kind == "attr":
+                if ident in self.wanted:
+                    found.add(ident)
+                found |= self.attr_alias.get(ident, set())
+                continue
+            current: str | None = scope
+            while current is not None:
+                found |= self.name_alias.get((current, ident), set())
+                current = self.parents.get(current)
+        return found
+
+    def value_roots(self, value: ast.expr, scope: str) -> set[str]:
+        roots = self.resolve(_identity(value), scope)
+        for node in ast.walk(value) if isinstance(value, (ast.IfExp, ast.BoolOp)) else (value,):
+            if isinstance(node, ast.Call):
+                roots |= self.returned.get(_call_name(node), set())
+        return roots
+
+    def _propagate_returns(self, facts: _Facts) -> bool:
+        changed = False
+        for scope, expr in facts.returns:
+            name = facts.functions.get(scope, "")
+            roots = self.value_roots(expr, scope)
+            if name and not roots <= self.returned[name]:
+                self.returned[name] |= roots
+                changed = True
+        return changed
+
+    def _propagate_assigns(self, facts: _Facts) -> bool:
+        changed = False
+        for scope, targets, value in facts.assigns:
+            roots = self.value_roots(value, scope)
+            if not roots:
+                continue
+            for target in targets:
+                for kind, ident in _target_keys(target):
+                    holder = self.attr_alias[ident] if kind == "attr" else self.name_alias[(scope, ident)]
+                    if not roots <= holder:
+                        holder |= roots
+                        changed = True
+        return changed
+
+    def propagate(self) -> None:
+        for _ in range(MAX_ALIAS_ROUNDS):
+            changed = False
+            for facts in self.all_facts:
+                changed = self._propagate_returns(facts) or changed
+                changed = self._propagate_assigns(facts) or changed
+            if not changed:
+                break
+
+    def helpers(self) -> tuple[set[str], dict[str, set[int]]]:
+        """Functions that bump a collector named by a parameter, and the parameter positions they mutate."""
+        by_name = {facts.functions[s] for facts in self.all_facts for s in facts.dynamic_param_mutators}
+        by_param: dict[str, set[int]] = defaultdict(set)
+        for facts in self.all_facts:
+            for scope, _line, receiver, _method in facts.mutations:
+                params = [p for p in facts.params.get(scope, []) if p not in SELF_PARAMS]
+                for kind, ident in _identity(receiver):
+                    if kind == "name" and ident in params:
+                        by_param[facts.functions[scope]].add(params.index(ident))
+        return by_name, by_param
+
+    def writers(self) -> dict[str, list[Writer]]:
+        by_name, by_param = self.helpers()
+        found: dict[str, list[Writer]] = defaultdict(list)
+        for facts in self.all_facts:
+            for scope, line, receiver, _method in facts.mutations:
+                init = facts.in_registry and facts.functions.get(scope) in REGISTRY_INIT_FUNCTIONS
+                for attr in self.resolve(_identity(receiver), scope):
+                    found[attr].append(Writer(facts.rel, line, "direct", init))
+            for scope, line, name, args in facts.calls:
+                via = Writer(facts.rel, line, f"helper:{name}")
+                if name in by_name:
+                    for arg in args:
+                        if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value in self.wanted:
+                            found[arg.value].append(via)
+                for index in by_param.get(name, ()):
+                    if index < len(args):
+                        for attr in self.resolve(_identity(args[index]), scope):
+                            found[attr].append(via)
+        return found
+
+
+def scan_writers(src_root: Path, metrics_py: Path, attrs: Iterable[str], root: Path) -> dict[str, list[Writer]]:
+    """Trace mutations (inc/dec/set/observe/...) of each metric attribute through aliases and helpers."""
+    metrics_resolved = metrics_py.resolve()
+    all_facts: list[_Facts] = []
+    for path in sorted(src_root.rglob("*.py")):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError):
+            continue
+        all_facts.append(_collect_facts(tree, _rel(path, root), path.resolve() == metrics_resolved))
+    trace = _Trace(all_facts, set(attrs))
+    trace.propagate()
+    return trace.writers()
+
+
 def _series_pattern(name: str) -> re.Pattern[str]:
     return re.compile(
         r"(?<![A-Za-z0-9_:])" + re.escape(name) + r"(?:" + "|".join(SERIES_SUFFIXES) + r")?(?![A-Za-z0-9_:])"
@@ -224,28 +468,48 @@ def _rel(path: Path, root: Path) -> str:
 
 
 def evaluate(root: Path) -> tuple[list[Finding], dict[str, Any]]:
+    findings, summary, _ = evaluate_with_writers(root)
+    return findings, summary
+
+
+def evaluate_with_writers(root: Path) -> tuple[list[Finding], dict[str, Any], dict[str, list[Writer]]]:
     metrics_py = root / METRICS_RELPATH
     defs = parse_definitions(metrics_py)
     refs = scan_references(root / SRC_RELPATH, metrics_py, defs, root)
+    writers = scan_writers(root / SRC_RELPATH, metrics_py, defs, root)
 
     unreferenced = sorted(a for a in defs if a not in refs)
-    dynamic_only = sorted(a for a, r in refs.items() if r.attribute == 0 and a in defs)
+    unwritten = sorted(a for a in defs if a in refs and a not in writers)
+    dynamic_only = sorted(a for a, r in refs.items() if r.attribute == 0 and a in defs and a in writers)
 
-    names = {defs[a].name for a in unreferenced}
+    never_moves = [*unreferenced, *unwritten]
+    names = {defs[a].name for a in never_moves}
     rule_users = scan_rule_consumers(root, names)
     dash_users = scan_dashboard_consumers(root, names)
 
     findings: list[Finding] = []
     rel_metrics = METRICS_RELPATH.as_posix()
-    for attr in unreferenced:
+    for attr in never_moves:
         d = defs[attr]
         users = [*rule_users.get(d.name, []), *dash_users.get(d.name, [])]
         used_by = ", ".join(f"{u.kind} {u.name}" for u in users) or "no alert, rule or dashboard"
-        findings.append(
-            Finding(
-                "unreferenced_metric", rel_metrics, d.line, f"{d.name} ({d.kind}): never touched; used by {used_by}"
+        if attr in unwritten:
+            r = refs[attr]
+            findings.append(
+                Finding(
+                    "unwritten_metric",
+                    rel_metrics,
+                    d.line,
+                    f"{d.name} ({d.kind}): {r.attribute} attribute, {r.dynamic} getattr and {r.string} string "
+                    f"reference(s) but no inc/set/observe traced to it; used by {used_by}",
+                )
             )
-        )
+        else:
+            findings.append(
+                Finding(
+                    "unreferenced_metric", rel_metrics, d.line, f"{d.name} ({d.kind}): never touched; used by {used_by}"
+                )
+            )
         for u in rule_users.get(d.name, []):
             findings.append(
                 Finding(
@@ -258,17 +522,22 @@ def evaluate(root: Path) -> tuple[list[Finding], dict[str, Any]]:
     for attr in dynamic_only:
         d = defs[attr]
         r = refs[attr]
+        site = writers[attr][0]
         findings.append(
             Finding(
                 "dynamic_only_metric",
                 rel_metrics,
                 d.line,
                 f"{d.name} ({d.kind}): only {r.dynamic} getattr and {r.string} string reference(s) in "
-                f"{', '.join(sorted(r.files)[:3])}",
+                f"{', '.join(sorted(r.files)[:3])}; written at {site.file}:{site.line} ({site.via})",
             )
         )
-    summary = {"defined": len(defs), **{c: sum(1 for f in findings if f.category == c) for c in CATEGORIES}}
-    return findings, summary
+    summary = {
+        "defined": len(defs),
+        "written": sum(1 for a in defs if a in writers),
+        **{c: sum(1 for f in findings if f.category == c) for c in CATEGORIES},
+    }
+    return findings, summary, writers
 
 
 def main(argv: list[str] | None = None) -> int:

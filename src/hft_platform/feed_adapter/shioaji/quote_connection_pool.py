@@ -304,6 +304,7 @@ class QuoteConnectionPool:
 
     __slots__ = (
         "_clients",
+        "_hotpath_ingress",
         "_reset_router",
         "_shard_dir",
         "_shard_paths",
@@ -437,6 +438,7 @@ class QuoteConnectionPool:
         self._shard_dir = tempfile.mkdtemp(prefix="hft_quote_pool_")
         self._shard_paths: list[str] = []
         self._clients: list[Any] = []
+        self._hotpath_ingress: Any = None
 
         for group_id in range(num_conns):
             shard_path = os.path.join(self._shard_dir, f"symbols_group_{group_id}.yaml")
@@ -454,6 +456,11 @@ class QuoteConnectionPool:
     @property
     def num_conns(self) -> int:
         return self._num_conns
+
+    def set_hotpath_ingress(self, ingress: Any) -> None:
+        self._hotpath_ingress = ingress
+        for facade in self._clients:
+            facade.set_hotpath_ingress(ingress)
 
     def cleanup_shards(self) -> None:
         if self._shard_dir and os.path.isdir(self._shard_dir):
@@ -480,6 +487,8 @@ class QuoteConnectionPool:
                 config_path=self._shard_paths[group_id],
                 shioaji_config=per_conn_cfg,
             )
+            if self._hotpath_ingress is not None:
+                facade.set_hotpath_ingress(self._hotpath_ingress)
             # Inject conn_id onto the inner client so subscription_manager log
             # emitters can bind it without reaching back into the pool.
             try:
@@ -2313,6 +2322,12 @@ class QuoteConnectionPool:
         self._refresh_stop_event.clear()
 
         def _loop() -> None:
+            """Refresh the options chain every interval_s; one bad pass must not end the thread (HFT-T001).
+
+            The inner handler keeps a failed refresh from skipping the coverage report; the outer one catches
+            whatever else escapes, and the pass is retried on the next wake-up because next_check was not
+            advanced.
+            """
             # Initial refresh on startup — wait for login to complete
             if self._refresh_stop_event.wait(timeout=30):
                 return  # stop requested during initial wait
@@ -2326,15 +2341,18 @@ class QuoteConnectionPool:
             while not self._refresh_stop_event.is_set():
                 # Sleep in short increments via event wait for responsive shutdown
                 self._refresh_stop_event.wait(timeout=60)
-                if self._refresh_stop_event.is_set():
-                    break
-                if time.monotonic() >= next_check:
-                    try:
-                        self.refresh_options_symbols()
-                    except Exception as exc:
-                        logger.warning("options_refresh_failed", error=str(exc))
-                    self._report_chain_coverage_safely()
-                    next_check = time.monotonic() + interval_s
+                try:
+                    if self._refresh_stop_event.is_set():
+                        break
+                    if time.monotonic() >= next_check:
+                        try:
+                            self.refresh_options_symbols()
+                        except Exception as exc:
+                            logger.warning("options_refresh_failed", error=str(exc))
+                        self._report_chain_coverage_safely()
+                        next_check = time.monotonic() + interval_s
+                except Exception as exc:
+                    logger.warning("options_refresh_loop_failed", error=str(exc), exc_info=True)
 
         t = threading.Thread(target=_loop, name="options-expiry-refresh", daemon=True)
         t.start()

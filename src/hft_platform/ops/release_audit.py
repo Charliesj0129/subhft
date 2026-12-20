@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from hft_platform.core import timebase
+from hft_platform.ops.runtime_state_store import fsync_directory
 
 UNREADABLE_TOKEN = "unreadable"
 
@@ -46,6 +47,8 @@ def check_release(*, current_token: str, given_token: str, reason: str) -> None:
 
 def append(audit_path: Path, *, event: str, actor: str, reason: str, removed: Any, **fields: Any) -> None:
     """Append one fsynced JSON line. Blocking IO."""
+    if not isinstance(actor, str) or not actor.strip():
+        raise ValueError("a release needs an actor")
     entry = {
         "event": event,
         "actor": actor,
@@ -59,3 +62,4 @@ def append(audit_path: Path, *, event: str, actor: str, reason: str, removed: An
         fh.write(json.dumps(entry, ensure_ascii=False, sort_keys=True, default=str) + "\n")
         fh.flush()
         os.fsync(fh.fileno())
+    fsync_directory(audit_path.parent)

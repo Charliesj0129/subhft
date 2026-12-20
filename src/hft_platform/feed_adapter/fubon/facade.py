@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import re
+from collections.abc import Sequence
 from typing import Any, Callable
 
 import structlog
@@ -248,6 +249,10 @@ class FubonClientFacade:
         symbols_path: str | None = None,
         broker_config: dict[str, Any] | None = None,
     ) -> None:
+        from hft_platform.hotpath.assembly import HotpathBootRefused, load_hotpath_config
+
+        if load_hotpath_config().mode == "enforce":
+            raise HotpathBootRefused("hotpath.mode=enforce refuses Fubon: compiled order dispatch is not ported")
         self._symbols_path = symbols_path
         self._broker_config = broker_config or {}
         self.log = logger
@@ -349,6 +354,9 @@ class FubonClientFacade:
     # Market data
     # ------------------------------------------------------------------ #
 
+    def set_hotpath_ingress(self, ingress: Any) -> None:
+        self._quote_runtime.set_hotpath_ingress(ingress)
+
     def subscribe_basket(self, cb: Callable[..., Any]) -> None:
         codes = _configured_subscription_codes()
         if self._subscription_manager is not None:
@@ -410,6 +418,14 @@ class FubonClientFacade:
 
     def cancel_order(self, trade: Any) -> Any:
         return self._order_gateway.cancel_order(trade)
+
+    def list_open_orders(self) -> list[Any]:
+        """Orders that may still rest at the broker (open or unknown status); raises when the broker cannot answer."""
+        return self._order_gateway.list_open_orders()
+
+    def list_orders(self, markets: Sequence[str] | None = None) -> list[Any]:
+        """Today's orders with their open/closed/unknown state, closed ones included (read-only)."""
+        return self._order_gateway.list_orders(markets)
 
     def update_order(
         self,

@@ -4,7 +4,9 @@
 >
 > Rust 已於 2026-11-23 移除（記憶：rust_core_removed_and_ruleset_check_dropped_2026_11_23）；本路線圖沒有 Rust 工作項。
 >
-> **量化基準**：`docs/roadmap/metrics-spec-t3.md`（SUBHFT T3 Extreme：P0–P6 共 40 個工作單元、462 項原始指標）。規格是規劃目標，不是實測；各單元目前基準見 §0。（規格未收錄於本 repo）
+> **量化基準**：`docs/roadmap/metrics-spec-t3.md`（SUBHFT T3 Extreme：P0–P6 共 40 個工作單元、462 項原始指標）。規格是規劃目標，不是實測；§0 保留歷史基準。P0 的逐項證據見 [單元 01](docs/roadmap/p0/unit-01.md) 至 [單元 10](docs/roadmap/p0/unit-10.md)，每列分開記錄本機與正式路徑的狀態。
+>
+> **P0 驗收**　`make p0-evidence-check` 核對 118 個原始目標、證據表與命令引用的檔案。它只統計已記錄的結果。另以 `make harness-check` 重跑關鍵回歸與因果追蹤探針，`make ci` 執行完整單元測試和覆蓋率檢查。現有的生產欄 `MET` 僅涵蓋單元 05 的 Python 部位容量測試，未驗證部署。
 >
 > **起步 LOC（舊指標）**：2026-04 起步，核心代碼 ~95K 行（Python 88K + Rust 7.5K，Rust 已於 2026-11-23 移除），測試 175K 行，研究 176K 行，總計 ~67.6 萬行。
 > 2026-10-10 重新量測見〈LOC 成長曲線〉。

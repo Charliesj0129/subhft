@@ -23,6 +23,7 @@ from hft_platform.contracts.strategy import (
     StormGuardState,
 )
 from hft_platform.core import timebase
+from hft_platform.execution.positions import PositionStore
 from hft_platform.gateway.channel import IntentEnvelope, LocalIntentChannel
 from hft_platform.gateway.dedup import IdempotencyStore
 from hft_platform.gateway.exposure import ExposureStore
@@ -30,45 +31,62 @@ from hft_platform.gateway.policy import GatewayPolicy
 from hft_platform.gateway.service import GatewayService
 from hft_platform.risk.engine import RiskEngine
 
+BENCH_RISK_CONFIG: dict[str, Any] = {
+    "global_defaults": {
+        "max_price_cap": 5000.0,
+        "tick_size": 0.01,
+        "price_band_ticks": 20,
+        "max_notional": 10_000_000,
+        "max_qty": 1_000_000,
+    },
+    "risk": {
+        "daily_loss_limit": 10_000_000,
+        "max_order_size": 1000,
+    },
+    "strategies": {},
+}
 
-@pytest.fixture()
-def risk_config_path(tmp_path: Any) -> str:
-    """Create a minimal risk config YAML for RiskEngine instantiation."""
-    config = {
-        "global_defaults": {
-            "max_price_cap": 5000.0,
-            "tick_size": 0.01,
-            "price_band_ticks": 20,
-            "max_notional": 10_000_000,
-            "max_qty": 1_000_000,
-        },
-        "risk": {
-            "daily_loss_limit": 10_000_000,
-            "max_order_size": 1000,
-        },
-        "strategies": {},
-    }
-    config_file = tmp_path / "risk_bench.yaml"
-    config_file.write_text(yaml.dump(config))
+
+def write_bench_risk_config(directory: Any) -> str:
+    """Write the minimal benchmark risk config YAML into ``directory`` and return its path."""
+    config_file = directory / "risk_bench.yaml"
+    config_file.write_text(yaml.dump(BENCH_RISK_CONFIG))
     return str(config_file)
 
 
-@pytest.fixture()
-def risk_engine(risk_config_path: str) -> RiskEngine:
-    """Minimal RiskEngine for benchmarking evaluate()."""
+def build_bench_risk_engine(config_path: str) -> RiskEngine:
+    """RiskEngine for benchmarking evaluate() on the path that approves an order.
+
+    It is wired to a real, empty ``PositionStore``, as production wires one. Without a position
+    provider every NEW intent is rejected fail-closed with POSITION_UNAVAILABLE, and the latency
+    gate would time that rejection instead of an approval.
+    """
     intent_q: asyncio.Queue[Any] = asyncio.Queue()
     order_q: asyncio.Queue[Any] = asyncio.Queue()
     # Disable the optional FastGate path for deterministic benchmarking
     os.environ["HFT_RISK_FAST_GATE"] = "0"
     os.environ["HFT_RISK_RUST_VALIDATOR"] = "0"
     engine = RiskEngine(
-        config_path=risk_config_path,
+        config_path=config_path,
         intent_queue=intent_q,
         order_queue=order_q,
+        position_provider=PositionStore(),
     )
     os.environ.pop("HFT_RISK_FAST_GATE", None)
     os.environ.pop("HFT_RISK_RUST_VALIDATOR", None)
     return engine
+
+
+@pytest.fixture()
+def risk_config_path(tmp_path: Any) -> str:
+    """Create a minimal risk config YAML for RiskEngine instantiation."""
+    return write_bench_risk_config(tmp_path)
+
+
+@pytest.fixture()
+def risk_engine(risk_config_path: str) -> RiskEngine:
+    """RiskEngine for benchmarking evaluate(); see build_bench_risk_engine."""
+    return build_bench_risk_engine(risk_config_path)
 
 
 def make_bench_intent(intent_id: int = 1) -> OrderIntent:
@@ -123,8 +141,15 @@ class _StubRiskForGateway:
 
 
 class _StubAdapter:
+    """Stands in for OrderAdapter: execute() is the gate the gateway awaits (it returns accepted)."""
+
     def __init__(self) -> None:
         self._api_queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=65536)
+        self.running = True
+
+    async def execute(self, cmd: OrderCommand) -> bool:
+        self._api_queue.put_nowait(cmd)
+        return True
 
 
 @pytest.fixture()

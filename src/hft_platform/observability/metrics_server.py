@@ -5,7 +5,7 @@ causing MutexValue._lock on prometheus_client Histogram buckets to be
 replaced with arbitrary types (dict, tuple, etc.). This makes the default
 /metrics endpoint return 500 on every scrape.
 
-This module wraps the WSGI app to catch TypeError from corrupted collectors
+This module wraps the WSGI app to catch TypeError and AttributeError from corrupted collectors
 and return partial metrics (skipping broken ones) rather than a full 500.
 """
 
@@ -16,7 +16,7 @@ from http.server import HTTPServer
 from typing import Any
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
-from prometheus_client import REGISTRY
+from prometheus_client import REGISTRY, CollectorRegistry, generate_latest
 from prometheus_client.exposition import _bake_output
 from structlog import get_logger
 
@@ -52,9 +52,7 @@ def _resilient_metrics_app(
                 params,
                 False,
             )
-        start_response(status, headers)
-        return [output]
-    except TypeError as exc:
+    except (TypeError, AttributeError) as exc:
         # Heap corruption from Shioaji Solace C library — collect individually
         if not _corruption_logged:
             logger.warning(
@@ -66,6 +64,9 @@ def _resilient_metrics_app(
 
         return _collect_partial(start_response)
 
+    start_response(status, headers)
+    return [output]
+
 
 def _collect_partial(start_response: Any) -> list[bytes]:
     """Collect metrics one-by-one, skipping corrupted collectors.
@@ -73,34 +74,32 @@ def _collect_partial(start_response: Any) -> list[bytes]:
     P1 fix: holds ``registry_rw_lock`` while iterating so a concurrent registry
     rebuild does not pull the rug out from under us.
     """
-    lines: list[str] = []
+
+    chunks: list[bytes] = [
+        b"# HELP hft_metrics_partial_scrape Metrics response used the partial collector fallback.\n"
+        b"# TYPE hft_metrics_partial_scrape gauge\n"
+        b"hft_metrics_partial_scrape 1\n"
+    ]
     skipped = 0
 
     with registry_rw_lock:
-        # Direct access to the registry's internal collector list
-        collectors = list(REGISTRY._names_to_collectors.values())
-    seen = set()
+        with REGISTRY._lock:
+            collectors = list(REGISTRY._collector_to_names)
+            target_info = dict(REGISTRY._target_info) if REGISTRY._target_info else None
 
-    for collector in collectors:
-        if id(collector) in seen:
-            continue
-        seen.add(id(collector))
-        try:
-            for metric_family in collector.collect():
-                for sample in metric_family.samples:
-                    labels = ",".join(f'{k}="{v}"' for k, v in sorted(sample.labels.items()))
-                    name = sample.name or metric_family.name
-                    if labels:
-                        lines.append(f"{name}{{{labels}}} {sample.value}")
-                    else:
-                        lines.append(f"{name} {sample.value}")
-        except (TypeError, AttributeError):
-            skipped += 1
+        if target_info:
+            chunks.append(generate_latest(CollectorRegistry(target_info=target_info)))
+
+        for collector in collectors:
+            try:
+                chunks.append(generate_latest(collector))
+            except (TypeError, AttributeError):
+                skipped += 1
 
     if skipped:
-        lines.append(f"# skipped {skipped} corrupted collector(s)")
+        chunks.append(f"# skipped {skipped} corrupted collector(s)\n".encode())
 
-    output = "\n".join(lines).encode("utf-8") + b"\n"
+    output = b"".join(chunks)
     start_response("200 OK", [("Content-Type", "text/plain; charset=utf-8")])
     return [output]
 

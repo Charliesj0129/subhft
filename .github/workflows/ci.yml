@@ -34,6 +34,13 @@ permissions:
   contents: read
   pull-requests: read
 
+# GitHub's default for a step with no shell is `bash -e {0}`, which has no pipefail: in
+# `a | b` a failing `a` is invisible. scripts/check_workflow_pipefail.py (make
+# workflow-pipefail-check) rejects any run step that pipes without pipefail.
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
 env:
   PYTHONPATH: src
   PYTHON_VERSION: "3.12"
@@ -112,7 +119,7 @@ jobs:
 
       - name: Detect worktree artifacts
         run: |
-          if find .claude/worktrees/ -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1 | grep -q .; then
+          if [ -n "$(find .claude/worktrees/ -mindepth 1 -maxdepth 1 -type d 2>/dev/null)" ]; then
             echo "::error::Worktree directories found in .claude/worktrees/ — clean up before merge"
             exit 1
           fi
@@ -295,6 +302,37 @@ jobs:
           name: coverage-report
           path: coverage.xml
 
+  critical-tests-shard:
+    name: ⚡ Critical Tests (shard ${{ matrix.shard }}/5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    env:
+      CRITICAL_SHARD: ${{ matrix.shard }}/5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python-uv
+
+      - name: Critical unit tests, no coverage, zero tests fail
+        run: make test-critical
+
+  critical-tests:
+    name: ⚡ Critical Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    needs: critical-tests-shard
+    if: ${{ always() }}
+    steps:
+      - name: Every critical shard passed
+        env:
+          SHARDS_RESULT: ${{ needs.critical-tests-shard.result }}
+        run: test "$SHARDS_RESULT" = "success"
+
   # ============================================================================
   # Stage 4: Benchmark (Darwin Gate)
   # ============================================================================
@@ -365,7 +403,7 @@ jobs:
           echo "## ⚡ Benchmark Results" >> $GITHUB_STEP_SUMMARY
           if [ -f benchmark.json ]; then
             echo '```json' >> $GITHUB_STEP_SUMMARY
-            cat benchmark.json | head -100 >> $GITHUB_STEP_SUMMARY
+            head -n 100 benchmark.json >> $GITHUB_STEP_SUMMARY
             echo '```' >> $GITHUB_STEP_SUMMARY
           else
             echo "No benchmark results found." >> $GITHUB_STEP_SUMMARY
@@ -705,6 +743,29 @@ jobs:
           fi
 
   # ============================================================================
+  # Stage 6b: Ratchet baselines (PRs only)
+  # ============================================================================
+  # Each ratchet gate compares the tree with its baseline file, so editing the baseline up passes it. This job
+  # compares every baseline in scripts/ratchet_baselines.toml with the PR's base branch and fails if any entry
+  # rises. It needs the base branch's history: a shallow clone cannot resolve origin/<base> and the check exits 2.
+  ratchet-baselines:
+    name: Ratchet Baselines (no raised entry)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # origin/<base> must resolve; a shallow clone fails the check closed
+      - uses: ./.github/actions/setup-python-uv
+
+      - name: No ratchet baseline entry rises against the PR base
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+        run: make ratchet-baselines-check BASE_REF="$BASE_REF"
+
+  # ============================================================================
   # Stage 7: PR Review Gate (PRs only)
   # ============================================================================
   pr-review-gate:
@@ -730,7 +791,7 @@ jobs:
             PR_BODY="$(gh pr view "$PR_NUMBER" --json body --jq '.body')"
             MISSING=0
             for section in "Allocation Audit" "Latency Budget" "Threading Model" "Data Layout" "Failure Mode"; do
-              if printf '%s\n' "$PR_BODY" | grep -q "### $section"; then
+              if grep -q "### $section" <<<"$PR_BODY"; then
                 echo "  [OK] $section"
               else
                 echo "  [MISSING] $section"

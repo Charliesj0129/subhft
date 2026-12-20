@@ -377,7 +377,7 @@ class TestConnect:
             patch("hft_platform.recorder._loader_ch.apply_schema", side_effect=RuntimeError("schema fail")),
         ):
             connect(svc)
-        assert svc.ch_client is mock_client
+        assert svc.ch_client is None
 
     def test_connect_view_repair_failure_does_not_crash(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)
@@ -468,25 +468,24 @@ class TestDedupHelpers:
     def test_is_duplicate_returns_false_on_zero(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)
         svc.ch_client.command.return_value = 0
-        result = is_duplicate(svc, "orders", "abc123")
-        assert result is False
+        assert is_duplicate(svc, "orders", "abc123") is False
 
-    def test_is_duplicate_returns_false_on_exception(self, tmp_path) -> None:
+    def test_is_duplicate_raises_on_exception(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)
         svc.ch_client.command.side_effect = RuntimeError("query failed")
-        result = is_duplicate(svc, "orders", "abc123")
-        assert result is False
+        with pytest.raises(ConnectionError):
+            is_duplicate(svc, "orders", "abc123")
 
     def test_record_dedup_success(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)
         svc.ch_client.insert = MagicMock()
-        record_dedup(svc, "orders", "hash123", 5)
+        assert record_dedup(svc, "orders", "hash123", 5) is True
         svc.ch_client.insert.assert_called_once()
 
     def test_record_dedup_handles_exception(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)
         svc.ch_client.insert = MagicMock(side_effect=RuntimeError("fail"))
-        record_dedup(svc, "orders", "hash123", 5)
+        assert record_dedup(svc, "orders", "hash123", 5) is False
         svc.ch_client.insert.assert_called_once()
 
     def test_insert_with_dedup_empty_rows(self, tmp_path) -> None:
@@ -535,15 +534,17 @@ class TestProcessSingleFileEdgeCases:
         result = process_single_file(svc, fpath, force=True)
         assert result is False
 
-    def test_partial_corruption_processes_valid_rows(self, tmp_path) -> None:
+    def test_partial_corruption_quarantines_whole_file(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)
         os.makedirs(svc.archive_dir, exist_ok=True)
         content = "{bad json}\n" + json.dumps({"symbol": "2330"}) + "\n"
         fpath = _make_wal_file(svc.wal_dir, "market_data_200.jsonl", content)
         result = process_single_file(svc, fpath, force=True)
-        assert result is True
+        assert result is False
+        svc._insert_with_dedup.assert_not_called()
+        svc._quarantine_corrupt_file.assert_called_once()
 
-    def test_batch_insert_failure_writes_to_dlq(self, tmp_path) -> None:
+    def test_batch_insert_failure_retains_wal_for_retry(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)
         os.makedirs(svc.archive_dir, exist_ok=True)
         lines = [
@@ -554,7 +555,8 @@ class TestProcessSingleFileEdgeCases:
         svc._insert_with_dedup = MagicMock(return_value=False)
         result = process_single_file(svc, fpath, force=True)
         assert result is False
-        svc._write_to_dlq.assert_called_once()
+        svc._write_to_dlq.assert_not_called()
+        assert os.path.exists(fpath)
 
     def test_file_locked_by_writer_skipped(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)
@@ -613,6 +615,7 @@ class TestCleanupEdgeCases:
     def test_dlq_cleanup_with_metrics_exception(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)
         svc._dlq_retention_days = 0
+        svc._dlq_archive_path = str(tmp_path / "dlq_archive")
         svc.metrics = MagicMock()
         svc.metrics.dlq_size_total.labels.side_effect = RuntimeError("metric fail")
         fpath = os.path.join(svc.dlq_dir, "old.jsonl")
@@ -620,8 +623,9 @@ class TestCleanupEdgeCases:
             f.write("{}\n")
         os.utime(fpath, (0, 0))
         cleanup_old_dlq_files(svc)
-        # File should still be deleted despite metrics failure
+
         assert not os.path.exists(fpath)
+        assert os.path.exists(os.path.join(svc._dlq_archive_path, "old.jsonl"))
 
     def test_corrupt_cleanup_keeps_recent(self, tmp_path) -> None:
         svc = _make_svc(tmp_path)

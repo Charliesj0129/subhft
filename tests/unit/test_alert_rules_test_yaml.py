@@ -30,6 +30,7 @@ ALERTS_DIR = Path(__file__).resolve().parents[2] / "config" / "monitoring" / "al
 RULES_PATH = ALERTS_DIR / "rules.yaml"
 SLO_RULES_PATH = ALERTS_DIR / "slo_recording_rules.yaml"
 RULES_TEST_PATH = ALERTS_DIR / "rules_test.yaml"
+TEST_FILE_PATHS = sorted(ALERTS_DIR.glob("*_test.yaml"))
 
 _MERGE_TAG = "tag:yaml.org,2002:merge"
 
@@ -90,6 +91,11 @@ def _cases(test_doc: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
             yield f"#{index} {group.get('name', '')}", case
 
 
+def _expression_tests(test_doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every promql_expr_test case of the fixture file."""
+    return [case for group in test_doc["tests"] for case in group.get("promql_expr_test") or []]
+
+
 def _unknown_alertnames(test_doc: dict[str, Any], alerts: dict[str, dict[str, Any]]) -> list[str]:
     return [f"{where}: {case['alertname']}" for where, case in _cases(test_doc) if case["alertname"] not in alerts]
 
@@ -127,7 +133,7 @@ def _placeholder_free_annotations(
                     yield f"{where}: {case['alertname']}", key, str(text), str(rule_text)
 
 
-@pytest.mark.parametrize("path", [RULES_PATH, SLO_RULES_PATH, RULES_TEST_PATH], ids=lambda path: path.name)
+@pytest.mark.parametrize("path", [RULES_PATH, SLO_RULES_PATH, *TEST_FILE_PATHS], ids=lambda path: path.name)
 def test_alert_rule_files_have_no_duplicate_mapping_keys_when_loaded_strictly(path: Path) -> None:
     try:
         doc = _load_strict(path)
@@ -148,11 +154,12 @@ def test_strict_loader_accepts_the_same_key_in_sibling_mappings() -> None:
     assert loaded == [{"summary": "a"}, {"summary": "b"}]
 
 
-def test_rules_test_alertnames_all_exist_in_the_loaded_rule_files() -> None:
-    test_doc = _load_plain(RULES_TEST_PATH)
+@pytest.mark.parametrize("test_path", TEST_FILE_PATHS, ids=lambda path: path.name)
+def test_rules_test_alertnames_all_exist_in_the_loaded_rule_files(test_path: Path) -> None:
+    test_doc = _load_plain(test_path)
     alerts = _alerts_by_name(test_doc)
     assert alerts, "no alert found in the rule files the fixture loads"
-    assert list(_cases(test_doc)), "no alert_rule_test case found in the fixture file"
+    assert list(_cases(test_doc)) or _expression_tests(test_doc), "no alert_rule_test or promql_expr_test case found"
     assert _unknown_alertnames(test_doc, alerts) == []
 
 
@@ -161,11 +168,13 @@ def test_unknown_alertnames_names_a_case_asserting_a_missing_alert() -> None:
     assert _unknown_alertnames(test_doc, {"Present": {}}) == ["#0 g: Gone"]
 
 
-def test_rules_test_expected_annotations_match_rule_templates_without_placeholders() -> None:
-    test_doc = _load_plain(RULES_TEST_PATH)
+@pytest.mark.parametrize("test_path", TEST_FILE_PATHS, ids=lambda path: path.name)
+def test_rules_test_expected_annotations_match_rule_templates_without_placeholders(test_path: Path) -> None:
+    test_doc = _load_plain(test_path)
     alerts = _alerts_by_name(test_doc)
     compared = list(_placeholder_free_annotations(test_doc, alerts))
-    assert compared, "no placeholder-free annotation was compared; the guard is vacuous"
+    if any(case.get("exp_alerts") for _, case in _cases(test_doc)):
+        assert compared, "no placeholder-free annotation was compared; the guard is vacuous"
     mismatched = [
         f"{where} {key}: {expected!r} != {rule_text!r}"
         for where, key, expected, rule_text in compared

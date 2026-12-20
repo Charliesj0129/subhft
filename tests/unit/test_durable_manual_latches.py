@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -150,7 +151,7 @@ class TestKillSwitchDurability:
 
         assert kill_switch.active_path() == ".runtime/kill_switch"
         assert kill_switch.read_reason() == "written before the move"
-        assert kill_switch.deactivate() is True
+        assert kill_switch.release(token=kill_switch.current_token(), reason="test", actor="test") is True
         assert not legacy.exists()
         assert kill_switch.is_active() is False
 
@@ -165,7 +166,7 @@ class TestManualLatchHold:
         guard = StormGuard()
         guard.trigger_halt("MANUAL_LATCH: daily_loss=DAILY_LOSS_LIMIT")
         guard.set_manual_latch_hold(True)
-        guard._halt_entry_ts = 0.0
+        guard._halt_entry_ts = time.monotonic() - 3600.0
         for _ in range(10):
             guard.update()
         assert guard.state == StormGuardState.HALT
@@ -175,7 +176,7 @@ class TestManualLatchHold:
         guard.trigger_halt("MANUAL_LATCH: daily_loss=DAILY_LOSS_LIMIT")
         guard.set_manual_latch_hold(True)
         guard.set_manual_latch_hold(False)
-        guard._halt_entry_ts = 0.0
+        guard._halt_entry_ts = time.monotonic() - 3600.0
         for _ in range(10):
             guard.update()
         assert guard.state != StormGuardState.HALT

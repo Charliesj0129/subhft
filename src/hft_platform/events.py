@@ -38,6 +38,7 @@ class MetaData:
     source_ts: int  # Exchange timestamp
     local_ts: int  # Ingestion timestamp
     topic: str = ""
+    tap_seq: int = 0
 
 
 # Backward-compatible alias expected by integration tests.
@@ -117,6 +118,7 @@ class LOBStatsEvent:
     spread_scaled: int | None = None  # best_ask - best_bid (scaled integer)
     # Normalizer sequence number (preserved from MetaData.seq for downstream ordering)
     normalizer_seq: int = 0
+    tap_seq: int = 0
     # Backtest-only: trades that occurred during elapse interval (None in live)
     last_trades: object = None
     # Ingestion timestamp at the local process boundary.

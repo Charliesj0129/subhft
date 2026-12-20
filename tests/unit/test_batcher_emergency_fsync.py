@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -32,7 +33,7 @@ class TestEmergencyWalFsync:
     """Verify that os.fsync() is called after f.flush() in _wal_emergency_dump."""
 
     def test_fsync_called_on_successful_dump(self, tmp_path) -> None:
-        """os.fsync must be called exactly once per successful emergency dump."""
+        """A successful dump syncs both the file and its directory."""
         writer = MagicMock()
         batcher = _make_batcher(writer)
         rows = [{"ts": 1000, "price": 200000}, {"ts": 2000, "price": 210000}]
@@ -43,7 +44,7 @@ class TestEmergencyWalFsync:
                 result = batcher._wal_emergency_dump(batcher._active)
 
         assert result is True
-        mock_fsync.assert_called_once()
+        assert mock_fsync.call_count == 2
 
     def test_flush_called_before_fsync(self, tmp_path) -> None:
         """f.flush() must be called before os.fsync() — order matters for durability."""
@@ -120,15 +121,15 @@ class TestEmergencyWalFsync:
         rows = [{"ts": 99, "val": 42}]
         _fill_buffer(batcher, rows)
 
-        captured_fds: list[int] = []
+        captured_modes: list[int] = []
 
         def capture_fsync(fd: int) -> None:
-            captured_fds.append(fd)
+            captured_modes.append(os.fstat(fd).st_mode)
 
         with patch.dict(os.environ, {"HFT_WAL_DIR": str(tmp_path)}):
             with patch("os.fsync", side_effect=capture_fsync):
                 batcher._wal_emergency_dump(batcher._active)
 
-        assert len(captured_fds) == 1
-        assert isinstance(captured_fds[0], int), f"Expected int fd, got {type(captured_fds[0])}"
-        assert captured_fds[0] > 0, "File descriptor must be a positive integer"
+        assert len(captured_modes) == 2
+        assert stat.S_ISREG(captured_modes[0])
+        assert stat.S_ISDIR(captured_modes[1])

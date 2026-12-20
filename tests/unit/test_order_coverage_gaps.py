@@ -227,7 +227,7 @@ async def test_sweep_stale_live_orders_evicts_expired_entries(tmp_config):
     """sweep_stale_live_orders evicts entries older than TTL."""
     adapter = _make_adapter(tmp_config)
     adapter._live_orders_ttl_s = 60.0
-    adapter._live_orders_last_sweep_s = 0.0  # force sweep
+    adapter._live_orders_last_sweep_s = float("-inf")  # force sweep
 
     old_ts = time.monotonic() - 120.0  # 2 minutes ago, past TTL
     adapter._live_orders_inserted_at["stale_key"] = old_ts
@@ -259,7 +259,7 @@ async def test_sweep_stale_live_orders_rate_limited(tmp_config):
 async def test_sweep_stale_live_orders_prunes_orphaned_timestamps(tmp_config):
     """Orphaned _live_orders_inserted_at entries (key not in live_orders) are pruned."""
     adapter = _make_adapter(tmp_config)
-    adapter._live_orders_last_sweep_s = 0.0  # force sweep
+    adapter._live_orders_last_sweep_s = float("-inf")  # force sweep
 
     # Orphan: timestamp exists but not in live_orders
     adapter._live_orders_inserted_at["orphan_key"] = time.monotonic()
@@ -276,25 +276,41 @@ async def test_sweep_stale_live_orders_prunes_orphaned_timestamps(tmp_config):
 
 
 @pytest.mark.asyncio
-async def test_sweep_stale_live_orders_hard_cap_evicts_oldest(tmp_config):
-    """Hard cap path evicts oldest entries when live_orders exceeds max_size after TTL sweep."""
+async def test_sweep_stale_live_orders_over_hard_cap_keeps_live_orders_and_refuses_new_order(tmp_config):
+    """Over the hard cap the sweep keeps every live order (each is a cancel handle) and a NEW is refused."""
+    from hft_platform.contracts.strategy import OrderCommand
+    from hft_platform.order.dispatch_outcome import DispatchOutcome
+
     adapter = _make_adapter(tmp_config)
+    sink: asyncio.Queue = asyncio.Queue()
+    adapter.set_rejection_sink(sink)
     adapter._live_orders_max_size = 3
-    adapter._live_orders_last_sweep_s = 0.0  # force sweep
-    adapter._live_orders_ttl_s = 9999.0  # do not TTL-evict any
+    adapter._live_orders_last_sweep_s = float("-inf")
+    adapter._live_orders_ttl_s = 9999.0
 
     now = time.monotonic()
-    # Insert 5 entries, all within TTL so they survive the first pass
-    for i in range(5):
-        key = f"strat:{i}"
+    keys = [f"strat:{i}" for i in range(5)]
+    for i, key in enumerate(keys):
         adapter.live_orders[key] = {"status": "open"}
-        adapter._live_orders_inserted_at[key] = now - (5 - i)  # oldest first
+        adapter._live_orders_inserted_at[key] = now - (5 - i)
 
     evicted = await adapter.sweep_stale_live_orders()
 
-    # Hard cap: should reduce to max_size
-    assert len(adapter.live_orders) <= adapter._live_orders_max_size
-    assert evicted >= 2  # at least 2 evicted to get from 5 to 3
+    assert evicted == 0
+    assert sorted(adapter.live_orders) == keys
+    assert sink.empty()
+
+    new_order = OrderCommand(
+        cmd_id=9,
+        intent=_make_intent(strategy_id="strat", intent_id=9),
+        deadline_ns=time.time_ns() + 1_000_000_000,
+        storm_guard_state=StormGuardState.NORMAL,
+    )
+    assert await adapter.execute_with_outcome(new_order) is DispatchOutcome.NOT_SENT
+    refusal = sink.get_nowait()
+    assert (refusal.intent_id, refusal.reason_code, refusal.was_approved) == (9, "live_order_capacity", False)
+    assert sink.empty()
+    assert sorted(adapter.live_orders) == keys
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -306,7 +322,7 @@ async def test_sweep_stale_live_orders_hard_cap_evicts_oldest(tmp_config):
 async def test_sweep_stale_live_orders_clears_expired_pending_fill(tmp_config):
     """Orphaned pending-fill entries past TTL are evicted during sweep."""
     adapter = _make_adapter(tmp_config)
-    adapter._live_orders_last_sweep_s = 0.0
+    adapter._live_orders_last_sweep_s = float("-inf")
     adapter._pending_fill_ttl_s = 60.0
 
     # Register a pending fill entry that has expired

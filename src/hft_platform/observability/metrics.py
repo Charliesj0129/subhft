@@ -96,6 +96,33 @@ TRADE_CACHE_HEALTH_CHECK_RESULTS: tuple[str, ...] = ("ok", "failed", "unavailabl
 # quote runtime drops those frames before normalization; each channel is created at 0.
 FUBON_TRIAL_DROP_CHANNELS: tuple[str, ...] = ("trades", "books")
 
+FEED_RECONNECT_RESULTS: tuple[str, ...] = ("ok", "fail", "exception")
+FEED_RESUBSCRIBE_RESULTS: tuple[str, ...] = ("ok", "skip", "error")
+FEED_SYMBOL_CONFIG_RELOAD_RESULTS: tuple[str, ...] = (
+    "ok",
+    "exceeds_limit",
+    "exceeds_pool_capacity",
+    "parse_error",
+    "other",
+)
+EXEC_RECORDER_DROP_TOPICS: tuple[str, ...] = ("orders", "fills", "unknown")
+EXEC_RECORDER_FALLBACK_TOPICS: tuple[str, ...] = ("orders", "fills")
+DLQ_SOURCES: tuple[str, ...] = ("order", "recorder", "cleanup")
+WAL_REPLAY_ERROR_TYPES: tuple[str, ...] = ("insert_failed", "no_client", "dedup_marker_failed")
+TRACE_DROP_REASONS: tuple[str, ...] = ("full", "contention", "closed")
+TRACE_CRITICAL_LOSS_REASONS: tuple[str, ...] = ("full", "closed", "write", "payload")
+CRITICAL_FAULTS: tuple[str, ...] = (
+    "event_loop_stall",
+    "critical_task_dead",
+    "critical_thread_dead",
+    "stormguard_halt",
+    "feed_silence",
+    "broker_session_loss",
+    "journal_failure",
+    "wal_fallback_failure",
+    "trace_writer_failure",
+)
+
 
 def cap_reject_reason(reason: str) -> str:
     """Return the stable code at the head of a reject reason, else ``'OTHER'``.
@@ -219,6 +246,17 @@ class MetricsRegistry:
                 _pn("halt_callback_schedule_failed_total"),
                 _pn("halt_callback_dispatched_total"),
                 _pn("background_task_failed_total"),
+                _pn("trace_buffer_dropped_total"),
+                _pn("trace_write_errors_total"),
+                _pn("trace_write_retries_total"),
+                _pn("trace_critical_records_lost_total"),
+                _pn("trace_unclean_shutdowns_total"),
+                _pn("critical_fault_detected_total"),
+                _pn("critical_fault_active"),
+                _pn("critical_fault_detection_bound_ms"),
+                _pn("critical_fault_check_gap_ms"),
+                _pn("critical_fault_probe_errors_total"),
+                _pn("critical_fault_detector_running"),
                 _pn("order_actions_total"),
                 _pn("order_reject_total"),
                 _pn("order_contract_code_resolution_total"),
@@ -252,7 +290,6 @@ class MetricsRegistry:
                 _pn("shadow_mode_active"),
                 _pn("execution_events_total"),
                 _pn("execution_router_errors_total"),
-                _pn("execution_gateway_errors_total"),
                 _pn("execution_router_lag_ns"),
                 _pn("order_path_enabled"),
                 _pn("execution_router_alive"),
@@ -324,9 +361,6 @@ class MetricsRegistry:
                 # Phase 12 P2.2 metrics
                 _pn("raw_queue_dropped_total"),
                 _pn("raw_queue_depth"),
-                _pn("clickhouse_pool_active"),
-                _pn("clickhouse_pool_timeout_total"),
-                _pn("clickhouse_pool_checkout_latency_ms"),
                 _pn("clickhouse_table_parts_bytes"),
                 # CE-M2 Gateway SLO metrics
                 _pn("gateway_dedup_hits_total"),
@@ -334,7 +368,6 @@ class MetricsRegistry:
                 _pn("gateway_dispatch_latency_ns"),
                 _pn("gateway_intent_channel_depth"),
                 _pn("gateway_policy_mode"),
-                _pn("gateway_exposure_notional_scaled"),
                 # CE-M3 WAL SLO metrics
                 _pn("wal_mode"),
                 _pn("wal_replay_lag_seconds"),
@@ -375,6 +408,8 @@ class MetricsRegistry:
                 _pn("feature_profile_rollout_state"),
                 _pn("feature_profile_compat_failures_total"),
                 _pn("contract_refresh_total"),
+                _pn("contract_refresh_failures_total"),
+                _pn("contract_refresh_consecutive_failures"),
                 _pn("contract_refresh_symbols_changed_total"),
                 _pn("contract_cache_last_success_ts"),
                 _pn("contract_update_events_total"),
@@ -398,7 +433,6 @@ class MetricsRegistry:
                 _pn("reconciliation_not_comparable"),
                 _pn("position_drift_qty"),
                 _pn("portfolio_drawdown_pct"),
-                _pn("portfolio_trade_count"),
                 # ClickHouse backup metrics
                 _pn("hft_backup_last_success_ts"),
                 _pn("hft_backup_size_bytes"),
@@ -765,6 +799,58 @@ class MetricsRegistry:
             "Exit triggers that could not be priced (no two-sided book), by trigger",
             ["trigger"],
         )
+        self.trace_buffer_dropped_total = Counter(
+            _pn("trace_buffer_dropped_total"),
+            "Diagnostic trace records dropped by the bounded buffer",
+            ["reason"],
+        )
+        self.trace_write_errors_total = Counter(
+            _pn("trace_write_errors_total"),
+            "Diagnostic trace records lost to serialization or file errors",
+        )
+        self.trace_write_retries_total = Counter(
+            _pn("trace_write_retries_total"),
+            "Failed trace write attempts; the record is kept and written again unless the trace is closing",
+        )
+        self.trace_critical_records_lost_total = Counter(
+            _pn("trace_critical_records_lost_total"),
+            "Critical trace records lost (full lane, after close, final write failed) or kept without their payload",
+            ["reason"],
+        )
+        self.trace_unclean_shutdowns_total = Counter(
+            _pn("trace_unclean_shutdowns_total"),
+            "Earlier processes found to have ended without the final trace drain",
+        )
+        self.critical_fault_detected_total = Counter(
+            _pn("critical_fault_detected_total"),
+            "Critical faults detected in process, by fault",
+            ["fault"],
+        )
+        self.critical_fault_active = Gauge(
+            _pn("critical_fault_active"),
+            "1 while the in-process detector sees the fault, else 0",
+            ["fault"],
+        )
+        self.critical_fault_detection_bound_ms = Histogram(
+            _pn("critical_fault_detection_bound_ms"),
+            "Upper bound on the delay from fault onset to detection: time since the fault was last known absent (ms)",
+            ["fault"],
+            buckets=[5.0, 10.0, 20.0, 30.0, 40.0, 60.0, 80.0, 100.0, 150.0, 250.0, 1000.0, 5000.0],
+        )
+        self.critical_fault_check_gap_ms = Histogram(
+            _pn("critical_fault_check_gap_ms"),
+            "Time between consecutive checks of the critical fault detector (ms)",
+            buckets=[5.0, 10.0, 20.0, 25.0, 30.0, 40.0, 60.0, 80.0, 100.0, 250.0, 1000.0, 5000.0],
+        )
+        self.critical_fault_probe_errors_total = Counter(
+            _pn("critical_fault_probe_errors_total"),
+            "Checks that raised, so that the fault was not observed in that pass",
+            ["fault"],
+        )
+        self.critical_fault_detector_running = Gauge(
+            _pn("critical_fault_detector_running"),
+            "1 from start to stop of the critical fault detector; it stays 1 if its thread dies",
+        )
         self.kill_switch_flatten_blocked = Gauge(
             _pn("kill_switch_flatten_blocked"),
             "1 while the kill switch holds open positions it will not close because no recent "
@@ -1038,7 +1124,6 @@ class MetricsRegistry:
         # Execution
         self.execution_events_total = Counter(_pn("execution_events_total"), "Execution callbacks", ["type"])
         self.execution_router_errors_total = Counter(_pn("execution_router_errors_total"), "Execution router errors")
-        self.execution_gateway_errors_total = Counter(_pn("execution_gateway_errors_total"), "Execution gateway errors")
         self.orphaned_fill_total = Counter(_pn("orphaned_fill_total"), "Orphaned fills routed to DLQ")
         self.phantom_fill_reconciled_total = Counter(
             _pn("phantom_fill_reconciled_total"),
@@ -1143,7 +1228,6 @@ class MetricsRegistry:
         self.portfolio_drawdown_pct = Gauge(
             _pn("portfolio_drawdown_pct"), "Portfolio drawdown from peak equity (0.0 to 1.0)"
         )
-        self.portfolio_trade_count = Counter(_pn("portfolio_trade_count"), "Total trade count", ["strategy", "side"])
 
         # Infra
         self.recorder_bridge_drops_total = Counter(
@@ -1248,6 +1332,9 @@ class MetricsRegistry:
             _pn("supervisor_tick_duration_ms"),
             "Duration of one supervisor tick body, excluding the 1 Hz sleep (ms)",
             buckets=[0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0],
+        )
+        self.hotpath_lockstep_mismatches_total = Counter(
+            _pn("hotpath_lockstep_mismatches_total"), "Python and kernel R47 decision mismatches"
         )
         self.startup_warnings_total = Counter(
             _pn("startup_warnings_total"),
@@ -1494,20 +1581,6 @@ class MetricsRegistry:
             _pn("raw_queue_depth"),
             "Current raw queue depth",
         )
-        # ClickHouse connection pool metrics (P0-3)
-        self.clickhouse_pool_active = Gauge(
-            _pn("clickhouse_pool_active"),
-            "Number of active connections in ClickHouse pool",
-        )
-        self.clickhouse_pool_timeout_total = Counter(
-            _pn("clickhouse_pool_timeout_total"),
-            "ClickHouse connection pool checkout timeouts",
-        )
-        self.clickhouse_pool_checkout_latency_ms = Histogram(
-            _pn("clickhouse_pool_checkout_latency_ms"),
-            "ClickHouse connection pool checkout latency (ms)",
-            buckets=[0.1, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000],
-        )
         self.clickhouse_table_parts_bytes = Gauge(
             _pn("clickhouse_table_parts_bytes"),
             "Active on-disk bytes of a ClickHouse system log table (system.parts), sampled by the writer heartbeat",
@@ -1545,11 +1618,6 @@ class MetricsRegistry:
         self.gateway_policy_mode = Gauge(
             _pn("gateway_policy_mode"),
             "Current GatewayPolicy mode (0=NORMAL, 1=DEGRADE, 2=HALT)",
-        )
-        self.gateway_exposure_notional_scaled = Gauge(
-            _pn("gateway_exposure_notional_scaled"),
-            "Current per-strategy/symbol exposure (scaled integer)",
-            ["strategy", "symbol"],
         )
         self.gateway_exposure_global_notional_scaled = Gauge(
             _pn("gateway_exposure_global_notional_scaled"),
@@ -1933,6 +2001,18 @@ class MetricsRegistry:
         # born at 1 on its first inc() has no increase, so the first failure would not count.
         for result in ("ok", "error"):
             self.contract_refresh_total.labels(result=result)
+        self.contract_refresh_failures_total = Counter(
+            _pn("contract_refresh_failures_total"),
+            "Contract refresh passes that failed, by what started the pass",
+            ["trigger"],
+        )
+        for trigger in ("startup", "scheduled", "retry"):
+            self.contract_refresh_failures_total.labels(trigger=trigger)
+        self.contract_refresh_consecutive_failures = Gauge(
+            _pn("contract_refresh_consecutive_failures"),
+            "Failed contract refresh passes in a row on this facade; 0 after a pass that succeeded",
+            ["conn_id"],
+        )
         # Freshness of the contract cache. ``contract_refresh_total{result="ok"}``
         # alone cannot show a stuck cache: it counts attempts that reached the
         # end of the routine, which for a long time included every fetch that
@@ -2272,6 +2352,27 @@ class MetricsRegistry:
             # Here we just define them.
         except ImportError:
             pass
+        self._create_alerted_children_at_zero()
+
+    def _create_alerted_children_at_zero(self) -> None:
+        """Create at 0 the closed label sets that alerts read through increase(), so the first event counts."""
+        for collector, label, values in (
+            (self.feed_reconnect_total, "result", FEED_RECONNECT_RESULTS),
+            (self.feed_resubscribe_total, "result", FEED_RESUBSCRIBE_RESULTS),
+            (self.feed_symbol_config_reload_total, "result", FEED_SYMBOL_CONFIG_RELOAD_RESULTS),
+            (self.recorder_exec_drops_total, "topic", EXEC_RECORDER_DROP_TOPICS),
+            (self.recorder_exec_wal_fallback_failure_total, "topic", EXEC_RECORDER_FALLBACK_TOPICS),
+            (self.dlq_size_total, "source", DLQ_SOURCES),
+            (self.wal_replay_errors_total, "type", WAL_REPLAY_ERROR_TYPES),
+            (self.trace_buffer_dropped_total, "reason", TRACE_DROP_REASONS),
+            (self.trace_critical_records_lost_total, "reason", TRACE_CRITICAL_LOSS_REASONS),
+            (self.critical_fault_detected_total, "fault", CRITICAL_FAULTS),
+            (self.critical_fault_active, "fault", CRITICAL_FAULTS),
+            (self.critical_fault_detection_bound_ms, "fault", CRITICAL_FAULTS),
+            (self.critical_fault_probe_errors_total, "fault", CRITICAL_FAULTS),
+        ):
+            for value in values:
+                collector.labels(**{label: value})
 
     def cap_symbol(self, symbol: str) -> str:
         """Return *symbol* for labelling, capping unique values at ``_MAX_LABEL_SYMBOLS``.

@@ -37,6 +37,7 @@ def _make_svc(tmp_path) -> Any:
     svc.wal_dir = str(tmp_path / "wal")
     svc.metrics = None
     svc.ch_client = MagicMock()
+    svc._is_duplicate.return_value = False
     svc._dlq_retention_days = 7
     svc._corrupt_retention_days = 7
     svc._archive_retention_days = 30
@@ -117,9 +118,9 @@ class TestWriteToDlq:
 
     def test_write_error_is_logged_not_raised(self, tmp_path):
         svc = _make_svc(tmp_path)
-        # Simulate open() failure after makedirs succeeds
+
         os.makedirs(svc.dlq_dir, exist_ok=True)
-        with patch("builtins.open", side_effect=OSError("disk full")):
+        with patch("hft_platform.recorder._loader_dlq.tempfile.mkstemp", side_effect=OSError("disk full")):
             # write_to_dlq catches exceptions internally
             write_to_dlq(svc, "market_data", [{}], "err")  # should not raise
         assert len(os.listdir(svc.dlq_dir)) == 0
@@ -275,13 +276,13 @@ class TestCleanupOldDlqFiles:
         cleanup_old_dlq_files(svc)
         assert os.path.exists(os.path.join(svc.dlq_dir, "market_data_1.jsonl"))
 
-    def test_deletes_old_files_when_no_archive_path(self, tmp_path):
+    def test_preserves_old_files_when_no_archive_path(self, tmp_path):
         svc = _make_svc(tmp_path)
         os.makedirs(svc.dlq_dir)
         fpath = _make_old_file(svc.dlq_dir, "market_data_old.jsonl", "{}")
 
         cleanup_old_dlq_files(svc)
-        assert not os.path.exists(fpath)
+        assert os.path.exists(fpath)
 
     def test_archives_old_files_when_archive_path_set(self, tmp_path):
         svc = _make_svc(tmp_path)
@@ -316,6 +317,7 @@ class TestCleanupOldDlqFiles:
     def test_increments_metrics_after_cleanup(self, tmp_path):
         svc = _make_svc(tmp_path)
         svc.metrics = MagicMock()
+        svc._dlq_archive_path = str(tmp_path / "dlq_archive")
         os.makedirs(svc.dlq_dir)
         _make_old_file(svc.dlq_dir, "market_data_x.jsonl", "{}")
 
@@ -339,13 +341,13 @@ class TestCleanupOldCorruptFiles:
         cleanup_old_corrupt_files(svc)
         assert os.path.exists(fpath)
 
-    def test_deletes_old_corrupt_files(self, tmp_path):
+    def test_preserves_old_corrupt_files(self, tmp_path):
         svc = _make_svc(tmp_path)
         os.makedirs(svc.corrupt_dir)
         fpath = _make_old_file(svc.corrupt_dir, "corrupt_old.jsonl", "{}")
 
         cleanup_old_corrupt_files(svc)
-        assert not os.path.exists(fpath)
+        assert os.path.exists(fpath)
 
     def test_keeps_recent_corrupt_files(self, tmp_path):
         svc = _make_svc(tmp_path)
@@ -505,6 +507,35 @@ class TestQuarantineCorruptFile:
         assert not os.path.isdir(svc.corrupt_dir)
         quarantine_corrupt_file(svc, fpath, fname, "reason")
         assert os.path.isdir(svc.corrupt_dir)
+
+    def test_counts_each_quarantined_file_for_the_corruption_alert(self, tmp_path):
+        svc = _make_svc(tmp_path)
+        svc.metrics = MagicMock()
+        wal_dir = tmp_path / "wal"
+        wal_dir.mkdir()
+        for fname in ("a.jsonl", "b.jsonl"):
+            (wal_dir / fname).write_text("badjson\n")
+            quarantine_corrupt_file(svc, str(wal_dir / fname), fname, "all_lines_corrupt")
+
+        assert svc.metrics.wal_corrupt_files_total.inc.call_count == 2
+
+    def test_counts_a_corrupt_file_even_when_the_move_fails(self, tmp_path):
+        svc = _make_svc(tmp_path)
+        svc.metrics = MagicMock()
+
+        quarantine_corrupt_file(svc, "/nonexistent/path/bad.jsonl", "bad.jsonl", "reason")
+
+        svc.metrics.wal_corrupt_files_total.inc.assert_called_once_with()
+
+    def test_quarantines_without_a_metrics_registry(self, tmp_path):
+        svc = _make_svc(tmp_path)
+        wal_dir = tmp_path / "wal"
+        wal_dir.mkdir()
+        (wal_dir / "c.jsonl").write_text("badjson\n")
+
+        quarantine_corrupt_file(svc, str(wal_dir / "c.jsonl"), "c.jsonl", "reason")
+
+        assert os.path.exists(os.path.join(svc.corrupt_dir, "c.jsonl"))
 
     def test_handles_move_error_gracefully(self, tmp_path):
         svc = _make_svc(tmp_path)

@@ -1,0 +1,160 @@
+# promtool unit tests for replay_parity_alert.yml, which no test file loaded before.
+# ReplayParityDailyJobStale used to read time() - timestamp(hft_replay_match_pct), which cannot exceed 5m: timestamp() of an
+# instant vector selector is the sample timestamp, and a sample older than the lookback is not selected at all. It now reads
+# the textfile collector's node_textfile_mtime_seconds, a gauge whose value is the file's mtime and which node-exporter
+# keeps exporting while the file sits there unchanged. The cases below fire it on a file 36h old and keep it quiet on a
+# file 35h old, a file rewritten every minute, another file, and no file at all (first boot).
+#
+# Run:  make alert-rules-test
+
+rule_files:
+  - replay_parity_alert.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    name: "sim parity of 98.9 fires the sim alert and 95 on the shadow phase does not fire the shadow alert"
+    input_series:
+      - series: 'hft_replay_match_pct{phase="sim",eligibility="eligible",loop_id="loop-a",strategy_id="r47"}'
+        values: "98.9+0x1"
+      - series: 'hft_replay_match_pct{phase="shadow",eligibility="eligible",loop_id="loop-a",strategy_id="r47"}'
+        values: "95+0x1"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: ReplayParitySimDegraded
+        exp_alerts:
+          - exp_labels:
+              eligibility: "eligible"
+              loop_id: "loop-a"
+              loop_phase: "sim"
+              phase: "sim"
+              severity: "warning"
+              strategy_id: "r47"
+            exp_annotations:
+              description: "loop_id=loop-a strategy_id=r47\nmatch_pct=98.9 (threshold: 99% for sim phase).\nA sim-phase regression usually means the strategy / replay harness\nintroduced non-determinism. Investigate `outputs/replay/<session>/timeline.md`\nfor the first divergence index, then bisect against last green commit.\n"
+              runbook_url: "docs/loop_v1_stabilization_charter.md#sim-phase-failure-protocol"
+              summary: "Sim-phase replay parity below 99% threshold"
+      - eval_time: 0m
+        alertname: ReplayParityShadowDegraded
+        exp_alerts: []
+
+  - interval: 1m
+    name: "shadow parity of 94.9 fires the shadow alert and 99 on the sim phase does not fire the sim alert"
+    input_series:
+      - series: 'hft_replay_match_pct{phase="sim",eligibility="eligible",loop_id="loop-a",strategy_id="r47"}'
+        values: "99+0x1"
+      - series: 'hft_replay_match_pct{phase="shadow",eligibility="eligible",loop_id="loop-a",strategy_id="r47"}'
+        values: "94.9+0x1"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: ReplayParityShadowDegraded
+        exp_alerts:
+          - exp_labels:
+              eligibility: "eligible"
+              loop_id: "loop-a"
+              loop_phase: "shadow"
+              phase: "shadow"
+              severity: "warning"
+              strategy_id: "r47"
+            exp_annotations:
+              description: "loop_id=loop-a strategy_id=r47\nmatch_pct=94.9 (threshold: 95% for shadow phase).\nDrop below 95% in shadow indicates timing-sensitive divergence in the\norder/risk path. Cross-check against `outputs/replay/<session>/divergence_histogram.json`.\n"
+              runbook_url: "docs/loop_v1_stabilization_charter.md#shadow-phase-failure-protocol"
+              summary: "Shadow-phase replay parity below 95% threshold"
+      - eval_time: 0m
+        alertname: ReplayParitySimDegraded
+        exp_alerts: []
+
+  - interval: 1m
+    name: "a pre_recorder session written as -1 fires the informational alert"
+    input_series:
+      - series: 'hft_replay_match_pct{phase="live",eligibility="pre_recorder",loop_id="loop-a",strategy_id="r47"}'
+        values: "-1+0x1"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: ReplayParityPreRecorder
+        exp_alerts:
+          - exp_labels:
+              eligibility: "pre_recorder"
+              loop_id: "loop-a"
+              phase: "live"
+              severity: "info"
+              strategy_id: "r47"
+            exp_annotations:
+              description: "loop_id=loop-a strategy_id=r47\nSession predates intent recorder enablement. No parity claim possible;\nSlice C Task 14 backfill is required to make this session eligible.\n"
+              runbook_url: "docs/loop_v1_stabilization_charter.md#pre-recorder-sessions"
+              summary: "Replay session classified pre_recorder (intent recorder off at session time)"
+
+  - interval: 1m
+    name: "a pre_recorder session at 0 and an eligible session at -1 do not fire the pre_recorder alert"
+    input_series:
+      - series: 'hft_replay_match_pct{phase="live",eligibility="pre_recorder",loop_id="loop-a",strategy_id="r47"}'
+        values: "0+0x1"
+      - series: 'hft_replay_match_pct{phase="sim",eligibility="eligible",loop_id="loop-a",strategy_id="r47"}'
+        values: "-1+0x1"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: ReplayParityPreRecorder
+        exp_alerts: []
+
+  - interval: 1m
+    name: "a replay textfile last rewritten more than 36h ago fires the stale alert after its for: 5m"
+    input_series:
+      - series: 'node_textfile_mtime_seconds{file="/var/lib/node-exporter/textfile/hft_replay_match.prom"}'
+        values: "0+0x2400"
+      - series: 'hft_replay_match_pct{phase="sim",eligibility="eligible",loop_id="loop-a",strategy_id="r47"}'
+        values: "100+0x2400"
+    alert_rule_test:
+      - eval_time: 36h
+        alertname: ReplayParityDailyJobStale
+        exp_alerts: []
+      - eval_time: 36h5m
+        alertname: ReplayParityDailyJobStale
+        exp_alerts: []
+      - eval_time: 36h6m
+        alertname: ReplayParityDailyJobStale
+        exp_alerts:
+          - exp_labels:
+              file: "/var/lib/node-exporter/textfile/hft_replay_match.prom"
+              severity: "warning"
+            exp_annotations:
+              description: "The textfile-collector output for hft_replay_match_pct is older than 36h.\nCheck the cron / systemd timer running `make daily-replay-diff`.\n"
+              runbook_url: "docs/loop_v1_stabilization_charter.md#daily-job-failure-protocol"
+              summary: "Daily replay diff job has not produced fresh metrics in >36h"
+
+  - interval: 1m
+    name: "a replay textfile 35h old does not fire the stale alert"
+    input_series:
+      - series: 'node_textfile_mtime_seconds{file="/var/lib/node-exporter/textfile/hft_replay_match.prom"}'
+        values: "0+0x2400"
+    alert_rule_test:
+      - eval_time: 35h
+        alertname: ReplayParityDailyJobStale
+        exp_alerts: []
+      - eval_time: 36h
+        alertname: ReplayParityDailyJobStale
+        exp_alerts: []
+
+  - interval: 1m
+    name: "a replay textfile rewritten every minute has an age of zero, and another file's age is not read"
+    input_series:
+      - series: 'node_textfile_mtime_seconds{file="/var/lib/node-exporter/textfile/hft_replay_match.prom"}'
+        values: "0+60x2400"
+      - series: 'node_textfile_mtime_seconds{file="/var/lib/node-exporter/textfile/other.prom"}'
+        values: "0+0x2400"
+    alert_rule_test:
+      - eval_time: 40h
+        alertname: ReplayParityDailyJobStale
+        exp_alerts: []
+
+  - interval: 1m
+    name: "no replay textfile at all (first boot, job never run) leaves the stale alert quiet"
+    input_series:
+      - series: 'hft_replay_match_pct{phase="sim",eligibility="eligible",loop_id="loop-a",strategy_id="r47"}'
+        values: "100+0x2400"
+      - series: 'node_textfile_mtime_seconds{file="/var/lib/node-exporter/textfile/node_exporter.prom"}'
+        values: "0+0x2400"
+    alert_rule_test:
+      - eval_time: 40h
+        alertname: ReplayParityDailyJobStale
+        exp_alerts: []

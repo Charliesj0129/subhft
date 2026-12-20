@@ -1,0 +1,699 @@
+# promtool unit tests that tighten alerts of rules.yaml whose first test files left a mutant alive: a for: shortened or doubled,
+# a threshold halved or doubled, a comparison inverted. Each alert gets a fire case on the exact evaluation its for: allows,
+# the evaluation before it, and a near miss on the healthy side of each threshold or gate.
+#
+# Run:  make alert-rules-test
+
+rule_files:
+  - rules.yaml
+  - slo_recording_rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    name: "ContractCacheRebuildFailing fires at exactly 2 refresh errors and no success in 2h"
+    input_series:
+      - series: 'contract_refresh_total{result="error"}'
+        values: "0 2+0x12"
+      - series: 'contract_refresh_total{result="ok"}'
+        values: "0+0x12"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ContractCacheRebuildFailing
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: ContractCacheRebuildFailing
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "2 contract cache rebuilds failed in the last 2h\nand none succeeded. Either config/contracts.json is not being\nrewritten, or it was written and the symbol build from it failed; the\nnext contract roll may then build the universe from a stale cache.\nRead the engine log for\n\"Symbol rebuild failed, keeping existing symbols\" (the error field\nnames the cause) and the refresh status file's `error`.\n"
+              summary: "The contract cache rebuild keeps failing; the universe roll is reading a frozen cache"
+
+  - interval: 1m
+    name: "ContractCacheRebuildFailing stays quiet at a single refresh error"
+    input_series:
+      - series: 'contract_refresh_total{result="error"}'
+        values: "0 1+0x16"
+      - series: 'contract_refresh_total{result="ok"}'
+        values: "0+0x16"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ContractCacheRebuildFailing
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ContractCacheRebuildFailing stays quiet when a refresh succeeded after the errors"
+    input_series:
+      - series: 'contract_refresh_total{result="error"}'
+        values: "0 2+0x16"
+      - series: 'contract_refresh_total{result="ok"}'
+        values: "0 1+0x16"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ContractCacheRebuildFailing
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FrontMonthWatchStalled fires once its condition has held for 5m"
+    input_series:
+      - series: 'front_month_check_timestamp_seconds'
+        values: "-700+60x6"
+      - series: 'market_trading_hours_active'
+        values: "1+0x6"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FrontMonthWatchStalled
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: FrontMonthWatchStalled
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "front_month_check_timestamp_seconds stopped advancing, so FrontMonthNotSubscribed and StrategyOffFrontMonth are reading frozen values. Look for `front_month_watch_failed` in the engine log."
+              runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+              summary: "The front-month watch has not run for over 10 minutes"
+
+  - interval: 1m
+    name: "FrontMonthWatchStalled stays quiet at a check age of exactly 600s"
+    input_series:
+      - series: 'front_month_check_timestamp_seconds'
+        values: "-600+60x9"
+      - series: 'market_trading_hours_active'
+        values: "1+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: FrontMonthWatchStalled
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FrontMonthWatchStalled stays quiet outside trading hours"
+    input_series:
+      - series: 'front_month_check_timestamp_seconds'
+        values: "-700+60x9"
+      - series: 'market_trading_hours_active'
+        values: "0+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: FrontMonthWatchStalled
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FrontMonthNotSubscribed fires once its condition has held for 5m"
+    input_series:
+      - series: 'front_month_subscribed{symbol="TMF"}'
+        values: "0+0x6"
+      - series: 'market_trading_hours_active'
+        values: "1+0x6"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FrontMonthNotSubscribed
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: FrontMonthNotSubscribed
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              symbol: "TMF"
+            exp_annotations:
+              description: "The exchange rule's front contract for  is not in the subscribed set (subscribed codes plus resolved aliases), so a strategy on it sees no quotes. Read `front_month_mismatch` in the engine log (`expected`), then hft_quote_pool_universe_roll_total by result and `universe_roll_refused` for why the roll did not follow."
+              runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+              summary: "The feed does not carry the  front month"
+
+  - interval: 1m
+    name: "FrontMonthNotSubscribed stays quiet while subscribed"
+    input_series:
+      - series: 'front_month_subscribed{symbol="TMF"}'
+        values: "1+0x9"
+      - series: 'market_trading_hours_active'
+        values: "1+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: FrontMonthNotSubscribed
+        exp_alerts: []
+
+  - interval: 1m
+    name: "FrontMonthNotSubscribed stays quiet outside trading hours"
+    input_series:
+      - series: 'front_month_subscribed{symbol="TMF"}'
+        values: "0+0x9"
+      - series: 'market_trading_hours_active'
+        values: "0+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: FrontMonthNotSubscribed
+        exp_alerts: []
+
+  - interval: 1m
+    name: "StrategyOffFrontMonth fires once its condition has held for 5m"
+    input_series:
+      - series: 'front_month_strategy_on_front{strategy="r47"}'
+        values: "0+0x6"
+      - series: 'market_trading_hours_active'
+        values: "1+0x6"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: StrategyOffFrontMonth
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: StrategyOffFrontMonth
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              strategy: "r47"
+            exp_annotations:
+              description: "A symbol this strategy trades for  is not the exchange rule's front contract (a settled month, or a later one it was never meant to trade). R2 families are excluded. Read `front_month_mismatch` (`off_front`) in the engine log; the binding is moved by the 60 s family clock (`shioaji_family_populator`), so a persisting mismatch means that clock did not run or read a stale contract table."
+              runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+              summary: "Strategy  holds a  month that is not the front month"
+
+  - interval: 1m
+    name: "StrategyOffFrontMonth stays quiet while on the front month"
+    input_series:
+      - series: 'front_month_strategy_on_front{strategy="r47"}'
+        values: "1+0x9"
+      - series: 'market_trading_hours_active'
+        values: "1+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: StrategyOffFrontMonth
+        exp_alerts: []
+
+  - interval: 1m
+    name: "StrategyOffFrontMonth stays quiet outside trading hours"
+    input_series:
+      - series: 'front_month_strategy_on_front{strategy="r47"}'
+        values: "0+0x9"
+      - series: 'market_trading_hours_active'
+        values: "0+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: StrategyOffFrontMonth
+        exp_alerts: []
+
+  - interval: 1m
+    name: "UniverseRollNotValidating fires once its condition has held for 10m"
+    input_series:
+      - series: 'hft_quote_pool_universe_last_valid_timestamp_seconds'
+        values: "-50000+60x11"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: UniverseRollNotValidating
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: UniverseRollNotValidating
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "No rebuild of symbols.list against config/contracts.json has passed\nvalidate_universe for 13h 53m 20s. The next\ncontract settlement will not be followed. Read\nhft_quote_pool_universe_roll_total by result and the\nuniverse_roll_build_failed / universe_roll_refused log lines.\n"
+              runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+              summary: "The subscription-universe roll has not produced a valid universe for 12h"
+
+  - interval: 1m
+    name: "UniverseRollNotValidating stays quiet at a validation age of exactly 12h"
+    input_series:
+      - series: 'hft_quote_pool_universe_last_valid_timestamp_seconds'
+        values: "-43200+60x14"
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: UniverseRollNotValidating
+        exp_alerts: []
+
+  - interval: 1m
+    name: "StrategyHandlerTimingOut fires at 25 handler timeouts in 30m"
+    input_series:
+      - series: 'strategy_timeout_total{strategy_name="r47"}'
+        values: "0 25+0x7"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: StrategyHandlerTimingOut
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: StrategyHandlerTimingOut
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              strategy_name: "r47"
+            exp_annotations:
+              description: "handle_event exceeded HFT_STRATEGY_TIMEOUT_MS more than 20 times in 30 minutes without tripping the consecutive-strike breaker. The strategy is running but not keeping up, so its quotes are being computed from state that has already moved. Check event-loop lag and the feature pipeline before the strategy's own code."
+              summary: "r47 is overrunning its wall-clock budget repeatedly"
+
+  - interval: 1m
+    name: "StrategyHandlerTimingOut stays quiet at exactly 20 handler timeouts"
+    input_series:
+      - series: 'strategy_timeout_total{strategy_name="r47"}'
+        values: "0 20+0x13"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: StrategyHandlerTimingOut
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ExecutionLagHigh fires at 8 percent of reports over 10 ms once 100 reports were seen"
+    input_series:
+      - series: 'execution_router_lag_ns_count'
+        values: "0+25x15"
+      - series: 'execution_router_lag_ns_bucket{le="1e+07"}'
+        values: "0+23x15"
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: ExecutionLagHigh
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: ExecutionLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "More than 5% of execution reports waited over 10 ms in the router for 10 minutes."
+              summary: "Execution Lag High"
+
+  - interval: 1m
+    name: "ExecutionLagHigh stays quiet at 4 percent of reports over 10 ms"
+    input_series:
+      - series: 'execution_router_lag_ns_count'
+        values: "0+25x21"
+      - series: 'execution_router_lag_ns_bucket{le="1e+07"}'
+        values: "0+24x21"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ExecutionLagHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "BrokerPathSilent fires once more than 6 of the 15s probes in 15m saw 10s of broker silence"
+    input_series:
+      - series: 'order_broker_silence_seconds'
+        values: "30+0x3"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BrokerPathSilent
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: BrokerPathSilent
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "order_broker_silence_seconds was >= 10 s for more than 90 s of the\nlast 15 minutes, so StormGuard was in STORM (reduce-only) for much of\nit. New orders were held while it lasted; cancels and reducing orders\nwere not. Check `place_order_late_result` in the engine log for the\nlate answers and the quote feed's latency for the same minutes: if\nquotes were on time, the stall is at the broker's order server.\n"
+              summary: "The broker left an order call unanswered for >= 10 s for 135s of the last 15 minutes"
+
+  - interval: 1m
+    name: "BrokerPathSilent stays quiet at a silence of 7s, below the 10s threshold"
+    input_series:
+      - series: 'order_broker_silence_seconds'
+        values: "7+0x11"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BrokerPathSilent
+        exp_alerts: []
+
+  - interval: 1m
+    name: "BrokerPathSilent stays quiet when four probes saw the silence"
+    input_series:
+      - series: 'order_broker_silence_seconds'
+        values: "30 0+0x6"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BrokerPathSilent
+        exp_alerts: []
+
+  - interval: 1m
+    name: "BrokerPathMostlySilent fires once more than 30 of the 15s probes in 15m saw any broker silence"
+    input_series:
+      - series: 'order_broker_silence_seconds'
+        values: "1+0x9"
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: BrokerPathMostlySilent
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BrokerPathMostlySilent
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              description: "For more than half of the last 15 minutes a broker order call had been\nwaiting for >= 1 s, so new orders were held. Positions are not being\nmanaged by new quotes; cancels still go out but queue behind the same\nbroker. Check the order session (relogin, `order_session_*` logs) and\nthe broker's status before anything else.\n"
+              summary: "Broker back-pressure held new orders for most of 15 minutes"
+
+  - interval: 1m
+    name: "BrokerPathMostlySilent stays quiet at a silence of 0.7s, below the 1s threshold"
+    input_series:
+      - series: 'order_broker_silence_seconds'
+        values: "0.7+0x11"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BrokerPathMostlySilent
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ExecutionGatewayTaskDown fires one evaluation after the gateway task is reported dead"
+    input_series:
+      - series: 'execution_gateway_alive{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x2"
+      - series: 'stormguard_mode{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x2"
+      - series: 'order_path_enabled{job="hft-engine",instance="hft-engine:9090"}'
+        values: "1+0x2"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: ExecutionGatewayTaskDown
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: ExecutionGatewayTaskDown
+        exp_alerts:
+          - exp_labels:
+              instance: "hft-engine:9090"
+              job: "hft-engine"
+              severity: "critical"
+            exp_annotations:
+              description: "execution_gateway_alive has been 0 for more than 1 minute while StormGuard was not HALTed."
+              summary: "Execution gateway task down"
+
+  - interval: 1m
+    name: "ExecutionGatewayTaskDown stays quiet while the task is alive"
+    input_series:
+      - series: 'execution_gateway_alive{job="hft-engine",instance="hft-engine:9090"}'
+        values: "1+0x4"
+      - series: 'stormguard_mode{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x4"
+      - series: 'order_path_enabled{job="hft-engine",instance="hft-engine:9090"}'
+        values: "1+0x4"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ExecutionGatewayTaskDown
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ExecutionGatewayTaskDown stays quiet in stormguard mode 3"
+    input_series:
+      - series: 'execution_gateway_alive{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x4"
+      - series: 'stormguard_mode{job="hft-engine",instance="hft-engine:9090"}'
+        values: "3+0x4"
+      - series: 'order_path_enabled{job="hft-engine",instance="hft-engine:9090"}'
+        values: "1+0x4"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ExecutionGatewayTaskDown
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ExecutionGatewayTaskDown stays quiet when the order path is disabled"
+    input_series:
+      - series: 'execution_gateway_alive{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x4"
+      - series: 'stormguard_mode{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x4"
+      - series: 'order_path_enabled{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x4"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ExecutionGatewayTaskDown
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ExecutionRouterTaskDown fires one evaluation after the router task is reported dead"
+    input_series:
+      - series: 'execution_router_alive{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x2"
+      - series: 'order_path_enabled{job="hft-engine",instance="hft-engine:9090"}'
+        values: "1+0x2"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: ExecutionRouterTaskDown
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: ExecutionRouterTaskDown
+        exp_alerts:
+          - exp_labels:
+              instance: "hft-engine:9090"
+              job: "hft-engine"
+              severity: "critical"
+            exp_annotations:
+              description: "execution_router_alive has been 0 for more than 1 minute."
+              summary: "Execution router task down"
+
+  - interval: 1m
+    name: "ExecutionRouterTaskDown stays quiet while the task is alive"
+    input_series:
+      - series: 'execution_router_alive{job="hft-engine",instance="hft-engine:9090"}'
+        values: "1+0x4"
+      - series: 'order_path_enabled{job="hft-engine",instance="hft-engine:9090"}'
+        values: "1+0x4"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ExecutionRouterTaskDown
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ExecutionRouterTaskDown stays quiet when the order path is disabled"
+    input_series:
+      - series: 'execution_router_alive{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x4"
+      - series: 'order_path_enabled{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x4"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ExecutionRouterTaskDown
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrderOutcomeUnresolved reports cancel_gave_up while the counter rose in the last 30m"
+    input_series:
+      - series: 'cancel_unconfirmed_total{outcome="gave_up"}'
+        values: "0 1+0x96"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts:
+          - exp_labels:
+              outcome: "cancel_gave_up"
+              severity: "critical"
+            exp_annotations:
+              description: "1 in 30m. The broker may hold an order, or a\nfill, that the strategy's pending count does not reflect. Compare the\nbroker's open orders and positions with the platform before trusting\nthe next quote. The engine log events are `phantom_bound` (details\ncarry the outcome), `phantom_fill_resolved_via_expired_phantom`,\n`phantom_recovery_swept` and `live_orders_stale_sweep`;\n`cancel_unconfirmed_total{outcome=\"gave_up\"}` says a cancel was left\nto the TTL.\n"
+              summary: "An order may still be live at the broker or its outcome is unresolved (cancel_gave_up)"
+      - eval_time: 95m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrderOutcomeUnresolved reports live_order_ttl_release while the counter rose in the last 30m"
+    input_series:
+      - series: 'live_order_ttl_releases_total'
+        values: "0 1+0x96"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts:
+          - exp_labels:
+              outcome: "live_order_ttl_release"
+              severity: "critical"
+            exp_annotations:
+              description: "1 in 30m. The broker may hold an order, or a\nfill, that the strategy's pending count does not reflect. Compare the\nbroker's open orders and positions with the platform before trusting\nthe next quote. The engine log events are `phantom_bound` (details\ncarry the outcome), `phantom_fill_resolved_via_expired_phantom`,\n`phantom_recovery_swept` and `live_orders_stale_sweep`;\n`cancel_unconfirmed_total{outcome=\"gave_up\"}` says a cancel was left\nto the TTL.\n"
+              summary: "An order may still be live at the broker or its outcome is unresolved (live_order_ttl_release)"
+      - eval_time: 95m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrderOutcomeUnresolved reports claim_misattributed while the counter rose in the last 30m"
+    input_series:
+      - series: 'phantom_claim_total{outcome="misattributed"}'
+        values: "0 1+0x96"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts:
+          - exp_labels:
+              outcome: "claim_misattributed"
+              severity: "critical"
+            exp_annotations:
+              description: "1 in 30m. The broker may hold an order, or a\nfill, that the strategy's pending count does not reflect. Compare the\nbroker's open orders and positions with the platform before trusting\nthe next quote. The engine log events are `phantom_bound` (details\ncarry the outcome), `phantom_fill_resolved_via_expired_phantom`,\n`phantom_recovery_swept` and `live_orders_stale_sweep`;\n`cancel_unconfirmed_total{outcome=\"gave_up\"}` says a cancel was left\nto the TTL.\n"
+              summary: "An order may still be live at the broker or its outcome is unresolved (claim_misattributed)"
+      - eval_time: 95m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrderOutcomeUnresolved reports fill_claimed_after_expiry when the broker is not silent"
+    input_series:
+      - series: 'phantom_bound_total{outcome="fill_claimed_after_expiry"}'
+        values: "0 1+0x96"
+      - series: 'order_broker_silence_seconds'
+        values: "0+0x96"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts:
+          - exp_labels:
+              outcome: "fill_claimed_after_expiry"
+              severity: "critical"
+            exp_annotations:
+              description: "1 in 30m. The broker may hold an order, or a\nfill, that the strategy's pending count does not reflect. Compare the\nbroker's open orders and positions with the platform before trusting\nthe next quote. The engine log events are `phantom_bound` (details\ncarry the outcome), `phantom_fill_resolved_via_expired_phantom`,\n`phantom_recovery_swept` and `live_orders_stale_sweep`;\n`cancel_unconfirmed_total{outcome=\"gave_up\"}` says a cancel was left\nto the TTL.\n"
+              summary: "An order may still be live at the broker or its outcome is unresolved (fill_claimed_after_expiry)"
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolvedDuringBrokerStall
+        exp_alerts: []
+      - eval_time: 95m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrderOutcomeUnresolvedDuringBrokerStall reports fill_claimed_after_expiry instead when the broker was silent for 10s"
+    input_series:
+      - series: 'phantom_bound_total{outcome="fill_claimed_after_expiry"}'
+        values: "0 1+0x96"
+      - series: 'order_broker_silence_seconds'
+        values: "10+0x96"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolvedDuringBrokerStall
+        exp_alerts:
+          - exp_labels:
+              outcome: "fill_claimed_after_expiry"
+              severity: "warning"
+            exp_annotations:
+              description: "1 in 30m, and order_broker_silence_seconds\nreached >= 10 s in the last 40 minutes. A timed-out place_order is a\nphantom that is released unanswered after the TTL, which is what a\nbroker stall produces. Still compare the broker's open orders and\npositions with the platform; the engine log events are\n`phantom_recovery_swept` and `phantom_fill_resolved_via_expired_phantom`.\n"
+              summary: "An order outcome is unresolved after a broker stall (fill_claimed_after_expiry)"
+      - eval_time: 95m
+        alertname: OrderOutcomeUnresolvedDuringBrokerStall
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrderOutcomeUnresolved still reports fill_claimed_after_expiry at a silence of 7s"
+    input_series:
+      - series: 'phantom_bound_total{outcome="fill_claimed_after_expiry"}'
+        values: "0 1+0x2"
+      - series: 'order_broker_silence_seconds'
+        values: "7+0x2"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts:
+          - exp_labels:
+              outcome: "fill_claimed_after_expiry"
+              severity: "critical"
+            exp_annotations:
+              description: "1 in 30m. The broker may hold an order, or a\nfill, that the strategy's pending count does not reflect. Compare the\nbroker's open orders and positions with the platform before trusting\nthe next quote. The engine log events are `phantom_bound` (details\ncarry the outcome), `phantom_fill_resolved_via_expired_phantom`,\n`phantom_recovery_swept` and `live_orders_stale_sweep`;\n`cancel_unconfirmed_total{outcome=\"gave_up\"}` says a cancel was left\nto the TTL.\n"
+              summary: "An order may still be live at the broker or its outcome is unresolved (fill_claimed_after_expiry)"
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolvedDuringBrokerStall
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrderOutcomeUnresolved reports phantom_ttl_release when the broker is not silent"
+    input_series:
+      - series: 'phantom_recovery_releases_total'
+        values: "0 1+0x96"
+      - series: 'order_broker_silence_seconds'
+        values: "0+0x96"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts:
+          - exp_labels:
+              outcome: "phantom_ttl_release"
+              severity: "critical"
+            exp_annotations:
+              description: "1 in 30m. The broker may hold an order, or a\nfill, that the strategy's pending count does not reflect. Compare the\nbroker's open orders and positions with the platform before trusting\nthe next quote. The engine log events are `phantom_bound` (details\ncarry the outcome), `phantom_fill_resolved_via_expired_phantom`,\n`phantom_recovery_swept` and `live_orders_stale_sweep`;\n`cancel_unconfirmed_total{outcome=\"gave_up\"}` says a cancel was left\nto the TTL.\n"
+              summary: "An order may still be live at the broker or its outcome is unresolved (phantom_ttl_release)"
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolvedDuringBrokerStall
+        exp_alerts: []
+      - eval_time: 95m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrderOutcomeUnresolvedDuringBrokerStall reports phantom_ttl_release instead when the broker was silent for 10s"
+    input_series:
+      - series: 'phantom_recovery_releases_total'
+        values: "0 1+0x96"
+      - series: 'order_broker_silence_seconds'
+        values: "10+0x96"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolvedDuringBrokerStall
+        exp_alerts:
+          - exp_labels:
+              outcome: "phantom_ttl_release"
+              severity: "warning"
+            exp_annotations:
+              description: "1 in 30m, and order_broker_silence_seconds\nreached >= 10 s in the last 40 minutes. A timed-out place_order is a\nphantom that is released unanswered after the TTL, which is what a\nbroker stall produces. Still compare the broker's open orders and\npositions with the platform; the engine log events are\n`phantom_recovery_swept` and `phantom_fill_resolved_via_expired_phantom`.\n"
+              summary: "An order outcome is unresolved after a broker stall (phantom_ttl_release)"
+      - eval_time: 95m
+        alertname: OrderOutcomeUnresolvedDuringBrokerStall
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrderOutcomeUnresolved still reports phantom_ttl_release at a silence of 7s"
+    input_series:
+      - series: 'phantom_recovery_releases_total'
+        values: "0 1+0x2"
+      - series: 'order_broker_silence_seconds'
+        values: "7+0x2"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolved
+        exp_alerts:
+          - exp_labels:
+              outcome: "phantom_ttl_release"
+              severity: "critical"
+            exp_annotations:
+              description: "1 in 30m. The broker may hold an order, or a\nfill, that the strategy's pending count does not reflect. Compare the\nbroker's open orders and positions with the platform before trusting\nthe next quote. The engine log events are `phantom_bound` (details\ncarry the outcome), `phantom_fill_resolved_via_expired_phantom`,\n`phantom_recovery_swept` and `live_orders_stale_sweep`;\n`cancel_unconfirmed_total{outcome=\"gave_up\"}` says a cancel was left\nto the TTL.\n"
+              summary: "An order may still be live at the broker or its outcome is unresolved (phantom_ttl_release)"
+      - eval_time: 1m
+        alertname: OrderOutcomeUnresolvedDuringBrokerStall
+        exp_alerts: []
+
+  - interval: 1m
+    name: "SLOFeedAvailabilityBurnRateHigh fires once no feed event arrived for 5m of trading hours"
+    input_series:
+      - series: 'feed_events_total{symbol="TXFL6"}'
+        values: "10+0x8"
+      - series: 'market_trading_hours_active'
+        values: "1+0x8"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SLOFeedAvailabilityBurnRateHigh
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: SLOFeedAvailabilityBurnRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "Feed availability SLO burn rate high"
+
+  - interval: 1m
+    name: "SLOFeedAvailabilityBurnRateHigh stays quiet while feed events keep arriving"
+    input_series:
+      - series: 'feed_events_total{symbol="TXFL6"}'
+        values: "0+10x13"
+      - series: 'market_trading_hours_active'
+        values: "1+0x13"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: SLOFeedAvailabilityBurnRateHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "SLOFeedAvailabilityBurnRateHigh stays quiet outside trading hours"
+    input_series:
+      - series: 'feed_events_total{symbol="TXFL6"}'
+        values: "10+0x13"
+      - series: 'market_trading_hours_active'
+        values: "0+0x13"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: SLOFeedAvailabilityBurnRateHigh
+        exp_alerts: []
