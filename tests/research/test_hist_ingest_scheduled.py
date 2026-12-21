@@ -46,7 +46,6 @@ exit "$FAKE_INGEST_STATUS"
         "HOME": str(tmp_path),
         "HIST_LOG_DIR": str(logs),
         "HIST_ENV_FILE": str(env_file),
-        "HIST_MAX_ROUNDS": "1",
         "FAKE_CALLS": str(calls),
         "FAKE_OUTPUT": output,
         "FAKE_INGEST_STATUS": str(ingest_status),
@@ -58,14 +57,13 @@ exit "$FAKE_INGEST_STATUS"
     return result, calls.read_text().splitlines() if calls.exists() else [], log, env_file
 
 
-def test_scheduled_readiness_precedes_both_fubon_invocations(tmp_path):
+def test_scheduled_readiness_precedes_the_single_fubon_plan_invocation(tmp_path):
     result, calls, _, env_file = run_job(tmp_path, "fubon-kbars")
     assert result.returncode == 0
-    assert len(calls) == 3
+    assert len(calls) == 2
     assert "hist_ingest.readiness" in calls[0]
     assert all(f"--env-file {env_file}" in call for call in calls)
-    assert "--products TXF,MXF --since 2017-06-01" in calls[1]
-    assert "--products TMF --since 2024-07-29" in calls[2]
+    assert "hist_ingest fubon-plan --max-calls 2400" in calls[1]
 
 
 def test_scheduled_readiness_failure_stops_before_ingestion(tmp_path):
@@ -80,32 +78,47 @@ def test_scheduled_readiness_failure_stops_before_ingestion(tmp_path):
 def test_scheduled_readiness_waits_despite_docker_desktop_startup_lag(tmp_path):
     result, calls, _, _ = run_job(tmp_path, "fubon-kbars", docker_status=1)
     assert result.returncode == 0
-    assert len(calls) == 3
+    assert len(calls) == 2
     assert "hist_ingest.readiness" in calls[0]
 
 
 @pytest.mark.parametrize(
     "output", ["Traceback: Connection refused localhost:8123", "connect_failed error=login_failed", "ingest_aborted"]
 )
-def test_scheduled_ingest_failure_returns_nonzero_without_quota_classification(tmp_path, output):
+def test_scheduled_ingest_failure_returns_nonzero(tmp_path, output):
     result, calls, log, _ = run_job(tmp_path, "shioaji-ticks", ingest_status=1, output=output)
     assert result.returncode == 1
     assert len(calls) == 2
-    assert "stop: quota" not in log
-    assert "stop: ingest failed" in log
+    assert "stop: ingest failed (exit 1)" in log
 
 
-def test_scheduled_quota_guard_stops_successful_round_without_other_products(tmp_path):
+def test_scheduled_shioaji_job_is_one_ticks_plan_session_with_the_reserve(tmp_path):
     result, calls, log, _ = run_job(tmp_path, "shioaji-ticks", output="ingest_done PENDING_QUOTA=1")
     assert result.returncode == 0
     assert len(calls) == 2
-    assert "stop: quota" in log
+    assert "hist_ingest ticks-plan --reserve-mb 150 --reserve-fraction 0.3 --max-calls 400" in calls[1]
+    assert "end shioaji-ticks" in log
+
+
+@pytest.mark.parametrize(("status", "reason"), [(2, "market open"), (3, "too many Shioaji connections")])
+def test_scheduled_refused_ticks_plan_is_a_clean_stop_not_a_failure(tmp_path, status, reason):
+    result, calls, log, _ = run_job(tmp_path, "shioaji-ticks", ingest_status=status, output="refused")
+    assert result.returncode == 0
+    assert len(calls) == 2
+    assert f"stop: {reason}" in log
+    assert "ingest failed" not in log
 
 
 def test_scheduled_filtered_sdk_output_keeps_successful_fubon_invocations(tmp_path):
     result, calls, log, _ = run_job(tmp_path, "fubon-kbars", output="Response Code: 0\nInfo: ready")
     assert result.returncode == 0
-    assert len(calls) == 3
+    assert len(calls) == 2
     assert "Response Code" not in log
     assert "Info:" not in log
     assert "end fubon-kbars" in log
+
+
+def test_scheduled_fubon_failure_exits_with_its_status(tmp_path):
+    result, _, log, _ = run_job(tmp_path, "fubon-kbars", ingest_status=1, output="ingest_aborted")
+    assert result.returncode == 1
+    assert "end fubon-kbars" not in log

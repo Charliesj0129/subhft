@@ -313,6 +313,13 @@ class HistStore:
         """``days`` (order kept) without a DONE or EMPTY watermark; every day with ``force``."""
         if force or not days:
             return list(days)
+        marked = self.day_statuses(source, product, kind, days)
+        return [d for d in days if marked.get(d) not in SKIP_STATUSES]
+
+    def day_statuses(self, source: str, product: str, kind: str, days: Sequence[dt.date]) -> dict[dt.date, str]:
+        """Latest watermark status per day in [min(days), max(days)]; days without one are absent."""
+        if not days:
+            return {}
         params = {
             "source": source,
             "product": product,
@@ -320,8 +327,7 @@ class HistStore:
             "start": min(days).isoformat(),
             "end": max(days).isoformat(),
         }
-        marked = {row[0]: row[1] for row in self.client.query(_WATERMARK_SQL, parameters=params).result_rows}
-        return [d for d in days if marked.get(d) not in SKIP_STATUSES]
+        return {row[0]: row[1] for row in self.client.query(_WATERMARK_SQL, parameters=params).result_rows}
 
     def mark_days(
         self,
