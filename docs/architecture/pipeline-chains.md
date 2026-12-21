@@ -176,6 +176,12 @@ event loop: ShardedMDPipeline.drain()  <= HFT_MD_COMMIT_BUDGET (256)/turn,
 
 - Per-symbol order is kept (one worker per symbol, FIFO outbox); cross-symbol
   order is not.
+- Hot-path tap: `offer(raw, tap_seq)` queues a tapped quote with its tap
+  sequence; the worker sets it pending for its normalizer around that compute,
+  so committed events and the R47 `LOBStatsEvent` carry it as at N=0. The
+  lockstep keys by (tap sequence, symbol), so cross-symbol reordering only
+  delays pairing; a pair still has to complete within the comparator's 1 s
+  window, as at N=0.
 - Only the loop publishes to the bus, so `HFT_BUS_SINGLE_WRITER=1` stays valid.
 - Loop readers use `CommittedMDView`, never worker-mutated state: strategy
   sources (`StrategyRunner.bind_committed_md_view`: L1, book snapshot,

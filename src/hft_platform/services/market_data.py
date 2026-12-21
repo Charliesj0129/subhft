@@ -1484,7 +1484,7 @@ class MarketDataService(MarketDataObservabilityMixin, MarketDataReconnectMixin, 
                 if msg is not None:
                     shards = getattr(self, "_md_shards", None)
                     if isinstance(shards, ShardedMDPipeline):
-                        shards.offer(msg)
+                        shards.offer(msg, tap_seq)
                     else:
                         if tap_seq:
                             self.loop.call_soon_threadsafe(self._enqueue_raw, exchange, msg, tap_seq)
