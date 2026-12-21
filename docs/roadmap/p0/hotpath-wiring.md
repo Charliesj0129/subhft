@@ -18,8 +18,11 @@ Tests: `tests/unit/hotpath/test_hotpath_assembly.py`.
 - A missing file means `off`. A non-empty `HFT_HOTPATH_MODE` overrides `mode`.
 - An unknown mode, an unknown key, an unquoted `off` (YAML reads it as a boolean) or a negative CPU
   raises `HotpathConfigError` at boot.
-- The hot-path requires `HFT_MD_WORKERS=0`. `shadow` with `HFT_MD_WORKERS>=1` logs `hotpath_refused_sharded_md`
-  and boots as `off`; `enforce` refuses boot (`HotpathBootRefused`), because the R47 tap sequence is not carried through MD shards.
+- The hot-path runs with any `HFT_MD_WORKERS`. With `HFT_MD_WORKERS>=1` the broker thread offers each tapped quote
+  to its MD worker together with its tap sequence (`ShardedMDPipeline.offer(raw, tap_seq)`), and the worker stamps it
+  on the events it normalizes, so the R47 `LOBStatsEvent` carries the same sequence as on the single-loop path. Boot
+  logs `hotpath_with_sharded_md`. A tapped quote dropped at a full worker inbox is counted in `tapped_dropped` of
+  `ShardedMDPipeline.stats()`; its kernel decision gets no Python counterpart, as with a raw-queue drop at N=0.
 - `off` builds nothing: `SystemBootstrapper._wire_hotpath` returns `None` before importing the compiled
   modules, adds no resolver hook and starts no thread.
 - `shadow` builds the stack described below. Its consumer's dispatcher (`ShadowDispatcher`, delegating to

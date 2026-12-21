@@ -196,6 +196,7 @@ files = [
     "tests/unit/test_fills_replacing_merge_tree_migration.py",
     "tests/unit/test_fills_total_metric.py",
     "tests/unit/test_force_flat_intent.py",
+    "tests/unit/test_ft_md_sharded_tap_seq.py",
     "tests/unit/test_ft_shared_state.py",
     "tests/unit/test_fubon_account_gateway_protocol.py",
     "tests/unit/test_fubon_custom_field_return_path.py",
