@@ -513,6 +513,7 @@ class SystemBootstrapper:
         problems = hotpath_profile_problems(
             hotpath_mode=mode,
             order_mode=resolve_order_mode(),
+            hft_mode=os.getenv("HFT_MODE", ""),
             strategy_ids=[
                 str(getattr(s, "strategy_id", ""))
                 for s in strategies
