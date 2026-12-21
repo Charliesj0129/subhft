@@ -9,6 +9,7 @@ a fake monotonic clock, so no test sleeps for real.
 
 from __future__ import annotations
 
+import inspect
 from typing import Any
 
 import pytest
@@ -34,6 +35,7 @@ from hft_platform.execution.auto_recovery import (
     broker_session_is_mock,
 )
 from hft_platform.execution.positions import PositionStore
+from hft_platform.feed_adapter.shioaji.order_gateway import OrderGateway
 from hft_platform.risk.storm_guard import StormGuard
 
 CFG = AutoRecoveryConfig(quiescence_window_ms=2000, poll_interval_ms=1000, max_wait_ms=10000, backoff_max_ms=8000)
@@ -934,3 +936,27 @@ async def test_arm_record_and_hold_release_happen_under_the_arming_lock(guard, m
     result = await coordinator.run_attempt()
     assert result.armed and coordinator.armed
     assert seen == [False]
+
+
+_ACCOUNTS_REFRESHED = 2
+
+
+def _listing_worst_case_ms() -> int:
+    """Shioaji list_open_orders refreshes the futopt and the stock account one after the other.
+
+    2026-12-21: the simulation server took about 15.5 s per listing while recovery gave up at 15 s,
+    so every boot attempt failed and HALT held for hours.
+    """
+    per_account = inspect.signature(OrderGateway.list_open_orders).parameters["timeout_ms"].default
+    return _ACCOUNTS_REFRESHED * int(per_account)
+
+
+def test_auto_recovery_waits_longer_than_a_full_listing(monkeypatch) -> None:
+    monkeypatch.delenv("HFT_AUTO_RECOVERY_QUERY_TIMEOUT_MS", raising=False)
+    assert AutoRecoveryConfig().query_timeout_ms > _listing_worst_case_ms()
+    assert AutoRecoveryConfig.from_env().query_timeout_ms > _listing_worst_case_ms()
+
+
+def test_auto_recovery_does_not_give_up_on_a_15_5_second_listing(monkeypatch) -> None:
+    monkeypatch.delenv("HFT_AUTO_RECOVERY_QUERY_TIMEOUT_MS", raising=False)
+    assert AutoRecoveryConfig.from_env().query_timeout_ms > 15_500

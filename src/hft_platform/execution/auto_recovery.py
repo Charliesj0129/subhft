@@ -118,14 +118,20 @@ def _env_ms(name: str, default: int, minimum: int) -> int:
 
 @dataclass(frozen=True, slots=True)
 class AutoRecoveryConfig:
-    """Timing of one recovery attempt and of the retries, in integer milliseconds."""
+    """Timing of one recovery attempt and of the retries, in integer milliseconds.
+
+    query_timeout_ms must outlast the slowest broker read it waits for. Shioaji's ``list_open_orders``
+    refreshes the futopt and the stock account one after the other, up to 10 s each, so 15 s gave up on
+    answers that were on their way: on 2026-12-21 the simulation server took about 15.5 s per listing and
+    every boot-recovery attempt failed, holding HALT for hours.
+    """
 
     quiescence_window_ms: int = 2000
     poll_interval_ms: int = 1000
     max_wait_ms: int = 30000
     backoff_initial_ms: int = 1000
     backoff_max_ms: int = 60000
-    query_timeout_ms: int = 15000
+    query_timeout_ms: int = 25000
 
     @classmethod
     def from_env(cls) -> AutoRecoveryConfig:
@@ -134,7 +140,7 @@ class AutoRecoveryConfig:
         poll = min(_env_ms("HFT_AUTO_RECOVERY_POLL_MS", 1000, 10), window)
         max_wait = max(_env_ms("HFT_AUTO_RECOVERY_MAX_WAIT_MS", 30000, 1000), window * 2)
         backoff_max = _env_ms("HFT_AUTO_RECOVERY_BACKOFF_MAX_MS", 60000, 1000)
-        timeout = _env_ms("HFT_AUTO_RECOVERY_QUERY_TIMEOUT_MS", 15000, 1000)
+        timeout = _env_ms("HFT_AUTO_RECOVERY_QUERY_TIMEOUT_MS", 25000, 1000)
         return cls(
             quiescence_window_ms=window,
             poll_interval_ms=poll,
