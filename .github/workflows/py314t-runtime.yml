@@ -60,7 +60,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4
         with:
-          version: "0.13.14"
+          version: "0.13.15"
 
       # The same 3.14t patch as PYTHON_314T_VERSION in Dockerfile.engine-py314t, with the same
       # uv as docker/build/requirements.txt. The version is printed so a run can be compared.
