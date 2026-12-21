@@ -415,6 +415,7 @@ class MetricsRegistry:
                 _pn("contract_update_events_total"),
                 _pn("contract_update_last_event_ts"),
                 _pn("contract_event_callback_registered"),
+                _pn("contract_event_callback_supported"),
                 _pn("autonomy_mode"),
                 _pn("autonomy_transitions_total"),
                 _pn("strategy_quarantine_active"),
@@ -2059,6 +2060,13 @@ class MetricsRegistry:
         self.contract_event_callback_registered = Gauge(
             _pn("contract_event_callback_registered"),
             "1 if the SYS/CONTRACT push callback is registered on this facade, else 0",
+            ["conn_id"],
+        )
+        # 0 when the SDK build has no set_contract_event_callback at all. Then no facade can ever register, and
+        # ContractEventCallbackUnregistered would fire on every boot for a gap no restart can close.
+        self.contract_event_callback_supported = Gauge(
+            _pn("contract_event_callback_supported"),
+            "1 if this facade's SDK exposes set_contract_event_callback, else 0",
             ["conn_id"],
         )
 
