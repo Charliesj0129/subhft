@@ -620,7 +620,7 @@ class OrderAdapter:
         self._unknown_empty_id_listings: dict[int, int] = {}
         self._unknown_escalated: set[int] = set()
         self._restart_recovery: Any | None = None
-        self._phantom_lookup_timeout_s = float(os.getenv("HFT_PHANTOM_LOOKUP_TIMEOUT_S", "15"))
+        self._phantom_lookup_timeout_s = float(os.getenv("HFT_PHANTOM_LOOKUP_TIMEOUT_S", "25"))
         self._phantom_lookup_max_hold_s = float(os.getenv("HFT_PHANTOM_LOOKUP_MAX_HOLD_S", "1800"))
         # The same search covers stale live orders that carry broker ids: such an
         # order keeps its slot until the broker shows it gone (2026-09-03..10-03:
@@ -1888,7 +1888,7 @@ class OrderAdapter:
             return require_open_orders(
                 await asyncio.wait_for(
                     self._run_blocking_call(lister),
-                    timeout=getattr(self, "_phantom_lookup_timeout_s", 15.0),
+                    timeout=getattr(self, "_phantom_lookup_timeout_s", 25.0),
                 )
             )
         except Exception as exc:  # noqa: BLE001 — any failure means "broker state unknown": keep the slot

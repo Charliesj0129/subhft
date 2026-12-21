@@ -539,7 +539,7 @@ exemptions:
     reason: "price cap or tick size read from YAML as float; converted by int(raw * scale), which truncates (validators.py _tick_size_raw / engine.py cache build)"
     tracked_by: "T18-F1"
   - file: src/hft_platform/order/adapter.py
-    code: "self._phantom_lookup_timeout_s = float(os.getenv(\"HFT_PHANTOM_LOOKUP_TIMEOUT_S\", \"15\"))"
+    code: "self._phantom_lookup_timeout_s = float(os.getenv(\"HFT_PHANTOM_LOOKUP_TIMEOUT_S\", \"25\"))"
     kind: not-money
     reason: "monotonic interval or timeout in seconds"
   - file: src/hft_platform/order/adapter.py
