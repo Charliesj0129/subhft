@@ -1,8 +1,9 @@
 """Refuse hot-path settings that leave the R47 lockstep without a Python counterpart.
 
 shadow and enforce compare every compiled-kernel decision with the decision the Python R47 strategy made for
-the same quote. That pairing needs three things: an R47_MAKER_TMF strategy the kernel can bind to, a
-StrategyRunner that actually runs it, and an unsharded quote tap. HFT_ORDER_MODE=disabled starts the
+the same quote. That pairing needs two things: an R47_MAKER_TMF strategy the kernel can bind to and a
+StrategyRunner that actually runs it. Sharded market data (HFT_MD_WORKERS>=1) is allowed: the tap sequence
+rides with each quote through its owning MD worker (services/_md_sharded.py). HFT_ORDER_MODE=disabled starts the
 quote-only service plane, which never starts the StrategyRunner, so with an active hot path every kernel
 decision ages out and the comparator reports missing_decision once a second for as long as the process runs.
 
@@ -42,7 +43,10 @@ def hotpath_profile_problems(
     md_workers: int = 0,
     broker: str = "shioaji",
 ) -> list[str]:
-    """Every reason this combination cannot run the hot path; empty when it can (or the hot path is off)."""
+    """Every reason this combination cannot run the hot path; empty when it can (or the hot path is off).
+
+    md_workers is accepted so callers can pass the whole deployment profile; no worker count is refused.
+    """
     mode = str(hotpath_mode).strip().lower()
     if mode not in HOTPATH_MODES:
         return [f"hotpath mode {hotpath_mode!r} is not one of {list(HOTPATH_MODES)}"]
@@ -63,8 +67,6 @@ def hotpath_profile_problems(
             f"hotpath.mode={mode} needs an enabled {R47_STRATEGY_ID} with contract_families to pair with the"
             f" kernel; the registry has {ids}"
         )
-    if md_workers >= 1:
-        problems.append(f"hotpath.mode={mode} with HFT_MD_WORKERS={md_workers}: the tap sequence is not sharded")
     if mode == "enforce":
         if orders != "live":
             problems.append(f"hotpath.mode=enforce needs HFT_ORDER_MODE=live, got {order_mode!r}")

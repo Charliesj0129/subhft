@@ -283,28 +283,30 @@ def test_off_builds_nothing_in_wire_hotpath(monkeypatch: pytest.MonkeyPatch) -> 
     assert resolver.mock_calls == []
 
 
-def test_shadow_refuses_sharded_md_and_builds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_shadow_builds_with_sharded_md(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HFT_HOTPATH_MODE", "shadow")
     monkeypatch.setenv("HFT_MD_WORKERS", "2")
-    resolver = MagicMock()
-    builder = MagicMock(side_effect=AssertionError("sharded md must not build"))
+    sentinel = object()
+    builder = MagicMock(return_value=sentinel)
     with patch.object(asm, "build_hotpath_assembly", builder):
-        result = SystemBootstrapper({})._wire_hotpath(MagicMock(), resolver, MagicMock(), MagicMock())
-    assert result is None
-    builder.assert_not_called()
-    assert resolver.mock_calls == []
+        runner = SimpleNamespace(strategies=[_strategy()])
+        result = SystemBootstrapper({})._wire_hotpath(runner, MagicMock(), MagicMock(), MagicMock())
+    assert result is sentinel
+    builder.assert_called_once()
 
 
-def test_enforce_refuses_sharded_md_at_boot(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_enforce_with_sharded_md_is_not_refused_for_the_worker_count(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HFT_HOTPATH_MODE", "enforce")
     monkeypatch.setenv("HFT_MD_WORKERS", "2")
-    resolver = MagicMock()
-    builder = MagicMock(side_effect=AssertionError("sharded md must not build"))
+    monkeypatch.setenv("HFT_ORDER_MODE", "sim")
+    builder = MagicMock(side_effect=AssertionError("an unpaired enforce profile must not build"))
     with patch.object(asm, "build_hotpath_assembly", builder):
-        with pytest.raises(HotpathBootRefused, match="HFT_MD_WORKERS"):
-            SystemBootstrapper({})._wire_hotpath(MagicMock(), resolver, MagicMock(), MagicMock())
+        runner = SimpleNamespace(strategies=[_strategy()])
+        with pytest.raises(HotpathBootRefused) as refused:
+            SystemBootstrapper({})._wire_hotpath(runner, MagicMock(), MagicMock(), MagicMock())
+    assert "HFT_ORDER_MODE=live" in str(refused.value)
+    assert "HFT_MD_WORKERS" not in str(refused.value)
     builder.assert_not_called()
-    resolver.add_hook.assert_not_called()
 
 
 def test_shadow_still_builds_when_md_is_not_sharded(monkeypatch: pytest.MonkeyPatch) -> None:
