@@ -60,16 +60,16 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4
         with:
-          version: "0.12.22"
+          version: "0.13.14"
 
-      # The newest 3.14t patch this uv release knows. The version is printed so a run
-      # can be compared with the PYTHON_314T_VERSION pinned in Dockerfile.engine-py314t.
+      # The same 3.14t patch as PYTHON_314T_VERSION in Dockerfile.engine-py314t, with the same
+      # uv as docker/build/requirements.txt. The version is printed so a run can be compared.
       # PYTHON_GIL is never set in this workflow: forcing the GIL off would hide the
       # very failure check_gil.py looks for (it refuses to run when PYTHON_GIL is set).
       - name: Install CPython 3.14t
         run: |
-          uv python install 3.14t
-          uv venv "${PY314T_VENV}" --python 3.14t --python-preference only-managed
+          uv python install 3.14.11t
+          uv venv "${PY314T_VENV}" --python 3.14.11t --python-preference only-managed
           "${PY314T_VENV}/bin/python" -VV
 
       # Same flags as the image build: hashes required, wheels only, no resolution.
