@@ -210,3 +210,33 @@ def test_contract_event_field_accepts_every_declared_sdk_variant():
 def test_contract_event_field_reads_enum_name_attribute():
     """Real SDK enums expose ``.name``; prefer it over ``str()``."""
     assert _classify_contract_event_field(SimpleNamespace(name="FUT"), _CONTRACT_EVENT_SECURITY_TYPES) == "fut"
+
+
+def test_supported_gauge_reads_zero_when_the_sdk_has_no_contract_event_hook():
+    """2026-12-21: the SDK build had no set_contract_event_callback, so every facade read
+    registered == 0 and ContractEventCallbackUnregistered paged on every boot. The rule can only
+    tell that case from a failed registration if the engine publishes it."""
+    metrics = SimpleNamespace(
+        contract_event_callback_registered=MagicMock(), contract_event_callback_supported=MagicMock()
+    )
+    runtime = _runtime(object(), metrics)
+
+    assert runtime.register_contract_event_callback() is False
+    metrics.contract_event_callback_supported.labels.assert_called_once_with(conn_id="-")
+    metrics.contract_event_callback_supported.labels.return_value.set.assert_called_once_with(0)
+    metrics.contract_event_callback_registered.labels.return_value.set.assert_called_once_with(0)
+
+
+def test_supported_gauge_reads_one_when_the_sdk_has_the_hook_even_if_registration_fails():
+    class _Rejecting:
+        def set_contract_event_callback(self, cb: Any) -> None:
+            raise RuntimeError("Already borrowed")
+
+    metrics = SimpleNamespace(
+        contract_event_callback_registered=MagicMock(), contract_event_callback_supported=MagicMock()
+    )
+    runtime = _runtime(_Rejecting(), metrics)
+
+    assert runtime.register_contract_event_callback() is False
+    metrics.contract_event_callback_supported.labels.return_value.set.assert_called_once_with(1)
+    metrics.contract_event_callback_registered.labels.return_value.set.assert_called_once_with(0)

@@ -330,6 +330,59 @@ tests:
               summary: "A facade is not registered for broker contract-change pushes"
 
   - interval: 1m
+    name: "ContractEventCallbackUnregistered stays quiet when the SDK has no contract-event hook on any facade"
+    input_series:
+      - series: 'contract_event_callback_registered{conn_id="0"}'
+        values: "0+0x20"
+      - series: 'contract_event_callback_registered{conn_id="1"}'
+        values: "0+0x20"
+      - series: 'contract_event_callback_registered{conn_id="2"}'
+        values: "0+0x20"
+      - series: 'contract_event_callback_registered{conn_id="3"}'
+        values: "0+0x20"
+      - series: 'contract_event_callback_supported{conn_id="0"}'
+        values: "0+0x20"
+      - series: 'contract_event_callback_supported{conn_id="1"}'
+        values: "0+0x20"
+      - series: 'contract_event_callback_supported{conn_id="2"}'
+        values: "0+0x20"
+      - series: 'contract_event_callback_supported{conn_id="3"}'
+        values: "0+0x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ContractEventCallbackUnregistered
+        exp_alerts: []
+
+  - interval: 1m
+    name: "ContractEventCallbackUnregistered still fires when the SDK has the hook but a facade failed to register"
+    input_series:
+      - series: 'contract_event_callback_registered{conn_id="0"}'
+        values: "1+0x20"
+      - series: 'contract_event_callback_registered{conn_id="1"}'
+        values: "1+0x20"
+      - series: 'contract_event_callback_registered{conn_id="2"}'
+        values: "1+0x20"
+      - series: 'contract_event_callback_registered{conn_id="3"}'
+        values: "0+0x20"
+      - series: 'contract_event_callback_supported{conn_id="0"}'
+        values: "1+0x20"
+      - series: 'contract_event_callback_supported{conn_id="1"}'
+        values: "1+0x20"
+      - series: 'contract_event_callback_supported{conn_id="2"}'
+        values: "1+0x20"
+      - series: 'contract_event_callback_supported{conn_id="3"}'
+        values: "1+0x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ContractEventCallbackUnregistered
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Only 3 of 4 facades have the SYS/CONTRACT push callback\nregistered. Registration happens once per facade when its contract\nrefresh thread starts and is non-fatal on failure, so this can persist\nsilently. With the hourly poll removed, an unregistered facade has no\nway to learn that contracts changed between logins. Grep the engine\nlog for \"Failed contract event callback registration\" and\n\"contract_event_callback_unsupported\"; the latter means the SDK build\ndoes not expose set_contract_event_callback at all.\n"
+              summary: "A facade is not registered for broker contract-change pushes"
+
+  - interval: 1m
     name: "ContractRefreshRetriesFailing fires for the facade whose fourth pass in a row failed once for: 5m has elapsed"
     input_series:
       - series: 'contract_refresh_consecutive_failures{conn_id="0"}'

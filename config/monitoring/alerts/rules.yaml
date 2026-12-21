@@ -639,8 +639,12 @@ groups:
   # register each gauge is 0, count() of the empty filtered set is no sample at all, and the alert would have stayed
   # silent in the worst case. A process that has not set the gauge yet (first boot, engine down) has no series, so the
   # sum is empty and the alert stays quiet; the facades' own liveness alerts cover that.
+  # The unless arm keeps it quiet when the SDK build has no set_contract_event_callback at all
+  # (contract_event_callback_supported == 0, log reason sdk_exposes_no_contract_update_hook): no restart can
+  # register a hook the SDK lacks, so it paged every boot for nothing (2026-12-21). An engine too old to
+  # export the supported gauge leaves the unless side empty, and the rule behaves exactly as before.
   - alert: ContractEventCallbackUnregistered
-    expr: sum(contract_event_callback_registered) < 4
+    expr: sum(contract_event_callback_registered) < 4 unless on() (max(contract_event_callback_supported) == 0)
     for: 10m
     labels:
         severity: warning
