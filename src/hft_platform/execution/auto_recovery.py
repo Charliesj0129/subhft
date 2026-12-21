@@ -224,6 +224,46 @@ class AutoRecoveryMetrics:
             self.attempts.labels(result=result)
 
 
+def _field(holder: Any, name: str) -> Any:
+    if holder is None:
+        return None
+    return holder.get(name) if isinstance(holder, dict) else getattr(holder, name, None)
+
+
+def _text(value: Any) -> str | None:
+    """A log-safe text form of an SDK value: enum members by their value, anything else by str()."""
+    if value is None:
+        return None
+    raw = getattr(value, "value", value)
+    return str(raw)
+
+
+def describe_working_order(trade: Any) -> dict[str, Any]:
+    """What a broker working order (or a cancel's returned trade) says about itself, for the recovery log.
+
+    2026-12-21: boot recovery cancelled the same three sim orders every round and still listed them as
+    open, and nothing logged which orders they were or what each cancel returned. Every field is read
+    defensively, as text, because the shape is the broker SDK's.
+    """
+    order = _field(trade, "order")
+    status = _field(trade, "status")
+    contract = _field(trade, "contract")
+    return {
+        "order": _order_identity(trade),
+        "ordno": _text(_field(order, "ordno")),
+        "seqno": _text(_field(order, "seqno")),
+        "code": _text(_field(contract, "code")),
+        "action": _text(_field(order, "action")),
+        "price": _text(_field(order, "price")),
+        "quantity": _text(_field(order, "quantity")),
+        "status": _text(_field(status, "status")),
+        "status_code": _text(_field(status, "status_code")),
+        "msg": _text(_field(status, "msg")),
+        "order_datetime": _text(_field(status, "order_datetime")),
+        "cancel_quantity": _text(_field(status, "cancel_quantity")),
+    }
+
+
 def _order_identity(trade: Any) -> str:
     """A stable text identity for a broker working order, for snapshot equality and logs."""
     order = getattr(trade, "order", None)
@@ -478,12 +518,20 @@ class AutoRecoveryCoordinator:
     async def _cancel_all(self, working: list[Any]) -> int:
         """Issue exactly one cancel per working order; failures are logged, the polling decides."""
         issued = 0
+        if working:
+            logger.warning("auto_recovery_working_orders", orders=[describe_working_order(t) for t in working])
         for trade in working:
             issued += 1
             try:
-                await self._call(self._client.cancel_order, trade)
+                returned = await self._call(self._client.cancel_order, trade)
             except Exception as exc:
                 logger.warning("auto_recovery_cancel_failed", order=_order_identity(trade), error=repr(exc))
+                continue
+            logger.warning(
+                "auto_recovery_cancel_returned",
+                order=_order_identity(trade),
+                returned=describe_working_order(returned) if returned is not None else None,
+            )
         self.metrics.cancels.inc(issued)
         self.metrics.last_cancels.set(issued)
         if issued:
@@ -516,6 +564,7 @@ class AutoRecoveryCoordinator:
         anchor = await self._snapshot(lister)
         while True:
             if self._clock_ns() >= deadline_ns:
+                logger.warning("auto_recovery_still_open_orders", orders=list(anchor.open_orders))
                 raise TimeoutError(f"no quiet book within {cfg.max_wait_ms}ms; open_orders={len(anchor.open_orders)}")
             await self._sleep(cfg.poll_interval_ms / 1000)
             current = await self._snapshot(lister)
