@@ -222,9 +222,17 @@ def load_hotpath_config(
 
 
 def check_enforce_guards(
-    settings: Mapping[str, Any] | None, strategy_ids: Sequence[str], env: Mapping[str, str] | None = None
+    settings: Mapping[str, Any] | None,
+    strategy_ids: Sequence[str],
+    env: Mapping[str, str] | None = None,
+    order_client: Any = None,
 ) -> None:
-    """Raise HotpathBootRefused unless the ledger enforces, orders are live and the registry is r47_tmf_v1."""
+    """Raise HotpathBootRefused unless the ledger enforces, orders may go out and the registry is r47_tmf_v1.
+
+    Orders may go out with HFT_ORDER_MODE=live, or with HFT_ORDER_MODE=sim when HFT_MODE=sim and the order
+    client reports the simulation session; a missing or unknown session is refused. Sim enforce exercises
+    the kernel's dispatch against Shioaji's simulation server and nothing else.
+    """
     from hft_platform.risk.admission import MODE_ENFORCE as LEDGER_ENFORCE
     from hft_platform.risk.admission import PENDING_LEDGER_ENV, pending_ledger_mode
 
@@ -237,8 +245,17 @@ def check_enforce_guards(
     if ledger != LEDGER_ENFORCE:
         problems.append(f"HFT_PENDING_LEDGER must be enforce, got {ledger!r}")
     order_mode = str(env.get("HFT_ORDER_MODE", "")).strip().lower()
-    if order_mode != "live":
-        problems.append(f"HFT_ORDER_MODE must be live, got {order_mode!r}")
+    if order_mode == "sim":
+        hft_mode = str(env.get("HFT_MODE", "")).strip().lower()
+        if hft_mode != "sim":
+            problems.append(f"HFT_ORDER_MODE=sim enforce needs HFT_MODE=sim (simulation server), got {hft_mode!r}")
+        session = str(getattr(order_client, "mode", "") or "").strip().lower()
+        if session != "simulation":
+            problems.append(
+                f"HFT_ORDER_MODE=sim enforce needs an order client on the simulation session, got {session!r}"
+            )
+    elif order_mode != "live":
+        problems.append(f"HFT_ORDER_MODE must be live or sim, got {order_mode!r}")
     loop_id = (settings or {}).get("loop_id")
     if loop_id != LIVE_LOOP_ID:
         problems.append(f"loop_id must be {LIVE_LOOP_ID}, got {loop_id!r}")
@@ -1512,7 +1529,7 @@ def build_hotpath_assembly(
             raise HotpathBootRefused("hotpath.mode=enforce requires a recognized broker")
         if broker.strip().lower() == "fubon":
             raise HotpathBootRefused("hotpath.mode=enforce refuses Fubon: compiled order dispatch is not ported")
-        check_enforce_guards(settings, ids, env)
+        check_enforce_guards(settings, ids, env, order_client=order_client)
     from hft_platform.hotpath.engine import UnsupportedConfigError, r47_config
 
     try:
