@@ -42,7 +42,9 @@ def test_active_hotpath_without_r47_is_refused(mode: str) -> None:
 @pytest.mark.parametrize(
     ("kwargs", "needle"),
     [
-        ({"hotpath_mode": "enforce", "order_mode": "sim"}, "needs HFT_ORDER_MODE=live"),
+        ({"hotpath_mode": "enforce", "order_mode": "sim"}, "needs HFT_MODE=sim"),
+        ({"hotpath_mode": "enforce", "order_mode": "sim", "hft_mode": "real"}, "needs HFT_MODE=sim"),
+        ({"hotpath_mode": "enforce", "order_mode": "sim", "hft_mode": "live"}, "needs HFT_MODE=sim"),
         ({"hotpath_mode": "enforce", "order_mode": "live", "broker": "fubon"}, "shioaji"),
         ({"hotpath_mode": "shadow", "order_mode": "bogus"}, "'bogus'"),
         ({"hotpath_mode": "turbo", "order_mode": "sim"}, "'turbo'"),
@@ -169,3 +171,9 @@ def test_sharded_market_data_is_allowed_with_an_active_hotpath(mode: str, worker
         hotpath_mode=mode, order_mode="live", strategy_ids=R47, md_workers=workers, broker="shioaji"
     )
     assert problems == []
+
+
+def test_enforce_on_the_simulation_server_is_runnable() -> None:
+    """2026-12-21: enforce could only be exercised with real money. sim orders plus HFT_MODE=sim keep the
+    kernel's dispatch on Shioaji's simulation server, so that pairing is the one sim profile enforce accepts."""
+    assert hotpath_profile_problems(hotpath_mode="enforce", order_mode="sim", strategy_ids=R47, hft_mode="sim") == []

@@ -42,10 +42,13 @@ def hotpath_profile_problems(
     strategy_ids: Iterable[str],
     md_workers: int = 0,
     broker: str = "shioaji",
+    hft_mode: str = "",
 ) -> list[str]:
     """Every reason this combination cannot run the hot path; empty when it can (or the hot path is off).
 
     md_workers is accepted so callers can pass the whole deployment profile; no worker count is refused.
+    enforce runs with HFT_ORDER_MODE=live, or with HFT_ORDER_MODE=sim only when HFT_MODE=sim puts the
+    broker session on Shioaji's simulation server; an unset HFT_MODE is refused for sim.
     """
     mode = str(hotpath_mode).strip().lower()
     if mode not in HOTPATH_MODES:
@@ -68,8 +71,14 @@ def hotpath_profile_problems(
             f" kernel; the registry has {ids}"
         )
     if mode == "enforce":
-        if orders != "live":
-            problems.append(f"hotpath.mode=enforce needs HFT_ORDER_MODE=live, got {order_mode!r}")
+        if orders == "sim":
+            if str(hft_mode).strip().lower() != "sim":
+                problems.append(
+                    "hotpath.mode=enforce with HFT_ORDER_MODE=sim needs HFT_MODE=sim (simulation server),"
+                    f" got {hft_mode!r}"
+                )
+        elif orders != "live":
+            problems.append(f"hotpath.mode=enforce needs HFT_ORDER_MODE=live or sim, got {order_mode!r}")
         if ids != [R47_STRATEGY_ID]:
             problems.append(f"hotpath.mode=enforce needs the registry to be exactly [{R47_STRATEGY_ID}], got {ids}")
         if str(broker).strip().lower() != "shioaji":
