@@ -418,7 +418,14 @@ def test_enforce_guards_pass_on_the_simulation_server() -> None:
 def test_sim_enforce_refuses_an_order_client_on_a_real_session() -> None:
     """HFT_MODE=sim is only what the environment claims; the client says which server it logged in to."""
     client = SimpleNamespace(mode="real")
-    with pytest.raises(HotpathBootRefused, match="real session"):
+    with pytest.raises(HotpathBootRefused, match="simulation session"):
+        check_enforce_guards(ENFORCE_SETTINGS, ["R47_MAKER_TMF"], SIM_ENFORCE_ENV, order_client=client)
+
+
+@pytest.mark.parametrize("client", [None, SimpleNamespace(), SimpleNamespace(mode=""), SimpleNamespace(mode="paper")])
+def test_sim_enforce_refuses_an_order_client_whose_session_is_unknown(client: Any) -> None:
+    """Fail closed: only a client that reports the simulation session may carry sim enforce dispatch."""
+    with pytest.raises(HotpathBootRefused, match="simulation session"):
         check_enforce_guards(ENFORCE_SETTINGS, ["R47_MAKER_TMF"], SIM_ENFORCE_ENV, order_client=client)
 
 

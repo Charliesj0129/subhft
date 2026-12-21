@@ -230,8 +230,8 @@ def check_enforce_guards(
     """Raise HotpathBootRefused unless the ledger enforces, orders may go out and the registry is r47_tmf_v1.
 
     Orders may go out with HFT_ORDER_MODE=live, or with HFT_ORDER_MODE=sim when HFT_MODE=sim and the order
-    client does not report a real session: sim enforce exercises the kernel's dispatch against Shioaji's
-    simulation server and nothing else.
+    client reports the simulation session; a missing or unknown session is refused. Sim enforce exercises
+    the kernel's dispatch against Shioaji's simulation server and nothing else.
     """
     from hft_platform.risk.admission import MODE_ENFORCE as LEDGER_ENFORCE
     from hft_platform.risk.admission import PENDING_LEDGER_ENV, pending_ledger_mode
@@ -250,8 +250,10 @@ def check_enforce_guards(
         if hft_mode != "sim":
             problems.append(f"HFT_ORDER_MODE=sim enforce needs HFT_MODE=sim (simulation server), got {hft_mode!r}")
         session = str(getattr(order_client, "mode", "") or "").strip().lower()
-        if session == "real":
-            problems.append("HFT_ORDER_MODE=sim enforce refuses an order client on a real session")
+        if session != "simulation":
+            problems.append(
+                f"HFT_ORDER_MODE=sim enforce needs an order client on the simulation session, got {session!r}"
+            )
     elif order_mode != "live":
         problems.append(f"HFT_ORDER_MODE must be live or sim, got {order_mode!r}")
     loop_id = (settings or {}).get("loop_id")
