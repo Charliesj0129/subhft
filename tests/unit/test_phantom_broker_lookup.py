@@ -271,3 +271,11 @@ async def test_broker_lookup_crash_is_logged_and_keeps_the_slot(tmp_config):
 
     assert _released_feedbacks(sink) == []
     assert KEY in adapter._phantom_records
+
+
+def test_phantom_lookup_waits_longer_than_a_full_shioaji_listing(tmp_config: str, monkeypatch) -> None:
+    """2026-12-21: the simulation server answered list_open_orders in about 15.5 s (two accounts, up to
+    10 s each) and a 15 s lookup gave up on every answer."""
+    monkeypatch.delenv("HFT_PHANTOM_LOOKUP_TIMEOUT_S", raising=False)
+    adapter = OrderAdapter(config_path=tmp_config, order_queue=asyncio.Queue(maxsize=8), broker_client=_ListingClient())
+    assert adapter._phantom_lookup_timeout_s > 2 * 10.0
