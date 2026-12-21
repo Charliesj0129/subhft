@@ -1673,6 +1673,7 @@ class ContractsRuntime:
             self._set_contract_callback_registered(False)
             return False
         setter = getattr(api, "set_contract_event_callback", None)
+        self._set_contract_callback_supported(setter is not None)
         if setter is None:
             if not self._unsupported_warned:
                 self._unsupported_warned = True
@@ -1692,6 +1693,22 @@ class ContractsRuntime:
         logger.info("Contract event callback registered")
         self._set_contract_callback_registered(True)
         return True
+
+    def _set_contract_callback_supported(self, supported: bool) -> None:
+        """Publish whether this facade's SDK has the push hook at all.
+
+        Without it every facade reads ``contract_event_callback_registered == 0`` forever, and the
+        alert on that gauge cannot tell "registration failed" (fixable) from "the SDK has no hook"
+        (not fixable by a restart). The rule uses this gauge to stay quiet in the second case.
+        """
+        try:
+            metrics = getattr(self._client, "metrics", None)
+            gauge = getattr(metrics, "contract_event_callback_supported", None) if metrics else None
+            if gauge is not None:
+                conn_id = str(getattr(self._client, "conn_id", "-"))
+                gauge.labels(conn_id=conn_id).set(1 if supported else 0)
+        except Exception as exc:
+            logger.debug("operation_fallback", error=str(exc))
 
     def _set_contract_callback_registered(self, registered: bool) -> None:
         """Publish whether the push callback is live.
