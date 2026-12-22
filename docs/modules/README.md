@@ -1,7 +1,7 @@
 # Module Documentation Index
 
 > Per-module deep-dive documentation for `src/hft_platform/` (33 packages).
-> For consolidated overview, see [MODULES_REFERENCE.md](../MODULES_REFERENCE.md).
+> For the end-to-end data flow, see [pipeline-chains.md](../architecture/pipeline-chains.md).
 
 ## Hot-Path Modules (Latency-Critical)
 
@@ -62,8 +62,7 @@
 | `tca/` | [tca.md](tca.md) | Transaction cost analysis |
 | `options/` | [options.md](options.md) | Greeks, Black-Scholes, IV surface |
 | `analytics/` | [analytics.md](analytics.md) | ClickHouse analytical queries |
-| `data_quality/` | [data_quality.md](data_quality.md) | 已移除（`f66307995` 刪除）；本檔僅留作歷史 |
+| `research/data_pipeline/quality.py` | [data_quality.md](data_quality.md) | Source data quality audit |
 | `diagnostics/` | [diagnostics.md](diagnostics.md) | Event replay, decision trace |
 | `testing/` | [testing.md](testing.md) | Load generator, fault injection |
 | `utils/` | [utils.md](utils.md) | Logging, serialization |
-| `scripts/` | [scripts.md](scripts.md) | Operational scripts |

@@ -6,7 +6,7 @@ purpose: >-
 population_sources:
 - source: docs/incidents/*.md
   scanned: all five reports; the deploy-validation runbook is a second source of the 2026-04-21 record
-- source: docs/audits/2026-04-17-wal-fill-loss-audit.md
+- source: docs/incidents/2026-04-17-wal-fill-loss-audit.md
   scanned: its trigger is a dated production discrepancy
 - source: docs/runbooks/*.md
   scanned: >-
@@ -80,7 +80,7 @@ incidents:
   evidence:
     sources:
     - kind: doc
-      ref: docs/audits/2026-04-17-wal-fill-loss-audit.md
+      ref: docs/incidents/2026-04-17-wal-fill-loss-audit.md
     retained: partial
     note: >-
       The audit reads the code paths but does not record which fills were missing; the day's ClickHouse and broker
