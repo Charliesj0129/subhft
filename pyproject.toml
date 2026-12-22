@@ -12,7 +12,7 @@ dependencies = [
     "msgspec>=0.20,<1",
     "hftbacktest>=2.4,<3",
     "shioaji[speed]==1.7.11",  # PINNED: 1.7.11 surface diffed 2026-11-10 (0 changes vs 1.7.9)
-    "prometheus_client>=0.23,<0.25",  # PINNED: 0.25.0 causes MutexValue._lock corruption (TypeError on /metrics)
+    "prometheus_client>=0.23,<0.28",  # PINNED: 0.25.0 causes MutexValue._lock corruption (TypeError on /metrics)
     "psutil>=7.1,<8",
     "PyYAML>=6.0,<7",
     "numba>=0.61,<1",

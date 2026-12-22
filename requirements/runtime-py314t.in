@@ -20,7 +20,7 @@ clickhouse-connect>=0.10,<2
 structlog>=25.1,<27
 msgspec>=0.20,<1
 shioaji[speed]==1.7.11
-prometheus_client>=0.23,<0.25
+prometheus_client>=0.23,<0.28
 psutil>=7.1,<8
 PyYAML>=6.0,<7
 numba>=0.61,<1
