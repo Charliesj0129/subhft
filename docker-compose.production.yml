@@ -6,7 +6,6 @@
 # - Security hardening (no-new-privileges, read_only, 127.0.0.1 port binding)
 # - Internal bridge network isolation
 # - Production alertmanager config
-# - Rust fused paths remain disabled until parity gate passes (tracked in docs/TODO.md)
 
 networks:
   hft-internal:
