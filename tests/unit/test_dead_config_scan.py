@@ -261,7 +261,6 @@ def test_a_container_path_in_a_config_file_matches_by_its_last_two_parts(files_t
 def test_examples_and_monitoring_are_not_reported_as_unreferenced(files_tree):
     _write(files_tree, "config/symbols.examples/minimal.list")
     _write(files_tree, "config/monitoring/dashboards/x.json", "{}")
-    _write(files_tree, "config/agent_system/prompt.md")
 
     findings = mod.find_unreferenced_files(files_tree)
 

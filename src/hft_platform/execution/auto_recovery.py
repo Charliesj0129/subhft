@@ -118,14 +118,20 @@ def _env_ms(name: str, default: int, minimum: int) -> int:
 
 @dataclass(frozen=True, slots=True)
 class AutoRecoveryConfig:
-    """Timing of one recovery attempt and of the retries, in integer milliseconds."""
+    """Timing of one recovery attempt and of the retries, in integer milliseconds.
+
+    query_timeout_ms must outlast the slowest broker read it waits for. Shioaji's ``list_open_orders``
+    refreshes the futopt and the stock account one after the other, up to 10 s each, so 15 s gave up on
+    answers that were on their way: on 2026-12-21 the simulation server took about 15.5 s per listing and
+    every boot-recovery attempt failed, holding HALT for hours.
+    """
 
     quiescence_window_ms: int = 2000
     poll_interval_ms: int = 1000
     max_wait_ms: int = 30000
     backoff_initial_ms: int = 1000
     backoff_max_ms: int = 60000
-    query_timeout_ms: int = 15000
+    query_timeout_ms: int = 25000
 
     @classmethod
     def from_env(cls) -> AutoRecoveryConfig:
@@ -134,7 +140,7 @@ class AutoRecoveryConfig:
         poll = min(_env_ms("HFT_AUTO_RECOVERY_POLL_MS", 1000, 10), window)
         max_wait = max(_env_ms("HFT_AUTO_RECOVERY_MAX_WAIT_MS", 30000, 1000), window * 2)
         backoff_max = _env_ms("HFT_AUTO_RECOVERY_BACKOFF_MAX_MS", 60000, 1000)
-        timeout = _env_ms("HFT_AUTO_RECOVERY_QUERY_TIMEOUT_MS", 15000, 1000)
+        timeout = _env_ms("HFT_AUTO_RECOVERY_QUERY_TIMEOUT_MS", 25000, 1000)
         return cls(
             quiescence_window_ms=window,
             poll_interval_ms=poll,
@@ -216,6 +222,46 @@ class AutoRecoveryMetrics:
         )
         for result in RESULTS:
             self.attempts.labels(result=result)
+
+
+def _field(holder: Any, name: str) -> Any:
+    if holder is None:
+        return None
+    return holder.get(name) if isinstance(holder, dict) else getattr(holder, name, None)
+
+
+def _text(value: Any) -> str | None:
+    """A log-safe text form of an SDK value: enum members by their value, anything else by str()."""
+    if value is None:
+        return None
+    raw = getattr(value, "value", value)
+    return str(raw)
+
+
+def describe_working_order(trade: Any) -> dict[str, Any]:
+    """What a broker working order (or a cancel's returned trade) says about itself, for the recovery log.
+
+    2026-12-21: boot recovery cancelled the same three sim orders every round and still listed them as
+    open, and nothing logged which orders they were or what each cancel returned. Every field is read
+    defensively, as text, because the shape is the broker SDK's.
+    """
+    order = _field(trade, "order")
+    status = _field(trade, "status")
+    contract = _field(trade, "contract")
+    return {
+        "order": _order_identity(trade),
+        "ordno": _text(_field(order, "ordno")),
+        "seqno": _text(_field(order, "seqno")),
+        "code": _text(_field(contract, "code")),
+        "action": _text(_field(order, "action")),
+        "price": _text(_field(order, "price")),
+        "quantity": _text(_field(order, "quantity")),
+        "status": _text(_field(status, "status")),
+        "status_code": _text(_field(status, "status_code")),
+        "msg": _text(_field(status, "msg")),
+        "order_datetime": _text(_field(status, "order_datetime")),
+        "cancel_quantity": _text(_field(status, "cancel_quantity")),
+    }
 
 
 def _order_identity(trade: Any) -> str:
@@ -472,12 +518,20 @@ class AutoRecoveryCoordinator:
     async def _cancel_all(self, working: list[Any]) -> int:
         """Issue exactly one cancel per working order; failures are logged, the polling decides."""
         issued = 0
+        if working:
+            logger.warning("auto_recovery_working_orders", orders=[describe_working_order(t) for t in working])
         for trade in working:
             issued += 1
             try:
-                await self._call(self._client.cancel_order, trade)
+                returned = await self._call(self._client.cancel_order, trade)
             except Exception as exc:
                 logger.warning("auto_recovery_cancel_failed", order=_order_identity(trade), error=repr(exc))
+                continue
+            logger.warning(
+                "auto_recovery_cancel_returned",
+                order=_order_identity(trade),
+                returned=describe_working_order(returned) if returned is not None else None,
+            )
         self.metrics.cancels.inc(issued)
         self.metrics.last_cancels.set(issued)
         if issued:
@@ -510,6 +564,7 @@ class AutoRecoveryCoordinator:
         anchor = await self._snapshot(lister)
         while True:
             if self._clock_ns() >= deadline_ns:
+                logger.warning("auto_recovery_still_open_orders", orders=list(anchor.open_orders))
                 raise TimeoutError(f"no quiet book within {cfg.max_wait_ms}ms; open_orders={len(anchor.open_orders)}")
             await self._sleep(cfg.poll_interval_ms / 1000)
             current = await self._snapshot(lister)

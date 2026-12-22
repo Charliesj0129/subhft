@@ -1812,7 +1812,7 @@ def test_paper_ref_audit_accepts_existing_local_artifact_aliases(monkeypatch, tm
     mm_skill_path = tmp_path / "docs" / "research" / "r47-structural-properties.md"
     mm_skill_path.parent.mkdir(parents=True)
     mm_skill_path.write_text("## Structural Properties\nR47 validated properties.\n", encoding="utf-8")
-    economics_path = tmp_path / "outputs" / "team_artifacts" / "alpha-research" / "r47_tmfd6_economics.md"
+    economics_path = tmp_path / "docs" / "research" / "evidence" / "r47_tmfd6_economics.md"
     economics_path.parent.mkdir(parents=True)
     economics_path.write_text("# R47 TMFD6 economics\nCK-direct source table.\n", encoding="utf-8")
     child_dir = root / "alphas" / "child_alpha"
@@ -1843,7 +1843,7 @@ def test_paper_ref_audit_accepts_existing_local_artifact_aliases(monkeypatch, tm
         "r47_backtest_data_regression": "docs/incidents/2026-04-24-r47-backtest-credibility-audit.md",
         "r47_maker_strategy": "research/alphas/r47_maker_pivot/manifest.yaml",
         "r47_structural_properties": "docs/research/r47-structural-properties.md",
-        "r47_tmfd6_economics": "outputs/team_artifacts/alpha-research/r47_tmfd6_economics.md",
+        "r47_tmfd6_economics": "docs/research/evidence/r47_tmfd6_economics.md",
     }
     assert warnings == []
 
@@ -1853,17 +1853,7 @@ def test_paper_ref_audit_accepts_prior_run_kill_artifact_alias(monkeypatch, tmp_
     _bootstrap_research_root(root)
     (root / "knowledge").mkdir()
     (root / "knowledge" / "paper_index.json").write_text("{}", encoding="utf-8")
-    kill_artifact_path = (
-        tmp_path
-        / "outputs"
-        / "team_artifacts"
-        / "alpha-research"
-        / "archive"
-        / "halted-2026-04-18-pre-B-C"
-        / "round-7"
-        / "artifacts"
-        / "t1_researcher_proposal.md"
-    )
+    kill_artifact_path = tmp_path / "docs" / "research" / "evidence" / "halted_2026_04_18_round_7_t1_proposal.md"
     kill_artifact_path.parent.mkdir(parents=True)
     kill_artifact_path.write_text(
         "# R7-T1 Researcher Proposal\nC13_vol_of_vol_percentile_meta_gate SELF-RECOMMENDED KILL.\n",
@@ -1889,10 +1879,7 @@ def test_paper_ref_audit_accepts_prior_run_kill_artifact_alias(monkeypatch, tmp_
 
     assert details["unresolved_paper_refs"] == {}
     assert details["resolved_local_research_refs"] == {
-        "c13_vol_gate_disable_R7_kill": (
-            "outputs/team_artifacts/alpha-research/archive/"
-            "halted-2026-04-18-pre-B-C/round-7/artifacts/t1_researcher_proposal.md"
-        )
+        "c13_vol_gate_disable_R7_kill": "docs/research/evidence/halted_2026_04_18_round_7_t1_proposal.md"
     }
     assert warnings == []
 
@@ -1902,16 +1889,7 @@ def test_paper_ref_audit_accepts_archived_round_summary_alias(monkeypatch, tmp_p
     _bootstrap_research_root(root)
     (root / "knowledge").mkdir()
     (root / "knowledge" / "paper_index.json").write_text("{}", encoding="utf-8")
-    summary_path = (
-        tmp_path
-        / "outputs"
-        / "team_artifacts"
-        / "alpha-research"
-        / "archive"
-        / "halted-2026-04-19-inst-options"
-        / "round-7"
-        / "summary.md"
-    )
+    summary_path = tmp_path / "docs" / "research" / "evidence" / "halted_2026_04_19_round_7_summary.md"
     summary_path.parent.mkdir(parents=True)
     summary_path.write_text(
         "# R7 Summary - C66 TXF-TMF Passive Pair MM\n"
@@ -1938,9 +1916,7 @@ def test_paper_ref_audit_accepts_archived_round_summary_alias(monkeypatch, tmp_p
 
     assert details["unresolved_paper_refs"] == {}
     assert details["resolved_local_research_refs"] == {
-        "r7_summary C66 hedge-cost-dominance lesson": (
-            "outputs/team_artifacts/alpha-research/archive/halted-2026-04-19-inst-options/round-7/summary.md"
-        )
+        "r7_summary C66 hedge-cost-dominance lesson": ("docs/research/evidence/halted_2026_04_19_round_7_summary.md")
     }
     assert warnings == []
 
@@ -1950,9 +1926,7 @@ def test_paper_ref_audit_accepts_amhp_user_research_alias(monkeypatch, tmp_path:
     _bootstrap_research_root(root)
     (root / "knowledge").mkdir()
     (root / "knowledge" / "paper_index.json").write_text("{}", encoding="utf-8")
-    t1_artifact_path = (
-        tmp_path / "docs" / "alpha-research" / "round-1-hawkes-amhp" / "artifacts" / "t1_researcher_c1.md"
-    )
+    t1_artifact_path = tmp_path / "docs" / "research" / "evidence" / "amhp_2024_t1_researcher_c1.md"
     t1_artifact_path.parent.mkdir(parents=True)
     t1_artifact_path.write_text(
         "# T1 Researcher Report\nThe AMHP source is user-supplied: 六、AMHP + 七、應用場景.\n",
@@ -1978,7 +1952,7 @@ def test_paper_ref_audit_accepts_amhp_user_research_alias(monkeypatch, tmp_path:
 
     assert details["unresolved_paper_refs"] == {}
     assert details["resolved_local_research_refs"] == {
-        "AMHP-2024": "docs/alpha-research/round-1-hawkes-amhp/artifacts/t1_researcher_c1.md"
+        "AMHP-2024": "docs/research/evidence/amhp_2024_t1_researcher_c1.md"
     }
     assert warnings == []
 

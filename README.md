@@ -15,9 +15,9 @@ Exchange -> BrokerFacade(Shioaji|Fubon) -> Normalizer -> LOBEngine -> FeatureEng
                                    \-> RecorderService -> WAL / ClickHouse
 ```
 
-完整流程圖、契約鏈（`OrderIntent -> RiskDecision -> OrderCommand -> FillEvent -> PositionDelta`）
-與五大法則在 [AGENTS.md](AGENTS.md)；模組索引在 [docs/MODULES_REFERENCE.md](docs/MODULES_REFERENCE.md)，
-資料流在 [docs/architecture/pipeline-chains.md](docs/architecture/pipeline-chains.md)。
+完整資料流與契約鏈（`OrderIntent -> RiskDecision -> OrderCommand -> FillEvent -> PositionDelta`）
+在 [docs/architecture/pipeline-chains.md](docs/architecture/pipeline-chains.md)；模組索引在
+[docs/modules/README.md](docs/modules/README.md)。
 
 ## 快速啟動（本機模擬）
 
@@ -51,10 +51,10 @@ Shioaji；Fubon 設 `HFT_BROKER=fubon` 與 `HFT_FUBON_*`。
 | 效能 | `make benchmark`、`make hotpath-profile`、`make benchmark-compare` |
 | 演練 | `make drill-ck-down`、`make drill-wal-pressure`、`make drill-recon-mismatch` |
 | 研究 | `make research ALPHA=<id> OWNER=<you> DATA='<path>'`、`make research-scaffold ALPHA=<id>` |
-| Agent 文件檢查 | `make agent-docs-check` |
+| Agent 規則與 hooks 檢查 | `make harness-check` |
 
 測試規範：新程式碼 ≥80% 覆蓋率、熱路徑 ≥90%（全域門檻 70%）；命名 `test_<behavior>_<scenario>`；
-每個測試都要有 `assert`；不用固定 sleep。細節見 [AGENTS.md](AGENTS.md)。
+每個測試都要有 `assert`；不用固定 sleep。開發流程見 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 研究 Pipeline
 
@@ -78,28 +78,30 @@ generators -> Gate A -> B -> C -> D -> E -> canary -> shadow -> Live（registry 
 |------|------|
 | 新手入門 | [docs/guides/getting-started.md](docs/guides/getting-started.md) |
 | CLI／設定／策略／特徵 | [cli-reference](docs/guides/cli-reference.md)、[config-reference](docs/guides/config-reference.md)、[strategy-guide](docs/guides/strategy-guide.md)、[feature-guide](docs/guides/feature-guide.md) |
-| 架構與模組 | [pipeline-chains](docs/architecture/pipeline-chains.md)、[MODULES_REFERENCE](docs/MODULES_REFERENCE.md) |
+| 架構與模組 | [pipeline-chains](docs/architecture/pipeline-chains.md)、[模組索引](docs/modules/README.md) |
 | 部署（正式機） | [docs/runbooks/deployment.md](docs/runbooks/deployment.md) |
 | 從零建置堆疊 | [docs/operations/deployment.md](docs/operations/deployment.md) |
 | 變更管理 | [docs/operations/change-control.md](docs/operations/change-control.md) |
 | Runbooks／排錯 | [docs/runbooks/README.md](docs/runbooks/README.md)、[troubleshooting](docs/operations/troubleshooting.md) |
 | 研究 | [研究手冊](docs/runbooks/alpha-development-workflow.md)、[research/README.md](research/README.md) |
+| 產物與保存期限 | [docs/outputs_and_artifacts.md](docs/outputs_and_artifacts.md) |
 | 路線圖 | [ROADMAP.md](ROADMAP.md) |
 | 文件總索引 | [docs/README.md](docs/README.md) |
 
-## AI agent 設定
+## 目錄
 
-Claude Code、Codex、Copilot 共用同一份規則，單一來源是 [AGENTS.md](AGENTS.md)：
+| 目錄 | 內容 |
+|------|------|
+| `src/hft_platform/` | 正式產品 |
+| `config/`、`ops/`、`docker/` | 設定、監控、主機與映像檔 |
+| `tests/` | 測試與固定資料 |
+| `research/` | 離線研究，不會被實盤引擎載入 |
+| `scripts/` | CI 檢查與運維工具，目錄見 [scripts/README.md](scripts/README.md) |
+| `docs/` | 文件 |
+| `agent_bench/` | 量測 AI agent 規則是否有效的工具 |
 
-| 層級 | 檔案 | 說明 |
-|------|------|------|
-| 專案規則 | `AGENTS.md` | 架構、五大法則、紅線、完成標準、回報格式；`CLAUDE.md` 以 `@AGENTS.md` 匯入並補 Claude 專屬說明 |
-| 子樹規則 | `tests/`、`research/` 的 `AGENTS.md` | 只寫該目錄與全域不同之處 |
-| Skills | `.agent/skills/<name>/SKILL.md` | 30 個專案技能；`.claude/skills`、`.agents/skills` 是指向它的連結，兩個工具原生發現 |
-| 依需讀取的規則 | `.agent/rules/` | git、部署（D1–D10）、並行 agent、無人值守、研究資料 |
-| Subagents | `.claude/agents/` | executor／reviewer／test-writer／docs |
-| 強制層 | `.claude/settings.json` 與 `.claude/hooks/` | 權限的 ask／deny 與 hooks 實際擋下紅線操作 |
-| 記憶 | `.agent/memory/` | 已知陷阱、風險、失敗嘗試、委派紀錄 |
+AI agent 的規則只有一份：[AGENTS.md](AGENTS.md)（`CLAUDE.md` 匯入它）。`.claude/` 的 hooks 會實際擋下紅線操作。
 
-`make agent-docs-check` 檢查文件路徑與 skill 前置資料。修改這些檔案的原則見
-`.agent/skills/agent-meta-audit/references/prompt-principles.md`。
+## 授權
+
+[Apache License 2.0](LICENSE)。

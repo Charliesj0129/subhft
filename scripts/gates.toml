@@ -177,11 +177,6 @@ script = "scripts/release_channel_guard.py"
 ci = false
 reason = "release operation on a running deployment"
 
-[gate.release-first-ops-gate]
-script = "scripts/release_first_ops_gate.py"
-ci = false
-reason = "release operation on a running deployment"
-
 [gate.broad-except-audit]
 script = "scripts/audit_broad_except.py"
 ci = false

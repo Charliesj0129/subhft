@@ -28,18 +28,18 @@ def test_guard_fails_when_runbook_var_missing_in_reference(tmp_path: Path):
     mod = _load_module()
     project_root = tmp_path / "repo"
     project_root.mkdir()
-    (project_root / "docs").mkdir()
-    (project_root / "docs" / "runbooks.md").write_text("Use `HFT_ALPHA` and `HFT_BETA`.\n", encoding="utf-8")
+    (project_root / "docs" / "runbooks").mkdir(parents=True)
+    (project_root / "docs" / "runbooks" / "main.md").write_text("Use `HFT_ALPHA` and `HFT_BETA`.\n", encoding="utf-8")
     (project_root / "docs" / "operations").mkdir()
     (project_root / "docs" / "operations" / "env-vars-reference.md").write_text(
-        "# refs\n\n- `HFT_ALPHA`\n- [runbook](../runbooks.md)\n",
+        "# refs\n\n- `HFT_ALPHA`\n- [runbook](../runbooks/main.md)\n",
         encoding="utf-8",
     )
 
     payload = mod._evaluate_reference_guard(
         project_root=project_root,
         reference_doc=project_root / "docs" / "operations" / "env-vars-reference.md",
-        runbook_files=[project_root / "docs" / "runbooks.md"],
+        runbook_files=[project_root / "docs" / "runbooks" / "main.md"],
     )
     assert payload["overall"] == mod.STATUS_FAIL
     assert payload["missing_vars"] == ["HFT_BETA"]
@@ -53,10 +53,10 @@ def test_main_passes_and_writes_artifact(tmp_path: Path):
     (project_root / "docs" / "runbooks").mkdir()
     (project_root / "docs" / "operations").mkdir(parents=True, exist_ok=True)
 
-    (project_root / "docs" / "runbooks.md").write_text("`HFT_ALPHA`\n", encoding="utf-8")
+    (project_root / "docs" / "runbooks" / "main.md").write_text("`HFT_ALPHA`\n", encoding="utf-8")
     (project_root / "docs" / "runbooks" / "x.md").write_text("`HFT_BETA`\n", encoding="utf-8")
     (project_root / "docs" / "operations" / "env-vars-reference.md").write_text(
-        "# refs\n\n- `HFT_ALPHA`\n- `HFT_BETA`\n- [main runbook](../runbooks.md)\n",
+        "# refs\n\n- `HFT_ALPHA`\n- `HFT_BETA`\n- [main runbook](../runbooks/main.md)\n",
         encoding="utf-8",
     )
 
@@ -182,9 +182,9 @@ def _drifting_repo(tmp_path: Path) -> Path:
     root = _src_repo(tmp_path, 'x = os.getenv("HFT_UNDOCUMENTED", "1")\n')
     (root / "docs" / "runbooks").mkdir(parents=True)
     (root / "docs" / "operations").mkdir(parents=True)
-    (root / "docs" / "runbooks.md").write_text("`HFT_ALPHA`\n", encoding="utf-8")
+    (root / "docs" / "runbooks" / "main.md").write_text("`HFT_ALPHA`\n", encoding="utf-8")
     (root / "docs" / "operations" / "env-vars-reference.md").write_text(
-        "| `HFT_ALPHA` | `1` | x |\n- [main runbook](../runbooks.md)\n", encoding="utf-8"
+        "| `HFT_ALPHA` | `1` | x |\n- [main runbook](../runbooks/main.md)\n", encoding="utf-8"
     )
     return root
 
@@ -275,9 +275,9 @@ def test_strict_directions_fails_on_each_kind_of_drift_alone(tmp_path: Path, kin
     root = _src_repo(tmp_path, source)
     (root / "docs" / "runbooks").mkdir(parents=True)
     (root / "docs" / "operations").mkdir(parents=True)
-    (root / "docs" / "runbooks.md").write_text("`HFT_ALPHA`\n", encoding="utf-8")
+    (root / "docs" / "runbooks" / "main.md").write_text("`HFT_ALPHA`\n", encoding="utf-8")
     (root / "docs" / "operations" / "env-vars-reference.md").write_text(
-        reference + "- [main runbook](../runbooks.md)\n", encoding="utf-8"
+        reference + "- [main runbook](../runbooks/main.md)\n", encoding="utf-8"
     )
     args = ["--project-root", str(root), "--output-dir", "outputs/env_var_guard"]
 

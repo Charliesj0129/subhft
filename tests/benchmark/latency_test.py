@@ -55,7 +55,7 @@ async def benchmark():
     strat.symbols = ["2330"]
     strat.enabled = True
 
-    runner = StrategyRunner(bus, risk_queue, lob_engine=lob_engine, config_path="tests/manual/empty_strat.yaml")
+    runner = StrategyRunner(bus, risk_queue, lob_engine=lob_engine, config_path="tests/benchmark/empty_strat.yaml")
     runner.register(strat)
 
     # 2. Start Services

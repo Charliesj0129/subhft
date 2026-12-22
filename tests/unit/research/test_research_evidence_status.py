@@ -54,6 +54,12 @@ def _kill(alpha_id: str, kill_id: str, killed_by: str = "cli:kill:op", reason: s
     return {"alpha_id": alpha_id, "kill_id": kill_id, "gate": "C", "reason": reason, "killed_by": killed_by}
 
 
+def test_known_alpha_ids_includes_alphas_archived_without_a_manifest(research_tree: Path) -> None:
+    (research_tree / "archive" / "killed_without_manifest.jsonl").write_text('{"alpha_id": "bare"}\n', encoding="utf-8")
+
+    assert legacy_evidence.known_alpha_ids() == {"real", "old", "bare"}
+
+
 # --- evidence root ---------------------------------------------------------
 
 

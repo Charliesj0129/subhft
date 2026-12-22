@@ -187,7 +187,7 @@ def _audit_alpha_contract(errors: list[str], warnings: list[str], details: dict[
         warnings.append(
             "Ungoverned flat scripts in research/alphas/: "
             + ", ".join(ungoverned_scripts)
-            + ". Move to research/archive/implementations/ or scaffold as governed alphas."
+            + ". Scaffold them as governed alphas or delete them."
         )
 
     # Third pass: check skills_used / roles_used in manifests via AlphaRegistry.
@@ -275,7 +275,7 @@ def _audit_tools_layout(errors: list[str], details: dict[str, Any]) -> None:
     if unexpected_root_scripts:
         errors.append(
             "Non-core scripts found under research/tools root. "
-            "Move them to research/tools/legacy with `git mv`, or add them to CORE_TOOL_FILES."
+            "Delete them, or add them to CORE_TOOL_FILES."
         )
 
 
@@ -358,28 +358,16 @@ def _audit_paper_refs(warnings: list[str], details: dict[str, Any]) -> None:
 _ARXIV_ID_RE = re.compile(r"(?P<id>\d{4}\.\d{4,5})(?:v\d+)?")
 
 _LOCAL_RESEARCH_REF_ALIASES: dict[str, str] = {
-    "AMHP-2024": "docs/alpha-research/round-1-hawkes-amhp/artifacts/t1_researcher_c1.md",
-    "c13_vol_gate_disable_R7_kill": (
-        "outputs/team_artifacts/alpha-research/archive/"
-        "halted-2026-04-18-pre-B-C/round-7/artifacts/t1_researcher_proposal.md"
-    ),
-    "feedback_taifex_fee_structure": (
-        "outputs/team_artifacts/alpha-research/archive/"
-        "halted-2026-04-18-pre-B-C/round-6/summary.md"
-    ),
+    "AMHP-2024": "docs/research/evidence/amhp_2024_t1_researcher_c1.md",
+    "c13_vol_gate_disable_R7_kill": "docs/research/evidence/halted_2026_04_18_round_7_t1_proposal.md",
+    "feedback_taifex_fee_structure": "docs/research/evidence/halted_2026_04_18_round_6_summary.md",
     "memory/backtest_method_reliability": "docs/runbooks/backtest-engine-selection.md",
     "r47_backtest_data_regression": "docs/incidents/2026-04-24-r47-backtest-credibility-audit.md",
     "r47_maker_strategy": "research/alphas/r47_maker_pivot/manifest.yaml",
     "r47_structural_properties": "docs/research/r47-structural-properties.md",
-    "r47_tmfd6_economics": "outputs/team_artifacts/alpha-research/r47_tmfd6_economics.md",
-    "r7_summary C66 hedge-cost-dominance lesson": (
-        "outputs/team_artifacts/alpha-research/archive/"
-        "halted-2026-04-19-inst-options/round-7/summary.md"
-    ),
-    "shared-context_2026-04-19_cost_model": (
-        "outputs/team_artifacts/alpha-research/archive/"
-        "halted-2026-04-19-inst-options/final_summary.md"
-    ),
+    "r47_tmfd6_economics": "docs/research/evidence/r47_tmfd6_economics.md",
+    "r7_summary C66 hedge-cost-dominance lesson": "docs/research/evidence/halted_2026_04_19_round_7_summary.md",
+    "shared-context_2026-04-19_cost_model": "docs/research/evidence/halted_2026_04_19_final_summary.md",
 }
 
 _LOCAL_RESEARCH_REF_REPAIR_HINTS: dict[str, dict[str, Any]] = {
@@ -406,8 +394,7 @@ _LOCAL_RESEARCH_REF_REPAIR_HINTS: dict[str, dict[str, Any]] = {
             "halted-2026-04-19-inst-options/candidate_pool.json",
             "outputs/team_artifacts/alpha-research/archive/"
             "halted-2026-04-19-inst-options/progress.jsonl",
-            "outputs/team_artifacts/alpha-research/archive/"
-            "halted-2026-04-19-inst-options/final_summary.md",
+            "docs/research/evidence/halted_2026_04_19_final_summary.md",
             "config/research/cost_profiles.yaml",
             "research/alphas/c60_tmfd6_r47_minimal_inst_rt/manifest.yaml",
             "research/alphas/c63_txfd6_r47_tight_spread/manifest.yaml",

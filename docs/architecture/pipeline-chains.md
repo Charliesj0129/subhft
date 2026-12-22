@@ -2,7 +2,7 @@
 
 > **Date**: 2026-04-06
 > **Scope**: Runtime trading system data flow, traced from source code
-> **Companion**: [current-architecture.md](current-architecture.md) (module inventory), [modules/](../modules/) (per-module docs)
+> **Companion**: [modules/](../modules/README.md) (module index and per-module docs)
 
 This document traces each runtime pipeline chain end-to-end, identifying exact function call sites, data type transformations, queue boundaries, thread crossings, and backpressure behavior.
 

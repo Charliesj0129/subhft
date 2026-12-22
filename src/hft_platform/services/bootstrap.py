@@ -948,6 +948,7 @@ class SystemBootstrapper:
 
         symbol_metadata = SymbolMetadata(symbols_path)
         price_scale_provider = SymbolMetadataPriceScaleProvider(symbol_metadata)
+        position_store.use_symbol_metadata(symbol_metadata)
 
         broker_id = self._resolve_broker_id()
         base_shioaji_cfg = dict(self.settings.get("shioaji", {}))

@@ -14,7 +14,7 @@ Tests (any one FAIL = auto-kill C2):
   Q-meta      Best-cell τ gate-active fraction of minutes ≤ 30%
 
 Output: docs/alpha-research/round-2-hawkes-amhp/artifacts/t3_pre_t4_gate_c2.md
-Run:    CLICKHOUSE_PASSWORD=REDACTED uv run python -m \\
+Run:    CLICKHOUSE_PASSWORD=... uv run python -m \\
             research.alphas.r52_amhp_dynamic_spread.c2_pre_t4_gate
 
 Per Architecture Governance Rule §11, float is permitted in this research
@@ -900,7 +900,7 @@ def main() -> int:
         "ORDER BY d"
     )
     import requests
-    pwd = os.environ.get("CLICKHOUSE_PASSWORD", "REDACTED")
+    pwd = os.environ["CLICKHOUSE_PASSWORD"]
     resp = requests.post(
         f"http://{ck._host}:{ck._port}/", params={"password": pwd},
         data=sql_dates, timeout=60,

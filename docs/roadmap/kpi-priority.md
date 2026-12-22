@@ -46,7 +46,7 @@
 - Gate 遵循率 100%：未達。Gate C 回撤分母修正在 `fix/maker-core-drawdown`，未合併；首日虧損盲點待 owner 決定。
 - Verdict 誤殺 PASS 0：未達。足量資料下 14.4% 的 PASS 世界被 KILL，修正在本機分支。
 - Alpha Provenance 完整率 100%：未達。約 45 個既有結論，A 級為 0。
-- 研究結論引用完整率 100%：未達。`docs/TODO.md` 記載 `missing_any=93`；12 個登記 alpha 的 paper_refs 未解析。
+- 研究結論引用完整率 100%：未達。2026-04-12 記錄 `missing_any=93`；12 個登記 alpha 的 paper_refs 未解析。
 - 嚴格 Gate A 通過數：未達。12 個登記 alpha 中 0 個通過。
 - Portfolio OOS Sharpe ≥5、衰減偵測 Recall ≥99%、Agent 結論證據 100%：全部未量測。
 
