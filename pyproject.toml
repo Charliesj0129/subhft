@@ -3,6 +3,7 @@ name = "hft-platform"
 version = "0.1.0"
 description = "High Frequency Trading Platform"
 requires-python = ">=3.12"
+license = "Apache-2.0"
 dependencies = [
     "numpy>=2.2,<3",
     "pandas>=2.3,<4",
@@ -133,8 +134,6 @@ exclude = [
     "scripts/**",
     "examples",
     "examples/**",
-    "config/agent_system",
-    "config/agent_system/**",
 ]
 
 [tool.ruff.lint]

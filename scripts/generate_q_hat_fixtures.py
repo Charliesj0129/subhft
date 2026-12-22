@@ -201,8 +201,7 @@ def _ck_source_from_env() -> ChDataSource:
     """Build a ChDataSource using the platform's standard env-var conventions.
 
     Honours ``CLICKHOUSE_PASSWORD``; falls back to localhost defaults for the
-    other connection params (Task 1 / scripts/a1_day_decomposition.py
-    precedent).
+    other connection params.
     """
     return ChDataSource(
         ch_host=os.environ.get("CLICKHOUSE_HOST", "localhost"),

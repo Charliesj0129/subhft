@@ -51,7 +51,7 @@
 | 24 | 每日合法獨立候選（200K） | 每日自動產出 ≥5 候選：未達成，無每日產出紀錄（2026-10-10）；單次 72 h 隨機挖礦於 31.8 h 評估 179,449 條表達式（2026-11-26；不是每日合法獨立候選） | 部分 | ROADMAP Phase 1 結算 #1；記憶：factor_mine_72h_run_2026_11_25 |
 | 25 | 每日實際 Unique Evaluations（含快速代理評分）（100M） | 未量測每日數；同一次 31.8 h 挖礦 run 的 exit trials 共 41M（2026-11-26）；組合搜尋引擎有兩個已確認缺陷（無法 mutate、遇 reset 不分段） | 部分 | 記憶：factor_mine_72h_run_2026_11_25；ROADMAP Phase 1 結算 #1 |
 | 26 | 每日完整深度驗證（1,000） | 受控 Gate C 真實資料 run：無（2026-11-16）；登記的 12 個 alpha（11 maker、1 taker）0 個通過 strict Gate A（paper_refs 未解析）；72 h 挖礦 holdout 已開啟，不可再用（2026-11-26） | 部分 | 記憶：research_capability_program_2026_11_14；記憶：factor_mine_72h_run_2026_11_25 |
-| 27 | 研究結論引用完整率（100%） | `docs/TODO.md` 2.2 記載 citation audit 缺漏 `missing_any=93`（TODO 未標日期）；12 個登記 alpha 的 paper_refs 全未解析（2026-11-16） | 部分 | `docs/TODO.md#2.2`；記憶：research_capability_program_2026_11_14 |
+| 27 | 研究結論引用完整率（100%） | citation audit 缺漏 `missing_any=93`（2026-04-12 記錄）；12 個登記 alpha 的 paper_refs 全未解析（2026-11-16） | 部分 | 記憶：research_capability_program_2026_11_14 |
 | 28 | Promotion Gate 遵循率（100%） | 相關缺陷：Gate C 核心回撤檢查在 main 以「滾動峰值（下限 1e-9）」為分母，誠實 maker 在年化 Sharpe 3／6／10／16 時模擬僅 0.1%／2.6%／17%／52% 能通過；修正在本機分支 `fix/maker-core-drawdown`（ADR-010），未合併；首日虧損盲點待 Charlie 決定；遵循率未量測 | 已知缺陷 | 記憶：gate_c_core_drawdown_divides_by_running_peak（2026-11-16） |
 | 29 | 每筆交易 TCA 覆蓋率（100%） | 未達成（2026-10-10）：`hft.fills` 曾空 4 個月、`trace_id` 空白；THESHOW `hft.fills`／`hft.orders` 最後一列為 2026-11-19 | 部分 | ROADMAP Phase 1 結算 #2；記憶：theshow_quote_only_paper_since_2026_11_19 |
 | 30 | 回測／實盤 Fill Rate 相對偏差（≤5%） | R47 回測在實測延遲 395／59 ms 下 39 fills／31 天（約 1.3／天），SIM 在 2026-10 約 100–150／天；SIM 不是實盤，成交偏樂觀，偏差未量化 | 部分 | 記憶：r47_fill_level_pnl_decomposition_2026_11_06 |

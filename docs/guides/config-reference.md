@@ -22,7 +22,7 @@
 - `config/contracts.json`（合約快取）
 - `config/live/strategies.yaml`（`StrategyRunner` 預設路徑，可用 `HFT_STRATEGY_CONFIG` 覆蓋）、`config/strategies.yaml`
 - `config/base/strategy_limits.yaml`
-- `config/base/order_adapter.yaml`、`config/order_adapter.yaml`
+- `config/base/order_adapter.yaml`
 - `config/risk.yaml`
 - `config/feature_profiles.yaml`
 

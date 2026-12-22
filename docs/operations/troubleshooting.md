@@ -70,7 +70,7 @@ curl -fsS http://localhost:9090/metrics | head
 
 ## 8) 下單未送出 / 拒單
 - 查 `risk_reject_total`, `order_reject_total`
-- 檢查 `config/strategy_limits.yaml`, `config/risk.yaml`, `config/order_adapter.yaml`
+- 檢查 `config/strategy_limits.yaml`, `config/risk.yaml`, `config/base/order_adapter.yaml`
 
 ## 9) 延遲異常升高
 ```bash

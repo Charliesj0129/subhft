@@ -608,12 +608,6 @@ files = [
     "tests/unit/test_command_consumer_engine.py",
 ]
 
-[[deferred]]
-reason = "Never runs: the module-level importorskip of alpha_backtester skips the whole file where that research module is not installed, so it collects no test here; it matched on the word price and tests the alpha backtester, not price conversion."
-files = [
-    "tests/unit/test_transient_reprice.py",
-]
-
 [weights]
 "tests/unit/order/test_kernel_dispatch.py" = 5.1
 "tests/unit/test_auto_recovery.py" = 5.5
