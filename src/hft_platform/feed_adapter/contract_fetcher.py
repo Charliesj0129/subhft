@@ -84,7 +84,7 @@ def _normalize_contract(contract: Any, exchange: str, kind: str) -> dict[str, An
         "strike": getattr(contract, "strike_price", None),
         "right": right,
         "reference": getattr(contract, "reference", None),
-        # Real SDK fields (see tests/golden/shioaji_sdk/surface_1.5.6.json).
+        # Real SDK fields (see tests/golden/shioaji_sdk/surface_1.7.11.json).
         # ``tick_size`` / ``price_scale`` / ``contract_size`` used to be read
         # here and have never existed on a shioaji Contract in any version, so
         # they were dropped by the None filter on every one of the 55k rows and
