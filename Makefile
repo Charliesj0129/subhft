@@ -363,6 +363,11 @@ coverage-markdown: ## Print coverage summary in markdown-friendly text
 test-integration-ci: ## Run integration tests in CI mode (excluding slow markers)
 	uv run pytest tests/integration -v --tb=short -m "not slow" --no-cov
 
+.PHONY: q-hat-check
+q-hat-check: ## Re-derive the committed q_hat tables from the local raw ticks (research/data/q_hat_calibration, not in git)
+	@test -d research/data/q_hat_calibration || { echo "research/data/q_hat_calibration is missing: scripts/generate_q_hat_fixtures.py rebuilds it from ClickHouse"; exit 2; }
+	uv run pytest tests/integration/test_queue_calibration.py --no-cov -q
+
 test-clickhouse-writer-smoke: ## Smoke test ClickHouse writer roundtrip path
 	uv run pytest tests/system/test_clickhouse_writer.py::test_clickhouse_writer_roundtrip --no-cov -q
 
