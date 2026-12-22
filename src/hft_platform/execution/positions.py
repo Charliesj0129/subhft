@@ -186,6 +186,18 @@ class PositionStore:
         self._total_realized_pnl_scaled: int = 0  # Sum across all positions
         self._evicted_realized_pnl_scaled: int = 0  # Accumulated PnL from evicted flat positions
 
+    def use_symbol_metadata(self, metadata: SymbolMetadata) -> None:
+        """Price positions off the platform's shared metadata instead of a private copy.
+
+        A private ``SymbolMetadata`` reads only ``symbols.yaml``, which nothing
+        keeps current; rolled contracts reach the shared instance alone. On
+        THESHOW 2026-12-22 the file ended at TMFK6, so TMFA7 fell back to a
+        multiplier of 1 and every gain and loss entered the daily stop at a
+        tenth of its size (fees, which come from the fee schedule, did not).
+        """
+        self.metadata = metadata
+        self.price_codec = PriceCodec(SymbolMetadataPriceScaleProvider(metadata))
+
     @property
     def total_pnl(self) -> int:
         """Total realized PnL across all positions (scaled int)."""
