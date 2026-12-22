@@ -50,7 +50,5 @@ No `SymbolDSL` class exists; symbol parsing is in `config/_symbols_parsing.py` a
 | `config/strategies.yaml` | Strategy definitions |
 | `config/base/strategy_limits.yaml` | Risk limits |
 | `config/base/session_governor.yaml` | Session phase schedule |
-| `config/base/brokers/shioaji.yaml` | Shioaji-specific config |
-| `config/base/brokers/fubon.yaml` | Fubon-specific config |
 | `config/env/sim/main.yaml` | Simulation overrides |
 | `config/env/prod/main.yaml` | Production overrides |

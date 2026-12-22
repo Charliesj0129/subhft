@@ -244,7 +244,6 @@ python -m research status [--alpha ID] [--json]
 - A maker `instrument: <ROOT>_frontmonth` runs on one series rolled across contract
   months (ADR-004) under `config/research/protocols/front_month_roll_v1.yaml`.
 - Engine bias and calibration: `docs/runbooks/backtest-engine-selection.md`.
-- `research/tools/legacy/` is archived; never use it for official results.
 
 ### Statistics (one module)
 
@@ -519,11 +518,11 @@ research/
 ├── combinatorial/   expression search and operators (generator)
 ├── data/            datasets (raw/, interim/, processed/, models/); not in git
 ├── data_pipeline/   governed ClickHouse reader and exports
-├── experiments/     frozen legacy evidence (append only)
-├── knowledge/       notes, summaries, paper index
+├── experiments/     run tracker; run output stays local
+├── knowledge/       notes and paper index
 ├── registry/        schemas, alpha CLI bodies, legacy evidence reader
-├── tools/           core tools; tools/legacy/ is archived
-├── archive/         retired alphas and implementations
+├── tools/           core tools
+├── archive/         manifests of killed alphas (their code is in git history)
 └── reports/         factory audit and index outputs
 ```
 
@@ -564,6 +563,3 @@ Triage output is exploratory and never promotable.
 - Runbooks: `docs/runbooks/replay-parity-gate.md`, `docs/runbooks/backtest-engine-selection.md`,
   `docs/runbooks/research-feature-promotion.md`, `docs/runbooks/forced_promotion.md`,
   `docs/runbooks/loop_v1_migration_l7.md`.
-- Skills: `.agent/skills/hft-alpha-research/`, `.agent/skills/validation-gate/`,
-  `.agent/skills/hft-backtest/`.
-- Tree rules: `research/AGENTS.md`.

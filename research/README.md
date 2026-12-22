@@ -6,8 +6,8 @@ pipeline and its tools. Nothing here enables live trading.
 The handbook is
 [`docs/runbooks/alpha-development-workflow.md`](../docs/runbooks/alpha-development-workflow.md):
 lifecycle, verdict vocabulary, Gates A-F and their thresholds, the evidence root,
-factory audit and index, layout and artifact rules. Rules for agents working in this
-tree: [`AGENTS.md`](./AGENTS.md).
+factory audit and index, layout and artifact rules. Rules for people and agents:
+[`AGENTS.md`](../AGENTS.md).
 
 ## Quick start
 
