@@ -434,3 +434,30 @@ def test_first_write_of_a_slice_skips_the_synchronous_delete_and_a_refetch_still
     fubon_source.ingest_series(src, store, job, force=True)
     assert len(store.client.commands) == 1
     assert store.client.commands[0].startswith("ALTER TABLE hft.hist_kbars DELETE")
+
+
+def test_a_candles_call_that_hangs_ends_the_run_with_the_window_left_pending():
+    import threading
+
+    release = threading.Event()
+
+    def hang(params):
+        release.wait(5)
+        return {"data": [fubon_candle(FRI, "09:00")]}
+
+    src, rest = fubon_src(hang, call_timeout_s=0.05)
+    store = HistStore(FakeClient())
+    jobs = [(FubonSeries("TXF"), THU, FRI), (FubonSeries("MXF"), THU, FRI)]
+    try:
+        stats = fubon_source.ingest_series(src, store, jobs)
+    finally:
+        release.set()
+    assert stats["budget_stop"] == 1
+    assert len(rest.calls) == 1
+    assert store.client.marks == {}
+
+
+def test_an_sdk_error_still_passes_through_the_timed_call():
+    src, _ = fubon_src(lambda p: RuntimeError("boom"))
+    with pytest.raises(fubon_source.SourceError, match="RuntimeError"):
+        src.candles("TXF", "regular", THU, FRI)

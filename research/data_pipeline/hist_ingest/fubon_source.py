@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import re
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -52,10 +53,16 @@ CHUNK_DAYS = 180  # the API wants a range shorter than one year
 SESSIONS = ("regular", "afterhours")
 MAX_RETRIES = 3
 RETRY_SLEEP_S = 61.0
+CALL_TIMEOUT_S = 90.0
 
 
 class BudgetExhaustedError(Exception):
     """The run's call or time budget is spent; the window in hand is left pending, not FAILED."""
+
+
+class CallTimeoutError(BudgetExhaustedError):
+    """A candles call did not return in time. The run stops with the window pending, so the next run starts
+    with a fresh login instead of waiting on a connection that has stopped answering."""
 
 
 class FubonSeries(NamedTuple):
@@ -113,9 +120,11 @@ class FubonSource:
         max_calls: int | None = None,
         deadline: float | None = None,
         clock: Callable[[], float] = time.monotonic,
+        call_timeout_s: float = CALL_TIMEOUT_S,
     ) -> None:
         self.sdk, self.rest, self.limiter, self._sleep = sdk, rest, limiter or RateLimiter(50, 60.0), sleep
         self.max_calls, self.deadline, self._clock, self.calls = max_calls, deadline, clock, 0
+        self.call_timeout_s = call_timeout_s
 
     @classmethod
     def connect(cls) -> FubonSource:
@@ -144,6 +153,31 @@ class FubonSource:
     def close(self) -> None:
         _logout(self.sdk)
 
+    def _timed_call(self, params: dict[str, Any]) -> Any:
+        """The SDK call on a daemon thread; raises CallTimeoutError after ``call_timeout_s``.
+
+        The SDK takes no timeout, and on 2026-12-22 one call blocked on its socket for over 10 minutes. A thread
+        that never returns is left behind; the run ends right after, so at most one is left per run.
+        """
+        outcome: list[tuple[bool, Any]] = []
+        done = threading.Event()
+
+        def call() -> None:
+            try:
+                outcome.append((True, self.rest.historical.candles(**params)))
+            except Exception as exc:
+                outcome.append((False, exc))
+            finally:
+                done.set()
+
+        threading.Thread(target=call, name="fubon-candles", daemon=True).start()
+        if not done.wait(self.call_timeout_s):
+            raise CallTimeoutError(f"fubon candles did not answer within {self.call_timeout_s:.0f} s")
+        ok, value = outcome[0]
+        if ok:
+            return value
+        raise value
+
     def _spend(self) -> None:
         if self.max_calls is not None and self.calls >= self.max_calls:
             raise BudgetExhaustedError(f"fubon call budget of {self.max_calls} spent")
@@ -162,7 +196,9 @@ class FubonSource:
             self._spend()
             self.limiter.acquire()
             try:
-                resp = self.rest.historical.candles(**params)
+                resp = self._timed_call(params)
+            except CallTimeoutError:
+                raise
             except Exception as exc:
                 code = getattr(exc, "status_code", None)
                 if code == 404:
