@@ -157,6 +157,10 @@ Three fixtures ship with the platform in
 
 \* 42 = 6 trading hours × 7 depth buckets.
 
+The raw days these came from are exchange tick data and stay out of the public
+repository, in `research/data/q_hat_calibration/`. `make q-hat-check` re-derives the
+tables from them; run it after any change to `research/backtest/calibrate_queue_fill.py`.
+
 ### Recalibration
 
 Run `scripts/generate_q_hat_fixtures.py` against a fresh CK time

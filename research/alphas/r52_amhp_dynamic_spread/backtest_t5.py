@@ -308,7 +308,7 @@ def trading_dates(start: str, end: str) -> list[str]:
     """
     import requests
 
-    pwd = os.environ.get("CLICKHOUSE_PASSWORD", "changeme")
+    pwd = os.environ["CLICKHOUSE_PASSWORD"]
     url = "http://localhost:8123/"
     sql = (
         "SELECT DISTINCT toString(toDate(fromUnixTimestamp64Nano(exch_ts))) AS d "

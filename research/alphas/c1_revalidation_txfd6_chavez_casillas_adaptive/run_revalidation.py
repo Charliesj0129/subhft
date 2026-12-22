@@ -14,7 +14,7 @@ Mandates:
   5. Profile-conditionality caveat in output JSON.
 
 Usage:
-  CLICKHOUSE_PASSWORD=changeme uv run python -m \\
+  CLICKHOUSE_PASSWORD=... uv run python -m \\
     research.alphas.c1_revalidation_txfd6_chavez_casillas_adaptive.run_revalidation
 """
 from __future__ import annotations
@@ -496,7 +496,7 @@ def main() -> int:
     if "CLICKHOUSE_PASSWORD" not in os.environ:
         logger.error(
             "clickhouse_password_missing",
-            hint="export CLICKHOUSE_PASSWORD=changeme",
+            hint="export CLICKHOUSE_PASSWORD",
         )
         return 2
 
