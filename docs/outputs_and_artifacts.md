@@ -26,9 +26,10 @@
 | 一次性腳本、遷移腳本 | `scripts/` | 執行完就刪 | — |
 | P0 路線圖探針 | `scripts/roadmap/` | `docs/roadmap/p0/` 還引用它就保留 | 沒有引用就刪 |
 | 事故紀錄、ADR | `docs/incidents/`、`docs/adr/` | 長期保留，不改寫 | — |
+| 交易所逐筆行情 | 不進版控，放本機 `research/data/` | — | 測試用產生的假資料；要用真資料的檢查在本機跑，例如 `make q-hat-check` |
 | 論文全文、第三方程式 | 不進版控 | — | 只留自己的筆記和 arXiv 編號（`research/knowledge/`） |
 
-單一檔案上限是 1 MB，例外寫在 `tests/unit/test_repo_hygiene.py`，並附理由。
+單一檔案上限是 1 MB，沒有例外。
 
 ## 只留在本機的產物
 

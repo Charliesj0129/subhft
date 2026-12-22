@@ -236,7 +236,7 @@ def fit_k2_covariates(
     US futures overnight reference to be wired into CK; until then, this
     fit reports the proxy-coefficient CIs as best-available evidence.
     """
-    pwd = os.environ.get("CLICKHOUSE_PASSWORD", "changeme")
+    pwd = os.environ["CLICKHOUSE_PASSWORD"]
     url = "http://localhost:8123/"
 
     # Fetch per-day signed-trade-volume + open/close prices for proxies.
@@ -346,7 +346,7 @@ def measure_k4_multiscale_acf(  # noqa: C901
     Per T1 §7 Q-A: K4 PASS = min_acf and hr_acf both non-trivial (effect
     size ≥ 0.05 absolute).
     """
-    pwd = os.environ.get("CLICKHOUSE_PASSWORD", "changeme")
+    pwd = os.environ["CLICKHOUSE_PASSWORD"]
     url = "http://localhost:8123/"
     dates = trading_dates(start_date, end_date)
 
