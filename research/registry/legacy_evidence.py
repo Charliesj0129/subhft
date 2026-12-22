@@ -12,7 +12,9 @@ A row is quarantined, with the reason kept beside it, when:
   whose ``killed_by`` is not a ``cli:`` operator) for an alpha that has no
   package under ``research/alphas`` or ``research/archive``. A package is
   known by its directory name, the ``alpha_id`` its ``manifest.yaml``
-  declares, and any id the caller discovered (an ``impl.py`` manifest).
+  declares, a row of ``archive/killed_without_manifest.jsonl`` (alphas killed
+  before manifests existed), and any id the caller discovered (an ``impl.py``
+  manifest).
 
 Operator kills (``killed_by`` ``cli:...``) of an alpha without a package are
 kept: abandoned scaffolds were killed by hand before they had a manifest.
@@ -76,13 +78,17 @@ def known_alpha_ids(root: Path | None = None, extra: Iterable[str] = ()) -> froz
     """Alpha ids of the packages under ``alphas/`` and one level into an ``archive/`` batch.
 
     Each package counts by its directory name and by the ``alpha_id`` its
-    ``manifest.yaml`` declares; ``extra`` adds ids discovered elsewhere. An
+    ``manifest.yaml`` declares; archived alphas that never had one are listed in
+    ``archive/killed_without_manifest.jsonl``; ``extra`` adds ids discovered elsewhere. An
     unreadable manifest adds only the directory name.
     """
     root = root if root is not None else research_root()
     packages = [p for p in (root / "alphas").glob("*") if p.is_dir() and not p.name.startswith(("_", "."))]
     packages += [p for p in (root / "archive").glob("*/*") if p.is_dir()]
     ids = {p.name for p in packages} | {str(i) for i in extra}
+    killed = root / "archive" / "killed_without_manifest.jsonl"
+    if killed.is_file():
+        ids |= {str(json.loads(line)["alpha_id"]) for line in killed.read_text(encoding="utf-8").splitlines() if line}
     for package in packages:
         manifest = package / "manifest.yaml"
         if not manifest.is_file():

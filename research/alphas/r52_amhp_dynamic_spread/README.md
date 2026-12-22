@@ -34,7 +34,7 @@ Architecture Governance Rule §11 — `float` is permitted in this offline resea
 
 ## Provenance
 
-- T1 artifact: `docs/alpha-research/round-1-hawkes-amhp/artifacts/t1_researcher_c1.md`
+- T1 artifact: `docs/research/evidence/amhp_2024_t1_researcher_c1.md`
 - T2 artifact: `docs/alpha-research/round-1-hawkes-amhp/artifacts/t2_devils_advocate_c1.md`
 - Profile: `v2026-04-24_measured` (submit/modify P95 = 395 ms, cancel P95 = 59 ms).
 - Cost basis: `feedback_taifex_fee_structure.md` (TMF retail RT 4 pt = 40 NTD; confirmed 2026-03-26).
