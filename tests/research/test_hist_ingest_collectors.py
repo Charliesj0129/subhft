@@ -61,7 +61,9 @@ class FakeClient:
     def query(self, sql, parameters=None):
         p = parameters or {}
         if sql.startswith("SELECT max(ingest_ts)"):
-            return SimpleNamespace(result_rows=[(0,)])
+            table = sql.split(" FROM ")[1].split()[0]
+            seen = [r.ingest_ts for r in self.tables.get(table, []) if r.product == p.get("product")]
+            return SimpleNamespace(result_rows=[(max(seen, default=0),)])
         if sql.startswith("SELECT min(low_scaled)"):
             return SimpleNamespace(result_rows=[self.underlying or (None, None)])
         keep = [(k[3], v) for k, v in self.marks.items() if k[:3] == (p["source"], p["product"], p["kind"])]
@@ -420,3 +422,15 @@ def test_fubon_kbars_at_1410_stops_at_the_previous_trading_day(monkeypatch):
     monkeypatch.setattr(cli, "_ingest", lambda args, src, store: seen.update({str(args.until): 1}) or {})
     assert cli.main(["kbars", "--env-file", "/nonexistent"], now=taipei(FRI, 14, 10)) == 0
     assert seen == {str(THU): 1}
+
+
+def test_first_write_of_a_slice_skips_the_synchronous_delete_and_a_refetch_still_deletes():
+    src, _ = fubon_src(lambda p: {"data": [fubon_candle(FRI, "09:00")]})
+    store = HistStore(FakeClient())
+    job = [(FubonSeries("TXO", "202612", 20000, "CALL"), THU, FRI)]
+    fubon_source.ingest_series(src, store, job)
+    assert store.client.commands == []
+    assert len(store.client.rows("hft.hist_kbars")) == 2
+    fubon_source.ingest_series(src, store, job, force=True)
+    assert len(store.client.commands) == 1
+    assert store.client.commands[0].startswith("ALTER TABLE hft.hist_kbars DELETE")

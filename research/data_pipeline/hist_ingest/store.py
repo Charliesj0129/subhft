@@ -242,6 +242,8 @@ class HistStore:
 
         K-bar lookback rows outside this window are excluded: their trading days may only be partially fetched.
         ``mutations_sync=1`` waits for completion on this server (the existing tables are unreplicated).
+        A slice with no rows before the insert skips the delete: there is nothing older to remove, and on a large
+        table each synchronous delete took 6-26 s, which capped a first backfill near 15 calls a minute.
         All slice values are bound parameters; table names come only from the fixed table map.
         Before stale deletion, any insert failure keeps all old keys readable, including absent refetch keys.
         Successful newer same-key rows may replace old values, so readers can see a mixed snapshot.
@@ -277,16 +279,19 @@ class HistStore:
             # Invalidate even an old DONE/EMPTY before any destructive operation, including --force.
             self.mark_days(source, product, kind, days, FAILED, note="snapshot replacement in progress")
             where = "source = {source:String} AND product = {product:String} AND " + predicate
+            existing = 0
             if not self.dry_run:
-                existing = self.client.query(
-                    f"SELECT max(ingest_ts) FROM {table} WHERE " + where, parameters=params
-                ).result_rows[0][0]
-                threshold = max(self.clock_ns(), int(existing or 0) + 1)
+                existing = int(
+                    self.client.query(f"SELECT max(ingest_ts) FROM {table} WHERE " + where, parameters=params)
+                    .result_rows[0][0]
+                    or 0
+                )
+                threshold = max(self.clock_ns(), existing + 1)
             else:
                 threshold = self.clock_ns()
             selected = [r._replace(ingest_ts=threshold) for r in selected]
             count = self.insert(selected)
-            if not self.dry_run:
+            if not self.dry_run and existing:
                 params["threshold"] = threshold
                 self.client.command(
                     f"ALTER TABLE {table} DELETE WHERE " + where + " AND ingest_ts < {threshold:Int64}",
