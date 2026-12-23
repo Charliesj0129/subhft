@@ -46,6 +46,7 @@ from hft_platform.contracts.ref import ContractFamily, FamilyCode, Product
 from hft_platform.feed_adapter.shioaji.family_populator import populate_resolver_from_shioaji
 from hft_platform.services import market_data as market_data_module
 from hft_platform.services.market_data import FeedState, MarketDataService
+from tests.metrics_registry import reset_metrics
 
 
 class _FakeSymbolMetadata:
@@ -304,7 +305,7 @@ def test_coverage_ratio_is_not_one_when_no_aliases_are_configured():
     """
     from hft_platform.observability.metrics import MetricsRegistry
 
-    MetricsRegistry._instance = None
+    reset_metrics()
     registry = MetricsRegistry.get()
 
     md = _md_shim(SimpleNamespace(alias_to_actual={}))
@@ -319,7 +320,7 @@ def test_coverage_ratio_is_not_one_when_no_aliases_are_configured():
 def test_alias_map_size_reports_the_configured_alias_count():
     from hft_platform.observability.metrics import MetricsRegistry
 
-    MetricsRegistry._instance = None
+    reset_metrics()
     registry = MetricsRegistry.get()
 
     md = _md_shim(SimpleNamespace(alias_to_actual={"TMFR1": "TMFE6", "TXFR1": "TXFE6"}))
@@ -339,7 +340,7 @@ def test_bound_live_symbols_gauge_is_zero_when_strategy_binds_expired_contract()
     from hft_platform.observability.metrics import MetricsRegistry
     from hft_platform.services.bootstrap import publish_strategy_binding_liveness
 
-    MetricsRegistry._instance = None
+    reset_metrics()
     registry = MetricsRegistry.get()
 
     strategy = SimpleNamespace(strategy_id="R47_MAKER_TMF", symbols={"TMFE6"})
@@ -354,7 +355,7 @@ def test_bound_live_symbols_gauge_counts_only_symbols_the_feed_carries():
     from hft_platform.observability.metrics import MetricsRegistry
     from hft_platform.services.bootstrap import publish_strategy_binding_liveness
 
-    MetricsRegistry._instance = None
+    reset_metrics()
     MetricsRegistry.get()
 
     strategy = SimpleNamespace(strategy_id="R47_MAKER_TMF", symbols={"TMFI6", "TMFE6"})

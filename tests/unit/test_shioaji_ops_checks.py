@@ -26,6 +26,7 @@ from hft_platform.feed_adapter.shioaji.ops_checks import (
     read_trade_cache_health,
 )
 from hft_platform.observability.metrics import CA_EXPIRY_STATES, TRADE_CACHE_HEALTH_STATES, MetricsRegistry
+from tests.metrics_registry import reset_metrics
 
 NOW = 1_800_000_000.0
 DAY = 86400.0
@@ -38,10 +39,10 @@ def _naive_utc(days_from_now: float) -> dt.datetime:
 
 @pytest.fixture
 def metrics():
-    MetricsRegistry._instance = None
+    reset_metrics()
     registry = MetricsRegistry.get()
     yield registry
-    MetricsRegistry._instance = None  # the next get() builds a registry consistent with the global REGISTRY
+    reset_metrics()  # the next get() builds a registry consistent with the global REGISTRY
 
 
 @pytest.fixture

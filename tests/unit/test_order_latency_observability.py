@@ -23,6 +23,7 @@ help text says what the e2e metric actually measures.
 from prometheus_client import CollectorRegistry, Histogram
 
 from hft_platform.observability.metrics import MetricsRegistry
+from tests.metrics_registry import reset_metrics
 
 
 def _bucket_bounds(metric) -> list[float]:
@@ -32,7 +33,7 @@ def _bucket_bounds(metric) -> list[float]:
 
 class TestThePipelineHistogramReachesPastTheStormThreshold:
     def test_a_three_second_broker_call_is_not_pushed_into_the_infinity_bucket(self):
-        MetricsRegistry._instance = None
+        reset_metrics()
         bounds = _bucket_bounds(MetricsRegistry.get().pipeline_latency_ns)
         # 3.013641 s is the real worst order RTT recorded on THESHOW, exported
         # as stormguard_latency_input_max_us{input="order_rtt"} on 2026-09-09.
@@ -48,7 +49,7 @@ class TestThePipelineHistogramReachesPastTheStormThreshold:
         at its former 2.5 s."""
         from hft_platform.risk.storm_guard import RiskThresholds
 
-        MetricsRegistry._instance = None
+        reset_metrics()
         bounds = _bucket_bounds(MetricsRegistry.get().pipeline_latency_ns)
         t = RiskThresholds()
         line_ns = max(t.order_rtt_warm_us, t.order_rtt_storm_us, 2_500_000) * 1_000
@@ -61,7 +62,7 @@ class TestThePipelineHistogramReachesPastTheStormThreshold:
     def test_the_silence_buckets_reach_past_the_broker_stall_storm_threshold(self):
         from hft_platform.risk.storm_guard import RiskThresholds
 
-        MetricsRegistry._instance = None
+        reset_metrics()
         hist = MetricsRegistry.get().order_broker_silence_episode_seconds
         bounds = _bucket_bounds(hist)
         t = RiskThresholds()
@@ -70,14 +71,14 @@ class TestThePipelineHistogramReachesPastTheStormThreshold:
         assert any(b * 1e6 < t.broker_backpressure_silence_us for b in bounds)
 
     def test_the_buckets_stay_sorted_and_unique(self):
-        MetricsRegistry._instance = None
+        reset_metrics()
         bounds = _bucket_bounds(MetricsRegistry.get().pipeline_latency_ns)
         assert bounds == sorted(bounds)
         assert len(bounds) == len(set(bounds))
 
     def test_a_three_second_observation_is_counted_below_the_top_bucket(self):
         """End-to-end through prometheus_client, not just the bound list."""
-        MetricsRegistry._instance = None
+        reset_metrics()
         bounds = _bucket_bounds(MetricsRegistry.get().pipeline_latency_ns)
         registry = CollectorRegistry()
         probe = Histogram("probe_ns", "doc", ["stage"], buckets=bounds, registry=registry)
@@ -97,7 +98,7 @@ class TestThePipelineHistogramReachesPastTheStormThreshold:
 
 class TestTheE2eMetricSaysWhatItMeasures:
     def test_the_help_text_denies_being_a_broker_round_trip(self):
-        MetricsRegistry._instance = None
+        reset_metrics()
         doc = MetricsRegistry.get().e2e_order_latency_ns._documentation
         lowered = doc.lower()
         assert "rtt" in lowered or "round" in lowered, (
@@ -107,6 +108,6 @@ class TestTheE2eMetricSaysWhatItMeasures:
         assert "not" in lowered, f"help text does not deny being broker RTT: {doc!r}"
 
     def test_the_help_text_names_the_metric_to_use_instead(self):
-        MetricsRegistry._instance = None
+        reset_metrics()
         doc = MetricsRegistry.get().e2e_order_latency_ns._documentation
         assert "api_place_order" in doc, f"help text denies what it is without naming what to use instead: {doc!r}"

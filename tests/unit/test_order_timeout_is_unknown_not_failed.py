@@ -28,6 +28,7 @@ from hft_platform.core import timebase
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.order.deadletter import DeadLetterQueue, RejectionReason
 from hft_platform.risk.storm_guard import StormGuardState
+from tests.metrics_registry import reset_metrics
 
 _STRATEGY = "R47_MAKER_TMF"
 
@@ -300,13 +301,11 @@ async def test_a_late_trade_records_its_real_duration_and_broker_stamp(tmp_confi
 
 @pytest.fixture()
 def _fresh_registry():
-    from hft_platform.observability.metrics import MetricsRegistry
-
-    MetricsRegistry._instance = None
+    reset_metrics()
     try:
         yield
     finally:
-        MetricsRegistry._instance = None
+        reset_metrics()
 
 
 def _real_dlq(tmp_path) -> DeadLetterQueue:
