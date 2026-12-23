@@ -1864,7 +1864,7 @@ unreviewed_fix_commits:
 - commit: 5589cde90
   date: '2026-10-23'
   subject: 'fix(risk): one loss definition; StormGuard grades health only (B4a)'
-- commit: 174892174
+- commit: '174892174'
   date: '2026-10-23'
   subject: 'fix(risk): make the four manual-release stops survive a restart'
 - commit: f2b92fb29
