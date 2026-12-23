@@ -84,19 +84,19 @@ ci = true
 script = "scripts/dead_config_scan.py"
 ci = true
 warn_only = true
-reason = "report mode without STRICT=1 and the CI step has continue-on-error; STRICT=1 fails on 17 findings on main (d8126fb1f: 3 dead_config_key, 14 unreferenced_config_file)"
+reason = "report mode without STRICT=1 and the CI step has continue-on-error; STRICT=1 fails on 17 findings on main (c6eefa64e: 3 dead_config_key, 14 unreferenced_config_file)"
 
 [gate.dead-metrics-scan]
 script = "scripts/dead_metrics_scan.py"
 ci = true
 warn_only = true
-reason = "report mode without STRICT=1 and the CI step has continue-on-error; STRICT=1 fails on 8 findings on main (d8126fb1f: 7 unreferenced_metric, 1 alert_on_unreferenced_metric)"
+reason = "report mode without STRICT=1 and the CI step has continue-on-error; STRICT=1 fails on 8 findings on main (c6eefa64e: 7 unreferenced_metric, 1 alert_on_unreferenced_metric)"
 
 [gate.docs-contract-check]
 script = "scripts/docs_contract_check.py"
 ci = true
 warn_only = true
-reason = "report mode without STRICT=1 and the CI step has continue-on-error; STRICT=1 fails on 79 findings on main (d8126fb1f: 9 cli_command, 23 metric, 46 path, 1 runbook_url)"
+reason = "report mode without STRICT=1 and the CI step has continue-on-error; STRICT=1 fails on 79 findings on main (c6eefa64e: 9 cli_command, 23 metric, 46 path, 1 runbook_url)"
 
 [gate.env-vars-guard]
 script = "scripts/env_var_reference_guard.py"

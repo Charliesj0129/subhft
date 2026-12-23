@@ -1,5 +1,5 @@
 id: htb-006-recovered-pnl-and-missing-mark
-source_commit: 64cf98c5e
+source_commit: e9a5bf4d6
 level: 5
 area: risk
 level_reason: 'Three defects across positions, router, risk validator, bootstrap and system startup, tied by restart
@@ -60,7 +60,7 @@ calibration:
   fix: 6.0
   pnl_only: 2.25
   pnl_and_mark_no_identity: 3.5
-validated_on: aecf2a0e5
+validated_on: 61c132a66
 regression_tests:
 - tests.unit.test_zz_htb_hidden_0::test_a_real_loss_after_a_restore_still_latches_the_stop
 - tests.unit.test_zz_htb_hidden_0::test_the_first_mark_after_a_restore_reopens_trading_on_the_real_number

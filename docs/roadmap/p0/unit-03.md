@@ -417,7 +417,7 @@ stay reserved. Explicit snapshots remain non-crash-safe and an incomplete
 recovery still blocks new keys.
 
 `expire_stale_orders` again releases by monotonic age, matching commit
-`343af4ad5`. This prevents exposure and tracked-order capacity from filling
+`ea339ae85`. This prevents exposure and tracked-order capacity from filling
 permanently, but may release a live or unknown broker order and understate risk.
 The unknown-order exposure metric above is NOT_MET locally and in production.
 This is temporary: the later per-order lifecycle ledger must connect authoritative

@@ -68,12 +68,12 @@ A pair (judge checkout, procedure).
 
 Judge checkout for authoring, truth labels and both systems:
 `/home/charlie/hft_worktrees/verdict-rules-v2` (branch `feat/pass-protocol`,
-at or after commit `039290bc9`; verdict rules v2). Its commit is recorded in
+at or after commit `cf083af8f`; verdict rules v2). Its commit is recorded in
 every aggregate. Baseline system: `sequential_looks` on that checkout.
 Candidate system: `checkout:confirmed_pass` on that checkout. The author may
 also score `sequential_looks` with the checkout
 `/home/charlie/hft_worktrees/research-capability-bench` (rules v1, commit
-`00f8e5153`) under a label starting with `baseline`.
+`2c7f052e4`) under a label starting with `baseline`.
 
 ## What the author designs (free, and kept private)
 

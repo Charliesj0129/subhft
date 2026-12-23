@@ -1,7 +1,7 @@
 # KPI 優先順序：安全 > 品質 > alpha 研究 > 性能
 
 狀態：`未達` 已確認未達；`未量測` 沒有量測值；`僅本機` kernel 或本機達標但 production 未接線；`待券商`／`待CI` 需要外部條件。
-來源：p0-integration 計分表（`51f479e8f`）、`ROADMAP.md` v4.0（2026-11-29）、記憶檔。production 狀態以 THESHOW 實測為準。
+來源：p0-integration 計分表（`e9ecd7751`）、`ROADMAP.md` v4.0（2026-11-29）、記憶檔。production 狀態以 THESHOW 實測為準。
 
 ## 一、安全（下單、風控、資金、部署）
 

@@ -1,8 +1,8 @@
 # R47 Fix — Deployment & Validation Runbook
 
 Commits to deploy:
-- `dc7d23f6` fix(r47): stale-quote reconciler + cooldown + inflight tracking + metrics
-- `930be1e4` feat(backtest): LatencyProfile injection for MakerEngine (D5)
+- `10dc8dc4` fix(r47): stale-quote reconciler + cooldown + inflight tracking + metrics
+- `299f4086` feat(backtest): LatencyProfile injection for MakerEngine (D5)
 
 Full context: `docs/incidents/2026-04-21-r47-backtest-live-divergence.md`.
 
@@ -27,7 +27,7 @@ On the remote trading host (`charl@100.91.176.126`, dir `~/subhft`):
 ```bash
 cd ~/subhft
 git fetch origin
-git log HEAD..origin/main --oneline | head   # confirm dc7d23f6 + 930be1e4 present
+git log HEAD..origin/main --oneline | head   # confirm 10dc8dc4 + 299f4086 present
 git pull --ff-only origin main
 make test                                      # local sanity — should pass
 make stop                                      # halt current hft-engine
@@ -103,7 +103,7 @@ Expected: flat-to-positive. A bad day (continued directional drift) can still go
 
 ```bash
 cd ~/subhft
-git reset --hard 261b4435       # pre-fix HEAD (261b4435 'prior-session work on Bugs #29-#32')
+git reset --hard 3437965c       # pre-fix HEAD (3437965c 'prior-session work on Bugs #29-#32')
 make stop && make start
 ```
 

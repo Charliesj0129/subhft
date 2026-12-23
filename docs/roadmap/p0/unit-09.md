@@ -143,7 +143,7 @@ copies. Repository files and git state were not reverted:
 | Source under test | Exact local command | Result |
 |---|---|---|
 | Draft HEAD (`d279edf5b`) | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python /tmp/unit09_replay_before.py HEAD` | 20 failed, 113 passed, 6.08 s |
-| Pre-draft (`d058024ae`) | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python /tmp/unit09_replay_before.py 'HEAD^'` | 56 failed, 77 passed, 6.18 s |
+| Pre-draft (`41a6f3421`) | `UV_CACHE_DIR=/tmp/unit09-uv-cache UV_OFFLINE=1 uv run --no-sync python /tmp/unit09_replay_before.py 'HEAD^'` | 56 failed, 77 passed, 6.18 s |
 
 The temporary runner loads the historical `_loader_batch.py`, `_loader_ch.py`,
 `_loader_dlq.py` and `loader.py`, retaining the draft replay helper for the
