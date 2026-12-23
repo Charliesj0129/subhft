@@ -32,7 +32,7 @@ from typing import Any, NamedTuple
 import structlog
 
 from .fubon_source import SOURCE, BudgetExhaustedError, FubonSeries, FubonSource
-from .model import EMPTY, PRICE_SCALE, SKIP_STATUSES, TAIPEI, SourceError, settlement_day, weekdays
+from .model import DONE, EMPTY, PRICE_SCALE, TAIPEI, SourceError, settlement_day, weekdays
 from .store import HistStore
 
 log = structlog.get_logger("hist_ingest.fubon_plan")
@@ -172,17 +172,24 @@ def _probe_key(root: str, expiry: Expiry) -> str:
 
 
 def series_exists(src: FubonSource, store: HistStore, root: str, plan: OptionPlan, *, force: bool) -> bool:
-    """One daily-candle call near the money, remembered per expiry; True when Fubon has the series."""
+    """One daily-candle call near the money, remembered per expiry; True when Fubon has the series.
+
+    "Absent" is kept only for an expiry that has passed by the run's last day. A series that has not expired
+    yet can answer 404 because it is not listed or has not traded, so it is probed again on the next run.
+    """
     key = _probe_key(root, plan.expiry)
     day = plan.expiry.expiry
+    pending = plan.until < day
     status = None if force else store.day_statuses(SOURCE, key, "kbars", [day]).get(day)
-    if status in SKIP_STATUSES:
-        return status != EMPTY
+    if status == DONE or (status == EMPTY and not pending):
+        return status == DONE
     mid = plan.strikes[len(plan.strikes) // 2]
     probe = FubonSeries(root, plan.expiry.contract_month, mid, "CALL")
     data = src.candles(probe, "regular", plan.since, plan.until, timeframe="D")
     rows = data.get("data") if isinstance(data, dict) else getattr(data, "data", None)
     exists = bool(rows)
+    if pending and not exists:
+        return False
     store.mark_days(
         SOURCE, key, "kbars", [day], None, rows_by_day={day: 1} if exists else {}, note=f"probe strike {mid} CALL"
     )

@@ -208,15 +208,15 @@ def _plan(src, store, **over):
     return fubon_plan.run_plan(src, store, **(opts | over))
 
 
-def test_absent_option_series_costs_one_probe_and_is_not_probed_again():
+def test_an_expired_absent_series_costs_one_probe_and_is_not_probed_again():
     src, rest = fubon_src(lambda p: {"statusCode": 404})
     store = HistStore(FakeClient(underlying=(20000 * PRICE_SCALE, 20100 * PRICE_SCALE)))
     stats = _plan(src, store)
-    first = len(rest.calls)
     assert stats["expiries_absent"] >= 1
     assert all(c["timeframe"] == "D" for c in rest.calls)
+    assert [c["contractMonth"] for c in rest.calls].count("202612") == 1
     _plan(src, store)
-    assert len(rest.calls) == first
+    assert [c["contractMonth"] for c in rest.calls].count("202612") == 1
 
 
 def test_present_option_series_fetches_call_and_put_of_each_strike_in_both_sessions():
@@ -461,3 +461,15 @@ def test_an_sdk_error_still_passes_through_the_timed_call():
     src, _ = fubon_src(lambda p: RuntimeError("boom"))
     with pytest.raises(fubon_source.SourceError, match="RuntimeError"):
         src.candles("TXF", "regular", THU, FRI)
+
+
+def test_an_unexpired_series_that_answers_404_is_probed_again_on_the_next_run():
+    src, rest = fubon_src(lambda p: {"statusCode": 404})
+    store = HistStore(FakeClient(underlying=(20000 * PRICE_SCALE, 20100 * PRICE_SCALE)))
+    opts = {"option_kinds": ["weekly_wed"], "option_since": dt.date(2026, 12, 21), "until": dt.date(2026, 12, 21)}
+    _plan(src, store, **opts)
+    first = [c["contractMonth"] for c in rest.calls]
+    assert "202612W4" in first
+    assert ("fubon", "TXO202612W4:probe", "kbars", dt.date(2026, 12, 23)) not in store.client.marks
+    _plan(src, store, **opts)
+    assert [c["contractMonth"] for c in rest.calls].count("202612W4") == 2
