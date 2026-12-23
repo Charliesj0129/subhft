@@ -421,6 +421,18 @@ class PositionStore:
                 total += int(rdata.get("net_qty", 0))
         return total
 
+    def net_qty_by_symbol(self) -> dict[str, int]:
+        """``net_qty_for_symbol(symbol)`` for every symbol held, read under one ``_fill_lock``."""
+        totals: dict[str, int] = {}
+        with self._fill_lock:
+            for pos in self.positions.values():
+                totals[pos.symbol] = totals.get(pos.symbol, 0) + int(pos.net_qty or 0)
+            for rkey, rdata in self._recovery_positions.items():
+                if isinstance(rdata, dict):
+                    symbol = rdata.get("symbol", rkey.rsplit(":", 1)[-1])
+                    totals[symbol] = totals.get(symbol, 0) + int(rdata.get("net_qty", 0))
+        return totals
+
     def _update_portfolio_aggregates(self, pnl_delta: int = 0) -> None:
         """Update portfolio-level PnL totals and high-watermark.
 
