@@ -2,6 +2,7 @@ import sys
 import time
 
 from hft_platform.observability.metrics import MetricsRegistry
+from tests.metrics_registry import reset_metrics
 
 
 def test_system_poller_starts_and_stops(monkeypatch):
@@ -18,7 +19,7 @@ def test_system_poller_starts_and_stops(monkeypatch):
             return DummyVM()
 
     monkeypatch.setitem(sys.modules, "psutil", DummyPsutil)
-    MetricsRegistry._instance = None
+    reset_metrics()
     metrics = MetricsRegistry.get()
 
     from hft_platform.observability._system_poller import SystemPoller
@@ -46,7 +47,7 @@ def test_system_poller_updates_gauges(monkeypatch):
             return DummyVM()
 
     monkeypatch.setitem(sys.modules, "psutil", DummyPsutil)
-    MetricsRegistry._instance = None
+    reset_metrics()
     metrics = MetricsRegistry.get()
 
     from hft_platform.observability._system_poller import SystemPoller
@@ -83,7 +84,7 @@ def test_system_poller_logs_a_failing_sample_and_keeps_polling(monkeypatch):
             return DummyVM()
 
     monkeypatch.setitem(sys.modules, "psutil", DummyPsutil)
-    MetricsRegistry._instance = None
+    reset_metrics()
     metrics = MetricsRegistry.get()
 
     from hft_platform.observability._system_poller import SystemPoller
@@ -116,7 +117,7 @@ def test_system_poller_handles_no_psutil(monkeypatch):
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
     monkeypatch.delitem(sys.modules, "psutil", raising=False)
-    MetricsRegistry._instance = None
+    reset_metrics()
     metrics = MetricsRegistry.get()
 
     from hft_platform.observability._system_poller import SystemPoller
@@ -142,7 +143,7 @@ def test_system_poller_no_double_start(monkeypatch):
             return DummyVM()
 
     monkeypatch.setitem(sys.modules, "psutil", DummyPsutil)
-    MetricsRegistry._instance = None
+    reset_metrics()
     metrics = MetricsRegistry.get()
 
     from hft_platform.observability._system_poller import SystemPoller

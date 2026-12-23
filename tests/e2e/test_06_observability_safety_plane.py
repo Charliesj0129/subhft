@@ -21,6 +21,7 @@ import pytest
 
 from hft_platform.contracts.strategy import IntentType, StormGuardState
 from tests.e2e.conftest import make_intent
+from tests.metrics_registry import new_metrics
 
 # ---------------------------------------------------------------------------
 # Patch targets (matching Decision Plane test_03 pattern)
@@ -125,9 +126,8 @@ class TestChain:
 
     def test_metrics_counter_increment(self) -> None:
         """MetricsRegistry.feed_events_total counter must increment by 1 on .inc()."""
-        from hft_platform.observability.metrics import MetricsRegistry
 
-        registry = MetricsRegistry()
+        registry = new_metrics()
         counter = registry.feed_events_total.labels(type="tick")
 
         before = counter._value.get()
@@ -217,9 +217,8 @@ class TestIntegration:
 
     async def test_queue_depth_metrics_updated(self) -> None:
         """MetricsRegistry.queue_depth gauge must reflect the value set on it."""
-        from hft_platform.observability.metrics import MetricsRegistry
 
-        registry = MetricsRegistry()
+        registry = new_metrics()
         queue: asyncio.Queue = asyncio.Queue(maxsize=64)
 
         # Put 5 items in the queue

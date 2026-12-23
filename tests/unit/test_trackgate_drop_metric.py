@@ -20,6 +20,7 @@ from prometheus_client import Counter
 
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.ops.session_governor import SessionPhase, TrackGate
+from tests.metrics_registry import reset_metrics
 
 
 def _make_bus():
@@ -83,7 +84,7 @@ def _build_runner(metrics):
 
 @pytest.mark.unit
 def test_metric_exists_with_strategy_symbol_and_phase_labels() -> None:
-    MetricsRegistry._instance = None
+    reset_metrics()
     registry = MetricsRegistry.get()
 
     assert isinstance(registry.track_gate_intents_filtered_total, Counter)

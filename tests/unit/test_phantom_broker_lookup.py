@@ -20,6 +20,7 @@ import pytest
 
 from hft_platform.contracts.strategy import IntentType, OrderIntent, Side
 from hft_platform.order.adapter import OrderAdapter, _PhantomEntry
+from tests.metrics_registry import reset_metrics
 
 KEY = "s1:42"
 TOKEN = "00002A"
@@ -232,7 +233,7 @@ async def test_client_without_order_listing_keeps_unconditional_ttl_release(tmp_
 def test_registry_creates_each_broker_lookup_outcome_at_zero() -> None:
     from hft_platform.observability.metrics import BROKER_LOOKUP_PHANTOM_OUTCOMES, MetricsRegistry
 
-    MetricsRegistry._instance = None
+    reset_metrics()
     try:
         counter = MetricsRegistry.get().phantom_bound_total
         samples = {
@@ -242,7 +243,7 @@ def test_registry_creates_each_broker_lookup_outcome_at_zero() -> None:
             if s.name.endswith("_total")
         }
     finally:
-        MetricsRegistry._instance = None
+        reset_metrics()
 
     assert {o: samples.get(o) for o in BROKER_LOOKUP_PHANTOM_OUTCOMES} == dict.fromkeys(
         BROKER_LOOKUP_PHANTOM_OUTCOMES, 0.0
