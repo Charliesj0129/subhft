@@ -193,3 +193,23 @@ Failures here: `test_phantom_bound_to_late_trade`, `test_wal_timer_guard`, `test
 `test_ft_md_sharded_tap_seq[4]` and `test_feed_adapter_base` (stall callback). All wait for a thread or a timer within a fixed time.
 The first two were not seen failing on the old version in its single run; neither they nor `src/` were changed here, and the first
 passed 10 of 10 times alone, 5 of them with the CPU overloaded.
+
+## Did this branch break two timing tests?
+
+Written before the runs. `test_a_late_trade_is_bound_tracked_and_cancelled` (phantom) and
+`test_a_thread_other_than_the_timer_sleeps_for_real` (wal timer) each failed once in the three runs above. Those runs are not counted here.
+
+- **Versions:** old = `f485f1a00`, new = the commit before this section. Each has its own detached worktree and environment.
+- **Order:** old, new, old, new, one at a time. First one uncounted run of `tests/unit/hotpath` on each side, so that neither compiles kernels.
+- **Part 1:** the whole unit suite, 5 times per side: `pytest tests/unit -q --tb=short -n auto --dist worksteal`.
+- **Part 2:** the same command 5 times per side, with 12 copies of each of the two tests spread evenly over the suite: 60 per test
+  and side. A small plugin, the same for both sides, adds the copies. It also notes every moment a test process stands still for
+  over 1 second, with its CPU time and its stacks.
+- **Noted for each run:** time, load at start and end, every failed test. No run is added, repeated or left out after seeing results.
+  A run that does not finish is listed as such.
+- **Reading, per test, part 2 (60 against 60):**
+  - The old version fails at least once in part 1 or 2: the weakness was there before.
+  - Two-sided Fisher test below 0.05 with more failures on the new side: the branch makes it worse. Fix the branch.
+  - No failure on the old side and no such difference: not decided by counting. At 0 of 60 the true rate can still be 5%.
+  - Independently of the counts: a stall whose stack lies in code of this branch is the branch's fault. Fix the branch.
+  - Copies in one run share its load, so they are not fully independent and the Fisher test is somewhat too confident.
