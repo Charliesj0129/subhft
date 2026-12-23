@@ -1248,106 +1248,40 @@ def test_pending_close_qty_returns_zero_for_empty_live_orders(tmp_config):
     assert result == 0
 
 
-def test_pending_close_qty_skips_sentinel_entries(tmp_config):
-    """_pending_close_qty skips PENDING_SENTINEL and TERMINAL_BEFORE_REGISTERED entries."""
+def _sdk_trade(code: str, action: str, quantity: int) -> dict:
+    """The layout of a Shioaji Trade: ``contract.code``, ``order.action``, ``order.quantity``."""
+    return {"contract": {"code": code}, "order": {"action": action, "quantity": quantity}, "status": {}}
+
+
+def test_pending_close_qty_counts_the_in_flight_placeholder(tmp_config):
+    """A close still being sent counts with the intent it was sent for; an ended order does not."""
     from hft_platform.order.adapter import _PENDING_SENTINEL, _TERMINAL_BEFORE_REGISTERED
 
     adapter = _make_adapter(tmp_config)
+    intent = _make_cmd(intent_type=IntentType.NEW).intent
     adapter.live_orders["s1:1"] = _PENDING_SENTINEL
+    adapter._track_live_order_intent("s1:1", intent, Side.BUY)
     adapter.live_orders["s1:2"] = _TERMINAL_BEFORE_REGISTERED
 
-    result = adapter._pending_close_qty("2330", Side.BUY)
-    assert result == 0
+    assert adapter._pending_close_qty(intent.symbol, Side.BUY) == intent.qty
+    assert adapter._pending_close_qty(intent.symbol, Side.SELL) == 0
 
 
 def test_pending_close_qty_counts_matching_symbol_and_side(tmp_config):
-    """_pending_close_qty returns qty for matching symbol+side dict trades."""
+    """An untracked Trade is read with the SDK's own layout."""
     adapter = _make_adapter(tmp_config)
-    trade = {"contract_code": "2330", "action": "BUY", "qty": 3}
-    adapter.live_orders["s1:1"] = trade
+    adapter.live_orders["s1:1"] = _sdk_trade("2330", "Buy", 3)
 
-    result = adapter._pending_close_qty("2330", Side.BUY)
-    assert result == 3
+    assert adapter._pending_close_qty("2330", Side.BUY) == 3
+    assert adapter._pending_close_qty("2330", Side.SELL) == 0
 
 
 def test_pending_close_qty_excludes_different_symbol(tmp_config):
     """_pending_close_qty ignores trades for different symbols."""
     adapter = _make_adapter(tmp_config)
-    trade = {"contract_code": "2454", "action": "BUY", "qty": 5}
-    adapter.live_orders["s1:1"] = trade
+    adapter.live_orders["s1:1"] = _sdk_trade("2454", "Buy", 5)
 
-    result = adapter._pending_close_qty("2330", Side.BUY)
-    assert result == 0
-
-
-# ═════════════════════════════════════════════════════════════════════════════
-# _live_order_symbol, _live_order_side, _live_order_qty static helpers
-# (lines 1271-1293)
-# ═════════════════════════════════════════════════════════════════════════════
-
-
-def test_live_order_symbol_from_dict(tmp_config):
-    """_live_order_symbol extracts contract_code or symbol from dict."""
-    from hft_platform.order.adapter import OrderAdapter
-
-    assert OrderAdapter._live_order_symbol({"contract_code": "2330"}) == "2330"
-    assert OrderAdapter._live_order_symbol({"symbol": "2454"}) == "2454"
-    assert OrderAdapter._live_order_symbol({}) == ""
-
-
-def test_live_order_symbol_from_object(tmp_config):
-    """_live_order_symbol extracts from object attributes."""
-    from hft_platform.order.adapter import OrderAdapter
-
-    obj = SimpleNamespace(contract_code="2330", symbol="")
-    assert OrderAdapter._live_order_symbol(obj) == "2330"
-
-    obj2 = SimpleNamespace(contract_code="", symbol="2454")
-    assert OrderAdapter._live_order_symbol(obj2) == "2454"
-
-
-def test_live_order_side_from_dict_sell(tmp_config):
-    """_live_order_side returns SELL for sell actions."""
-    from hft_platform.order.adapter import OrderAdapter
-
-    assert OrderAdapter._live_order_side({"action": "SELL"}) == Side.SELL
-    assert OrderAdapter._live_order_side({"action": "ACTION.SELL"}) == Side.SELL
-    assert OrderAdapter._live_order_side({"action": "1"}) == Side.SELL
-
-
-def test_live_order_side_from_dict_buy(tmp_config):
-    """_live_order_side returns BUY for buy actions."""
-    from hft_platform.order.adapter import OrderAdapter
-
-    assert OrderAdapter._live_order_side({"action": "BUY"}) == Side.BUY
-    assert OrderAdapter._live_order_side({"action": "ACTION.BUY"}) == Side.BUY
-    assert OrderAdapter._live_order_side({"action": "0"}) == Side.BUY
-
-
-def test_live_order_side_from_dict_unknown(tmp_config):
-    """_live_order_side returns None for unknown actions."""
-    from hft_platform.order.adapter import OrderAdapter
-
-    assert OrderAdapter._live_order_side({"action": "UNKNOWN"}) is None
-    assert OrderAdapter._live_order_side({}) is None
-
-
-def test_live_order_side_from_object(tmp_config):
-    """_live_order_side reads from object attributes."""
-    from hft_platform.order.adapter import OrderAdapter
-
-    obj = SimpleNamespace(action="SELL", side="")
-    assert OrderAdapter._live_order_side(obj) == Side.SELL
-
-
-def test_live_order_qty_from_dict_and_object(tmp_config):
-    """_live_order_qty returns qty from dict and object."""
-    from hft_platform.order.adapter import OrderAdapter
-
-    assert OrderAdapter._live_order_qty({"qty": 5}) == 5
-    assert OrderAdapter._live_order_qty({}) == 0
-    obj = SimpleNamespace(qty=3)
-    assert OrderAdapter._live_order_qty(obj) == 3
+    assert adapter._pending_close_qty("2330", Side.BUY) == 0
 
 
 # ═════════════════════════════════════════════════════════════════════════════

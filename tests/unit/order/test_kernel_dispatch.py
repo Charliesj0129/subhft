@@ -101,6 +101,17 @@ REFUSALS = (
 
 
 @pytest.mark.asyncio
+async def test_prepare_asks_the_reduce_only_gate_again_when_it_registers_the_order(adapter, monkeypatch) -> None:
+    """Another close can be registered between the shared gate and this registration."""
+    answers = iter([True, False])
+    monkeypatch.setattr(OrderAdapter, "_platform_degrade_allows", lambda self, intent: next(answers))
+
+    assert await adapter.prepare_kernel_send(_make_cmd(_make_intent()), 1) is None
+    assert adapter.live_orders == {}
+    assert adapter._live_order_intents == {}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", REFUSALS)
 async def test_prepare_gate_matches_execute_refusals_without_sdk(adapter, monkeypatch, case) -> None:
     cmd = _make_cmd(_make_intent(idempotency_key="unique"))
@@ -601,8 +612,7 @@ async def test_control_gate_verdict_matches_adapter_state_table(adapter, case, c
     elif case in ("reduce_open", "reduce_close"):
         adapter.platform_degrade_controller = SimpleNamespace(
             reduce_only_active=True,
-            reference_available_net_qty=lambda symbol: -1 if case == "reduce_close" else 0,
-            reserve_reference_close=lambda **kwargs: None,
+            reference_net_qty_after_fills=lambda symbol, local_net: -1 if case == "reduce_close" else 0,
         )
     adapter.client.cancel_order = MagicMock()
     result = await adapter.execute_with_outcome(_make_cmd(intent), prepare_only=True)
@@ -639,7 +649,6 @@ def test_gate_inventory_covers_adapter_preflight_conditions() -> None:
         "_next_custom_field_token": "token",
         "_register_pending_fill": "correlation",
         "_resolve_broker_contract_code": "exchange",
-        "_reserve_platform_reduce_only_close": "degrade",
         "_claim_capacity_release": "dedup",
         "_idempotency_key_is_live": "dedup",
         "_refuse_live_duplicate": "dedup",
