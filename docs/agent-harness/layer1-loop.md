@@ -228,3 +228,12 @@ Written before the runs. `test_a_late_trade_is_bound_tracked_and_cancelled` (pha
   - No failure on the old side and no such difference: not decided by counting. At 0 of 60 the true rate can still be 5%.
   - Independently of the counts: a stall whose stack lies in code of this branch is the branch's fault. Fix the branch.
   - Copies in one run share its load, so they are not fully independent and the Fisher test is somewhat too confident.
+
+**Change to the plan, written before part 2 was run again.** The first five runs of part 2 (runs 1 and 2 on both sides, run 3 on the old
+side) are void: they produced no test results on either side. The plugin noted stalls with `faulthandler.dump_traceback_later`, which
+walks the Python stacks from a thread that does not hold the interpreter lock, and that crashed the test processes (signal 11, stack
+files cut off mid-line). On a set of 8,255 tests the old plugin crashed processes 41 and 33 times in two runs and both hung; the new one
+crashed none in two runs and all tests passed. The new plugin holds the lock and notes the main thread's stack just *after* a stall, so
+it shows what followed the stall rather than its middle. Part 2 starts again from run 1: 5 runs per side, 60 copies per test and side,
+old and new in turn. After each run the exit code, the number of tests and the 12 copies are checked, and a bad run stops everything.
+Part 1 and the rules for reading are unchanged.
