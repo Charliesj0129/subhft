@@ -78,3 +78,60 @@ python3 scripts/local_settings.py revert <checkout>
 
 - `make harness-check` still takes 76 s; 34 s of it is the P0 test list, which must run in one process to prove that nothing was skipped.
 - Whether shorter output (5) and the smaller start (7) keep the old tasks solved needs model runs: 8 old tasks twice, 16 runs, about 18 USD at the earlier study's price of 1.10 USD per run. Waiting for approval.
+
+## B. Mistakes that can no longer be written
+
+### 8. One way to replace the metrics registry in tests (`tests/metrics_registry.py`)
+
+- **Why this API:** 3 of the 20 trading-code fixes in the 63 studied cases were about metrics (f3f205909, 27b79d571, 0d57b6bda), and tests are allowed ground.
+- **Was:** 70 hand-written resets in 27 files, in several forms. Saving the old registry and putting it back leaves one that is not exported, and a later test in the same worker fails. One of two whole-suite runs failed this way. Running `test_module_collectors_exported.py` or `test_critical_metric_drivers.py` before the recorder test failed every time.
+- **Now:** `new_metrics()`, `reset_metrics()`, `stand_in_metrics(fake)`. All tests moved, 0 bypasses left, both orders pass, and `make test-quality-pattern-check` (already in CI) rejects six forms of bypass.
+- **Talk:** one entry point, then ban the way around it.
+- **Undo:** revert the commit.
+
+### 9. Rule messages that say what, why and what instead
+
+- **Was:** most messages only named the rule, for example "pandas import on hot path (too slow)". Two pointed to things that do not exist: `BrokerProtocol` and "Law 4".
+- **Now:** all 15 rule messages of `check_discipline.py` except the two that were already complete (O001, T001), and those of `check_suppressions`, `arch_conformance_gate`, `check_test_naming` and `check_test_assertions`. A test runs a violation of 13 rules and checks reason and remedy, and that the named helpers exist.
+- **New ones blocked first:** an `except` that drops an error without a trace (237), or a broad one in a core module that does not even log (66), blocks when a file has more of them than `scripts/silent_except_baseline.json` allows. The 303 old ones stay as advice. A broad `except` that logs is still allowed, because rule T001 demands one in thread loops.
+- **Not cleaned:** the old 303 are in trading code, so removing them can change behaviour.
+- **Undo:** drop `HFT-D004` from `_BLOCKING_RULES` for the block; revert the commit for the texts.
+- **Talk:** a lint message is the instruction the agent reads at the right moment; block new cases first, then clean.
+
+### 10. Import borders between order, risk and execution (`.importlinter`)
+
+Direct imports today, function-level ones included:
+
+| From | To order | To risk | To execution | Through gateway |
+|---|---|---|---|---|
+| order | - | none | none | `dedup`, `exposure`, `channel` |
+| risk | none | - | none | `dedup`, `channel` |
+| execution | `gateway.py` | `router.py` (admission), `reconciliation.py` (storm_guard, manual_latches) | - | none |
+| strategy, strategies | none | none | none | none |
+| recorder | none | none | none | none |
+
+- **Now:** five more contracts keep exactly this picture; nothing was loosened. Each name says why and what to do. Adding one forbidden import per contract broke that contract and no other.
+- **Left open:** order and risk still meet through `gateway`, which imports both. Splitting that is a design change in trading code, not done here.
+- **Undo:** remove the contract blocks.
+
+### 11. `CLAUDE.md`: what "annotation" meant
+
+The line now says that `# noqa` and `# type: ignore` must not silence a check, and that an unavoidable one needs its reason, which
+is what `make suppressions-check` already enforces for `src`. No check became stricter.
+
+For the owner to decide, markers today:
+
+| Place | Markers | Without a reason |
+|---|---|---|
+| `src` | 547 | 388 |
+| `scripts` | 70 | 53 |
+| `tests` | 571 | 440 |
+| `research` | 85 | 58 |
+
+| Option | What changes | Effect |
+|---|---|---|
+| a. As now | new ones without a reason fail, `src` only | none |
+| b. Remove the dead ones | `ruff check --select RUF100 --fix` on `src`, `tests`, `scripts`: 618 markers, 465 of them in `src`, silence rules that are not switched on | comments only, large diff, conflicts with open branches |
+| c. After b, forbid any new marker | raise `check_suppressions.py` to count all markers, and cover `tests` | about 80 `type: ignore` in `src` stay on the list; a test that passes a wrong type on purpose needs `cast` |
+
+Recommended: b, at a moment with few open branches, then c.

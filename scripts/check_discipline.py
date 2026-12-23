@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import sys
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from pathlib import Path
-from typing import Iterable, Iterator, Sequence
+from typing import Iterable, Iterator, Mapping, Sequence
 
 # ---------------------------------------------------------------------------
 # Severity & Violation model
@@ -156,7 +158,10 @@ def check_silent_except(tree: ast.Module, path: Path) -> list[Violation]:
                     line=node.lineno,
                     severity=severity,
                     rule_id="HFT-D001",
-                    message="Silent exception swallowing (except: pass/...)",
+                    message=(
+                        "the error is dropped without a trace, so a failure here looks like success. Log it, count it, or let "
+                        "it rise; for one expected error write 'with contextlib.suppress(KeyError):'"
+                    ),
                 ))
     return violations
 
@@ -187,7 +192,10 @@ def check_pytest_in_sys_modules(tree: ast.Module, path: Path) -> list[Violation]
                         line=node.lineno,
                         severity=Severity.CRITICAL,
                         rule_id="HFT-D002",
-                        message='"pytest" in sys.modules detected in production code',
+                        message=(
+                            'production code asks for "pytest" in sys.modules, so tests run other code than production. Pass the '
+                            "difference in as an argument, or fake it in the test"
+                        ),
                     ))
     return violations
 
@@ -219,7 +227,10 @@ def check_architecture_boundaries(tree: ast.Module, path: Path) -> list[Violatio
                     line=lineno,
                     severity=Severity.HIGH,
                     rule_id="HFT-A001",
-                    message=f"Broker-specific import '{top_level}' outside feed_adapter/<broker>/",
+                    message=(
+                        f"'{top_level}' is one broker's package, so this module works with that broker only. Put the call in "
+                        "feed_adapter/<broker>/ and reach it through BrokerClientProtocol (feed_adapter/protocol.py)"
+                    ),
                 ))
 
             # A002: contracts module importing runtime services
@@ -237,7 +248,10 @@ def check_architecture_boundaries(tree: ast.Module, path: Path) -> list[Violatio
                                 line=lineno,
                                 severity=Severity.HIGH,
                                 rule_id="HFT-A002",
-                                message=f"contracts module imports runtime service '{part}'",
+                                message=(
+                                    f"contracts imports the runtime package '{part}'. Everything imports contracts, so this makes "
+                                    "an import cycle. Move the shared type into contracts and import it from there"
+                                ),
                             ))
                             break
 
@@ -252,7 +266,10 @@ def check_architecture_boundaries(tree: ast.Module, path: Path) -> list[Violatio
                             line=lineno,
                             severity=Severity.HIGH,
                             rule_id="HFT-A003",
-                            message=f"events module imports '{part}' (forbidden dependency)",
+                            message=(
+                                f"events.py imports '{part}', which imports events.py: a cycle. Keep the event plain data and do "
+                                "the conversion in the module that needs it"
+                            ),
                         ))
                         break
 
@@ -277,7 +294,10 @@ def check_hot_path_antipatterns(tree: ast.Module, path: Path) -> list[Violation]
                         line=node.lineno,
                         severity=Severity.HIGH,
                         rule_id="HFT-P001",
-                        message="datetime.now() on hot path; use timebase.now_ns()",
+                        message=(
+                            "datetime.now() has no time zone and allocates on every tick, and replay cannot control it. Use "
+                            "timebase.now_ns() (core/timebase.py)"
+                        ),
                     ))
                 if func.value.id == "time" and func.attr == "time":
                     violations.append(Violation(
@@ -285,7 +305,10 @@ def check_hot_path_antipatterns(tree: ast.Module, path: Path) -> list[Violation]
                         line=node.lineno,
                         severity=Severity.HIGH,
                         rule_id="HFT-P001",
-                        message="time.time() on hot path; use timebase.now_ns()",
+                        message=(
+                            "time.time() is a float that loses nanoseconds, and replay cannot control it. Use timebase.now_ns() "
+                            "(core/timebase.py)"
+                        ),
                     ))
 
         # P002: import pandas
@@ -297,7 +320,7 @@ def check_hot_path_antipatterns(tree: ast.Module, path: Path) -> list[Violation]
                         line=node.lineno,
                         severity=Severity.HIGH,
                         rule_id="HFT-P002",
-                        message="pandas import on hot path (too slow)",
+                        message=PANDAS_MESSAGE,
                     ))
         if isinstance(node, ast.ImportFrom) and node.module:
             if node.module == "pandas" or node.module.startswith("pandas."):
@@ -306,7 +329,7 @@ def check_hot_path_antipatterns(tree: ast.Module, path: Path) -> list[Violation]
                     line=node.lineno,
                     severity=Severity.HIGH,
                     rule_id="HFT-P002",
-                    message="pandas import on hot path (too slow)",
+                    message=PANDAS_MESSAGE,
                 ))
 
         # P003: requests.get / requests.post
@@ -322,7 +345,10 @@ def check_hot_path_antipatterns(tree: ast.Module, path: Path) -> list[Violation]
                     line=node.lineno,
                     severity=Severity.HIGH,
                     rule_id="HFT-P003",
-                    message=f"requests.{func.attr}() on hot path; use async HTTP",
+                    message=(
+                        f"requests.{func.attr}() blocks the event loop: no quote, fill or cancel is handled until it returns. Move "
+                        "the call off the trading path, or make it async with a timeout"
+                    ),
                 ))
 
     return violations
@@ -396,7 +422,10 @@ def check_except_without_reraise(tree: ast.Module, path: Path) -> list[Violation
             line=node.lineno,
             severity=severity,
             rule_id="HFT-D003",
-            message="Broad 'except Exception' without re-raise",
+            message=(
+                "every error ends here, also the ones nobody expected. Name the errors you expect and let the rest rise; if this "
+                "is the outermost guard of a loop, log the error so it is seen"
+            ),
         ))
 
     return violations
@@ -497,7 +526,10 @@ def check_no_float_money(tree: ast.Module, path: Path) -> list[Violation]:
                     line=node.lineno,
                     severity=Severity.HIGH,
                     rule_id="HFT-P004",
-                    message=f"'{name}: float' violates Law 4 (Precision); use scaled int x10000",
+                    message=(
+                        f"'{name}: float' holds money as a float, and floats do not add up exactly. Use int scaled x10000 and "
+                        "convert at the boundary with core/pricing.py"
+                    ),
                 ))
 
         # Function parameter annotations:  def buy(price: float, ...)
@@ -516,8 +548,8 @@ def check_no_float_money(tree: ast.Module, path: Path) -> list[Violation]:
                             severity=Severity.HIGH,
                             rule_id="HFT-P004",
                             message=(
-                                f"parameter '{arg.arg}: float' violates Law 4 (Precision); "
-                                "use scaled int x10000"
+                                f"parameter '{arg.arg}: float' takes money as a float, and floats do not add up exactly. Use int "
+                                "scaled x10000 and convert at the boundary with core/pricing.py"
                             ),
                         ))
 
@@ -545,7 +577,7 @@ def check_file_size(tree: ast.Module, path: Path) -> list[Violation]:
             line=1,
             severity=Severity.CRITICAL,
             rule_id="HFT-S001",
-            message=f"File exceeds 1500 lines ({line_count} LOC)",
+            message=f"{line_count} lines, more than 1500: too long to read before a change. Move one responsibility to its own module",
         )]
     if line_count > 800:
         return [Violation(
@@ -553,10 +585,14 @@ def check_file_size(tree: ast.Module, path: Path) -> list[Violation]:
             line=1,
             severity=Severity.WARNING,
             rule_id="HFT-S001",
-            message=f"File exceeds 800 lines ({line_count} LOC)",
+            message=f"{line_count} lines, more than 800. Put new code in its own module instead of adding to this one",
         )]
     return []
 
+PANDAS_MESSAGE = (
+    "importing pandas takes about 0.4 s and its frames are slow per tick. Use numpy arrays or plain ints here; pandas "
+    "belongs in research and reports"
+)
 _BROKER_SDKS = ("shioaji", "fubon_neo")
 
 
@@ -578,7 +614,10 @@ def check_broker_sdk_imports(tree: ast.Module, path: Path) -> list[Violation]:
                     line=node.lineno,
                     severity=Severity.HIGH,
                     rule_id="HFT-A004",
-                    message=f"broker SDK '{name}' imported outside feed_adapter/; use BrokerProtocol",
+                    message=(
+                        f"broker SDK '{name}' imported outside feed_adapter/, so this module works with that broker only. Reach "
+                        "it through BrokerClientProtocol (feed_adapter/protocol.py)"
+                    ),
                 ))
     return violations
 
@@ -606,7 +645,10 @@ def check_hot_path_decimal(tree: ast.Module, path: Path) -> list[Violation]:
                 line=node.lineno,
                 severity=Severity.HIGH,
                 rule_id="HFT-P005",
-                message="Decimal(...) on hot path; use scaled int x10000 (core/pricing.py at the boundary)",
+                message=(
+                    "Decimal allocates and is slow on every tick. Use int scaled x10000 here and convert at the boundary with "
+                    "core/pricing.py"
+                ),
             ))
     return violations
 
@@ -1491,6 +1533,43 @@ _SEVERITY_COLORS = {
 _RESET = "\033[0m"
 
 
+# Errors dropped without a trace: every D001, and a D003 in a core module that does not even log. The old ones are
+# counted per rule and file in SILENT_BASELINE; one more than that blocks. The baseline may only fall
+# (scripts/ratchet_baselines.toml).
+SILENT_BASELINE = Path(__file__).resolve().parent / "silent_except_baseline.json"
+
+
+def _silent_key(v: Violation) -> str | None:
+    if v.rule_id == "HFT-D001" or (v.rule_id == "HFT-D003" and v.severity == Severity.CRITICAL):
+        name = v.file.replace("\\", "/")
+        start = name.find("src/hft_platform/")
+        return f"{v.rule_id} {name[start:]}" if start >= 0 else None
+    return None
+
+
+def silent_counts(violations: Iterable[Violation]) -> dict[str, int]:
+    return dict(sorted(Counter(key for v in violations if (key := _silent_key(v))).items()))
+
+
+def load_silent_baseline(path: Path = SILENT_BASELINE) -> dict[str, int]:
+    baseline: dict[str, int] = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return baseline
+
+
+def block_new_silent(violations: list[Violation], baseline: Mapping[str, int]) -> list[Violation]:
+    """Turn the silent-except findings of a file into HFT-D004 findings when the file has more than its baseline."""
+    counts = silent_counts(violations)
+    result: list[Violation] = []
+    for v in violations:
+        key = _silent_key(v)
+        allowed = baseline.get(key, 0) if key else 0
+        if key and counts[key] > allowed:
+            note = f"this file has {counts[key]} of these and may have {allowed}: {v.message}"
+            v = replace(v, rule_id="HFT-D004", severity=Severity.HIGH, message=f"({v.rule_id}) {note}")
+        result.append(v)
+    return result
+
+
 def _is_blocking(v: Violation, *, strict: bool = False) -> bool:
     """Check if a single violation is blocking."""
     if strict:
@@ -1528,13 +1607,13 @@ def print_report(
 
 
 # Rules that are hard boundaries (fail CI immediately).
-# D-rules (D001/D002/D003) are reported but non-blocking in default mode.
-# Only architecture (A*) and performance (P*) rules cause CI failure.
+# Old D001/D002/D003 findings are reported but do not block; a new silent one becomes D004, which does.
 _BLOCKING_RULES = frozenset({
     "HFT-A001", "HFT-A002", "HFT-A003", "HFT-A004",
     "HFT-P001", "HFT-P002", "HFT-P003", "HFT-P004", "HFT-P005",
     "HFT-O001",
     "HFT-T001",
+    "HFT-D004",
 })
 
 
@@ -1569,6 +1648,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Exit 1 on WARNING+ (default: only CRITICAL/HIGH)",
     )
 
+    parser.add_argument(
+        "--update-silent-baseline",
+        action="store_true",
+        help="With --ci: lower scripts/silent_except_baseline.json to the current counts (never raises an entry)",
+    )
+
     args = parser.parse_args(argv)
 
     if not args.files and not args.ci:
@@ -1585,6 +1670,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif args.files:
         for f in args.files:
             violations.extend(check_file(f))
+
+    baseline = load_silent_baseline()
+    if args.ci and args.update_silent_baseline:
+        current = silent_counts(violations)
+        baseline = {k: min(n, current[k]) for k, n in baseline.items() if k in current}
+        SILENT_BASELINE.write_text(json.dumps(baseline, indent=1) + "\n", encoding="utf-8")
+    violations = block_new_silent(violations, baseline)
 
     print_report(violations, strict=args.strict)
 

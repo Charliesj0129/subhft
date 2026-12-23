@@ -54,6 +54,7 @@ ci = true
 [gate.discipline]
 script = "scripts/check_discipline.py"
 ci = true
+tests = ["tests/unit/test_discipline_messages.py"]
 
 [gate.discipline-hft]
 script = "scripts/check_discipline.py"
