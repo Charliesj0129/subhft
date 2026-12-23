@@ -781,6 +781,25 @@ class ExecutionRouter:
             return None
         return self.normalizer.order_id_resolver.resolve_order_key_candidate(order_id)
 
+    async def _finish_filled_order(self, fill: Any, order_key: str | None, *, phantom_claimed: bool = False) -> None:
+        """Tell the fill tracker which order traded, or keep the fill for it to match later.
+
+        The key is looked up again: the order's Trade may have been registered while
+        the fill was being applied. A fill still without one beat its own
+        ``place_order`` answer (``OrderAdapter.note_unmatched_fill``). A fill a
+        phantom claimed is left out: that claim enters it in the ledger itself.
+        """
+        tracker = self._fill_tracker
+        if tracker is None:
+            return
+        key = order_key or self._resolve_order_key_for_fill(fill)
+        if key is not None:
+            await tracker.on_order_fill(key, int(fill.qty))
+            return
+        note = getattr(tracker, "note_unmatched_fill", None)
+        if callable(note) and not phantom_claimed:
+            note(str(getattr(fill, "order_id", "") or ""), int(fill.qty))
+
     def _trace_fill(self, stage: str, fill: Any) -> None:
         """Join every fill path before terminal callbacks can retire metadata."""
         try:
@@ -952,7 +971,8 @@ class ExecutionRouter:
                         # without ever being applied, so a replay could not fix it.
                         with metric_write:
                             self.metrics.fills_total.inc()
-                        if fill_event.strategy_id == "UNKNOWN":
+                        _phantom_claimed = fill_event.strategy_id == "UNKNOWN"
+                        if _phantom_claimed:
                             # Attempt phantom order reconciliation before DLQ.
                             # Phantom orders are dispatch-failed orders that may have
                             # actually reached the broker (e.g., timeout after send).
@@ -1086,11 +1106,10 @@ class ExecutionRouter:
 
                         # After TCA enrichment and recording, which read the per-order
                         # maps this call clears. Must never break the execution path.
-                        if _order_key is not None and self._fill_tracker is not None:
-                            try:
-                                await self._fill_tracker.on_order_fill(_order_key, int(fill_event.qty))
-                            except Exception as _ft_exc:  # noqa: BLE001
-                                logger.warning("fill_tracker_error", error=str(_ft_exc), order_key=_order_key)
+                        try:
+                            await self._finish_filled_order(fill_event, _order_key, phantom_claimed=_phantom_claimed)
+                        except Exception as _ft_exc:  # noqa: BLE001
+                            logger.warning("fill_tracker_error", error=str(_ft_exc), order_key=_order_key)
 
                 # Periodically retry orphaned fills from DLQ
                 self._events_since_dlq_retry += 1

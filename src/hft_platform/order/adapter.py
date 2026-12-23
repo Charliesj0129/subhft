@@ -286,6 +286,7 @@ class OrderAdapter:
         "_fill_ledger",
         "_fill_ledger_max",
         "_fill_ledger_ttl_s",
+        "_early_fills",
         # order_key -> monotonic stamp of the moment the order ended. See ``note_terminal``.
         "_finished_orders",
         "_finished_max",
@@ -492,6 +493,7 @@ class OrderAdapter:
         self._fill_ledger: collections.OrderedDict[str, tuple[float, int]] = collections.OrderedDict()
         self._fill_ledger_max: int = int(os.getenv("HFT_FILL_LEDGER_MAX", "8192"))
         self._fill_ledger_ttl_s: float = float(os.getenv("HFT_FILL_LEDGER_TTL_S", "900"))
+        self._early_fills: collections.OrderedDict[str, tuple[float, int]] = collections.OrderedDict()
         # Orders that have ended, by any route. A cancel retry the broker rejects
         # arrives as a second terminal status 0.02-1.28 s after the first
         # (THESHOW 2026-10-05, 34 orders); the router asks this ledger so the
@@ -4061,6 +4063,48 @@ class OrderAdapter:
                 break
         return cum
 
+    def note_unmatched_fill(self, broker_order_id: str, qty: int) -> None:
+        """Keep a fill whose broker order number belongs to no platform order yet.
+
+        On the paper server a deal can reach the platform 12-105 ms before
+        ``place_order`` returns the Trade that carries its order number (THESHOW
+        2026-12-23, 6 orders). The fill was booked, but nothing finished the order:
+        its Trade was then stored as live, the strategy's cancel was refused until
+        the watch gave up, and the TTL sweep handed the pending slot back a second
+        time. ``_register_broker_ids`` credits the fill to the order whose Trade
+        carries this number. The pending-fill index is not used to pick the order:
+        it only guesses, and a wrong guess would drop a working order.
+        """
+        self._assert_engine_thread()
+        if not broker_order_id or qty <= 0:
+            return
+        now = time.monotonic()
+        _, held = self._early_fills.pop(broker_order_id, (now, 0))
+        self._early_fills[broker_order_id] = (now, held + qty)
+        cutoff = now - self._live_orders_ttl_s
+        while self._early_fills:
+            stamp, _ = next(iter(self._early_fills.values()))
+            if stamp >= cutoff and len(self._early_fills) <= self._cancel_inflight_max:
+                break
+            self._early_fills.popitem(last=False)
+
+    def _credit_early_fills(self, order_key: str, broker_ids: Iterable[str]) -> None:
+        """Enter fills that beat the order's Trade in its ledger (``note_unmatched_fill``)."""
+        early = getattr(self, "_early_fills", None)
+        if not early:
+            return
+        qty = sum(early.pop(broker_id)[1] for broker_id in broker_ids if broker_id in early)
+        if qty <= 0:
+            return
+        cum = self._record_fill_ledger(order_key, qty)
+        logger.warning("early_fill_matched", order_key=order_key, qty=qty, filled_qty=cum)
+        admission = self._admission
+        if admission is None:
+            return
+        cmd_id = admission.cmd_id_for(order_key)
+        if cmd_id is not None:
+            admission.fill_applied(cmd_id, admission.applied(cmd_id) + qty)
+
     def order_finished(self, order_key: str) -> bool:
         """True when ``order_key`` has already ended (terminal status, completing
         fill, TTL-sweep give-up or expired phantom record)."""
@@ -4283,6 +4327,7 @@ class OrderAdapter:
                 changed = True
         if changed:
             self._maybe_persist_order_id_map()
+        self._credit_early_fills(order_key, ids)
         return bool(ids)
 
     def resolve_strategy_from_deal(self, symbol: str, action: str) -> str | None:
@@ -4859,6 +4904,8 @@ class OrderAdapter:
         has_ids = await self._register_broker_ids(key, trade)
         if has_ids:
             self._remove_pending_fill(key)
+        if self.filled_qty_for(key) >= cmd.intent.qty:
+            await self.on_order_fill(key, 0)
         async with self._live_orders_lock:
             if self.order_finished(key) or self._is_recently_terminal(key):
                 self.live_orders.pop(key, None)
@@ -5746,8 +5793,12 @@ class OrderAdapter:
 
                 # D2: Replace sentinel with real trade and leave pending state
                 async with self._live_orders_lock:
-                    self.live_orders[order_key] = trade
+                    filled_early = self.filled_qty_for(order_key) >= intent.qty
+                    if not filled_early:
+                        self.live_orders[order_key] = trade
                     self._pending_order_keys.discard(order_key)
+                if filled_early:
+                    await self.on_order_fill(order_key, 0)
 
                 # Process any deferred terminal callbacks now that IDs are mapped.
                 await self._drain_deferred_terminals(order_key, trade)
