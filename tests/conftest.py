@@ -14,9 +14,12 @@ for candidate in (SRC, ROOT):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-from tests import numba_cache_switch
+from tests import fast_yaml, named_files, numba_cache_switch
 
+fast_yaml.install()
 numba_cache_switch.install()
+pytest_configure = named_files.pytest_configure
+pytest_ignore_collect = named_files.pytest_ignore_collect
 
 # ---------------------------------------------------------------------------
 # WU-T01: Shared factory functions and fixtures
