@@ -132,3 +132,39 @@ def intraday_tick_cap(now_local: dt.datetime, allow_intraday: bool, max_tick_day
             )
         return min(max_tick_days, INTRADAY_MAX_TICK_DAYS)
     return max_tick_days
+
+
+FUBON_PUBLISH_TIME = dt.time(18, 0)
+CALL_LETTERS, PUT_LETTERS = "ABCDEFGHIJKL", "MNOPQRSTUVWX"
+
+
+def fubon_last_available_day(now_local: dt.datetime) -> dt.date:
+    """Latest trading day whose Fubon historical candles are published as of ``now_local``.
+
+    Fubon's futopt historical candles document same-day data as available from about 17:30 Taipei, so today
+    counts only from 18:00 on a weekday; before that the latest is the previous weekday. A run at 14:10 that
+    asked for today got the night bars of today's trading day without the regular session and marked it DONE.
+    """
+    day = now_local.date() if now_local.time() >= FUBON_PUBLISH_TIME else now_local.date() - dt.timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= dt.timedelta(days=1)
+    return day
+
+
+def futures_month_code(product: str, contract_month: str) -> str:
+    """Delivery-month code of a monthly futures contract, e.g. TXF + 202612 -> TXFL6; "" for anything else."""
+    if len(contract_month) != 6 or not contract_month.isdigit():
+        return ""
+    year, month = int(contract_month[:4]), int(contract_month[4:])
+    return f"{product}{MONTH_LETTERS[month - 1]}{year % 10}" if 1 <= month <= 12 else ""
+
+
+def option_month_code(product: str, contract_month: str, strike: int, call: bool) -> str:
+    """TAIFEX code of a monthly option, e.g. TXO 202612 20000 call -> TXO20000L6 (puts use M-X); "" if weekly."""
+    if len(contract_month) != 6 or not contract_month.isdigit():
+        return ""
+    year, month = int(contract_month[:4]), int(contract_month[4:])
+    if not 1 <= month <= 12:
+        return ""
+    letter = (CALL_LETTERS if call else PUT_LETTERS)[month - 1]
+    return f"{product}{strike}{letter}{year % 10}"
