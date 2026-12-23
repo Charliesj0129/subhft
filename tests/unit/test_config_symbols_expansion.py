@@ -314,6 +314,30 @@ class TestBuildEntry:
         assert entry["price_scale"] == 10000
         assert entry["contract_size"] == 1000
 
+    def test_contract_tick_without_scale_gets_the_platform_scale(self):
+        entry = build_entry("ZFFA7", {}, {"exchange": "TAIFEX", "tick_size": 0.2}, _make_result())
+        assert (entry["tick_size"], entry["price_scale"]) == (0.2, 10000)
+
+    def test_contract_tick_keeps_an_explicit_scale(self):
+        entry = build_entry("ZFFA7", {"price_scale": 100}, {"exchange": "TAIFEX", "tick_size": 0.2}, _make_result())
+        assert entry["price_scale"] == 100
+
+    def test_an_explicit_tick_does_not_gain_a_scale(self):
+        entry = build_entry("ZFFA7", {"tick_size": 0.5}, {"exchange": "TAIFEX", "tick_size": 0.2}, _make_result())
+        assert entry["tick_size"] == 0.5
+        assert "price_scale" not in entry
+
+    @pytest.mark.parametrize(("attrs", "tick", "warned"), [({}, 1, 1), ({"tick_size": 0.05}, 0.05, 0)])
+    def test_the_root_table_wins_over_the_contract_tick_but_not_over_the_rule(self, attrs, tick, warned):
+        result = _make_result()
+        index = ContractIndex(
+            [{"code": "EXFA7", "root": "EXF", "type": "future", "exchange": "TAIFEX", "tick_size": 0.05}]
+        )
+        _expand_futures("EXF", "front", attrs, index, result)
+        assert result.symbols[0]["tick_size"] == tick
+        assert result.symbols[0]["price_scale"] == 10000
+        assert len([w for w in result.warnings if "tick" in w]) == warned
+
     def test_contract_type_to_product_type(self):
         result = _make_result()
         contract = {"exchange": "FUT", "type": "future"}
