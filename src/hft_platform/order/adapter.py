@@ -61,6 +61,7 @@ _AMBIGUOUS_MATCH = object()
 # this it is held like a failed lookup and released at the max hold.
 _STALE_RECANCEL_CAP = 3
 _UNKNOWN_TERMINAL_GRACE_NS = 5_000_000_000
+_UNREADABLE_QTY = 1 << 31
 _UNKNOWN_EMPTY_ID_MAX_LISTINGS = 3
 # Keys whose claim left the expired-claim ledger unsettled (evicted, aged out). A
 # Trade that still comes for one is cancelled and its order marked finished, so
@@ -104,6 +105,18 @@ def _unknown_hold_state(owner: Any) -> tuple[dict[int, int], set[int]]:
         escalated = set()
         owner._unknown_escalated = escalated
     return listings, escalated
+
+
+class _UnprovenOrder(NamedTuple):
+    """An order dropped from ``live_orders`` at a reconnect without proof that it ended.
+
+    ``since`` is the monotonic time it was dropped, or last seen in a broker listing.
+    """
+
+    intent: OrderIntent
+    side: Side
+    trade: Any
+    since: float  # precision-ok: monotonic seconds, not a price
 
 
 class _PhantomClaim(NamedTuple):
@@ -279,6 +292,8 @@ class OrderAdapter:
         # sweep cannot tell the strategy which pending slot it just orphaned.
         # Keyed identically to ``live_orders``; evicted on the same paths.
         "_live_order_intents",
+        "_unproven_orders",
+        "_fills_due",
         "_capacity_refusal_ledger",
         # order_key -> (monotonic stamp, cumulative filled qty). Shioaji's order
         # topic carries no fill quantity, so this ledger is the only place the
@@ -487,6 +502,8 @@ class OrderAdapter:
         # closing side, which is the opposite of ``intent.side``, so the side
         # is stored explicitly rather than re-derived at release time.
         self._live_order_intents: Dict[str, tuple[OrderIntent, Side]] = {}
+        self._unproven_orders: Dict[str, _UnprovenOrder] = {}
+        self._fills_due: Dict[str, tuple[str, Side, int, float]] = {}
         self._capacity_refusal_ledger = RefusalReleaseLedger()
         # Bounded (max cardinality + TTL), engine-loop only. The TTL must outlive
         # ``_live_orders_ttl_s`` plus the late reject of a cancel that raced the fill.
@@ -1122,6 +1139,7 @@ class OrderAdapter:
         release it again, so it leaves the verify set too.
         """
         self._live_order_intents.pop(order_key, None)
+        self._get_unproven_orders().pop(order_key, None)
         verify = getattr(self, "_stale_verify", None)
         if verify and verify.pop(order_key, None) is not None:
             self._count_stale_verify("terminal_during_verify")
@@ -1266,6 +1284,9 @@ class OrderAdapter:
 
         After a broker reconnect, all pending orders are invalidated at the
         broker side. This clears the local tracking to prevent phantom entries.
+        That the broker dropped them is assumed, not checked, so the orders are
+        kept in ``_unproven_orders`` for the reduce-only gate until they are
+        known to have ended (``_drop_ended_unproven``).
 
         NOTE: pending_fill_index is intentionally preserved — broker may replay
         fills for orders that were in-flight at disconnect time, and those fills
@@ -1282,6 +1303,10 @@ class OrderAdapter:
                     order_keys=list(self.live_orders.keys())[:10],
                     pending_fill_index_preserved=len(self._pending_fill_index),
                 )
+                now_mono = time.monotonic()
+                unproven = self._get_unproven_orders()
+                for key, (intent, side) in self._live_order_intents.items():
+                    unproven[key] = _UnprovenOrder(intent, side, self.live_orders.get(key), now_mono)
                 self.live_orders.clear()
                 self._pending_order_keys.clear()
                 self._live_orders_inserted_at.clear()
@@ -1403,6 +1428,7 @@ class OrderAdapter:
                 del self._live_orders_inserted_at[k]
         if held_for_verify:
             self._publish_held_for_verify()
+        if (self._drop_ended_unproven() and can_list) or held_for_verify:
             self._start_broker_lookup(getattr(self, "_phantom_recovery_ttl_s", 300.0))
         if evicted > 0:
             logger.warning(
@@ -1866,6 +1892,7 @@ class OrderAdapter:
         Phantoms: bind what the broker holds, release the rest. Held live orders:
         see ``_settle_stale_verify``.
         """
+        asked_at = time.monotonic()
         try:
             trades = await self._list_open_orders_once()
         except Exception:  # noqa: BLE001 — a background task: log it, the next sweep retries
@@ -1880,6 +1907,50 @@ class OrderAdapter:
             await self._settle_stale_verify(trades)
         except Exception:  # noqa: BLE001 — held keys stay held; the next sweep retries
             logger.error("live_order_stale_verify_crashed", exc_info=True)
+        if trades is not None:
+            self._settle_unproven_orders(trades, asked_at)
+
+    def _get_unproven_orders(self) -> dict[str, _UnprovenOrder]:
+        """Lazy accessor: adapters built with ``__new__`` (tests) have no such store."""
+        unproven = getattr(self, "_unproven_orders", None)
+        if unproven is None:
+            unproven = {}
+            self._unproven_orders = unproven
+        return unproven
+
+    def _drop_ended_unproven(self) -> dict[str, _UnprovenOrder]:
+        """Forget reconnect-cleared orders that ended; return the ones still in doubt.
+
+        Ended: a terminal status or the completing fill arrived, or the live-order
+        TTL passed with no listing showing the order. The TTL bounds how long an
+        order the broker really dropped can hold back a close.
+        """
+        unproven = self._get_unproven_orders()
+        if unproven:
+            cutoff = time.monotonic() - getattr(self, "_live_orders_ttl_s", 300.0)
+            for key, order in list(unproven.items()):
+                if order.since < cutoff or self.order_finished(key) or self.filled_qty_for(key) >= order.intent.qty:
+                    del unproven[key]
+        return unproven
+
+    def _settle_unproven_orders(self, trades: list[Any], asked_at: float) -> None:  # precision-ok: monotonic seconds
+        """Check the reconnect-cleared orders against one listing of the broker's working orders.
+
+        A listing asked for before the reconnect may predate an order, so it proves
+        nothing about it. An order that was sent but never answered has no id to look
+        for; its TTL decides. An order the broker no longer works may have filled, so
+        its deals get the same grace as after an unclear terminal before it stops
+        counting.
+        """
+        now_mono = time.monotonic()
+        grace_s = _UNKNOWN_TERMINAL_GRACE_NS / 1e9  # precision-time
+        gone_since = now_mono - getattr(self, "_live_orders_ttl_s", 300.0) + grace_s
+        unproven = self._drop_ended_unproven()
+        for key, order in list(unproven.items()):
+            if order.since > asked_at or not self._is_broker_trade(order.trade):
+                continue
+            listed = self._match_stale_trade(key, order.trade, trades) is not None
+            unproven[key] = order._replace(since=now_mono if listed else min(order.since, gone_since))
 
     async def _list_open_orders_once(self) -> list[Any] | None:
         """The broker's working orders, off the loop, or None when they are unknown."""
@@ -4088,6 +4159,37 @@ class OrderAdapter:
                 break
             self._early_fills.popitem(last=False)
 
+    def expect_fills(self, order_key: str, filled_qty: int) -> None:
+        """An order ended with ``filled_qty`` lots traded in all; some of its deals are still on the way.
+
+        The order leaves ``live_orders`` with its terminal status, but the position
+        still holds those lots until the deals arrive, so ``_pending_close_qty``
+        keeps counting them. ``_fills_due`` maps the order key to
+        ``(symbol, side, final filled qty, monotonic stamp)``.
+        """
+        sent = self._live_order_intents.get(order_key) or self._get_unproven_orders().get(order_key)
+        if sent is None or filled_qty <= self.filled_qty_for(order_key):
+            return
+        now = time.monotonic()
+        for key in [k for k, due in self._fills_due.items() if due[3] < now - self._fill_ledger_ttl_s]:
+            del self._fills_due[key]
+        self._fills_due[order_key] = (sent[0].symbol, sent[1], filled_qty, now)
+
+    def _fills_due_qty(self, symbol: str, side: Side) -> int:
+        """Lots of ``symbol``/``side`` the broker reported traded whose deals have not arrived."""
+        fills_due = getattr(self, "_fills_due", None)
+        if not fills_due:
+            return 0
+        cutoff = time.monotonic() - self._fill_ledger_ttl_s
+        lots = 0
+        for key, (due_symbol, due_side, filled_qty, since) in list(fills_due.items()):
+            missing = filled_qty - self.filled_qty_for(key)
+            if missing <= 0 or since < cutoff:
+                del fills_due[key]
+            elif key not in self.live_orders and due_symbol == symbol and due_side == side:
+                lots += missing
+        return lots
+
     def _credit_early_fills(self, order_key: str, broker_ids: Iterable[str]) -> None:
         """Enter fills that beat the order's Trade in its ledger (``note_unmatched_fill``)."""
         early = getattr(self, "_early_fills", None)
@@ -4673,7 +4775,6 @@ class OrderAdapter:
                     "platform_reduce_only",
                 )
                 return DispatchOutcome.NOT_SENT
-            self._reserve_platform_reduce_only_close(intent)
 
             # Shadow mode intercept (WU-10)
             if self.shadow_sink.enabled:
@@ -4796,6 +4897,9 @@ class OrderAdapter:
             async with self._live_orders_lock:
                 if key in self.live_orders:
                     self._admission_release(cmd)
+                    return None
+                if not self._platform_degrade_allows(intent):
+                    self.reject_kernel_unsent(cmd)
                     return None
                 self.live_orders[key] = _PENDING_SENTINEL
                 self._pending_order_keys.add(key)
@@ -5247,6 +5351,12 @@ class OrderAdapter:
         return True
 
     def _platform_degrade_allows(self, intent: OrderIntent) -> bool:
+        """The platform reduce-only gate.
+
+        Asked in ``execute_with_outcome`` and again in the step that registers the
+        order as in flight: a NEW waits in the API queue uncounted, while other closes
+        are accepted or the platform enters reduce-only.
+        """
         # FORCE_FLAT and CANCEL are always allowed regardless of platform degrade state
         if intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT):
             return True
@@ -5261,13 +5371,17 @@ class OrderAdapter:
         )
 
     def _platform_reduce_only_new_order_allowed(self, intent: OrderIntent) -> bool:
-        local_capacity = self._available_close_capacity(intent.symbol, intent.side)
-        controller = getattr(self, "platform_degrade_controller", None)
-        reference_capacity = 0
-        if controller is not None:
-            reference_net = controller.reference_available_net_qty(intent.symbol)
-            reference_capacity = self._close_capacity(reference_net or 0, intent.side)
-        return int(intent.qty) <= max(local_capacity, reference_capacity)
+        """A NEW may only close lots that no order already sent could close first.
+
+        Closable is the larger of what the platform's own book and the reconciled
+        reference book hold, because either can miss a position the other knows.
+        Working closes come off that maximum, not off one book: a close reduces the
+        real position whichever book showed it.
+        """
+        closable = self._close_capacity(self._platform_net_position_for_symbol(intent.symbol), intent.side)
+        reference_net = self._reference_net_position_for_intent(intent)
+        closable = max(closable, self._close_capacity(reference_net, intent.side))
+        return int(intent.qty) <= closable - self._pending_close_qty(intent.symbol, intent.side)
 
     def _intent_opens_risk(self, intent: OrderIntent) -> bool:
         if intent.intent_type != IntentType.NEW:
@@ -5281,28 +5395,13 @@ class OrderAdapter:
         return not (intent.side == Side.BUY and intent.qty <= abs(net_qty))
 
     def _reference_net_position_for_intent(self, intent: OrderIntent) -> int:
+        local_net = self._platform_net_position_for_symbol(intent.symbol)
         controller = getattr(self, "platform_degrade_controller", None)
         if controller is not None:
-            ref_qty = controller.reference_available_net_qty(intent.symbol)
+            ref_qty = controller.reference_net_qty_after_fills(intent.symbol, local_net)
             if ref_qty is not None:
                 return int(ref_qty)
-        return self._platform_net_position_for_symbol(intent.symbol)
-
-    def _reserve_platform_reduce_only_close(self, intent: OrderIntent) -> None:
-        controller = getattr(self, "platform_degrade_controller", None)
-        if controller is None or not getattr(controller, "reduce_only_active", False):
-            return
-        if intent.intent_type != IntentType.NEW:
-            return
-        reference_net = controller.reference_available_net_qty(intent.symbol)
-        if self._close_capacity(reference_net or 0, intent.side) <= 0:
-            return
-        controller.reserve_reference_close(symbol=intent.symbol, qty=int(intent.qty))
-
-    def _available_close_capacity(self, symbol: str, side: Side) -> int:
-        local_net = self._platform_net_position_for_symbol(symbol)
-        pending_close = self._pending_close_qty(symbol, side)
-        return max(0, self._close_capacity(local_net, side) - pending_close)
+        return local_net
 
     @staticmethod
     def _close_capacity(net_qty: int, side: Side) -> int:
@@ -5313,47 +5412,73 @@ class OrderAdapter:
         return 0
 
     def _pending_close_qty(self, symbol: str, side: Side) -> int:
-        """Count pending close qty for symbol/side.
+        """Lots on ``symbol``/``side`` that were sent, or are being sent, and may still trade.
+
+        Read from the platform's own record of each order (``_live_order_intents``),
+        less what the fill ledger has seen. An order counts once, by key, from:
+
+        * ``live_orders``, the in-flight placeholder included;
+        * a ``place_order`` that timed out and may have reached the broker (phantom);
+        * orders a reconnect cleared without proof that they ended;
+        * an ended order whose reported fills have not arrived.
 
         Safe to iterate live_orders directly: asyncio is single-threaded and
         this method contains no await points, so no other coroutine can mutate
         live_orders during execution.
         """
-        pending_qty = 0
-        for trade in self.live_orders.values():
-            if trade is _PENDING_SENTINEL or trade is _TERMINAL_BEFORE_REGISTERED:
+        lots = self._fills_due_qty(symbol, side)
+        tracked = getattr(self, "_live_order_intents", None) or {}
+        for key, trade in self.live_orders.items():
+            if trade is _TERMINAL_BEFORE_REGISTERED:
                 continue
-            if self._live_order_symbol(trade) != symbol:
-                continue
-            if self._live_order_side(trade) != side:
-                continue
-            pending_qty += self._live_order_qty(trade)
-        return pending_qty
+            sent = tracked.get(key)
+            if sent is not None:
+                if sent[0].symbol == symbol and sent[1] == side:
+                    lots += max(0, sent[0].qty - self.filled_qty_for(key))
+            else:
+                lots += self._untracked_trade_qty(key, trade, symbol, side)
+        for key, order in self._drop_ended_unproven().items():
+            if key not in self.live_orders and order.intent.symbol == symbol and order.side == side:
+                lots += max(0, order.intent.qty - self.filled_qty_for(key))
+        return lots + self._phantom_qty(symbol, side)
 
-    @staticmethod
-    def _live_order_symbol(trade: Any) -> str:
-        if isinstance(trade, dict):
-            return str(trade.get("contract_code") or trade.get("symbol") or "")
-        return str(getattr(trade, "contract_code", "") or getattr(trade, "symbol", ""))
+    def _phantom_qty(self, symbol: str, side: Side) -> int:
+        """Unfilled lots of timed-out orders that may be working at the broker."""
+        if getattr(self, "_phantom_lock", None) is None:
+            return 0
+        lots = 0
+        with self._phantom_lock:
+            for key, records in self._get_phantom_records().items():
+                if key in self.live_orders:
+                    continue
+                for record in records:
+                    if record.symbol == symbol and record.side in (-1, int(side)):
+                        claimed = record.claim.qty if record.claim is not None else 0
+                        lots += max(0, record.intent.qty - claimed)
+        return lots
 
-    @staticmethod
-    def _live_order_side(trade: Any) -> Side | None:
-        raw = ""
-        if isinstance(trade, dict):
-            raw = str(trade.get("action") or trade.get("side") or "").upper()
-        else:
-            raw = str(getattr(trade, "action", "") or getattr(trade, "side", "")).upper()
-        if raw in {"SELL", "ACTION.SELL", "1"}:
-            return Side.SELL
-        if raw in {"BUY", "ACTION.BUY", "0"}:
-            return Side.BUY
-        return None
+    def _untracked_trade_qty(self, order_key: str, trade: Any, symbol: str, side: Side) -> int:
+        """Unfilled lots of a live Trade the platform holds no intent for, if it is on ``symbol``/``side``.
 
-    @staticmethod
-    def _live_order_qty(trade: Any) -> int:
-        if isinstance(trade, dict):
-            return int(trade.get("qty", 0) or 0)
-        return int(getattr(trade, "qty", 0) or 0)
+        Only a late Trade whose slot was already handed back is stored without one
+        (``_bind_late_trade``). Read with the SDK's own layout: ``contract.code``,
+        ``order.action`` and ``order.quantity``. The code is the broker's, which can
+        be the alias the platform ordered under. What cannot be read counts as a
+        close larger than any position (fail closed); such an order is being
+        cancelled, so it does not stay.
+        """
+        order = self._sdk_field(trade, "order")
+        code = self._sdk_field(self._sdk_field(trade, "contract"), "code")
+        if code and str(code) not in {symbol, self._actual_to_config.get(symbol, symbol)}:
+            return 0
+        action = self._sdk_field(order, "action")
+        name = str(getattr(action, "value", action)).upper()
+        if name in {"BUY", "SELL"} and name != side.name:
+            return 0
+        quantity = self._sdk_field(order, "quantity")
+        if type(quantity) is not int:
+            return _UNREADABLE_QTY
+        return max(0, quantity - self.filled_qty_for(order_key))
 
     def _platform_net_position_for_symbol(self, symbol: str) -> int:
         """The platform's whole net holding in *symbol*, recovered lots included.
@@ -5598,10 +5723,26 @@ class OrderAdapter:
 
                 # D2: Pre-register sentinel to track in-flight order
                 async with self._live_orders_lock:
-                    self.live_orders[order_key] = _PENDING_SENTINEL
-                    self._pending_order_keys.add(order_key)
-                    self._live_orders_inserted_at[order_key] = time.monotonic()
-                    self._track_live_order_intent(order_key, intent, intent.side)
+                    still_allowed = self._platform_degrade_allows(intent)
+                    if still_allowed:
+                        self.live_orders[order_key] = _PENDING_SENTINEL
+                        self._pending_order_keys.add(order_key)
+                        self._live_orders_inserted_at[order_key] = time.monotonic()
+                        self._track_live_order_intent(order_key, intent, intent.side)
+                if not still_allowed:
+                    self.metrics.order_reject_total.inc()
+                    self._emit_trace(
+                        "order_reject", intent, {"reason": "platform_reduce_only", "cmd_id": int(cmd.cmd_id)}
+                    )
+                    self._dedup_release(intent.idempotency_key)
+                    await self._reject_before_dispatch(
+                        intent,
+                        RejectionReason.PLATFORM_REDUCE_ONLY,
+                        "Platform is in reduce-only mode",
+                        "platform_reduce_only",
+                    )
+                    self._resolve_gateway_reservation(cmd, "platform_reduce_only")
+                    return False
 
                 await self._register_pending_fill(order_key, intent.symbol, intent.side, c_field, defer_log=True)
 
@@ -5900,7 +6041,7 @@ class OrderAdapter:
                     self._pending_order_keys.add(order_key)
                     self._live_orders_inserted_at[order_key] = time.monotonic()
                     # FORCE_FLAT places on the closing side, not intent.side.
-                    self._track_live_order_intent(order_key, intent, close_side)
+                    self._track_live_order_intent(order_key, dataclasses.replace(intent, qty=close_qty), close_side)
 
                 await self._register_pending_fill(order_key, intent.symbol, close_side, c_field, defer_log=True)
 
