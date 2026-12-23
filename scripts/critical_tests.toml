@@ -400,6 +400,7 @@ files = [
     "tests/unit/test_recorder_mapper_instrument.py",
     "tests/unit/test_recovered_positions_reach_risk.py",
     "tests/unit/test_recycled_broker_ids_claim_only_live_orders.py",
+    "tests/unit/test_reduce_only_counts_working_closes.py",
     "tests/unit/test_refusals_are_not_dead_letters.py",
     "tests/unit/test_reject_metric_label_cardinality.py",
     "tests/unit/test_risk_coarse_gate_caps.py",
