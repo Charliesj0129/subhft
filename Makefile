@@ -7,6 +7,8 @@ export
 .PHONY: dev feature-parity test test-all test-integration verify-ce3 coverage coverage-html arch-gate dependency-boundary test-assertion-check test-name-check test-quality-pattern-check test-collection-check test-hygiene-check test-file test-node shioaji-surface shioaji-surface-regen shioaji-diff shioaji-guard shioaji-watch shioaji-decision-evidence lint lint-fix format format-check typecheck check latency-gate-ci benchmark benchmark-baseline benchmark-compare start start-engine start-monitor start-maintenance stop logs swarm-start swarm-stop swarm-logs clean clean-all ci recorder-status wal-dlq-status wal-dlq-replay wal-dlq-replay-dry-run wal-manifest-tmp-cleanup drill-ck-down drill-wal-pressure drill-loader-lag wal-archive-cleanup soak-daily-report soak-weekly-report soak-canary-report deploy-drift-snapshot deploy-drift-check deploy-host-drift-check deploy-pre-sync-template release-channel-gate release-channel-promote release-readiness-check canary-snapshot canary-evaluate canary-auto reliability-monthly-pack ch-query-guard-check ch-query-guard-run ch-query-guard-suite env-vars-guard docs-contract-check feature-canary-report callback-latency-report incident-timeline history-repair research-init research-converge-tools research-clean research-audit research-audit-strict research-index research-optimize research research-run research-triage research-scaffold research-report research-fetch-paper research-search-papers research-paper-prototype research-record-paper research-summarize-paper research-check-paper-governance research-gen-synth-lob research-stamp-data-meta research-validate-data-meta research-export-l2-ticks research-validate-l2-ticks research-data-quality research-archive-sync research-hftbacktest monitor-remote experiment-gc experiment-gc-dry-run help rebuild-symbols-yaml pre-market-check post-market-check alert-test drill-recon-mismatch rollback-drill git-precheck git-postcheck git-session-check host-preflight
 
 PY ?= uv run python
+# Local runs print a summary and save the whole output; FULL=1 or CI prints everything (scripts/brief.py).
+BRIEF := python3 scripts/brief.py --
 
 # Default target
 .DEFAULT_GOAL := help
@@ -34,7 +36,7 @@ COVERAGE_PYTEST := flock --nonblock --verbose . uv run pytest
 # noise than signal — use `make test-file` / `make test-node` when you want to
 # watch an individual test.
 test: ## Run unit tests
-	$(COVERAGE_PYTEST) tests/unit -q --tb=short -n auto --dist worksteal
+	@$(BRIEF) $(COVERAGE_PYTEST) tests/unit -q --tb=short -n auto --dist worksteal
 
 test-all: ## Run all tests (unit + integration)
 	$(COVERAGE_PYTEST) tests/ -q --tb=short -n auto --dist worksteal
@@ -81,11 +83,11 @@ test-hygiene-check: test-assertion-check test-name-check test-quality-pattern-ch
 
 test-file: ## Run one test file without repository-wide coverage gate
 	@test -n "$(FILE)" || (echo "Usage: make test-file FILE=tests/unit/test_x.py" && exit 1)
-	uv run pytest --no-cov $(FILE) -q
+	@$(BRIEF) uv run pytest --no-cov $(FILE) -q
 
 test-node: ## Run one pytest node without repository-wide coverage gate
 	@test -n "$(NODE)" || (echo "Usage: make test-node NODE=tests/unit/test_x.py::test_y" && exit 1)
-	uv run pytest --no-cov $(NODE) -q
+	@$(BRIEF) uv run pytest --no-cov $(NODE) -q
 
 # VERSIONS is overridable because the hardcoded list is why this was never
 # re-run: `make shioaji-watch` prints the exact invocation for whatever is new.
@@ -111,8 +113,12 @@ shioaji-guard: ## Run only the shioaji surface regression guard (no coverage gat
 test-collection-check: ## Verify zero test collection errors
 	$(PY) scripts/check_test_collection.py
 
+.PHONY: diff
+diff: ## Changed files with line counts, whole patch saved to a file: make diff [ARGS="origin/main..."]
+	@python3 scripts/brief.py --diff $(ARGS)
+
 lint: ## Run ruff linter
-	uv run ruff check src/ tests/
+	@$(BRIEF) uv run ruff check --output-format concise src/ tests/
 
 lint-fix: ## Run ruff linter with auto-fix
 	uv run ruff check --fix src/ tests/
@@ -121,15 +127,15 @@ format: ## Format code with ruff
 	uv run ruff format src/ tests/
 
 format-check: ## Check code formatting without changes
-	uv run ruff format --check src/ tests/
+	@$(BRIEF) uv run ruff format --check src/ tests/
 
 typecheck: ## Run mypy type checker
-	uv run mypy
-	uv run mypy --strict src/hft_platform/observability/metric_write.py src/hft_platform/gateway/dedup_snapshot.py src/hft_platform/execution/fill_validation.py
+	@$(BRIEF) uv run mypy
+	@$(BRIEF) uv run mypy --strict src/hft_platform/observability/metric_write.py src/hft_platform/gateway/dedup_snapshot.py src/hft_platform/execution/fill_validation.py
 
 discipline: ## Run AST-based discipline enforcement (HFT-* rules in scripts/check_discipline.py)
-	uv run python scripts/check_discipline.py --ci
-	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_discipline_module_metrics.py tests/unit/test_discipline_thread_loops.py
+	@$(BRIEF) uv run python scripts/check_discipline.py --ci
+	@$(BRIEF) uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_discipline_module_metrics.py tests/unit/test_discipline_thread_loops.py
 
 discipline-strict: ## Run discipline enforcement in strict mode (warnings block too)
 	uv run python scripts/check_discipline.py --ci --strict
