@@ -145,8 +145,8 @@ None of the three is shown to help an agent yet. That needs the paid rerun; a to
 - **Was:** entries, tests and metrics of a stage were spread over `docs/architecture/pipeline-chains.md` and 30 module pages.
 - **Now:** one page, six stages: entry, tests to run first, how to look. `make agent-docs-check` (part of `make check` and CI)
   fails when a path is gone, and when a class, method or metric named on the page is no longer defined in its file.
-  `AGENTS.md` has one line that points to it.
-- **Undo:** delete the page and its line in `AGENTS.md`; the check skips a missing page.
+  `AGENTS.md` does not mention it.
+- **Undo:** delete the page; the check skips a missing page.
 - **Talk:** a map, not a manual; a feature map the agent can start from.
 
 ### 13. `make replay` (`scripts/replay_orders.py`)

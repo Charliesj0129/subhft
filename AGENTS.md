@@ -29,5 +29,4 @@ Claude hooks are client-specific. Every agent must follow the red lines below.
   you did not change; use a worktree (`~/hft_worktrees/<theme>`) for larger work.
 - A bug fix comes with a test that fails before the fix and passes after.
 - Research verdicts are faithful: never relax a pre-registered gate to improve a result.
-- Where each stage starts, its tests and how to watch it: `docs/feature-map.md`.
 - Report what you ran and its output; say what you did not verify.
