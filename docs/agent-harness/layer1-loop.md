@@ -6,8 +6,8 @@ measured on this machine (20 cores, 29 GB, load 2 to 14) unless it says otherwis
 
 A tool that works is not yet a better agent. That needs a rerun of old tasks with a model, which has not been done.
 
-Undo steps name `f485f1a00`, the commit this branch starts from. Reverting a whole commit works for `0d9861eef` only; the others share files
-with later commits and conflict. Every undo step below was carried out alone in a scratch clone; the light checks, the tests of
+Undo steps name `f485f1a00`, the commit this branch starts from. Of the seven commits with
+the changes, only `c572ef47f` (part 6) and `0d9861eef` (part 8) revert without a conflict; the others share files with later commits. Every undo step below was carried out alone in a scratch clone; the light checks, the tests of
 `make harness-check` and the tests of the parts it touches passed. The whole suite was not run after each. To drop everything, do not merge.
 
 ## A. Shorter waits, shorter output
