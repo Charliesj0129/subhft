@@ -483,15 +483,7 @@ class SystemBootstrapper:
             return None
         md_workers = md_workers_from_env()
         if md_workers >= 1:
-            if config.mode == "enforce":
-                from hft_platform.hotpath.assembly import HotpathBootRefused
-
-                raise HotpathBootRefused(
-                    "hotpath.mode=enforce refuses sharded market data (HFT_MD_WORKERS>=1): "
-                    "the tap sequence is not carried through MD shards"
-                )
-            logger.error("hotpath_refused_sharded_md", workers=md_workers)
-            return None
+            logger.info("hotpath_with_sharded_md", mode=config.mode, workers=md_workers)
         if self._resolve_broker_id() == "fubon" and config.mode == "enforce":
             from hft_platform.hotpath.assembly import HotpathBootRefused
 
@@ -521,6 +513,7 @@ class SystemBootstrapper:
         problems = hotpath_profile_problems(
             hotpath_mode=mode,
             order_mode=resolve_order_mode(),
+            hft_mode=os.getenv("HFT_MODE", ""),
             strategy_ids=[
                 str(getattr(s, "strategy_id", ""))
                 for s in strategies
@@ -955,6 +948,7 @@ class SystemBootstrapper:
 
         symbol_metadata = SymbolMetadata(symbols_path)
         price_scale_provider = SymbolMetadataPriceScaleProvider(symbol_metadata)
+        position_store.use_symbol_metadata(symbol_metadata)
 
         broker_id = self._resolve_broker_id()
         base_shioaji_cfg = dict(self.settings.get("shioaji", {}))

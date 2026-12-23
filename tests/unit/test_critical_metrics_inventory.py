@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.metrics_registry import new_metrics
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -186,9 +188,7 @@ def test_a_child_that_alerts_need_at_zero_is_checked_against_a_built_registry(in
 def test_the_closed_label_sets_alerts_read_through_increase_exist_at_zero_after_start(inventory):
     from prometheus_client import REGISTRY
 
-    from hft_platform.observability.metrics import MetricsRegistry
-
-    MetricsRegistry()
+    new_metrics()
     for name in ("feed_symbol_config_reload_total", "feed_resubscribe_total", "recorder_exec_drops_total"):
         spec = inventory["metrics"][name]["zero_children"]
         label = next(iter(spec[0]))

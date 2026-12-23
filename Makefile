@@ -4,9 +4,11 @@
 -include .env
 export
 
-.PHONY: dev feature-parity test test-all test-integration verify-ce3 coverage coverage-html arch-gate dependency-boundary test-assertion-check test-name-check test-quality-pattern-check test-collection-check test-hygiene-check test-file test-node shioaji-surface shioaji-surface-regen shioaji-diff shioaji-guard shioaji-watch shioaji-decision-evidence lint lint-fix format format-check typecheck check latency-gate-ci benchmark benchmark-baseline benchmark-compare start start-engine start-monitor start-maintenance stop logs swarm-start swarm-stop swarm-logs clean clean-all ci recorder-status wal-dlq-status wal-dlq-replay wal-dlq-replay-dry-run wal-manifest-tmp-cleanup drill-ck-down drill-wal-pressure drill-loader-lag wal-archive-cleanup soak-daily-report soak-weekly-report soak-canary-report deploy-drift-snapshot deploy-drift-check deploy-host-drift-check deploy-pre-sync-template release-channel-gate release-channel-promote release-converge-scan release-converge-clean release-converge release-converge-mvp release-first-ops-gate release-first-ops-promote release-readiness-check canary-snapshot canary-evaluate canary-auto reliability-monthly-pack ch-query-guard-check ch-query-guard-run ch-query-guard-suite env-vars-guard docs-contract-check feature-canary-report callback-latency-report incident-timeline history-repair research-init research-converge-tools research-clean research-audit research-audit-strict research-index research-optimize research research-run research-triage research-scaffold research-report research-fetch-paper research-search-papers research-paper-prototype research-record-paper research-summarize-paper research-check-paper-governance research-gen-synth-lob research-stamp-data-meta research-validate-data-meta research-export-l2-ticks research-validate-l2-ticks research-data-quality research-archive-sync research-hftbacktest monitor-remote experiment-gc experiment-gc-dry-run help rebuild-symbols-yaml pre-market-check post-market-check alert-test drill-recon-mismatch rollback-drill git-precheck git-postcheck git-session-check host-preflight
+.PHONY: dev feature-parity test test-all test-integration verify-ce3 coverage coverage-html arch-gate dependency-boundary test-assertion-check test-name-check test-quality-pattern-check test-collection-check test-hygiene-check test-file test-node shioaji-surface shioaji-surface-regen shioaji-diff shioaji-guard shioaji-watch shioaji-decision-evidence lint lint-fix format format-check typecheck check latency-gate-ci benchmark benchmark-baseline benchmark-compare start start-engine start-monitor start-maintenance stop logs swarm-start swarm-stop swarm-logs clean clean-all ci recorder-status wal-dlq-status wal-dlq-replay wal-dlq-replay-dry-run wal-manifest-tmp-cleanup drill-ck-down drill-wal-pressure drill-loader-lag wal-archive-cleanup soak-daily-report soak-weekly-report soak-canary-report deploy-drift-snapshot deploy-drift-check deploy-host-drift-check deploy-pre-sync-template release-channel-gate release-channel-promote release-readiness-check canary-snapshot canary-evaluate canary-auto reliability-monthly-pack ch-query-guard-check ch-query-guard-run ch-query-guard-suite env-vars-guard docs-contract-check feature-canary-report callback-latency-report incident-timeline history-repair research-init research-converge-tools research-clean research-audit research-audit-strict research-index research-optimize research research-run research-triage research-scaffold research-report research-fetch-paper research-search-papers research-paper-prototype research-record-paper research-summarize-paper research-check-paper-governance research-gen-synth-lob research-stamp-data-meta research-validate-data-meta research-export-l2-ticks research-validate-l2-ticks research-data-quality research-archive-sync research-hftbacktest monitor-remote experiment-gc experiment-gc-dry-run help rebuild-symbols-yaml pre-market-check post-market-check alert-test drill-recon-mismatch rollback-drill git-precheck git-postcheck git-session-check host-preflight
 
 PY ?= uv run python
+# Local runs print a summary and save the whole output; FULL=1 or CI prints everything (scripts/brief.py).
+BRIEF := python3 $(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/brief.py --
 
 # Default target
 .DEFAULT_GOAL := help
@@ -34,7 +36,7 @@ COVERAGE_PYTEST := flock --nonblock --verbose . uv run pytest
 # noise than signal — use `make test-file` / `make test-node` when you want to
 # watch an individual test.
 test: ## Run unit tests
-	$(COVERAGE_PYTEST) tests/unit -q --tb=short -n auto --dist worksteal
+	@$(BRIEF) $(COVERAGE_PYTEST) tests/unit -q --tb=short -n auto --dist worksteal
 
 test-all: ## Run all tests (unit + integration)
 	$(COVERAGE_PYTEST) tests/ -q --tb=short -n auto --dist worksteal
@@ -81,15 +83,20 @@ test-hygiene-check: test-assertion-check test-name-check test-quality-pattern-ch
 
 test-file: ## Run one test file without repository-wide coverage gate
 	@test -n "$(FILE)" || (echo "Usage: make test-file FILE=tests/unit/test_x.py" && exit 1)
-	uv run pytest --no-cov $(FILE) -q
+	@$(BRIEF) uv run pytest --no-cov $(FILE) -q
+
+.PHONY: test-changed
+test-changed: ## Run the unit tests that import what this branch changed: make test-changed [FILES="src/hft_platform/x.py"]
+	@tests=$$($(PY) scripts/select_tests.py $(FILES)) || exit $$?; \
+	test -n "$$tests" || { echo "no unit test imports the changed files"; exit 0; }; \
+	$(BRIEF) uv run pytest --no-cov -q --tb=short -n 8 --dist worksteal $$tests
 
 test-node: ## Run one pytest node without repository-wide coverage gate
 	@test -n "$(NODE)" || (echo "Usage: make test-node NODE=tests/unit/test_x.py::test_y" && exit 1)
-	uv run pytest --no-cov $(NODE) -q
+	@$(BRIEF) uv run pytest --no-cov $(NODE) -q
 
 # VERSIONS is overridable because the hardcoded list is why this was never
 # re-run: `make shioaji-watch` prints the exact invocation for whatever is new.
-SHIOAJI_VERSIONS ?= 1.2.9 1.3.3 1.5.3 1.5.5 1.5.6 1.5.7 1.7.0 1.7.1 1.7.2 1.7.3 1.7.4
 
 shioaji-watch: ## List PyPI shioaji releases newer than the pin (exit 1 if any awaits a decision)
 	$(PY) -m scripts.shioaji_api_diff watch --strict
@@ -98,13 +105,13 @@ shioaji-decision-evidence: ## Rebuild the pin-to-candidate diff each upgrade dec
 	$(PY) -m scripts.shioaji_api_diff decision-evidence
 
 shioaji-surface: ## Capture shioaji API surfaces across versions in throwaway /tmp venvs
-	$(PY) -m scripts.shioaji_api_diff orchestrate --versions $(or $(VERSIONS),$(SHIOAJI_VERSIONS)) --jobs 5
+	$(PY) -m scripts.shioaji_api_diff orchestrate $(if $(VERSIONS),--versions $(VERSIONS)) --jobs 5
 
 shioaji-surface-regen: ## Recapture the CURRENTLY-installed shioaji surface into its golden
 	$(PY) -m scripts.shioaji_api_diff guard-regen
 
 shioaji-diff: ## Build machine diffs + the human runbook (docs/runbooks/shioaji-version-diff.md)
-	$(PY) -m scripts.shioaji_api_diff report --versions $(or $(VERSIONS),$(SHIOAJI_VERSIONS))
+	$(PY) -m scripts.shioaji_api_diff report $(if $(VERSIONS),--versions $(VERSIONS))
 
 shioaji-guard: ## Run only the shioaji surface regression guard (no coverage gate)
 	uv run pytest --no-cov tests/unit/feed_adapter/shioaji/test_sdk_surface_golden.py -q
@@ -112,8 +119,16 @@ shioaji-guard: ## Run only the shioaji surface regression guard (no coverage gat
 test-collection-check: ## Verify zero test collection errors
 	$(PY) scripts/check_test_collection.py
 
+.PHONY: diff
+diff: ## Changed files with line counts, whole patch saved to a file: make diff [ARGS="origin/main..."]
+	@python3 scripts/brief.py --diff $(ARGS)
+
+.PHONY: replay
+replay: ## Print recorded orders from creation to end, no broker: make replay [ARGS="--day 2026-04-08 --at 09:30 --order 7"]
+	@uv run python scripts/replay_orders.py $(ARGS)
+
 lint: ## Run ruff linter
-	uv run ruff check src/ tests/
+	@$(BRIEF) uv run ruff check --output-format concise src/ tests/
 
 lint-fix: ## Run ruff linter with auto-fix
 	uv run ruff check --fix src/ tests/
@@ -122,15 +137,15 @@ format: ## Format code with ruff
 	uv run ruff format src/ tests/
 
 format-check: ## Check code formatting without changes
-	uv run ruff format --check src/ tests/
+	@$(BRIEF) uv run ruff format --check src/ tests/
 
 typecheck: ## Run mypy type checker
-	uv run mypy
-	uv run mypy --strict src/hft_platform/observability/metric_write.py src/hft_platform/gateway/dedup_snapshot.py src/hft_platform/execution/fill_validation.py
+	@$(BRIEF) uv run mypy
+	@$(BRIEF) uv run mypy --strict src/hft_platform/observability/metric_write.py src/hft_platform/gateway/dedup_snapshot.py src/hft_platform/execution/fill_validation.py
 
 discipline: ## Run AST-based discipline enforcement (HFT-* rules in scripts/check_discipline.py)
-	uv run python scripts/check_discipline.py --ci
-	uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_discipline_module_metrics.py tests/unit/test_discipline_thread_loops.py
+	@$(BRIEF) uv run python scripts/check_discipline.py --ci
+	@$(BRIEF) uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_discipline_module_metrics.py tests/unit/test_discipline_thread_loops.py
 
 discipline-strict: ## Run discipline enforcement in strict mode (warnings block too)
 	uv run python scripts/check_discipline.py --ci --strict
@@ -364,6 +379,11 @@ coverage-markdown: ## Print coverage summary in markdown-friendly text
 test-integration-ci: ## Run integration tests in CI mode (excluding slow markers)
 	uv run pytest tests/integration -v --tb=short -m "not slow" --no-cov
 
+.PHONY: q-hat-check
+q-hat-check: ## Re-derive the committed q_hat tables from the local raw ticks (research/data/q_hat_calibration, not in git)
+	@test -d research/data/q_hat_calibration || { echo "research/data/q_hat_calibration is missing: scripts/generate_q_hat_fixtures.py rebuilds it from ClickHouse"; exit 2; }
+	uv run pytest tests/integration/test_queue_calibration.py --no-cov -q
+
 test-clickhouse-writer-smoke: ## Smoke test ClickHouse writer roundtrip path
 	uv run pytest tests/system/test_clickhouse_writer.py::test_clickhouse_writer_roundtrip --no-cov -q
 
@@ -396,9 +416,9 @@ render-incident-timeline-json: ## Render incident timeline JSON from nightly_tra
 render-incident-timeline-md: ## Render incident timeline markdown from nightly_trace.jsonl
 	PYTHONPATH=src $(PY) scripts/render_incident_timeline.py nightly_trace.jsonl --format md --out diagnostics_timeline.md
 
-PIP_AUDIT_IGNORE := PYSEC-2026-4403 PYSEC-2026-4404 PYSEC-2026-4405 PYSEC-2026-4406
+PIP_AUDIT_IGNORE := PYSEC-2026-4403 PYSEC-2026-4404 PYSEC-2026-4405 PYSEC-2026-4406 CVE-2026-137940
 
-security-audit: ## Dependency security scan with pip-audit fallback to pip check (PIP_AUDIT_IGNORE: orjson 3.13.0 advisories with no fixed release, 2026-12-13)
+security-audit: ## Dependency security scan with pip-audit fallback to pip check (PIP_AUDIT_IGNORE: advisories with no fixed release: orjson 3.13.0, 2026-12-13; pillow 13.0.0, 2026-12-22)
 	@set -e; \
 	if uv run python -c "import pip_audit" >/dev/null 2>&1; then \
 		rc=0; uv run python -m pip_audit --progress-spinner off $(foreach id,$(PIP_AUDIT_IGNORE),--ignore-vuln $(id)) > audit-output.txt || rc=$$?; \
@@ -587,32 +607,6 @@ release-channel-gate: ## Evaluate canary->stable release gate using latest canar
 release-channel-promote: ## Apply stable promotion record when release gate passes
 	@if [ -z "$(CHANGE_ID)" ]; then \
 		echo "Usage: make release-channel-promote CHANGE_ID=CHG-YYYYMMDD-XX [ACTOR=ops]"; \
-		exit 2; \
-	fi
-	$(PY) scripts/release_channel_guard.py promote --project-root . --output-dir outputs/deploy_guard --soak-dir outputs/soak_reports --change-id "$(CHANGE_ID)" --min-trading-days 5 --max-report-age-hours 72 --actor "$${ACTOR:-ops}" --apply
-
-release-converge-scan: ## Generate deep inventory snapshot only (ls/tree/git/du) for release convergence
-	$(PY) scripts/release_converge.py --project-root . --output-dir outputs/release_converge --tree-depth "$${TREE_DEPTH:-3}" --skip-clean --skip-gate
-
-release-converge-clean: ## Deep clean caches/artifacts then run release gates (smoke: ruff + mypy)
-	$(PY) scripts/release_converge.py --project-root . --output-dir outputs/release_converge --tree-depth "$${TREE_DEPTH:-3}"
-
-release-converge: release-converge-clean ## Alias: converge repository to release-ready state
-
-release-converge-mvp: ## Aggressive MVP release convergence (full gate + minimal research sample + tracked report slimming). DRY RUN unless CONFIRM=yes; deleting a non-empty .wal/ or data/ also needs ALLOW_DELETE_WAL=1 / ALLOW_DELETE_DATA=1
-	@echo "release-converge-mvp: $(if $(filter yes,$(CONFIRM)),DELETING (CONFIRM=yes),DRY RUN - nothing is deleted; add CONFIRM=yes to run it for real)"
-	$(PY) scripts/release_converge.py --project-root . --output-dir outputs/release_converge --tree-depth "$${TREE_DEPTH:-3}" --cleanup-profile mvp_release --gate-profile full --tracked-slimming-profile root_reports_minimal --seed-minimal-sample $(if $(filter yes,$(CONFIRM)),,--dry-run) $(if $(filter 1,$(ALLOW_DELETE_WAL)),--allow-delete-wal,) $(if $(filter 1,$(ALLOW_DELETE_DATA)),--allow-delete-data,)
-
-release-first-ops-gate: ## First operational release gate (no cleanup; fail-closed)
-	@if [ -z "$(CHANGE_ID)" ]; then \
-		echo "Usage: HFT_ALPHA_AUDIT_ENABLED=1 make release-first-ops-gate CHANGE_ID=CHG-YYYYMMDD-XX [MONTH=YYYY-MM]"; \
-		exit 2; \
-	fi
-	$(PY) scripts/release_first_ops_gate.py --project-root . --output-dir outputs/release_first_ops --change-id "$(CHANGE_ID)" --month "$${MONTH:-$(shell date +%Y-%m)}" --tree-depth "$${TREE_DEPTH:-2}"
-
-release-first-ops-promote: release-first-ops-gate ## Promote stable only after first operational release gate passes
-	@if [ -z "$(CHANGE_ID)" ]; then \
-		echo "Usage: HFT_ALPHA_AUDIT_ENABLED=1 make release-first-ops-promote CHANGE_ID=CHG-YYYYMMDD-XX [ACTOR=ops]"; \
 		exit 2; \
 	fi
 	$(PY) scripts/release_channel_guard.py promote --project-root . --output-dir outputs/deploy_guard --soak-dir outputs/soak_reports --change-id "$(CHANGE_ID)" --min-trading-days 5 --max-report-age-hours 72 --actor "$${ACTOR:-ops}" --apply

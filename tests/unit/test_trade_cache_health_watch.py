@@ -23,6 +23,7 @@ from hft_platform.observability.metrics import (
 )
 from hft_platform.ops import trade_cache_health_watch
 from hft_platform.ops.trade_cache_health_watch import run_trade_cache_health_watch
+from tests.metrics_registry import reset_metrics
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -134,10 +135,10 @@ def test_bootstrap_schedules_the_watch_only_for_a_client_that_has_the_probe():
 
 @pytest.fixture
 def registry():
-    MetricsRegistry._instance = None
+    reset_metrics()
     created = MetricsRegistry.get()
     yield created
-    MetricsRegistry._instance = None
+    reset_metrics()
 
 
 def _samples(metric) -> dict[tuple[tuple[str, str], ...], float]:

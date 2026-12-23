@@ -30,3 +30,64 @@ protected_modules =
     hft_platform.testing
 allowed_importers =
     hft_platform.testing
+
+[importlinter:contract:risk-is-independent]
+name = risk imports neither order nor execution: a veto must not depend on what it vetoes. Share the type through hft_platform.contracts, or pass the value in
+type = forbidden
+source_modules =
+    hft_platform.risk
+forbidden_modules =
+    hft_platform.order
+    hft_platform.execution
+allow_indirect_imports = True
+
+[importlinter:contract:order-is-independent]
+name = order imports neither risk nor execution: it sends what risk approved and does not judge again. Take the decision as an argument, or share the type through hft_platform.contracts
+type = forbidden
+source_modules =
+    hft_platform.order
+forbidden_modules =
+    hft_platform.risk
+    hft_platform.execution
+allow_indirect_imports = True
+
+[importlinter:contract:execution-meets-order-and-risk-in-known-places]
+name = execution reaches order and risk only from the modules listed in .importlinter: a fill changes books, it does not place orders. Call through one of the listed modules
+type = forbidden
+source_modules =
+    hft_platform.execution
+forbidden_modules =
+    hft_platform.order
+    hft_platform.risk
+allow_indirect_imports = True
+ignored_imports =
+    hft_platform.execution.gateway -> hft_platform.order.adapter
+    hft_platform.execution.router -> hft_platform.risk.admission
+    hft_platform.execution.reconciliation -> hft_platform.risk.manual_latches
+    hft_platform.execution.reconciliation -> hft_platform.risk.storm_guard
+
+[importlinter:contract:strategies-only-emit-intents]
+name = strategies import neither order, risk, execution nor gateway: a strategy returns an OrderIntent and the risk gate decides. Emit an intent instead of calling the order path
+type = forbidden
+source_modules =
+    hft_platform.strategy
+    hft_platform.strategies
+forbidden_modules =
+    hft_platform.order
+    hft_platform.risk
+    hft_platform.execution
+    hft_platform.gateway
+allow_indirect_imports = True
+
+[importlinter:contract:recorder-only-records]
+name = recorder imports neither order, risk, execution, strategy nor gateway: recording must not be able to act on trading. Hand it a finished row or event
+type = forbidden
+source_modules =
+    hft_platform.recorder
+forbidden_modules =
+    hft_platform.order
+    hft_platform.risk
+    hft_platform.execution
+    hft_platform.strategy
+    hft_platform.gateway
+allow_indirect_imports = True

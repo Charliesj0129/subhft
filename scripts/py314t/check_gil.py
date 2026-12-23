@@ -57,6 +57,7 @@ RUNTIME_DEPS = (
 
 # Packages walked recursively (every module under them), in import order.
 ENGINE_PACKAGES = (
+    "hft_platform.hotpath",
     "hft_platform.risk",
     "hft_platform.execution",
     "hft_platform.feed_adapter.shioaji",

@@ -32,6 +32,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.metrics_registry import reset_metrics
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -180,10 +182,10 @@ def metrics():
     """A fresh MetricsRegistry so counter assertions start from the born-at-zero state."""
     from hft_platform.observability.metrics import MetricsRegistry
 
-    MetricsRegistry._instance = None
+    reset_metrics()
     registry = MetricsRegistry.get()
     yield registry
-    MetricsRegistry._instance = None
+    reset_metrics()
 
 
 def _dropped(registry: Any, channel: str) -> float:

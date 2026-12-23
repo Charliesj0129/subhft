@@ -162,6 +162,50 @@ class TestBuildServiceGraph:
         assert monitor is not None
         assert monitor._get_contract_multiplier is _mock_services["SymbolMetadata"].return_value.contract_multiplier
 
+    @pytest.mark.usefixtures("_sim_env")
+    def test_a_rolled_in_contract_is_booked_at_its_point_value(self, _mock_services: dict, tmp_path) -> None:
+        """A month only the universe roll knows must not realize PnL at multiplier 1.
+
+        THESHOW 2026-12-22: symbols.yaml ended at TMFK6, TMFA7 arrived through
+        the runtime overlay, and the position store priced it off its own copy
+        of the file, so the daily-loss stop counted price losses at a tenth.
+        """
+        from hft_platform.contracts.execution import FillEvent, Side
+        from hft_platform.execution.positions import PositionStore
+        from hft_platform.feed_adapter.normalizer import SymbolMetadata
+
+        symbols = tmp_path / "symbols.yaml"
+        symbols.write_text("symbols:\n- {code: TMFK6, exchange: FUT, point_value: 10, price_scale: 10000}\n")
+        metadata = SymbolMetadata(str(symbols))
+        store = PositionStore()
+        _mock_services["SymbolMetadata"].return_value = metadata
+        _mock_services["PositionStore"].return_value = store
+
+        _build_with_mocks()
+        metadata.apply_runtime_overlay(
+            [{"code": "TMFA7", "exchange": "FUT", "product_type": "future", "point_value": 10, "price_scale": 10000}]
+        )
+        for n, (side, price) in enumerate(((Side.BUY, 388_470_000), (Side.SELL, 387_470_000))):
+            store.on_fill(
+                FillEvent(
+                    fill_id=f"f{n}",
+                    account_id="acc",
+                    order_id=f"o{n}",
+                    strategy_id="R47_MAKER_TMF",
+                    symbol="TMFA7",
+                    side=side,
+                    qty=1,
+                    price=price,
+                    fee=0,
+                    tax=0,
+                    ingest_ts_ns=n + 1,
+                    match_ts_ns=n + 1,
+                )
+            )
+
+        # 100 points against, at 10 NTD per point, is -1000 NTD (x10000).
+        assert store.total_pnl == -10_000_000
+
     @pytest.mark.usefixtures("_sim_env", "_mock_services")
     def test_build_sim_default_broker_id_is_shioaji(self) -> None:
         registry = _build_with_mocks()

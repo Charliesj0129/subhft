@@ -390,7 +390,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         help=(
             "Glob pattern(s) relative to project root for runbook sources. "
-            "Defaults to docs/runbooks.md and docs/runbooks/*.md."
+            "Defaults to docs/runbooks/*.md."
         ),
     )
     parser.add_argument(
@@ -417,7 +417,7 @@ def main(argv: list[str] | None = None) -> int:
 
     project_root = Path(args.project_root).resolve()
     reference_doc = (project_root / args.reference_doc).resolve()
-    runbook_globs = args.runbook_glob or ["docs/runbooks.md", "docs/runbooks/*.md"]
+    runbook_globs = args.runbook_glob or ["docs/runbooks/*.md"]
     runbook_files = _glob_files(project_root, runbook_globs)
 
     payload = _evaluate_reference_guard(project_root, reference_doc, runbook_files)

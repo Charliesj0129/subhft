@@ -186,6 +186,18 @@ class PositionStore:
         self._total_realized_pnl_scaled: int = 0  # Sum across all positions
         self._evicted_realized_pnl_scaled: int = 0  # Accumulated PnL from evicted flat positions
 
+    def use_symbol_metadata(self, metadata: SymbolMetadata) -> None:
+        """Price positions off the platform's shared metadata instead of a private copy.
+
+        A private ``SymbolMetadata`` reads only ``symbols.yaml``, which nothing
+        keeps current; rolled contracts reach the shared instance alone. On
+        THESHOW 2026-12-22 the file ended at TMFK6, so TMFA7 fell back to a
+        multiplier of 1 and every gain and loss entered the daily stop at a
+        tenth of its size (fees, which come from the fee schedule, did not).
+        """
+        self.metadata = metadata
+        self.price_codec = PriceCodec(SymbolMetadataPriceScaleProvider(metadata))
+
     @property
     def total_pnl(self) -> int:
         """Total realized PnL across all positions (scaled int)."""
@@ -408,6 +420,18 @@ class PositionStore:
                     continue
                 total += int(rdata.get("net_qty", 0))
         return total
+
+    def net_qty_by_symbol(self) -> dict[str, int]:
+        """``net_qty_for_symbol(symbol)`` for every symbol held, read under one ``_fill_lock``."""
+        totals: dict[str, int] = {}
+        with self._fill_lock:
+            for pos in self.positions.values():
+                totals[pos.symbol] = totals.get(pos.symbol, 0) + int(pos.net_qty or 0)
+            for rkey, rdata in self._recovery_positions.items():
+                if isinstance(rdata, dict):
+                    symbol = rdata.get("symbol", rkey.rsplit(":", 1)[-1])
+                    totals[symbol] = totals.get(symbol, 0) + int(rdata.get("net_qty", 0))
+        return totals
 
     def _update_portfolio_aggregates(self, pnl_delta: int = 0) -> None:
         """Update portfolio-level PnL totals and high-watermark.

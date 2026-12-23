@@ -17,9 +17,9 @@ Categories (a finding names one):
 What it cannot see (so a clean report is not proof): a key read by a name built at run time with no
 literal prefix, a file loaded through a path assembled from environment variables, a key whose name is
 common enough to be spelled somewhere unrelated, and a rule file loaded by a Prometheus other than the
-one the compose files start. ``config/monitoring/`` (other than rule files), ``config/agent_system/`` and
-``config/symbols.examples/`` are not checked for unreferenced files: dashboards and provisioning are
-mounted as directories, agent prompts are not platform runtime, and the examples are copied by hand.
+one the compose files start. ``config/monitoring/`` (other than rule files) and
+``config/symbols.examples/`` are not checked for unreferenced files: dashboards are imported
+by hand, and the examples are copied by hand.
 Markdown files under ``config/`` are documentation and are not checked either.
 """
 
@@ -41,7 +41,7 @@ import yaml
 CATEGORIES = ("dead_config_key", "unreferenced_config_file", "rule_file_not_loaded")
 ENV_YAML_GLOB = "config/env/*/*.yaml"
 SRC_RELPATH = Path("src/hft_platform")
-UNREFERENCED_EXCLUDED_PREFIXES = ("config/monitoring/", "config/agent_system/", "config/symbols.examples/")
+UNREFERENCED_EXCLUDED_PREFIXES = ("config/monitoring/", "config/symbols.examples/")
 UNREFERENCED_EXCLUDED_SUFFIXES = (".md",)  # documentation is read by people, not loaded
 READER_ROOTS = ("src", "scripts", "research", "tests", ".github", "config")
 READER_FILES = ("Makefile", "Dockerfile", "pyproject.toml")

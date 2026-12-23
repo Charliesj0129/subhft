@@ -42,8 +42,9 @@ def test_active_hotpath_without_r47_is_refused(mode: str) -> None:
 @pytest.mark.parametrize(
     ("kwargs", "needle"),
     [
-        ({"hotpath_mode": "shadow", "order_mode": "sim", "md_workers": 2}, "HFT_MD_WORKERS"),
-        ({"hotpath_mode": "enforce", "order_mode": "sim"}, "needs HFT_ORDER_MODE=live"),
+        ({"hotpath_mode": "enforce", "order_mode": "sim"}, "needs HFT_MODE=sim"),
+        ({"hotpath_mode": "enforce", "order_mode": "sim", "hft_mode": "real"}, "needs HFT_MODE=sim"),
+        ({"hotpath_mode": "enforce", "order_mode": "sim", "hft_mode": "live"}, "needs HFT_MODE=sim"),
         ({"hotpath_mode": "enforce", "order_mode": "live", "broker": "fubon"}, "shioaji"),
         ({"hotpath_mode": "shadow", "order_mode": "bogus"}, "'bogus'"),
         ({"hotpath_mode": "turbo", "order_mode": "sim"}, "'turbo'"),
@@ -161,3 +162,18 @@ def test_bootstrap_with_hotpath_off_ignores_disabled_orders(monkeypatch: pytest.
     monkeypatch.setenv("HFT_HOTPATH_MODE", "off")
     monkeypatch.setenv("HFT_ORDER_MODE", "disabled")
     assert SystemBootstrapper({})._wire_hotpath(_runner(), MagicMock(), MagicMock(), MagicMock()) is None
+
+
+@pytest.mark.parametrize("mode", ["shadow", "enforce"])
+@pytest.mark.parametrize("workers", [1, 2, 4, 8])
+def test_sharded_market_data_is_allowed_with_an_active_hotpath(mode: str, workers: int) -> None:
+    problems = hotpath_profile_problems(
+        hotpath_mode=mode, order_mode="live", strategy_ids=R47, md_workers=workers, broker="shioaji"
+    )
+    assert problems == []
+
+
+def test_enforce_on_the_simulation_server_is_runnable() -> None:
+    """2026-12-21: enforce could only be exercised with real money. sim orders plus HFT_MODE=sim keep the
+    kernel's dispatch on Shioaji's simulation server, so that pairing is the one sim profile enforce accepts."""
+    assert hotpath_profile_problems(hotpath_mode="enforce", order_mode="sim", strategy_ids=R47, hft_mode="sim") == []

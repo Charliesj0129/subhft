@@ -99,6 +99,7 @@ jobs:
         run: |
           mapfile -t TEST_FILES < <(find tests -type f \( \
             -name 'test_ft_shared_state.py' -o \
+            -name 'test_ft_md_sharded_tap_seq.py' -o \
             -name 'test_jsonfast.py' -o \
             -name 'test_md_loop_ledger*.py' -o \
             -name 'test_gc_pause_bench.py' \) | sort)

@@ -10,7 +10,6 @@ config/
     strategies.yaml     # Strategy registry (full catalog)
     strategy_limits.yaml
     order_adapter.yaml
-    brokers/            # Broker-specific defaults (shioaji.yaml, fubon.yaml)
     fees/               # Fee schedule definitions
   env/                  # Environment-specific overrides (loaded after base)
     sim/main.yaml
@@ -20,10 +19,8 @@ config/
   clickhouse_*.xml      # ClickHouse server-side configs (mounted into Docker)
   symbols.yaml          # RUNTIME override — written by wizard/tools, used by live system
   strategies.yaml       # RUNTIME override — written by wizard/tools
-  order_adapter.yaml    # Legacy (unused) — base/order_adapter.yaml is canonical
   risk.yaml             # Runtime risk config
   watchlist.yaml        # Symbol watchlist for monitoring
-  watchlist_live.yaml   # Live trading watchlist
   settings.py           # Per-machine Python overrides (gitignored)
 ```
 

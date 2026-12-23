@@ -19,6 +19,13 @@ single-loop path processes them before its reset; the reset marker then clears t
 for those symbols. After a successful reconnect, queued inputs are drained (DATA-010 parity). A symbol always
 lands on the same worker and each outbox is FIFO, so per-symbol order is kept; cross-symbol order is
 not. Only the loop publishes to the bus, so ``single_writer`` stays on.
+
+Hot-path tap sequence. When the compiled hot path taps a quote on the broker thread, ``offer(raw, tap_seq)``
+queues the sequence with the quote; the owning worker sets it pending for its own normalizer around that one
+compute (the thread-local the single-loop path and TickDispatcher use), so the committed tick/bidask and the
+LOBStatsEvent carry it exactly as on the single-loop path. A symbol's quotes are tapped on one broker thread
+and land on one worker, so a symbol's tap sequences commit in tap order; across symbols they do not, which the
+R47 lockstep tolerates because it keys every decision by (tap sequence, symbol).
 """
 
 from __future__ import annotations
@@ -36,6 +43,7 @@ from structlog import get_logger
 
 from hft_platform.core import timebase
 from hft_platform.events import BidAskEvent, LOBStatsEvent, TickEvent
+from hft_platform.feed_adapter.normalizer import clear_pending_tap_seq, set_pending_tap_seq
 
 logger = get_logger("service.market_data.sharded")
 
@@ -52,6 +60,20 @@ R_FEATURE_META = 6  # (seq, source_ts_ns, local_ts_ns, quality_flags, last_updat
 R_EPOCH = 7
 
 _SHARD_CACHE_MAX_DEFAULT = 4096
+
+
+def _copy_live_deque(dq: deque[Any]) -> tuple[Any, ...]:
+    """Copy a deque another thread appends to or pops from, for introspection only.
+
+    tuple(deque) is atomic under the GIL but not on free-threaded 3.14t, where a concurrent append or popleft
+    raises 'deque mutated during iteration'; retry a few times, then report it empty for this read.
+    """
+    for _ in range(16):
+        try:
+            return tuple(dq)
+        except RuntimeError:
+            continue
+    return ()
 
 
 class MDWorkerCrashedError(RuntimeError):
@@ -91,8 +113,21 @@ class _ResetCmd:
         self.epoch = epoch
 
 
+class _Tapped:
+    """A quote the hot-path tap packed, queued with its tap sequence. Untapped quotes are queued bare."""
+
+    __slots__ = ("raw", "tap_seq")
+
+    def __init__(self, raw: Any, tap_seq: int) -> None:
+        self.raw = raw
+        self.tap_seq = tap_seq
+
+
 class ShardWorker:
-    """One worker's queues and worker-local state. Fields under 'worker-only' are written only by its thread."""
+    """One worker's queues and worker-local state. Fields under 'worker-only' are written only by its thread.
+
+    ``tapped_dropped`` counts tapped quotes dropped at admission: their kernel rows get no Python decision.
+    """
 
     __slots__ = (
         "idx",
@@ -104,6 +139,7 @@ class ShardWorker:
         "stopping",
         "offered",
         "dropped",
+        "tapped_dropped",
         "consecutive_drops",
         "floor",
         "thread",
@@ -126,6 +162,7 @@ class ShardWorker:
         self.stopping = False
         self.offered = 0
         self.dropped = 0
+        self.tapped_dropped = 0
         self.consecutive_drops = 0
         self.floor = 0  # reset generation, bumped by requesters under cond
         self.thread: threading.Thread | None = None
@@ -207,16 +244,23 @@ class ShardedMDPipeline:
                 self._shard_cache[symbol] = idx
         return idx
 
-    def offer(self, raw: Any) -> bool:
-        """Admit one raw message (broker thread). Never blocks; a full shard drops and counts."""
+    def offer(self, raw: Any, tap_seq: int = 0) -> bool:
+        """Admit one raw message (broker thread). Never blocks; a full shard drops and counts.
+
+        A positive ``tap_seq`` is the hot-path tap sequence of this quote; the worker stamps it on the events
+        it normalizes from this quote. Routing is by symbol only, never by whether the quote was tapped.
+        """
         w = self._workers[self.shard_of(self._symbol_of(raw))]
+        item = _Tapped(raw, tap_seq) if tap_seq > 0 else raw
         with w.cond:
             w.offered += 1
             if not self._admitting or len(w.inbox) >= w.capacity:
                 w.dropped += 1
                 w.consecutive_drops += 1
+                if tap_seq > 0:
+                    w.tapped_dropped += 1
                 return False
-            w.inbox.append(raw)
+            w.inbox.append(item)
             w.consecutive_drops = 0
             if w.waiting:
                 w.cond.notify()
@@ -255,14 +299,27 @@ class ShardedMDPipeline:
 
         Parity with the single-loop DATA-010 drain after a successful reconnect, which empties the
         whole raw_queue. Counted in ``stale_drained``; like that drain, not a raw-queue overflow drop.
+        Tapped quotes are dropped the same way, as the single-loop drain drops them.
+
+        The inbox is popped, never iterated: the worker pops without the lock, and iterating a deque another
+        thread mutates raises (on 3.14t, and on a GIL switch mid-iteration). Offers append under the lock, so
+        nothing new arrives meanwhile; an item the worker pops meanwhile is computed, not stale.
         """
         dropped = 0
         for w in self._workers:
             with w.cond:
-                kept = [x for x in w.inbox if type(x) is _ResetCmd]
-                dropped += len(w.inbox) - len(kept)
-                w.inbox.clear()
-                w.inbox.extend(kept)
+                inbox = w.inbox
+                kept: list[_ResetCmd] = []
+                while True:
+                    try:
+                        x = inbox.popleft()
+                    except IndexError:
+                        break
+                    if type(x) is _ResetCmd:
+                        kept.append(x)
+                    else:
+                        dropped += 1
+                inbox.extend(kept)
         self.stale_drained += dropped
         return dropped
 
@@ -327,10 +384,18 @@ class ShardedMDPipeline:
                 if w.stopping:
                     return
                 item = inbox.popleft()
-                if type(item) is _ResetCmd:
+                kind = type(item)
+                if kind is _ResetCmd:
                     self._apply_reset(w, item)
                 else:
-                    result = compute(item, w)
+                    if kind is _Tapped:
+                        set_pending_tap_seq(item.tap_seq)
+                        try:
+                            result = compute(item.raw, w)
+                        finally:
+                            clear_pending_tap_seq()
+                    else:
+                        result = compute(item, w)
                     if result is None:
                         w.rejected += 1
                         continue
@@ -423,17 +488,18 @@ class ShardedMDPipeline:
         return total, worst
 
     def stats(self) -> dict[str, int]:
-        offered = dropped = rejected = queued = pending = 0
+        offered = dropped = tapped_dropped = rejected = queued = pending = 0
         for w in self._workers:
             offered += w.offered
             dropped += w.dropped
+            tapped_dropped += w.tapped_dropped
             rejected += w.rejected
-            # tuple(deque) is one atomic copy; iterating the live deque races the worker's popleft.
-            queued += sum(1 for x in tuple(w.inbox) if type(x) is not _ResetCmd)
-            pending += sum(1 for r in tuple(w.outbox) if r[R_SYMBOL] is not _RESET_MARKER)
+            queued += sum(1 for x in _copy_live_deque(w.inbox) if type(x) is not _ResetCmd)
+            pending += sum(1 for r in _copy_live_deque(w.outbox) if r[R_SYMBOL] is not _RESET_MARKER)
         return {
             "offered": offered,
             "dropped": dropped,
+            "tapped_dropped": tapped_dropped,
             "rejected": rejected,
             "queued": queued,
             "pending_commit": pending,

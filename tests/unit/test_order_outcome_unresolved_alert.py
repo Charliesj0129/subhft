@@ -19,6 +19,7 @@ from pathlib import Path
 import yaml
 
 from hft_platform.observability.metrics import PAGED_PHANTOM_OUTCOMES, UNRESOLVED_PHANTOM_OUTCOMES, MetricsRegistry
+from tests.metrics_registry import reset_metrics
 
 _ROOT = Path(__file__).resolve().parents[2]
 _RULES = _ROOT / "config" / "monitoring" / "alerts" / "rules.yaml"
@@ -50,7 +51,7 @@ def test_a_cancel_pages_only_once_its_watch_gave_up() -> None:
 
 
 def test_registry_creates_the_gave_up_child_at_zero() -> None:
-    MetricsRegistry._instance = None
+    reset_metrics()
     try:
         counter = MetricsRegistry.get().cancel_unconfirmed_total
         samples = {
@@ -60,13 +61,13 @@ def test_registry_creates_the_gave_up_child_at_zero() -> None:
             if s.name.endswith("_total")
         }
     finally:
-        MetricsRegistry._instance = None
+        reset_metrics()
 
     assert samples.get("gave_up") == 0.0
 
 
 def test_registry_creates_each_unresolved_outcome_at_zero() -> None:
-    MetricsRegistry._instance = None
+    reset_metrics()
     try:
         counter = MetricsRegistry.get().phantom_bound_total
         samples = {
@@ -76,7 +77,7 @@ def test_registry_creates_each_unresolved_outcome_at_zero() -> None:
             if s.name.endswith("_total")
         }
     finally:
-        MetricsRegistry._instance = None
+        reset_metrics()
 
     assert {outcome: samples.get(outcome) for outcome in UNRESOLVED_PHANTOM_OUTCOMES} == dict.fromkeys(
         UNRESOLVED_PHANTOM_OUTCOMES, 0.0

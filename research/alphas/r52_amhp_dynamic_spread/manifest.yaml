@@ -131,6 +131,6 @@ platform_integration:
     halt_exempt: false
 
 # --- Provenance ---
-t1_artifact: "docs/alpha-research/round-1-hawkes-amhp/artifacts/t1_researcher_c1.md"
+t1_artifact: "docs/research/evidence/amhp_2024_t1_researcher_c1.md"
 t2_artifact: "docs/alpha-research/round-1-hawkes-amhp/artifacts/t2_devils_advocate_c1.md"
 da_verdict: "APPROVE-CONDITIONAL — T1=0 FAIL, T2=0 FAIL, 1 bright-line WARN (cost-drag 100%), 1 S6 WARN (γ_io/γ_us load-bearing)"

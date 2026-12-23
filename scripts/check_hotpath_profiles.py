@@ -30,7 +30,7 @@ from hft_platform.hotpath.profile_guard import (
     r47_pairable_ids,
 )
 
-KEYS = ("HFT_ORDER_MODE", "HFT_HOTPATH_MODE", "HFT_MD_WORKERS", "HFT_BROKER")
+KEYS = ("HFT_ORDER_MODE", "HFT_HOTPATH_MODE", "HFT_MD_WORKERS", "HFT_BROKER", "HFT_MODE")
 _EXPANSION = re.compile(r"^\$\{(?P<var>[A-Z0-9_]+)(?::?-(?P<default>[^}]*))?\}$")
 
 
@@ -95,18 +95,21 @@ def compose_findings(compose: Path, yaml_mode: str, ids: list[str]) -> list[str]
         hot_modes = _choices(env.get("HFT_HOTPATH_MODE"), (), yaml_mode)
         workers = _choices(env.get("HFT_MD_WORKERS"), (), "0")
         brokers = _choices(env.get("HFT_BROKER"), (), "shioaji")
+        hft_modes = _choices(env.get("HFT_MODE"), ("sim", "real", "live"), "")
         for hot in hot_modes:
             for order in _choices(env["HFT_ORDER_MODE"], ORDER_MODES, "sim"):
                 for worker in workers:
                     for broker in brokers:
-                        for problem in hotpath_profile_problems(
-                            hotpath_mode=hot,
-                            order_mode=order,
-                            strategy_ids=ids,
-                            md_workers=_int(worker),
-                            broker=broker,
-                        ):
-                            findings.append(f"{compose.name}:{name}: {problem}")
+                        for hft_mode in hft_modes:
+                            for problem in hotpath_profile_problems(
+                                hotpath_mode=hot,
+                                order_mode=order,
+                                strategy_ids=ids,
+                                md_workers=_int(worker),
+                                broker=broker,
+                                hft_mode=hft_mode,
+                            ):
+                                findings.append(f"{compose.name}:{name}: {problem}")
     return findings
 
 
@@ -157,6 +160,7 @@ def check(args: argparse.Namespace) -> list[str]:
             strategy_ids=ids,
             md_workers=_int(env.get("HFT_MD_WORKERS") or "0"),
             broker=env.get("HFT_BROKER") or "shioaji",
+            hft_mode=env.get("HFT_MODE") or "",
         ):
             findings.append(f"deployment environment: {problem}")
     return findings

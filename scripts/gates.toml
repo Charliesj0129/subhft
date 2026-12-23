@@ -54,6 +54,7 @@ ci = true
 [gate.discipline]
 script = "scripts/check_discipline.py"
 ci = true
+tests = ["tests/unit/test_discipline_messages.py"]
 
 [gate.discipline-hft]
 script = "scripts/check_discipline.py"
@@ -174,11 +175,6 @@ reason = "compares a deployment host against a snapshot"
 
 [gate.release-channel-gate]
 script = "scripts/release_channel_guard.py"
-ci = false
-reason = "release operation on a running deployment"
-
-[gate.release-first-ops-gate]
-script = "scripts/release_first_ops_gate.py"
 ci = false
 reason = "release operation on a running deployment"
 

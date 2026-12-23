@@ -15,6 +15,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from tests.metrics_registry import new_metrics
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -77,17 +79,13 @@ class TestValidStagesContainLobStages:
 
 class TestMetricsRegistryLobOnlyHistogram:
     def test_lob_only_latency_ns_attribute_exists(self) -> None:
-        from hft_platform.observability.metrics import MetricsRegistry
-
-        registry = MetricsRegistry()
+        registry = new_metrics()
         assert hasattr(registry, "lob_only_latency_ns")
 
     def test_lob_only_latency_ns_is_histogram(self) -> None:
         from prometheus_client import Histogram
 
-        from hft_platform.observability.metrics import MetricsRegistry
-
-        registry = MetricsRegistry()
+        registry = new_metrics()
         assert isinstance(registry.lob_only_latency_ns, Histogram)
 
 

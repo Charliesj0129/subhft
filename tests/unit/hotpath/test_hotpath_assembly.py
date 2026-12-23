@@ -283,28 +283,31 @@ def test_off_builds_nothing_in_wire_hotpath(monkeypatch: pytest.MonkeyPatch) -> 
     assert resolver.mock_calls == []
 
 
-def test_shadow_refuses_sharded_md_and_builds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_shadow_builds_with_sharded_md(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HFT_HOTPATH_MODE", "shadow")
     monkeypatch.setenv("HFT_MD_WORKERS", "2")
-    resolver = MagicMock()
-    builder = MagicMock(side_effect=AssertionError("sharded md must not build"))
+    sentinel = object()
+    builder = MagicMock(return_value=sentinel)
     with patch.object(asm, "build_hotpath_assembly", builder):
-        result = SystemBootstrapper({})._wire_hotpath(MagicMock(), resolver, MagicMock(), MagicMock())
-    assert result is None
-    builder.assert_not_called()
-    assert resolver.mock_calls == []
+        runner = SimpleNamespace(strategies=[_strategy()])
+        result = SystemBootstrapper({})._wire_hotpath(runner, MagicMock(), MagicMock(), MagicMock())
+    assert result is sentinel
+    builder.assert_called_once()
 
 
-def test_enforce_refuses_sharded_md_at_boot(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_enforce_with_sharded_md_is_not_refused_for_the_worker_count(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HFT_HOTPATH_MODE", "enforce")
     monkeypatch.setenv("HFT_MD_WORKERS", "2")
-    resolver = MagicMock()
-    builder = MagicMock(side_effect=AssertionError("sharded md must not build"))
+    monkeypatch.setenv("HFT_ORDER_MODE", "sim")
+    monkeypatch.delenv("HFT_MODE", raising=False)
+    builder = MagicMock(side_effect=AssertionError("an unpaired enforce profile must not build"))
     with patch.object(asm, "build_hotpath_assembly", builder):
-        with pytest.raises(HotpathBootRefused, match="HFT_MD_WORKERS"):
-            SystemBootstrapper({})._wire_hotpath(MagicMock(), resolver, MagicMock(), MagicMock())
+        runner = SimpleNamespace(strategies=[_strategy()])
+        with pytest.raises(HotpathBootRefused) as refused:
+            SystemBootstrapper({})._wire_hotpath(runner, MagicMock(), MagicMock(), MagicMock())
+    assert "HFT_MODE=sim" in str(refused.value)
+    assert "HFT_MD_WORKERS" not in str(refused.value)
     builder.assert_not_called()
-    resolver.add_hook.assert_not_called()
 
 
 def test_shadow_still_builds_when_md_is_not_sharded(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -380,7 +383,13 @@ def test_off_builds_nothing_in_full_bootstrap_build(tmp_path: Any, monkeypatch: 
             {"HFT_PENDING_LEDGER": "enforce", "HFT_ORDER_MODE": "sim"},
             ENFORCE_SETTINGS,
             ["R47_MAKER_TMF"],
-            "HFT_ORDER_MODE",
+            "HFT_MODE=sim",
+        ),
+        (
+            {"HFT_PENDING_LEDGER": "enforce", "HFT_ORDER_MODE": "sim", "HFT_MODE": "real"},
+            ENFORCE_SETTINGS,
+            ["R47_MAKER_TMF"],
+            "HFT_MODE=sim",
         ),
         (ENFORCE_ENV, {}, ["R47_MAKER_TMF"], "loop_id"),
         (ENFORCE_ENV, {"loop_id": "r48_txf_v1"}, ["R47_MAKER_TMF"], "loop_id"),
@@ -396,6 +405,36 @@ def test_enforce_refuses_boot_when_precondition_missing(
 
 def test_enforce_guards_pass_when_every_precondition_holds() -> None:
     assert check_enforce_guards(ENFORCE_SETTINGS, ["R47_MAKER_TMF"], ENFORCE_ENV) is None
+
+
+SIM_ENFORCE_ENV = {"HFT_PENDING_LEDGER": "enforce", "HFT_ORDER_MODE": "sim", "HFT_MODE": "sim"}
+
+
+def test_enforce_guards_pass_on_the_simulation_server() -> None:
+    client = SimpleNamespace(mode="simulation")
+    assert check_enforce_guards(ENFORCE_SETTINGS, ["R47_MAKER_TMF"], SIM_ENFORCE_ENV, order_client=client) is None
+
+
+def test_sim_enforce_refuses_an_order_client_on_a_real_session() -> None:
+    """HFT_MODE=sim is only what the environment claims; the client says which server it logged in to."""
+    client = SimpleNamespace(mode="real")
+    with pytest.raises(HotpathBootRefused, match="simulation session"):
+        check_enforce_guards(ENFORCE_SETTINGS, ["R47_MAKER_TMF"], SIM_ENFORCE_ENV, order_client=client)
+
+
+@pytest.mark.parametrize("client", [None, SimpleNamespace(), SimpleNamespace(mode=""), SimpleNamespace(mode="paper")])
+def test_sim_enforce_refuses_an_order_client_whose_session_is_unknown(client: Any) -> None:
+    """Fail closed: only a client that reports the simulation session may carry sim enforce dispatch."""
+    with pytest.raises(HotpathBootRefused, match="simulation session"):
+        check_enforce_guards(ENFORCE_SETTINGS, ["R47_MAKER_TMF"], SIM_ENFORCE_ENV, order_client=client)
+
+
+def test_sim_enforce_keeps_every_other_precondition() -> None:
+    env = {**SIM_ENFORCE_ENV, "HFT_PENDING_LEDGER": "off"}
+    with pytest.raises(HotpathBootRefused, match="HFT_PENDING_LEDGER"):
+        check_enforce_guards(ENFORCE_SETTINGS, ["R47_MAKER_TMF"], env)
+    with pytest.raises(HotpathBootRefused, match="live registry"):
+        check_enforce_guards(ENFORCE_SETTINGS, ["R47_MAKER_TMF", "OTHER"], SIM_ENFORCE_ENV)
 
 
 def test_enforce_refuses_boot_before_building_when_guard_fails(tmp_path: Any) -> None:

@@ -71,7 +71,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 若實測顯示大量舊循環累積，可用既有 `HFT_GC_GEN2_INTERVAL_TICKS=60` 縮短回收間隔；
 這會從每小時約 1 次完整停頓增加至約 60 次，不能保證降低由存活圖形主導的停頓。
 
-**Runbook 參考**: [Section 9 — Supervisor restart](../runbooks.md#9-service-task-crash-supervisor-restart)
+**Runbook 參考**: [quick-reference](../runbooks/quick-reference.md)
 
 ---
 
@@ -92,7 +92,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_FEED_SESSION_STALE_TAKEOVER_TTL_S` | `0` | >0 時，TTL 低於此值的 stale lease 可被清除並接管 | 0 = 停用（安全預設） |
 | `HFT_IMAGE` | `hft-platform:latest` | docker-compose 使用的 hft-engine image tag（`docker-compose.yml:13`） | 部署特定版本時設為 image:tag；rollback 時 `unset` 回 latest |
 
-**Runbook 參考**: [Section 12 — Redis Session Lease 衝突](../runbooks.md#12-redis-session-lease-衝突)
+**Runbook 參考**: [quick-reference](../runbooks/quick-reference.md)
 
 ---
 
@@ -110,7 +110,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 
 **告警**: `queue_depth[raw]` 持續 >90% 容量 → 消費者落後，考慮增大或優化消費者。
 
-**Runbook 參考**: [Section 6 — Queue Depth 爆增](../runbooks.md#6-queue-depth-爆增--event-loop-lag)
+**Runbook 參考**: [quick-reference](../runbooks/quick-reference.md)
 
 ---
 
@@ -145,7 +145,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_CH_MAX_CONCURRENT_INSERTS` | `6` | 同時進行 insert 的上限 | CH 不穩時先降至 1-2 |
 | `HFT_CH_INSERT_CHUNK_ROWS` | `0` | >0 時啟用 chunked insert（每批 row 數） | 大批次回補時可設 256/512 |
 
-**Runbook 參考**: [Section 4 — ClickHouse MEMORY_LIMIT_EXCEEDED](../runbooks.md#4-clickhouse-memory_limit_exceeded), [ch-mv-pressure-tuning](../runbooks/ch-mv-pressure-tuning.md)
+**Runbook 參考**: [ch-mv-pressure-tuning](../runbooks/ch-mv-pressure-tuning.md)
 
 ### 6.4 WAL Loader 運作
 
@@ -173,7 +173,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_CORRUPT_RETENTION_DAYS` | `30` | 損壞檔案保留天數 | — |
 | `HFT_TS_MAX_FUTURE_S` | `5` | 時間戳未來偏移容許（秒）；超過則拒絕 | — |
 
-**Runbook 參考**: [Section 5 — WAL 堆積](../runbooks.md#5-recorderwal-堆積), [Section 13 — WAL 磁碟滿](../runbooks.md#13-wal-磁碟滿diskpressurelevel--3)
+**Runbook 參考**: [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md)
 
 ### 6.6 WAL 磁碟壓力保護
 
@@ -191,7 +191,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 > （`recorder/disk_monitor.py`）使用，是唯一會真的**丟行情資料**的那組。調錯那組
 > 不會有任何效果，而且問題會照舊發生。
 
-**Runbook 參考**: [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md), [Section 13 — WAL 磁碟滿](../runbooks.md#13-wal-磁碟滿diskpressurelevel--3)
+**Runbook 參考**: [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md)
 
 ### 6.7 ClickHouse system log 容量取樣
 
@@ -235,7 +235,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 
 **Runbook 參考**: [feed-reconnect](../runbooks/feed-reconnect.md)
 
-**Runbook 參考**: [Section 1 — Feed Gap](../runbooks.md#1-feed-gap--無行情), [Section 2 — Shioaji API latency](../runbooks.md#2-shioaji-api-latency-激增), [Section 14 — Quote Schema 不符](../runbooks.md#14-quote-schema-不符version-mismatch), [shioaji-contract-refresh-operations](../runbooks/shioaji-contract-refresh-operations.md)
+**Runbook 參考**: [feed-reconnect](../runbooks/feed-reconnect.md), [quick-reference](../runbooks/quick-reference.md), [shioaji-contract-refresh-operations](../runbooks/shioaji-contract-refresh-operations.md)
 
 ---
 
@@ -347,10 +347,10 @@ Shadow deployment note:
 | `HFT_FAULT_CHECK_INTERVAL_MS` | `20` | 偵測間隔（毫秒，1 至 60000） | 越大負擔越小、偵測越慢 |
 | `HFT_FAULT_LOOP_STALL_MS` | `50` | event loop 多久沒有回應算停頓（毫秒，1 至 60000） | 加上偵測間隔須低於 100 ms |
 | `HFT_FAULT_EVIDENCE_DIR` | `outputs/fault_detections` | 每次偵測到故障就在這裡的當日 `YYYYMMDD.jsonl` 加一行，重啟後仍留著；單檔 10 MB 為上限 | 空字串、`0` 或 `off` = 不寫檔 |
-| `HFT_ALPHA_AUDIT_ENABLED` | `0` | `1` = 啟用 Alpha 審計模式（release gate 必須設置） | `release-first-ops-gate` 前必須設為 `1` |
+| `HFT_ALPHA_AUDIT_ENABLED` | `0` | `1` = 啟用 Alpha 審計模式：gate 與 promotion 稽核列寫入 ClickHouse `audit.*` | `0` = 不寫 |
 | `HFT_FRONT_MONTH_WATCH_S` | `60` | 近月一致性檢查間隔（秒）：行情是否訂到交易所規則的近月、各策略是否在近月；輸出 `front_month_*` gauge（`ops/front_month_watch.py`） | `0` = 停用（`FrontMonthWatchStalled` 會告警） |
 
-**Runbook 參考**: [Section 8 — 時間偏移](../runbooks.md#8-時間偏移--未來時間資料), [incident-diagnostics](../runbooks/incident-diagnostics.md)
+**Runbook 參考**: [quick-reference](../runbooks/quick-reference.md), [incident-diagnostics](../runbooks/incident-diagnostics.md)
 
 ---
 
@@ -411,7 +411,7 @@ Shadow deployment note:
 | `HFT_AUTO_RECOVERY_POLL_MS` | `1000` | 復原期間查詢快照的間隔（毫秒） | 下限 10 ms，上限為快照靜止窗口 |
 | `HFT_AUTO_RECOVERY_MAX_WAIT_MS` | `30000` | 單次復原等待快照穩定的時限（毫秒） | 至少 1000 ms，且不得小於快照靜止窗口的兩倍 |
 | `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS` | `60000` | 復原失敗後的重試間隔上限（毫秒） | 從 1000 ms 起逐次加倍，設定下限 1000 ms |
-| `HFT_AUTO_RECOVERY_QUERY_TIMEOUT_MS` | `15000` | 復原時單次查詢的逾時上限（毫秒） | 下限 1000 ms |
+| `HFT_AUTO_RECOVERY_QUERY_TIMEOUT_MS` | `25000` | 復原時單次查詢的逾時上限（毫秒）；需大於 Shioaji `list_open_orders` 最慢情況（兩個帳戶各 10 s） | 下限 1000 ms |
 | `HFT_STARTUP_RECON_ENABLED` | `1` | `1` = 啟動時與 broker 對帳，差異超過閾值則拒啟 | 維持 `1`；停用僅限 sim |
 | `HFT_STARTUP_RECON_QTY_THRESHOLD` | `10` | 股票部位差異容忍上限（股） | 高頻策略可調低 |
 | `HFT_STARTUP_RECON_FUTURES_QTY_THRESHOLD` | `2` | 期貨部位差異容忍上限（口） | 1 口策略可調至 `1` |
@@ -497,10 +497,10 @@ Slice B 引入 Maker 策略 backtest 的殘餘部位 MtM、佇列校準、成本
 
 | 症狀 | 優先檢查 | Runbook |
 |---|---|---|
-| Feed 停滯 | `HFT_QUOTE_NO_DATA_S`, `HFT_QUOTE_VERSION` | [Section 1](../runbooks.md#1-feed-gap--無行情) |
-| Redis 衝突 | `HFT_FEED_SESSION_OWNER_TTL_S`, `HFT_RUNTIME_INSTANCE_ID` | [Section 12](../runbooks.md#12-redis-session-lease-衝突) |
-| WAL 磁碟滿 | `HFT_ARCHIVE_RETENTION_DAYS`, `HFT_WAL_SIZE_CRITICAL_MB` | [Section 13](../runbooks.md#13-wal-磁碟滿diskpressurelevel--3) |
-| CH INSERT 失敗 | `HFT_INSERT_MAX_RETRIES`, `HFT_INSERT_BASE_DELAY_S` | [Section 4](../runbooks.md#4-clickhouse-memory_limit_exceeded) |
-| Queue 爆滿 | `HFT_RAW_QUEUE_SIZE`, `HFT_RECORDER_QUEUE_SIZE` | [Section 6](../runbooks.md#6-queue-depth-爆增--event-loop-lag) |
-| Supervisor 重啟風暴 | `HFT_TASK_RESTART_BACKOFF_MAX_S` | [Section 9](../runbooks.md#9-service-task-crash-supervisor-restart) |
-| Quote schema 不符 | `HFT_QUOTE_VERSION`, `HFT_QUOTE_VERSION_STRICT` | [Section 14](../runbooks.md#14-quote-schema-不符version-mismatch) |
+| Feed 停滯 | `HFT_QUOTE_NO_DATA_S`, `HFT_QUOTE_VERSION` | [feed-reconnect](../runbooks/feed-reconnect.md) |
+| Redis 衝突 | `HFT_FEED_SESSION_OWNER_TTL_S`, `HFT_RUNTIME_INSTANCE_ID` | [quick-reference](../runbooks/quick-reference.md) |
+| WAL 磁碟滿 | `HFT_ARCHIVE_RETENTION_DAYS`, `HFT_WAL_SIZE_CRITICAL_MB` | [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md) |
+| CH INSERT 失敗 | `HFT_INSERT_MAX_RETRIES`, `HFT_INSERT_BASE_DELAY_S` | [ch-mv-pressure-tuning](../runbooks/ch-mv-pressure-tuning.md) |
+| Queue 爆滿 | `HFT_RAW_QUEUE_SIZE`, `HFT_RECORDER_QUEUE_SIZE` | [quick-reference](../runbooks/quick-reference.md) |
+| Supervisor 重啟風暴 | `HFT_TASK_RESTART_BACKOFF_MAX_S` | [quick-reference](../runbooks/quick-reference.md) |
+| Quote schema 不符 | `HFT_QUOTE_VERSION`, `HFT_QUOTE_VERSION_STRICT` | [quick-reference](../runbooks/quick-reference.md) |

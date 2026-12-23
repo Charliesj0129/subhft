@@ -26,6 +26,7 @@ from hft_platform.order.adapter import OrderAdapter
 from hft_platform.risk.loss_exit import UNATTRIBUTED_STRATEGY_ID, LossExitController, OpenPosition
 from hft_platform.risk.validators import DailyLossLimitValidator, ExpiringContractValidator
 from hft_platform.services.system import HFTSystem
+from tests.metrics_registry import reset_metrics
 
 SCALE = 10_000
 TPE = dt.timezone(dt.timedelta(hours=8))
@@ -140,11 +141,11 @@ def test_an_unknown_basis_skips_only_the_position_loss_trigger():
 def test_loss_exit_counters_are_exported_after_the_registry_is_rebuilt():
     import hft_platform.risk.loss_exit  # noqa: F401  -- imported before the registry, as in main.py
 
-    MetricsRegistry._instance = None
+    reset_metrics()
     try:
         MetricsRegistry.get()
         text = generate_latest(REGISTRY).decode()
     finally:
-        MetricsRegistry._instance = None
+        reset_metrics()
     assert "# HELP loss_exit_orders_total" in text
     assert "# HELP loss_exit_unpriced_total" in text

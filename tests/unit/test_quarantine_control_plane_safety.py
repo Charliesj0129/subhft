@@ -238,24 +238,35 @@ def test_a_failed_durable_write_is_reported_without_taking_down_dispatch(
 # ---------------------------------------------------------------------------
 
 
-def test_the_payload_is_fsynced_before_the_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``os.replace`` orders nothing against the disk; the fsync does."""
+def _record_durability_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record this thread's fsync and rename order; journal threads other tests left running also call os.fsync."""
     from hft_platform.ops import runtime_state_store
 
     calls: list[str] = []
+    me = threading.get_ident()
     real_fsync = os.fsync
     real_replace = Path.replace
 
     def _fsync(fd: int) -> None:
-        calls.append("fsync")
+        if threading.get_ident() == me:
+            calls.append("fsync")
         real_fsync(fd)
 
     def _replace(self: Path, target: Any) -> Path:
-        calls.append("replace")
+        if threading.get_ident() == me:
+            calls.append("replace")
         return real_replace(self, target)
 
     monkeypatch.setattr(runtime_state_store.os, "fsync", _fsync)
     monkeypatch.setattr(Path, "replace", _replace)
+    return calls
+
+
+def test_the_payload_is_fsynced_before_the_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``os.replace`` orders nothing against the disk; the fsync does."""
+    from hft_platform.ops import runtime_state_store
+
+    calls = _record_durability_calls(monkeypatch)
 
     runtime_state_store._atomic_write(tmp_path / "runtime_state.json", {"platform": {}, "strategies": {}})
 
@@ -266,20 +277,7 @@ def test_the_directory_entry_is_fsynced_after_the_rename(tmp_path: Path, monkeyp
     """The rename is directory metadata and needs its own flush."""
     from hft_platform.ops import runtime_state_store
 
-    calls: list[str] = []
-    real_fsync = os.fsync
-    real_replace = Path.replace
-
-    def _fsync(fd: int) -> None:
-        calls.append("fsync")
-        real_fsync(fd)
-
-    def _replace(self: Path, target: Any) -> Path:
-        calls.append("replace")
-        return real_replace(self, target)
-
-    monkeypatch.setattr(runtime_state_store.os, "fsync", _fsync)
-    monkeypatch.setattr(Path, "replace", _replace)
+    calls = _record_durability_calls(monkeypatch)
 
     runtime_state_store._atomic_write(tmp_path / "runtime_state.json", {"platform": {}, "strategies": {}})
 
