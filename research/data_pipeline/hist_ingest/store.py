@@ -34,6 +34,7 @@ from .model import (
     SKIP_STATUSES,
     TAIPEI,
     KbarRow,
+    OptDailyRow,
     SourceError,
     TickRow,
     WatermarkRow,
@@ -49,6 +50,7 @@ TABLES = {
     TickRow: ("hft.hist_ticks", TickRow._fields),
     KbarRow: ("hft.hist_kbars", KbarRow._fields),
     WatermarkRow: ("hft.hist_ingest_watermark", WatermarkRow._fields),
+    OptDailyRow: ("hft.hist_opt_daily", OptDailyRow._fields),
 }
 _WATERMARK_SQL = (
     "SELECT trading_day, status FROM hft.hist_ingest_watermark FINAL "
