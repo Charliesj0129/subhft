@@ -237,3 +237,42 @@ crashed none in two runs and all tests passed. The new plugin holds the lock and
 it shows what followed the stall rather than its middle. Part 2 starts again from run 1: 5 runs per side, 60 copies per test and side,
 old and new in turn. After each run the exit code, the number of tests and the 12 copies are checked, and a bad run stops everything.
 Part 1 and the rules for reading are unchanged.
+
+### Result
+
+**Stopped early, after seeing results.** Part 2 ended with 3 of the planned 5 runs per side: the fourth run on the old side hung (over
+15 minutes at about 7% CPU, normally under 6), and the question had cost more time than it is worth. The cause of the hang was not looked for.
+The five void runs with the old plugin and the hung run are not counted.
+
+| Test | Old: failed / tries | New: failed / tries |
+|---|---|---|
+| `test_a_late_trade_is_bound_tracked_and_cancelled` | 0 / 41 | 0 / 41 |
+| `test_a_thread_other_than_the_timer_sleeps_for_real` | 0 / 41 | 0 / 41 |
+
+41 = 5 whole runs in part 1 and 3 runs with 12 copies in part 2. **Not decided by counting:** nothing here says that the branch broke these
+tests, and a rare failure is not excluded; a true rate of up to about 7% can show 0 of 41. Each failed once in the three runs before
+this comparison, all on the new side, so the weakness is real, but whether the old version has it was not seen.
+
+What the code says: both tests fail only when a whole test process stands still, for 2 seconds (timer) or about 5 (phantom). The branch
+adds no thread to the test processes. The plugin noted 4 stalls in the six complete runs, all 1.0 to 1.3 seconds: 2 on the new
+side while pytest was closing, 2 on the old side around `test_background_tasks_retained.py`. None was in code of this branch.
+
+Other failures in the 8 complete runs per side:
+
+| Test | Old | New |
+|---|---|---|
+| `test_ft_md_sharded_tap_seq.py::test_committed_events_carry_the_tap_sequence_in_per_symbol_order[4]` | 2 | 3 |
+| `test_unit01_fault_detector.py::test_benchmark_smoke_detects_every_injected_fault` | 2 | 0 |
+| `test_unit09_corrupt_replay.py::test_wal_batch_split_headers_count_each_section` | 0 | 1 |
+
+The last one was seen on the new side only, once; its cause was not looked for.
+
+Whole suite, same machine load, sides in turn, in seconds with start-up:
+
+| | Old | New |
+|---|---|---|
+| Part 1 | 375, 357, 347, 318, 403 (mean 360) | 301, 267, 251, 284, 306 (mean 282) |
+| Part 2 | 328, 356, 335 (mean 340) | 256, 265, 267 (mean 263) |
+
+So the branch saves about 22% of the whole suite under the same load. The 220 to 223 seconds above are pytest's own count on another
+occasion and must not be set against these.
