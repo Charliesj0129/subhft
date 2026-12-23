@@ -6,6 +6,10 @@ measured on this machine (20 cores, 29 GB, load 2 to 14) unless it says otherwis
 
 A tool that works is not yet a better agent. That needs a rerun of old tasks with a model, which has not been done.
 
+Undo steps name `f485f1a00`, the commit this branch starts from. Reverting a whole commit works for `0d9861eef` only; the others share files
+with later commits and conflict. Every undo step below was carried out alone in a scratch clone; the light checks, the tests of
+`make harness-check` and the tests of the parts it touches passed. The whole suite was not run after each. To drop everything, do not merge.
+
 ## A. Shorter waits, shorter output
 
 The same commands before and after. "Characters" is what lands in the context.
@@ -30,19 +34,25 @@ The same commands before and after. "Characters" is what lands in the context.
 - **Now:** the cache key is the code of the module and of every platform module it imports. It lives in `~/.cache/hft-numba` (2.4 MB, 60 entries kept).
 - **Also fixed for tests:** numba's own cache looks only at one file's time and size. With an inlined function in another module changed from +1 to +10, it still returned 2 instead of 11. A test covers this. Production still uses numba's own cache.
 - **Talk:** make the loop fast before automating it.
-- **Undo:** revert the commit. The directory can be deleted at any time.
+- **Undo:** `git rm tests/numba_cache.py tests/numba_cache_switch.py tests/unit/test_numba_cache.py`,
+  `git checkout f485f1a00 -- tests/unit/hotpath/_numba_warm.py`, and take `numba_cache_switch` out of `tests/conftest.py` (the import and
+  the `install()` line). `~/.cache/hft-numba` can be deleted at any time.
+- **Undo 1, 2 and 3 together:** `git checkout f485f1a00 -- tests/conftest.py tests/unit/hotpath/_numba_warm.py` and `git rm` the three
+  modules (`numba_cache` with `numba_cache_switch`, `fast_yaml`, `named_files`) with their three tests.
 
 ### 2. The C YAML parser in tests (`tests/fast_yaml.py`)
 
 - **Was:** 74% of the time of the risk tests was the Python YAML parser, reading `config/symbols.yaml` several times per engine.
 - **Now:** `yaml.safe_load` uses libyaml in tests. All 157 tracked YAML files read the same, value and type; errors keep their text.
-- **Undo:** remove `fast_yaml.install()` from `tests/conftest.py`.
+- **Undo:** take `fast_yaml` out of `tests/conftest.py` (the import and the `install()` line) and delete
+  `test_tests_use_the_fast_parser_where_it_is_available`. Keep the rest of its test file: `test_named_files.py` uses it.
 
 ### 3. Named files only (`tests/named_files.py`)
 
 - **Was:** pytest listed all of `tests/unit` once per file argument: 13 s for 54 files, in every worker.
 - **Now:** 1.6 s, same 960 tests.
-- **Undo:** remove the two hook lines from `tests/conftest.py`.
+- **Undo:** take `named_files` out of `tests/conftest.py` (the import and the two hook lines) and
+  `git rm tests/named_files.py tests/unit/test_named_files.py`.
 
 ### 4. `make test-changed` (`scripts/select_tests.py`)
 
@@ -87,7 +97,7 @@ python3 scripts/local_settings.py revert <checkout>
 - **Was:** 70 hand-written resets in 27 files, in several forms. Saving the old registry and putting it back leaves one that is not exported, and a later test in the same worker fails. One of two whole-suite runs failed this way. Running `test_module_collectors_exported.py` or `test_critical_metric_drivers.py` before the recorder test failed every time.
 - **Now:** `new_metrics()`, `reset_metrics()`, `stand_in_metrics(fake)`. All tests moved, 0 bypasses left, both orders pass, and `make test-quality-pattern-check` (already in CI) rejects six forms of bypass.
 - **Talk:** one entry point, then ban the way around it.
-- **Undo:** revert the commit.
+- **Undo:** `git revert 0d9861eef`; this commit reverts without a conflict.
 
 ### 9. Rule messages that say what, why and what instead
 
@@ -95,7 +105,11 @@ python3 scripts/local_settings.py revert <checkout>
 - **Now:** all 15 rule messages of `check_discipline.py` except the two that were already complete (O001, T001), and those of `check_suppressions`, `arch_conformance_gate`, `check_test_naming` and `check_test_assertions`. A test runs a violation of 13 rules and checks reason and remedy, and that the named helpers exist.
 - **New ones blocked first:** an `except` that drops an error without a trace (237), or a broad one in a core module that does not even log (66), blocks when a file has more of them than `scripts/silent_except_baseline.json` allows. The 303 old ones stay as advice. A broad `except` that logs is still allowed, because rule T001 demands one in thread loops.
 - **Not cleaned:** the old 303 are in trading code, so removing them can change behaviour.
-- **Undo:** drop `HFT-D004` from `_BLOCKING_RULES` for the block; revert the commit for the texts.
+- **Undo the block only:** delete the line `"HFT-D004",` from `_BLOCKING_RULES` and the test
+  `test_one_silent_except_more_than_the_baseline_blocks`.
+- **Undo all of it:** `git rm scripts/silent_except_baseline.json tests/unit/test_discipline_messages.py` and `git checkout f485f1a00 --`
+  `scripts/check_discipline.py scripts/arch_conformance_gate.py scripts/check_suppressions.py scripts/check_test_assertions.py`
+  `scripts/check_test_naming.py scripts/gates.toml scripts/ratchet_baselines.toml`.
 - **Talk:** a lint message is the instruction the agent reads at the right moment; block new cases first, then clean.
 
 ### 10. Import borders between order, risk and execution (`.importlinter`)
@@ -112,7 +126,7 @@ Direct imports today, function-level ones included:
 
 - **Now:** five more contracts keep exactly this picture; nothing was loosened. Each name says why and what to do. Adding one forbidden import per contract broke that contract and no other.
 - **Left open:** order and risk still meet through `gateway`, which imports both. Splitting that is a design change in trading code, not done here.
-- **Undo:** remove the contract blocks.
+- **Undo:** `git checkout f485f1a00 -- .importlinter`.
 
 ### 11. `CLAUDE.md`: what "annotation" meant
 
@@ -146,7 +160,7 @@ None of the three is shown to help an agent yet. That needs the paid rerun; a to
 - **Now:** one page, six stages: entry, tests to run first, how to look. `make agent-docs-check` (part of `make check` and CI)
   fails when a path is gone, and when a class, method or metric named on the page is no longer defined in its file.
   `AGENTS.md` does not mention it.
-- **Undo:** delete the page; the check skips a missing page.
+- **Undo:** `git rm -r docs/feature-map.md docs/agent-harness/candidate-skills`. The candidate steps name the page, so they go with it.
 - **Talk:** a map, not a manual; a feature map the agent can start from.
 
 ### 13. `make replay` (`scripts/replay_orders.py`)
@@ -161,7 +175,8 @@ None of the three is shown to help an agent yet. That needs the paid rerun; a to
   rows in the file; a folder named sealed is refused.
 - **Limits:** the fill rule is simple (price reached), so it says nothing about profit. Gateway, StormGuard's feed watch,
   reconciliation and recorder do not run.
-- **Undo:** remove the target and the script.
+- **Undo:** `git rm scripts/replay_orders.py tests/unit/test_replay_orders.py`, remove the `replay` target from the `Makefile` and the
+  `[[deferred]]` entry for its test from `scripts/critical_tests.toml`.
 - **Talk:** give the agent a way to run the thing and look.
 
 ### 14. Bug-fix steps (`docs/agent-harness/candidate-skills/fix-bug/SKILL.md`)
