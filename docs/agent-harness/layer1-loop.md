@@ -135,3 +135,47 @@ For the owner to decide, markers today:
 | c. After b, forbid any new marker | raise `check_suppressions.py` to count all markers, and cover `tests` | about 80 `type: ignore` in `src` stay on the list; a test that passes a wrong type on purpose needs `cast` |
 
 Recommended: b, at a moment with few open branches, then c.
+
+## C. Seeing the program run
+
+None of the three is shown to help an agent yet. That needs the paid rerun; a tool that does not help there goes.
+
+### 12. Feature map (`docs/feature-map.md`)
+
+- **Was:** entries, tests and metrics of a stage were spread over `docs/architecture/pipeline-chains.md` and 30 module pages.
+- **Now:** one page, six stages: entry, tests to run first, how to look. `make agent-docs-check` (part of `make check` and CI)
+  fails when a path is gone, and when a class, method or metric named on the page is no longer defined in its file.
+  `AGENTS.md` has one line that points to it.
+- **Undo:** delete the page and its line in `AGENTS.md`; the check skips a missing page.
+- **Talk:** a map, not a manual; a feature map the agent can start from.
+
+### 13. `make replay` (`scripts/replay_orders.py`)
+
+- **What existed:** `hft run --mode replay` compares intents with recorded live ones and stops before risk; `shadow_runner` turns
+  intents into commands and stops there; `test_risk_order_execution_pipeline.py` wires risk, order and fill for one hand-made
+  order. None shows an order from creation to end, so this command uses the wiring of that test with recorded quotes.
+- **Now:** ten recorded minutes in 4.6 s (100 orders), the same bytes on every run. Each order prints as strategy, risk, broker,
+  cancel or fill, position. The real strategy runner, risk engine, order adapter, router and position store run; time is the
+  time of the recording; the broker is a class in the script, so nothing can log in or be sent.
+- **Data:** recordings under `research/data/raw`. Anything from 2026-11-06 13:45 on is refused, by the date asked for and by the
+  rows in the file; a folder named sealed is refused.
+- **Limits:** the fill rule is simple (price reached), so it says nothing about profit. Gateway, StormGuard's feed watch,
+  reconciliation and recorder do not run.
+- **Undo:** remove the target and the script.
+- **Talk:** give the agent a way to run the thing and look.
+
+### 14. Bug-fix steps (`docs/agent-harness/candidate-skills/fix-bug/SKILL.md`)
+
+- **Why:** in the studied fixes the common miss was the same fault in a sibling place. The steps are: the broken rule, every caller,
+  writer and exit in a table, a failing test per broken row, the fix, the table again, output pasted.
+- **Not active:** the repository allows a project skill only with an ablation record that kept it
+  (`tests/unit/test_check_agent_docs_absent_text.py`). The file therefore sits outside `.agent/skills` until the rerun.
+- **To try it in one checkout** (not committed; `make harness-check` fails there while it is installed):
+
+      mkdir -p .agent/skills .agents
+      cp -r docs/agent-harness/candidate-skills/fix-bug .agent/skills/
+      ln -s ../.agent/skills .claude/skills
+      ln -s ../.agent/skills .agents/skills
+
+- **Undo there:** `rm .claude/skills .agents/skills && rm -r .agent/skills/fix-bug`.
+- **Talk:** correct once, then write it down where it is loaded only when needed.

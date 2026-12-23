@@ -169,3 +169,38 @@ def test_stale_baseline_entry_warns_but_passes(tmp_path: Path, capsys) -> None:
     out = capsys.readouterr().out
     assert "stale known-drift entry" in out
     assert "path docs/long-since-fixed.md" in out
+
+
+def _with_map(root: Path, cell: str) -> Path:
+    (root / "src/hft_platform/observability").mkdir(parents=True)
+    (root / "src/hft_platform/observability/metrics.py").write_text("self.fills_total = 1\n", encoding="utf-8")
+    (root / "src/engine.py").write_text("class Engine:\n    def run(self): ...\n", encoding="utf-8")
+    (root / "docs/feature-map.md").write_text(f"| Risk | {cell} |\n", encoding="utf-8")
+    return root
+
+
+def test_feature_map_accepts_names_that_exist(tmp_path: Path) -> None:
+    root = _with_map(_make_repo(tmp_path), "`src/engine.py::Engine.run` | `::fills_total`")
+
+    assert _run(root) == 0
+
+
+def test_feature_map_reports_a_renamed_method(tmp_path: Path, capsys) -> None:
+    root = _with_map(_make_repo(tmp_path), "`src/engine.py::Engine.start`")
+
+    assert _run(root) == 1
+    assert "`start` is not defined in src/engine.py" in capsys.readouterr().out
+
+
+def test_feature_map_reports_a_metric_that_is_gone(tmp_path: Path, capsys) -> None:
+    root = _with_map(_make_repo(tmp_path), "`::orders_total`")
+
+    assert _run(root) == 1
+    assert "`orders_total` is not defined" in capsys.readouterr().out
+
+
+def test_feature_map_reports_a_file_that_moved(tmp_path: Path, capsys) -> None:
+    root = _with_map(_make_repo(tmp_path), "`src/moved.py::Engine`")
+
+    assert _run(root) == 1
+    assert "`src/moved.py` does not exist" in capsys.readouterr().out

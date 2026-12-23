@@ -13,6 +13,10 @@ Usage:
 
     # Strict mode (fail on WARNING+)
     python scripts/check_discipline.py --ci --strict
+
+Errors dropped without a trace are every D001, and a D003 in a core module that does not even log. The old
+ones are counted per rule and file in SILENT_BASELINE; one more than that blocks as D004. The baseline may only
+fall (scripts/ratchet_baselines.toml).
 """
 
 from __future__ import annotations
@@ -1533,9 +1537,6 @@ _SEVERITY_COLORS = {
 _RESET = "\033[0m"
 
 
-# Errors dropped without a trace: every D001, and a D003 in a core module that does not even log. The old ones are
-# counted per rule and file in SILENT_BASELINE; one more than that blocks. The baseline may only fall
-# (scripts/ratchet_baselines.toml).
 SILENT_BASELINE = Path(__file__).resolve().parent / "silent_except_baseline.json"
 
 

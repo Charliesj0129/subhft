@@ -123,6 +123,10 @@ test-collection-check: ## Verify zero test collection errors
 diff: ## Changed files with line counts, whole patch saved to a file: make diff [ARGS="origin/main..."]
 	@python3 scripts/brief.py --diff $(ARGS)
 
+.PHONY: replay
+replay: ## Print recorded orders from creation to end, no broker: make replay [ARGS="--day 2026-04-08 --at 09:30 --order 7"]
+	@uv run python scripts/replay_orders.py $(ARGS)
+
 lint: ## Run ruff linter
 	@$(BRIEF) uv run ruff check --output-format concise src/ tests/
 
