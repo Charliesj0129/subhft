@@ -8,7 +8,7 @@ Verifies:
 
 import asyncio
 from dataclasses import dataclass
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from hft_platform.contracts.strategy import (
     TIF,
@@ -89,7 +89,7 @@ def _make_reduce_only_controller() -> MagicMock:
     ctrl.reduce_only_active = True
     # allow_intent returns False for NEW orders that open risk
     ctrl.allow_intent = MagicMock(return_value=False)
-    ctrl.reference_available_net_qty = MagicMock(return_value=None)
+    ctrl.reference_net_qty_after_fills = MagicMock(return_value=None)
     return ctrl
 
 
@@ -127,16 +127,14 @@ def test_new_open_blocked_by_platform_degrade(tmp_path):
     adapter = _make_adapter(tmp_path)
     ctrl = _make_reduce_only_controller()
     # Simulate no net position so the intent opens risk
-    ctrl.reference_available_net_qty = MagicMock(return_value=0)
+    ctrl.reference_net_qty_after_fills = MagicMock(return_value=0)
     ctrl.allow_intent = MagicMock(return_value=False)
     adapter.platform_degrade_controller = ctrl
     adapter.position_store = None  # no local position store
 
     intent = _make_intent(intent_type=IntentType.NEW, side=Side.BUY, qty=1)
     # _platform_reduce_only_new_order_allowed is called for NEW in reduce-only
-    # We mock _available_close_capacity to return 0
-    with patch.object(adapter, "_available_close_capacity", return_value=0):
-        result = adapter._platform_degrade_allows(intent)
+    result = adapter._platform_degrade_allows(intent)
 
     assert result is False, "NEW order opening risk should be blocked in reduce-only mode"
 

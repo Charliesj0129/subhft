@@ -112,7 +112,7 @@ def _arm(oa, guard: str) -> None:
     elif guard == "platform_reduce_only":
         controller = MagicMock()
         controller.reduce_only_active = True
-        controller.reference_available_net_qty.return_value = 0
+        controller.reference_net_qty_after_fills.return_value = 0
         oa.platform_degrade_controller = controller
     elif guard == "order_mode_disabled":
         oa._order_mode = "disabled"

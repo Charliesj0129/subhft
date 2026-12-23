@@ -576,7 +576,7 @@ def test_the_unverifiable_reason_is_reported_and_auto_recoverable():
 async def test_an_untrusted_cycle_still_refreshes_the_reduce_only_reference_map():
     """Skipping the DECISIONS must not freeze the exposure estimate.
 
-    `reference_available_net_qty` is what reduce-only enforcement asks to decide
+    `reference_net_qty_after_fills` is what reduce-only enforcement asks to decide
     whether an order actually reduces a position (order/adapter.py). A cycle
     that returned before `update_reference_positions` froze that map at the last
     trusted sample, so during exactly the outage that triggers reduce-only, the
