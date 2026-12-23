@@ -27,7 +27,10 @@ COMPILE_TIMEOUT_S = 1200.0
 LOCK_TIMEOUT_S = COMPILE_TIMEOUT_S + 120.0
 LOCK_POLL_S = 0.25
 ERROR_TAIL_CHARS = 2000
-WARM_COMMAND = "from tests.unit.hotpath._r47_lockstep import warm_kernels; warm_kernels()"
+WARM_COMMAND = (
+    "from tests import numba_cache_switch; numba_cache_switch.install(); "
+    "from tests.unit.hotpath._r47_lockstep import warm_kernels; warm_kernels()"
+)
 
 
 class WarmUpError(RuntimeError):
@@ -35,7 +38,7 @@ class WarmUpError(RuntimeError):
 
 
 def cache_dir() -> Path:
-    """Directory numba writes the hot-path kernels to: __pycache__ next to the source, or NUMBA_CACHE_DIR."""
+    """Directory numba writes the hot-path kernels to: the shared test cache (tests/numba_cache.py), or NUMBA_CACHE_DIR."""
     return Path(ring_claim.stats.cache_path)
 
 
