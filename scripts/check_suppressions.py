@@ -50,7 +50,10 @@ def main(argv: list[str] | None = None) -> int:
     base = json.loads(args.baseline.read_text()) if args.baseline.exists() else {}
     grew = {f: (n, base.get(f, 0)) for f, n in current.items() if n > base.get(f, 0)}
     for f, (n, b) in sorted(grew.items()):
-        print(f"{f}: {n} reasonless suppressions (baseline {b}); add a reason after the code list")
+        print(
+            f"{f}: {n} noqa/type-ignore markers without a reason, {b} allowed. A marker without one hides the finding and "
+            "why it was accepted. Fix the cause; if that is not possible write '# noqa: E402 - <reason>'"
+        )
     shrunk = sorted(f for f, b in base.items() if current.get(f, 0) < b)
     if shrunk:
         print(f"suppressions: {len(shrunk)} file(s) below baseline; run --update-baseline to lock the gain")
