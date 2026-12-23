@@ -5265,9 +5265,45 @@ class OrderAdapter:
         controller = getattr(self, "platform_degrade_controller", None)
         reference_capacity = 0
         if controller is not None:
-            reference_net = controller.reference_available_net_qty(intent.symbol)
-            reference_capacity = self._close_capacity(reference_net or 0, intent.side)
+            reference_capacity = self._reference_close_capacity(controller, intent.symbol, intent.side)
         return int(intent.qty) <= max(local_capacity, reference_capacity)
+
+    def _reference_close_capacity(self, controller: Any, symbol: str, side: Side) -> int:
+        """What the reconciled position still leaves to close.
+
+        The controller only reserves closes admitted while reduce-only is
+        active, and its position is as old as the last reconciliation. A close
+        sent before the mode was entered, or filled since that sample, has to be
+        taken off here or it could be closed twice, through zero. A close that is
+        both reserved and working is counted once.
+        """
+        available = self._close_capacity(controller.reference_available_net_qty(symbol) or 0, side)
+        if available <= 0:
+            return 0
+        return min(available, self._unclaimed_reference_qty(controller, symbol, side))
+
+    def _unclaimed_reference_qty(self, controller: Any, symbol: str, side: Side) -> int:
+        current_net = controller.reference_net_after_local_change(
+            symbol, self._platform_net_position_for_symbol(symbol)
+        )
+        unclaimed = self._close_capacity(current_net or 0, side) - self._pending_close_qty(symbol, side)
+        return max(0, unclaimed)
+
+    def _reduce_only_refuses_send(self, intent: OrderIntent) -> bool:
+        """Repeat the reduce-only check as the order is about to be registered and sent.
+
+        A queued order is in no table yet, so two closes queued together both
+        pass the entry gate, as does an opening order queued before the mode was
+        entered. Reservations are left out: this order holds one itself.
+        """
+        controller = getattr(self, "platform_degrade_controller", None)
+        if controller is None or not getattr(controller, "reduce_only_active", False):
+            return False
+        capacity = max(
+            self._available_close_capacity(intent.symbol, intent.side),
+            self._unclaimed_reference_qty(controller, intent.symbol, intent.side),
+        )
+        return int(intent.qty) > capacity
 
     def _intent_opens_risk(self, intent: OrderIntent) -> bool:
         if intent.intent_type != IntentType.NEW:
@@ -5315,13 +5351,32 @@ class OrderAdapter:
     def _pending_close_qty(self, symbol: str, side: Side) -> int:
         """Count pending close qty for symbol/side.
 
+        The platform's own record of the order comes first: it exists while the
+        order is still being sent, and it names the platform symbol rather than
+        the broker's contract code. The broker object is read only without one.
+        A FORCE_FLAT sends the whole net position, not its intent's qty.
+
         Safe to iterate live_orders directly: asyncio is single-threaded and
         this method contains no await points, so no other coroutine can mutate
         live_orders during execution.
         """
+        intents = getattr(self, "_live_order_intents", None) or {}
         pending_qty = 0
-        for trade in self.live_orders.values():
-            if trade is _PENDING_SENTINEL or trade is _TERMINAL_BEFORE_REGISTERED:
+        for order_key, trade in self.live_orders.items():
+            if trade is _TERMINAL_BEFORE_REGISTERED:
+                continue
+            tracked = intents.get(order_key)
+            if tracked is not None:
+                intent, placed_side = tracked
+                if intent.symbol != symbol or placed_side != side:
+                    continue
+                qty = int(intent.qty)
+                if intent.intent_type == IntentType.FORCE_FLAT:
+                    sent = 0 if trade is _PENDING_SENTINEL else self._live_order_qty(trade)
+                    qty = sent or abs(self._platform_net_position_for_symbol(symbol))
+                pending_qty += max(0, qty - self.filled_qty_for(order_key))
+                continue
+            if trade is _PENDING_SENTINEL:
                 continue
             if self._live_order_symbol(trade) != symbol:
                 continue
@@ -5330,30 +5385,31 @@ class OrderAdapter:
             pending_qty += self._live_order_qty(trade)
         return pending_qty
 
-    @staticmethod
-    def _live_order_symbol(trade: Any) -> str:
-        if isinstance(trade, dict):
-            return str(trade.get("contract_code") or trade.get("symbol") or "")
-        return str(getattr(trade, "contract_code", "") or getattr(trade, "symbol", ""))
+    @classmethod
+    def _live_order_field(cls, trade: Any, part: str, nested: str, *flat: str) -> Any:
+        """Read a flat status dict, or an SDK Trade, which nests the field under ``part``."""
+        for name in flat:
+            value = cls._sdk_field(trade, name)
+            if value:
+                return value
+        return cls._sdk_field(cls._sdk_field(trade, part), nested)
 
-    @staticmethod
-    def _live_order_side(trade: Any) -> Side | None:
-        raw = ""
-        if isinstance(trade, dict):
-            raw = str(trade.get("action") or trade.get("side") or "").upper()
-        else:
-            raw = str(getattr(trade, "action", "") or getattr(trade, "side", "")).upper()
+    @classmethod
+    def _live_order_symbol(cls, trade: Any) -> str:
+        return str(cls._live_order_field(trade, "contract", "code", "contract_code", "symbol") or "")
+
+    @classmethod
+    def _live_order_side(cls, trade: Any) -> Side | None:
+        raw = str(cls._live_order_field(trade, "order", "action", "action", "side") or "").upper()
         if raw in {"SELL", "ACTION.SELL", "1"}:
             return Side.SELL
         if raw in {"BUY", "ACTION.BUY", "0"}:
             return Side.BUY
         return None
 
-    @staticmethod
-    def _live_order_qty(trade: Any) -> int:
-        if isinstance(trade, dict):
-            return int(trade.get("qty", 0) or 0)
-        return int(getattr(trade, "qty", 0) or 0)
+    @classmethod
+    def _live_order_qty(cls, trade: Any) -> int:
+        return int(cls._live_order_field(trade, "order", "quantity", "qty") or 0)
 
     def _platform_net_position_for_symbol(self, symbol: str) -> int:
         """The platform's whole net holding in *symbol*, recovered lots included.
@@ -5594,6 +5650,17 @@ class OrderAdapter:
                         "order_token_unavailable",
                     )
                     self._resolve_gateway_reservation(cmd, "order_token_unavailable")
+                    return False
+
+                if self._reduce_only_refuses_send(intent):
+                    self.metrics.order_reject_total.inc()
+                    await self._reject_before_dispatch(
+                        intent,
+                        RejectionReason.PLATFORM_REDUCE_ONLY,
+                        "Platform is in reduce-only mode",
+                        "platform_reduce_only",
+                    )
+                    self._resolve_gateway_reservation(cmd, "platform_reduce_only")
                     return False
 
                 # D2: Pre-register sentinel to track in-flight order

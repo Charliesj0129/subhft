@@ -21,6 +21,7 @@ from hft_platform.contracts.strategy import (
     Side,
     StormGuardState,
 )
+from hft_platform.ops.platform_degrade import PlatformDegradeController
 from hft_platform.order import adapter as adapter_mod
 from hft_platform.order.adapter import OrderAdapter
 
@@ -99,6 +100,9 @@ class _Controller:
         self.reserved: list[tuple[str, int]] = []
 
     def reference_available_net_qty(self, symbol: str) -> int | None:
+        return self.reference_net
+
+    def reference_net_after_local_change(self, symbol: str, local_net: int) -> int | None:
         return self.reference_net
 
     def reserve_reference_close(self, *, symbol: str, qty: int) -> None:
@@ -312,3 +316,195 @@ def test_force_flat_price_without_reference_uses_scale_based_floor_and_ceiling(a
 
 def test_force_flat_price_keeps_explicit_positive_request(adapter):
     assert adapter._force_flat_price("TMFL6", Side.SELL, 123_450_000) == 123_450_000
+
+
+def _sdk_trade(code: str = "TMFL6", action: str = "Action.Sell", quantity: int = 1) -> SimpleNamespace:
+    """The shape of shioaji 1.7.11 ``Trade``: nothing but contract, order and status."""
+    return SimpleNamespace(
+        contract=SimpleNamespace(code=code),
+        order=SimpleNamespace(action=action, quantity=quantity),
+        status=None,
+    )
+
+
+def _work(adapter, intent: OrderIntent, trade: Any) -> str:
+    key = f"{intent.strategy_id}:{intent.intent_id}"
+    adapter.live_orders[key] = trade
+    adapter._track_live_order_intent(key, intent, intent.side)
+    return key
+
+
+def _real_controller(*, local: int, broker: int) -> PlatformDegradeController:
+    controller = PlatformDegradeController(metrics=MagicMock(), evidence_writer=MagicMock())
+    controller.reduce_only_active = True
+    controller.update_reference_positions(local_map={"TMFL6": local}, broker_map={"TMFL6": broker})
+    return controller
+
+
+def test_pending_close_qty_reads_an_untracked_sdk_trade(adapter):
+    adapter.live_orders = {
+        "s1:1": _sdk_trade(quantity=2),
+        "s1:2": _sdk_trade(action="Action.Buy", quantity=5),
+        "s1:3": _sdk_trade(code="TXFL6", quantity=9),
+    }
+
+    assert adapter._pending_close_qty("TMFL6", Side.SELL) == 2
+    assert adapter._pending_close_qty("TMFL6", Side.BUY) == 5
+
+
+def test_pending_close_qty_counts_an_order_still_being_sent(adapter):
+    _work(adapter, _intent(side=Side.SELL, qty=2), adapter_mod._PENDING_SENTINEL)
+
+    assert adapter._pending_close_qty("TMFL6", Side.SELL) == 2
+
+
+def test_pending_close_qty_uses_the_platform_symbol_not_the_broker_code(adapter):
+    _work(adapter, _intent(symbol="TMFR1", side=Side.SELL), _sdk_trade(code="TMFL6"))
+
+    assert adapter._pending_close_qty("TMFR1", Side.SELL) == 1
+
+
+def test_pending_close_qty_counts_only_what_is_left_after_a_partial_fill(adapter):
+    key = _work(adapter, _intent(side=Side.SELL, qty=3), _sdk_trade(quantity=3))
+    adapter._record_fill_ledger(key, 2)
+
+    assert adapter._pending_close_qty("TMFL6", Side.SELL) == 1
+
+
+@pytest.mark.parametrize("trade", [_sdk_trade(quantity=2), adapter_mod._PENDING_SENTINEL], ids=["sent", "sending"])
+def test_pending_close_qty_counts_a_force_flat_by_the_size_it_closes(adapter, trade):
+    # FORCE_FLAT sends abs(net), whatever qty and side its intent carries.
+    adapter.position_store = _store({"TMFL6": 2})
+    adapter.live_orders["s1:1"] = trade
+    adapter._track_live_order_intent("s1:1", _intent(intent_type=IntentType.FORCE_FLAT, side=Side.BUY), Side.SELL)
+
+    assert adapter._pending_close_qty("TMFL6", Side.SELL) == 2
+
+
+@pytest.mark.parametrize("trade", [_sdk_trade(), adapter_mod._PENDING_SENTINEL], ids=["resting", "sending"])
+def test_reduce_only_refuses_a_second_close_when_the_first_predates_the_mode(adapter, trade):
+    # The first close was sent before reduce-only, so the controller holds no reservation for it.
+    adapter.position_store = _store({"TMFL6": 1})
+    adapter.platform_degrade_controller = _real_controller(local=1, broker=1)
+    _work(adapter, _intent(intent_id=1, side=Side.SELL), trade)
+
+    assert adapter._platform_degrade_allows(_intent(intent_id=2, side=Side.SELL)) is False
+
+
+def test_reduce_only_refuses_a_second_close_after_a_reserved_first(adapter):
+    adapter.position_store = _store({"TMFL6": 1})
+    adapter.platform_degrade_controller = _real_controller(local=1, broker=1)
+    first = _intent(intent_id=1, side=Side.SELL)
+    assert adapter._platform_degrade_allows(first) is True
+    adapter._reserve_platform_reduce_only_close(first)
+    _work(adapter, first, _sdk_trade())
+
+    assert adapter._platform_degrade_allows(_intent(intent_id=2, side=Side.SELL)) is False
+
+
+def test_reduce_only_counts_a_reserved_working_close_once(adapter):
+    adapter.position_store = _store({})
+    adapter.platform_degrade_controller = _real_controller(local=0, broker=3)
+    first = _intent(intent_id=1, side=Side.SELL)
+    adapter._reserve_platform_reduce_only_close(first)
+    _work(adapter, first, _sdk_trade())
+
+    assert adapter._platform_degrade_allows(_intent(intent_id=2, side=Side.SELL, qty=2)) is True
+    assert adapter._platform_degrade_allows(_intent(intent_id=2, side=Side.SELL, qty=3)) is False
+
+
+def test_reduce_only_refuses_a_close_from_flat_while_the_reference_is_stale(adapter):
+    adapter.platform_degrade_controller = _real_controller(local=1, broker=1)
+    adapter.position_store = _store({"TMFL6": 0})  # filled since the last reconciliation
+
+    assert adapter._platform_degrade_allows(_intent(side=Side.SELL)) is False
+
+
+def test_reduce_only_still_closes_a_lot_only_the_broker_knows(adapter):
+    adapter.platform_degrade_controller = _real_controller(local=0, broker=1)
+    adapter.position_store = _store({})
+
+    assert adapter._platform_degrade_allows(_intent(side=Side.SELL, qty=1)) is True
+    assert adapter._platform_degrade_allows(_intent(side=Side.SELL, qty=2)) is False
+
+
+def test_reduce_only_reference_does_not_grow_when_the_local_book_is_corrected(adapter):
+    adapter.platform_degrade_controller = _real_controller(local=0, broker=1)
+    adapter.position_store = _store({"TMFL6": 1})  # auto-correct wrote the broker lot
+
+    assert adapter._platform_degrade_allows(_intent(side=Side.SELL, qty=1)) is True
+    assert adapter._platform_degrade_allows(_intent(side=Side.SELL, qty=2)) is False
+
+
+def test_reduce_only_lets_the_close_be_resent_once_the_first_is_cancelled(adapter):
+    adapter.position_store = _store({"TMFL6": 1})
+    adapter.platform_degrade_controller = _real_controller(local=1, broker=1)
+    first = _intent(intent_id=1, side=Side.SELL)
+    adapter._reserve_platform_reduce_only_close(first)
+    key = _work(adapter, first, _sdk_trade())
+    adapter.live_orders.pop(key)
+    adapter._untrack_live_order_intent(key)
+
+    assert adapter._platform_degrade_allows(_intent(intent_id=2, side=Side.SELL)) is True
+
+
+def _ready_to_send(adapter) -> None:
+    adapter._validate_client = MagicMock(return_value=True)
+    adapter._metadata = SimpleNamespace(
+        exchange=lambda symbol: "FUT",
+        product_type=lambda symbol: "future",
+        order_params=lambda symbol: {},
+        price_scale=lambda symbol: 10_000,
+    )
+    adapter.price_codec.descale.return_value = 21500.0
+    adapter._broker_codec = MagicMock()
+    adapter._next_custom_field_token = MagicMock(return_value="T1")
+    adapter._send_dispatch_rejection = MagicMock()
+    adapter._call_api = AsyncMock(return_value=_sdk_trade())
+
+
+@pytest.mark.asyncio
+async def test_two_closes_queued_together_send_only_one(adapter):
+    """Both pass the entry gate before either is dispatched; the broker boundary stops the second."""
+    _ready_to_send(adapter)
+    adapter.position_store = _store({"TMFL6": 1})
+    adapter.platform_degrade_controller = _real_controller(local=1, broker=1)
+    first, second = _intent(intent_id=1, side=Side.SELL), _intent(intent_id=2, side=Side.SELL)
+    for intent in (first, second):
+        adapter._platform_degrade_allows(intent)
+        adapter._reserve_platform_reduce_only_close(intent)
+
+    await adapter._dispatch_to_api(_cmd(first, cmd_id=1))
+    await adapter._dispatch_to_api(_cmd(second, cmd_id=2))
+
+    assert adapter._call_api.await_count == 1
+    assert list(adapter.live_orders) == ["s1:1"]
+    adapter._send_dispatch_rejection.assert_called_once()
+    assert adapter._send_dispatch_rejection.call_args.args[0] is second
+    assert adapter._send_dispatch_rejection.call_args.kwargs["phantom_pending"] is False
+
+
+@pytest.mark.asyncio
+async def test_opening_order_queued_before_reduce_only_is_not_sent(adapter):
+    _ready_to_send(adapter)
+    adapter.position_store = _store({})
+    adapter.platform_degrade_controller = _real_controller(local=0, broker=0)
+
+    assert await adapter._dispatch_to_api(_cmd(_intent(side=Side.BUY))) is False
+
+    adapter._call_api.assert_not_awaited()
+    assert adapter.live_orders == {}
+
+
+@pytest.mark.asyncio
+async def test_a_reserved_close_of_a_broker_only_lot_is_not_blocked_by_its_own_reservation(adapter):
+    _ready_to_send(adapter)
+    adapter.position_store = _store({})
+    adapter.platform_degrade_controller = _real_controller(local=0, broker=1)
+    close = _intent(side=Side.SELL)
+    assert adapter._platform_degrade_allows(close) is True
+    adapter._reserve_platform_reduce_only_close(close)
+
+    await adapter._dispatch_to_api(_cmd(close))
+
+    assert adapter._call_api.await_count == 1
