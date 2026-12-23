@@ -262,3 +262,11 @@ def test_an_unknown_option_source_is_refused():
             strike_margin=0,
             option_source="guess",
         )
+
+
+def test_a_series_covered_up_to_the_friday_before_a_weekend_end_is_left_out():
+    client = FakeClient([("202508W1", 23100, "C", dt.date(2025, 7, 28), dt.date(2025, 8, 6))])
+    for day in weekdays(dt.date(2025, 7, 28), dt.date(2025, 8, 8)):
+        client.marks[("fubon", "TXO202508W1C23100", "kbars", day)] = "DONE"
+    jobs = fubon_plan.listed_jobs(HistStore(client), root="TXO", since=dt.date(2017, 6, 1), until=dt.date(2026, 12, 23))
+    assert jobs == []

@@ -242,10 +242,11 @@ def listed_jobs(
             continue
         series = FubonSeries(root, str(month), int(strike), "CALL" if cp == "C" else "PUT")
         start, end = max(first, since), min(last + dt.timedelta(days=LISTED_PAD_DAYS), until)
-        if start > end or not weekdays(start, end):
+        days = weekdays(start, end) if start <= end else []
+        if not days:
             continue
         span = covered.get(series.key)
-        if span and span[0] <= start and span[1] >= end:
+        if span and span[0] <= days[0] and span[1] >= days[-1]:
             continue
         jobs.append((series, start, end))
     jobs.sort(key=lambda j: (j[2], j[0].contract_month, j[0].strike or 0, j[0].call_put or ""), reverse=True)
