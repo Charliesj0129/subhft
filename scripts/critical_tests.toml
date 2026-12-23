@@ -184,6 +184,7 @@ files = [
     "tests/unit/test_exposure_coverage.py",
     "tests/unit/test_fast_gate_coverage.py",
     "tests/unit/test_fast_gate_missing_lines.py",
+    "tests/unit/test_fill_before_place_order_returns.py",
     "tests/unit/test_fill_completes_the_order.py",
     "tests/unit/test_fill_dedup.py",
     "tests/unit/test_fill_dedup_reissued_seqno.py",
