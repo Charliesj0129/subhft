@@ -60,7 +60,7 @@ forbidden_modules =
     hft_platform.order
     hft_platform.risk
 allow_indirect_imports = True
-ignore_imports =
+ignored_imports =
     hft_platform.execution.gateway -> hft_platform.order.adapter
     hft_platform.execution.router -> hft_platform.risk.admission
     hft_platform.execution.reconciliation -> hft_platform.risk.manual_latches
