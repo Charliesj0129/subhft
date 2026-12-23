@@ -146,10 +146,17 @@ class Rig:
         )
 
     async def cancelled(self, ordno: str, held: int = 1, cancelled: int = 1) -> None:
+        quantities = {"order_quantity": held, "cancel_quantity": cancelled}
+        await self._status(ordno, {"op_type": "Cancel", "op_code": "00", "op_msg": ""}, held, quantities)
+
+    async def filled(self, ordno: str, held: int = 1) -> None:
+        await self._status(ordno, {"op_type": "New", "op_code": "00", "op_msg": ""}, held, {"status": "Filled"})
+
+    async def _status(self, ordno: str, operation: dict[str, str], held: int, status: dict[str, Any]) -> None:
         payload = {
-            "operation": {"op_type": "Cancel", "op_code": "00", "op_msg": ""},
+            "operation": operation,
             "order": {"id": f"id{ordno}", "seqno": f"s{ordno}", "ordno": ordno, "action": "Sell", "quantity": held},
-            "status": {"id": f"id{ordno}", "order_quantity": held, "cancel_quantity": cancelled},
+            "status": {"id": f"id{ordno}"} | status,
             "contract": {"code": _SYMBOL},
         }
         await self.feed(
@@ -491,6 +498,22 @@ async def test_partly_filled_close_counts_only_what_is_left(rig):
     assert await rig.send(qty=2) is False
     assert await rig.send(qty=1) is True
     assert await rig.send(qty=1) is False
+
+
+@pytest.mark.asyncio
+async def test_filled_status_counts_until_its_deal_arrives(rig):
+    """Shioaji sends no such status, but another broker can, and it may come before the deal."""
+    await _long(rig, 1)
+    rig.reduce_only()
+    assert await rig.send() is True
+    await rig.filled("T1")
+    assert rig.adapter.live_orders == {}
+    assert rig.net() == 1
+
+    assert await rig.send() is False
+    await rig.deal("T1")
+    assert rig.net() == 0
+    assert await rig.send() is False
 
 
 @pytest.mark.asyncio

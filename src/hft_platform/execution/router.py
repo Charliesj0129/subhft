@@ -332,14 +332,17 @@ class ExecutionRouter:
         admission.terminal_when_applied(cmd_id, target)
 
     def _note_fills_due(self, order_event: Any, raw: Any) -> None:
-        """Tell the fill tracker when a CANCELLED reports more fills than have arrived."""
+        """Tell the fill tracker when a terminal status reports more fills than have arrived."""
         expect = getattr(self._fill_tracker, "expect_fills", None)
         key = str(getattr(order_event, "client_order_id", "") or "")
-        if not callable(expect) or not key or int(order_event.status) != _CANCELLED_STATUS:
+        if not callable(expect) or not key:
             return
-        reported = self._broker_terminal_fill(raw, int(order_event.submitted_qty))
-        if reported:
-            expect(key, reported)
+        status = int(order_event.status)
+        submitted = int(order_event.submitted_qty)
+        if status == _FIRST_TERMINAL_STATUS:
+            expect(key, submitted)
+        elif status == _CANCELLED_STATUS:
+            expect(key, self._broker_terminal_fill(raw, submitted) or 0)
 
     def set_fill_tracker(self, tracker: Any) -> None:
         """Inject the object that finishes orders on fills.

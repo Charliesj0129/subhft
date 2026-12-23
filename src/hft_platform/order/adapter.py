@@ -4160,7 +4160,7 @@ class OrderAdapter:
             self._early_fills.popitem(last=False)
 
     def expect_fills(self, order_key: str, filled_qty: int) -> None:
-        """A cancelled order traded ``filled_qty`` lots in all; some of its deals are still on the way.
+        """An order ended with ``filled_qty`` lots traded in all; some of its deals are still on the way.
 
         The order leaves ``live_orders`` with its terminal status, but the position
         still holds those lots until the deals arrive, so ``_pending_close_qty``
@@ -5420,7 +5420,7 @@ class OrderAdapter:
         * ``live_orders``, the in-flight placeholder included;
         * a ``place_order`` that timed out and may have reached the broker (phantom);
         * orders a reconnect cleared without proof that they ended;
-        * a cancelled order whose reported fills have not arrived.
+        * an ended order whose reported fills have not arrived.
 
         Safe to iterate live_orders directly: asyncio is single-threaded and
         this method contains no await points, so no other coroutine can mutate
