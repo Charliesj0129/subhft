@@ -14,6 +14,10 @@ for candidate in (SRC, ROOT):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from tests import numba_cache_switch
+
+numba_cache_switch.install()
+
 # ---------------------------------------------------------------------------
 # WU-T01: Shared factory functions and fixtures
 # ---------------------------------------------------------------------------
