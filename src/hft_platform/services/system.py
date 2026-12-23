@@ -1231,6 +1231,7 @@ class HFTSystem:
             # Login order_client (separate Shioaji session for execution).
             # md_client logs in via MarketDataService._connect_sequence(), but
             # order_client needs its own login for contract resolution + callbacks.
+            exec_callbacks_since_ns: int | None = None
             if orders_enabled:
                 login_ok = False
                 try:
@@ -1253,6 +1254,7 @@ class HFTSystem:
                         lambda state, payload: self._on_exec("order", {"state": state, "payload": payload}),
                         lambda payload: self._on_exec("deal", {"payload": payload}),
                     )
+                    exec_callbacks_since_ns = timebase.now_ns()
                     self.order_client.set_execution_callbacks(
                         on_order=self._exec_callbacks[0],
                         on_deal=self._exec_callbacks[1],
@@ -1345,7 +1347,7 @@ class HFTSystem:
                 and self.startup_fill_reconciler is not None
             ):
                 try:
-                    fill_backfill = await self.startup_fill_reconciler.run()
+                    fill_backfill = await self.startup_fill_reconciler.run(live_since_ns=exec_callbacks_since_ns)
                     logger.info(
                         "Startup fill reconciliation complete",
                         broker_fills=fill_backfill.broker_fills,

@@ -155,6 +155,10 @@ class ShioajiClientFacade:
         """Working orders on the broker, including ones whose place_order timed out here."""
         return self.order_gateway.list_open_orders()
 
+    def list_fill_records(self) -> list[Any]:
+        """The broker's own deal records, for the startup fill backfill."""
+        return self.order_gateway.list_fill_records()
+
     def update_order(
         self,
         trade: Any,

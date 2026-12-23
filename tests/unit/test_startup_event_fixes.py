@@ -252,7 +252,7 @@ class TestStartupFillBackfill:
         monkeypatch.setenv("HFT_LOOP_STALL_KILL_S", "0")
         events: list[str] = []
 
-        async def _run_backfill():
+        async def _run_backfill(*, live_since_ns):
             events.append("startup_fill_backfill")
             return SimpleNamespace(
                 inserted=2,
@@ -481,7 +481,7 @@ def _startup_stub(events: list[str], *, bus: SimpleNamespace, md_record_direct: 
     """The HFTSystem.run() collaborators, reduced to what orders the startup; every started service is logged."""
     from hft_platform.services.system import HFTSystem
 
-    async def _run_backfill():
+    async def _run_backfill(*, live_since_ns):
         return SimpleNamespace(
             inserted=0,
             broker_fills=0,
@@ -555,6 +555,37 @@ def _quiet_startup_env(monkeypatch) -> None:
     monkeypatch.setenv("HFT_CHECKPOINT_ENABLED", "0")
     monkeypatch.setenv("HFT_PNL_EXPORTER_ENABLED", "0")
     monkeypatch.setenv("HFT_LOOP_STALL_KILL_S", "0")  # no stall watchdog thread; see the backfill test above
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("login_ok", [True, False])
+async def test_the_fill_backfill_is_told_when_the_live_callbacks_were_registered(monkeypatch, login_ok):
+    """Fills the callbacks will deliver must not also be backfilled: the two rows would never merge."""
+    from hft_platform.core import timebase
+    from hft_platform.services.system import HFTSystem
+
+    _quiet_startup_env(monkeypatch)
+    sys_obj = _startup_stub([], bus=SimpleNamespace(cursor=17), md_record_direct=True)
+    registered: list[int] = []
+    sys_obj.order_client.login = MagicMock(return_value=login_ok)
+    sys_obj.order_client.set_execution_callbacks = MagicMock(
+        side_effect=lambda **_: registered.append(timebase.now_ns())
+    )
+    seen: list[int | None] = []
+
+    async def _run(*, live_since_ns):
+        seen.append(live_since_ns)
+        return SimpleNamespace(inserted=0, broker_fills=0, platform_fills=0, broker_query_error=False, errors=[])
+
+    sys_obj.startup_fill_reconciler = SimpleNamespace(run=_run)
+    before_ns = timebase.now_ns()
+
+    await HFTSystem.run(sys_obj)
+
+    if login_ok:
+        assert before_ns <= seen[0] <= registered[0]
+    else:
+        assert seen == [None]
 
 
 @pytest.mark.asyncio
