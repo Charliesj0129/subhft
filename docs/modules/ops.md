@@ -18,7 +18,7 @@ Operational automation for session governance, autonomy monitoring, strategy hea
 | `platform_degrade.py` | `PlatformDegradeController` | Reduce-only mode with auto-recovery |
 | `strategy_governor.py` | `StrategyHealthGovernor` | Per-strategy quarantine |
 | `position_flattener.py` | `PositionFlattener` | Emergency position closing |
-| `margin_monitor.py` | `MarginMonitor` | Margin utilization alerts |
+| `margin_monitor.py` | `MarginMonitor` | Margin utilization alerts (Shioaji: `initial_margin / equity`; unreadable figures give `error`, never `ok`) |
 | `flatten_gate.py` | `FlattenGate` | File-based IPC for `hft ops flatten`; the engine supervisor claims it (`HFTSystem._sync_operator_flatten`) |
 | `backup.py` | `BackupManager` | ClickHouse daily backup with verify/restore |
 | `evidence.py` | `AutonomyEvidenceWriter` | Autonomy audit trail (JSONL + Markdown) |
