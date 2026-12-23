@@ -602,6 +602,7 @@ async def test_control_gate_verdict_matches_adapter_state_table(adapter, case, c
         adapter.platform_degrade_controller = SimpleNamespace(
             reduce_only_active=True,
             reference_available_net_qty=lambda symbol: -1 if case == "reduce_close" else 0,
+            reference_net_after_local_change=lambda symbol, local_net: -1 if case == "reduce_close" else 0,
             reserve_reference_close=lambda **kwargs: None,
         )
     adapter.client.cancel_order = MagicMock()

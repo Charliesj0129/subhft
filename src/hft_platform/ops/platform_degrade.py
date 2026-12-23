@@ -68,6 +68,7 @@ class PlatformDegradeController:
         self.reduce_only_active = False
         self.last_transition: AutonomyTransition | None = None
         self._reference_positions: dict[str, int] = {}
+        self._reference_local_positions: dict[str, int] = {}
         self._reference_close_reservations: dict[str, int] = {}
         self._active_reasons: set[str] = set()
         # Rate-limit repeated "reason_added" log (break RSS→log feedback loop)
@@ -228,6 +229,7 @@ class PlatformDegradeController:
         self.reduce_only_active = False
         self.last_transition = transition
         self._reference_positions = {}
+        self._reference_local_positions = {}
         self._reference_close_reservations = {}
         self._active_reasons.clear()
         self._reason_last_log_ns.clear()
@@ -468,6 +470,7 @@ class PlatformDegradeController:
             local_qty = int(local_map.get(symbol, 0))
             reference_positions[symbol] = broker_qty if broker_qty != 0 else local_qty
         self._reference_positions = reference_positions
+        self._reference_local_positions = {symbol: int(local_map.get(symbol, 0)) for symbol in reference_positions}
         # Preserve existing close reservations for symbols still present.
         # Only clear reservations for symbols no longer in reference positions.
         old_reservations = self._reference_close_reservations
@@ -479,6 +482,13 @@ class PlatformDegradeController:
         if symbol not in self._reference_positions:
             return None
         return self._reference_positions[symbol]
+
+    def reference_net_after_local_change(self, symbol: str, local_net: int) -> int | None:
+        """The reference moved by what the platform's own book changed since it was sampled."""
+        reference_qty = self.reference_net_qty(symbol)
+        if reference_qty is None:
+            return None
+        return reference_qty + int(local_net) - self._reference_local_positions.get(symbol, 0)
 
     def reference_available_net_qty(self, symbol: str) -> int | None:
         reference_qty = self.reference_net_qty(symbol)
