@@ -30,6 +30,7 @@ from hft_platform.order import adapter as adapter_module
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.order.dispatch_outcome import DispatchOutcome
 from hft_platform.risk.storm_guard import StormGuardState
+from tests.metrics_registry import reset_metrics
 
 _STRATEGY = "R47_MAKER_TMF"
 _KEY = f"{_STRATEGY}:36179"
@@ -502,7 +503,7 @@ async def test_client_without_lister_keeps_the_unconditional_ttl_release(tmp_con
 def test_registry_creates_each_stale_verify_outcome_at_zero() -> None:
     from hft_platform.observability.metrics import STALE_VERIFY_OUTCOMES, MetricsRegistry
 
-    MetricsRegistry._instance = None
+    reset_metrics()
     try:
         counter = MetricsRegistry.get().live_order_stale_verify_total
         samples = {
@@ -512,7 +513,7 @@ def test_registry_creates_each_stale_verify_outcome_at_zero() -> None:
             if s.name.endswith("_total")
         }
     finally:
-        MetricsRegistry._instance = None
+        reset_metrics()
 
     assert set(STALE_VERIFY_OUTCOMES) == {
         "found_open",

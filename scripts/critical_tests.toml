@@ -676,3 +676,9 @@ files = [
 "tests/unit/test_unit06_snapshot_integrity.py" = 2.6
 "tests/unit/test_unit10_branch_closure_risk.py" = 9.6
 "tests/unit/test_unit10_reduce_position_oracle.py" = 2.4
+
+[[deferred]]
+reason = "Tests of the replay command, a local viewing tool with an in-process broker. It decides nothing about orders, and each test starts a new interpreter (4 s in total). Tests & Coverage still runs them."
+files = [
+    "tests/unit/test_replay_orders.py",
+]

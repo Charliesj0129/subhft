@@ -3,6 +3,7 @@
 import os
 
 from hft_platform.observability.metrics import MetricsRegistry
+from tests.metrics_registry import new_metrics
 
 
 def _fresh_registry(max_symbols: int = 200) -> MetricsRegistry:
@@ -11,7 +12,7 @@ def _fresh_registry(max_symbols: int = 200) -> MetricsRegistry:
     original = MetricsRegistry._MAX_LABEL_SYMBOLS
     MetricsRegistry._MAX_LABEL_SYMBOLS = max_symbols
     try:
-        reg = MetricsRegistry()
+        reg = new_metrics()
     finally:
         MetricsRegistry._MAX_LABEL_SYMBOLS = original
     # Set instance-level cap for the returned object
@@ -54,7 +55,7 @@ def test_cap_symbol_seen_always_passes():
 
 def test_cap_symbol_default_limit_200():
     """Default cap matches HFT_METRICS_MAX_LABEL_SYMBOLS=200."""
-    reg = MetricsRegistry()
+    reg = new_metrics()
     for i in range(200):
         sym = f"S{i:04d}"
         assert reg.cap_symbol(sym) == sym

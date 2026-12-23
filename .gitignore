@@ -100,6 +100,7 @@ reports/
 .claude/*
 !.claude/hooks/
 !.claude/settings.json
+!.claude/context-diet.json
 .claude-sessions/
 agent_prompts/
 claude.json

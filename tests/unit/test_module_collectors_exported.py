@@ -16,7 +16,7 @@ import re
 import pytest
 from prometheus_client import REGISTRY, generate_latest
 
-from hft_platform.observability.metrics import MetricsRegistry
+from tests.metrics_registry import new_metrics
 
 OWNING_MODULES = (
     "hft_platform.execution.mtm",
@@ -40,12 +40,7 @@ LABELLED_COUNTERS = {"hft_liquidity_gate_checks_total": "liquidity_gate_checks_t
 
 @pytest.fixture
 def fresh_registry():
-    saved = MetricsRegistry._instance
-    MetricsRegistry._instance = None
-    try:
-        yield MetricsRegistry.get()
-    finally:
-        MetricsRegistry._instance = saved
+    return new_metrics()
 
 
 def _scrape() -> str:
