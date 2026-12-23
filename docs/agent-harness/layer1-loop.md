@@ -179,3 +179,17 @@ None of the three is shown to help an agent yet. That needs the paid rerun; a to
 
 - **Undo there:** `rm .claude/skills .agents/skills && rm -r .agent/skills/fix-bug`.
 - **Talk:** correct once, then write it down where it is loaded only when needed.
+
+## Whole unit suite at the end
+
+Another job was using the machine during these runs.
+
+| Version | Passed | Failed | Time |
+|---|---|---|---|
+| this branch, 3 runs | 27,792 each | 1 each, a different one each time | 220, 222, 223 s |
+| `f485f1a00` (before), 1 run, new checkout | 27,695 | 2 | 634 s |
+
+Failures here: `test_phantom_bound_to_late_trade`, `test_wal_timer_guard`, `test_ft_md_sharded_tap_seq[4]`. Before:
+`test_ft_md_sharded_tap_seq[4]` and `test_feed_adapter_base` (stall callback). All wait for a thread or a timer within a fixed time.
+The first two were not seen failing on the old version in its single run; neither they nor `src/` were changed here, and the first
+passed 10 of 10 times alone, 5 of them with the CPU overloaded.
