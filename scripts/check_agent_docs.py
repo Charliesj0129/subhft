@@ -137,8 +137,9 @@ def check_feature_map(root: Path, errors: list[str]) -> None:
             if not mark or not name or not (root / source).is_file():
                 continue
             text = (root / source).read_text(encoding="utf-8")
+            defined = r"\bself\.%s\s*[:=]" if source == METRICS_FILE else r"\b(?:def|class)\s+%s\b"
             for part in name.split("."):
-                if not re.search(rf"(?:\b(?:def|class)\s+|\bself\.|[\"']){re.escape(part)}\b", text):
+                if not re.search(defined % re.escape(part), text):
                     errors.append(f"feature-map: `{part}` is not defined in {source}: update {FEATURE_MAP}")
 
 
