@@ -5,7 +5,6 @@ import os
 import socket
 import threading
 import time
-from datetime import date
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
 if TYPE_CHECKING:
@@ -990,11 +989,9 @@ class SystemBootstrapper:
             )
 
             startup_fill_reconciler = StartupReconciler(
-                broker_account_query=order_client,
+                broker_fill_source=order_client,
                 ch_fills_query=ClickHouseFillsQueryClient(),
                 metrics=MetricsRegistry.get(),
-                today=date.today(),
-                broker_account=getattr(order_client, "account", None),
             )
         except Exception as exc:
             logger.warning("startup_fill_reconciler_init_failed", error=str(exc))

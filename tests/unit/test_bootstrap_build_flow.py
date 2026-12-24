@@ -268,6 +268,7 @@ class TestBuildServiceGraph:
         ch_query_cls.assert_called_once()
         reconciler_cls.assert_called_once()
         assert registry.startup_fill_reconciler is reconciler_cls.return_value
+        assert set(reconciler_cls.call_args.kwargs) == {"broker_fill_source", "ch_fills_query", "metrics"}
 
     @pytest.mark.usefixtures("_sim_env", "_mock_services")
     def test_build_sets_runtime_role_in_settings(self) -> None:

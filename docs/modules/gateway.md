@@ -2,7 +2,7 @@
 
 > **Package**: `src/hft_platform/gateway/`
 > **Runtime Plane**: Decision/Execution boundary
-> **Default**: disabled. `HFT_GATEWAY_ENABLED` defaults to `0` in `services/bootstrap.py:329` and `:1157`. `docker-compose.yml:61` and `docker-compose.prod.locked.yml` (lines 211, 457, 963, 1118) set the literal `HFT_GATEWAY_ENABLED=0`.
+> **Default**: disabled. `HFT_GATEWAY_ENABLED` defaults to `0` in `services/bootstrap.py:329` and `:1157`. `docker-compose.yml:61` sets the literal `HFT_GATEWAY_ENABLED=0`.
 > The compose comment's reason for keeping it off (risk_queue consumer, reduce-only path) is NOT VERIFIED in this pass.
 
 ## Overview

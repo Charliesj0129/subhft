@@ -231,7 +231,7 @@ services:
         max-file: "10"
 
   clickhouse:
-    image: clickhouse/clickhouse-server:25.12.3
+    image: clickhouse/clickhouse-server:25.12.11.4
     container_name: clickhouse
     restart: unless-stopped
     environment:
@@ -375,8 +375,8 @@ services:
       - ./scripts:/app/scripts:ro
       - ./src:/app/src:ro
       # Same two mounts as the shared anchor: the P1 forensics sink (a crash dump must land
-      # on the host, not in the container layer) and the heartbeat directory, kept so this
-      # service stays property-for-property equal to docker-compose.prod.locked.yml.
+      # on the host, not in the container layer) and the heartbeat
+      # directory.
       - ./.cores:/var/cores
       - ./.hft-runtime:/var/run/hft
 
@@ -558,8 +558,8 @@ services:
       - ./scripts:/app/scripts:ro
       - ./src:/app/src:ro
       # Same two mounts as the shared anchor: the P1 forensics sink (a crash dump must land
-      # on the host, not in the container layer) and the heartbeat directory, kept so this
-      # service stays property-for-property equal to docker-compose.prod.locked.yml.
+      # on the host, not in the container layer) and the heartbeat
+      # directory.
       - ./.cores:/var/cores
       - ./.hft-runtime:/var/run/hft
     depends_on:
