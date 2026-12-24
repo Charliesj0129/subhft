@@ -1,5 +1,5 @@
 id: htb-010-position-store-locked-reads
-source_commit: 58059ec67
+source_commit: 44399edf2
 area: execution
 knowledge:
 - threads
@@ -14,4 +14,4 @@ discriminating_tests:
 - tests.unit.test_zz_htb_hidden_0.TestReadersAreSerialisedAgainstFills::test_reader_does_not_raise_when_a_fill_lands_mid_iteration[positions-mark_to_market]
 - tests.unit.test_zz_htb_hidden_0.TestReadersAreSerialisedAgainstFills::test_reader_does_not_raise_when_a_fill_lands_mid_iteration[positions-net_qty_for_symbol]
 - tests.unit.test_zz_htb_hidden_0.TestReadersUnderSustainedFills::test_readers_do_not_raise_while_a_worker_grows_the_book
-validated_on: c7ad0ed6b
+validated_on: 1eed140ca

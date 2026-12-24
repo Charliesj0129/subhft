@@ -96,13 +96,14 @@ class _Controller:
     def __init__(self, reduce_only_active: bool = True, reference_net: int | None = None) -> None:
         self.reduce_only_active = reduce_only_active
         self.reference_net = reference_net
-        self.reserved: list[tuple[str, int]] = []
 
-    def reference_available_net_qty(self, symbol: str) -> int | None:
+    def reference_net_qty_after_fills(self, symbol: str, local_net: int) -> int | None:
         return self.reference_net
 
-    def reserve_reference_close(self, *, symbol: str, qty: int) -> None:
-        self.reserved.append((symbol, qty))
+
+def _trade(code: str, action: str, quantity: int) -> dict[str, Any]:
+    """The layout of a Shioaji Trade: ``contract.code``, ``order.action``, ``order.quantity``."""
+    return {"contract": {"code": code}, "order": {"action": action, "quantity": quantity}, "status": {}}
 
 
 def _store(net_by_symbol: dict[str, int]) -> SimpleNamespace:
@@ -121,7 +122,7 @@ def test_reduce_only_new_allowed_up_to_local_close_capacity_without_controller(a
 def test_reduce_only_new_capacity_excludes_close_orders_already_working(adapter):
     adapter.platform_degrade_controller = None
     adapter.position_store = _store({"TMFL6": 2})
-    adapter.live_orders["s1:1"] = {"contract_code": "TMFL6", "action": "Sell", "qty": 1}
+    adapter.live_orders["s1:1"] = _trade("TMFL6", "Sell", 1)
 
     assert adapter._platform_reduce_only_new_order_allowed(_intent(side=Side.SELL, qty=1)) is True
     assert adapter._platform_reduce_only_new_order_allowed(_intent(side=Side.SELL, qty=2)) is False
@@ -179,50 +180,6 @@ def test_reference_net_position_prefers_controller_value_and_falls_back_on_none(
     assert adapter._reference_net_position_for_intent(_intent()) == 5
 
 
-def test_reserve_close_without_controller_changes_nothing(adapter):
-    adapter.platform_degrade_controller = None
-
-    assert adapter._reserve_platform_reduce_only_close(_intent(side=Side.SELL, qty=2)) is None
-    assert adapter.live_orders == {}
-
-
-def test_reserve_close_is_skipped_when_reduce_only_is_inactive(adapter):
-    controller = _Controller(reduce_only_active=False, reference_net=3)
-    adapter.platform_degrade_controller = controller
-
-    adapter._reserve_platform_reduce_only_close(_intent(side=Side.SELL, qty=2))
-
-    assert controller.reserved == []
-
-
-def test_reserve_close_is_skipped_for_non_new_intents(adapter):
-    controller = _Controller(reference_net=3)
-    adapter.platform_degrade_controller = controller
-
-    adapter._reserve_platform_reduce_only_close(_intent(intent_type=IntentType.CANCEL, side=Side.SELL, qty=2))
-
-    assert controller.reserved == []
-
-
-@pytest.mark.parametrize("reference_net", [None, 0, -3], ids=["unknown", "flat", "wrong_direction"])
-def test_reserve_close_is_skipped_when_nothing_can_be_closed(adapter, reference_net):
-    controller = _Controller(reference_net=reference_net)
-    adapter.platform_degrade_controller = controller
-
-    adapter._reserve_platform_reduce_only_close(_intent(side=Side.SELL, qty=2))
-
-    assert controller.reserved == []
-
-
-def test_reserve_close_books_quantity_when_position_can_be_closed(adapter):
-    controller = _Controller(reference_net=3)
-    adapter.platform_degrade_controller = controller
-
-    adapter._reserve_platform_reduce_only_close(_intent(side=Side.SELL, qty=2))
-
-    assert controller.reserved == [("TMFL6", 2)]
-
-
 @pytest.mark.parametrize(
     ("net", "side", "capacity"),
     [
@@ -240,15 +197,16 @@ def test_close_capacity_counts_only_the_closing_direction(net, side, capacity):
 
 def test_pending_close_qty_counts_only_matching_symbol_and_side(adapter):
     adapter.live_orders = {
-        "s1:1": {"contract_code": "TMFL6", "action": "Sell", "qty": 2},
-        "s1:2": {"contract_code": "TMFL6", "action": "Buy", "qty": 5},
-        "s1:3": {"contract_code": "TXFL6", "action": "Sell", "qty": 9},
+        "s1:1": _trade("TMFL6", "Sell", 2),
+        "s1:2": _trade("TMFL6", "Buy", 5),
+        "s1:3": _trade("TXFL6", "Sell", 9),
         "s1:4": adapter_mod._PENDING_SENTINEL,
         "s1:5": adapter_mod._TERMINAL_BEFORE_REGISTERED,
-        "s1:6": {"contract_code": "TMFL6", "action": "Sell", "qty": 1},
+        "s1:6": _trade("TMFL6", "Sell", 1),
     }
+    adapter._track_live_order_intent("s1:4", _intent(4, side=Side.SELL, qty=4), Side.SELL)
 
-    assert adapter._pending_close_qty("TMFL6", Side.SELL) == 3
+    assert adapter._pending_close_qty("TMFL6", Side.SELL) == 7
     assert adapter._pending_close_qty("TMFL6", Side.BUY) == 5
 
 

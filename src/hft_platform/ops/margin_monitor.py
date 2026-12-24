@@ -14,6 +14,7 @@ Config env vars:
 from __future__ import annotations
 
 import asyncio
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +31,34 @@ class MarginCheckResult:
     action: str  # "ok" | "warn" | "critical" | "error"
     margin_used: int  # NTD (not scaled)
     margin_available: int  # NTD
+
+
+_MARGIN_FIELDS = (("margin_used", "margin_available"), ("initial_margin", "equity"))
+
+
+def _read_margin(data: Any) -> tuple[int, int] | None:
+    """(used, available) in NTD, or ``None`` when *data* does not carry usable figures.
+
+    The broker-neutral names are tried first, then those of the Shioaji ``Margin``
+    object: initial margin against equity. Shioaji reports ``status``; its
+    figures count only once that is ``Fetched``.
+    """
+
+    def field(name: str) -> Any:
+        return data.get(name) if isinstance(data, dict) else getattr(data, name, None)
+
+    status = field("status")
+    if status is not None and str(getattr(status, "value", status)) != "Fetched":
+        return None
+    for names in _MARGIN_FIELDS:
+        used, available = (field(name) for name in names)
+        if used is None and available is None:
+            continue
+        for value in (used, available):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                return None
+        return int(used), int(available)
+    return None
 
 
 class MarginMonitor:
@@ -84,13 +113,11 @@ class MarginMonitor:
             logger.warning("margin_monitor.poll_failed", error=str(exc))
             return MarginCheckResult(ratio=0.0, action="error", margin_used=0, margin_available=0)
 
-        # Extract margin values from broker response
-        if isinstance(margin_data, dict):
-            used = int(margin_data.get("margin_used", margin_data.get("equity_used", 0)) or 0)
-            available = int(margin_data.get("margin_available", margin_data.get("equity", 1)) or 1)
-        else:
-            used = int(getattr(margin_data, "margin_used", 0))
-            available = int(getattr(margin_data, "margin_available", 1))
+        figures = _read_margin(margin_data)
+        if figures is None:
+            logger.warning("margin_monitor.unreadable_response", response_type=type(margin_data).__name__)
+            return MarginCheckResult(ratio=0.0, action="error", margin_used=0, margin_available=0)
+        used, available = figures
 
         if available <= 0:
             logger.warning(

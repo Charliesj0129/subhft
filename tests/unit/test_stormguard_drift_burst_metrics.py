@@ -25,11 +25,12 @@ from prometheus_client import Counter, Gauge
 
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.risk.storm_guard import StormGuardState
+from tests.metrics_registry import reset_metrics
 
 
 @pytest.mark.unit
 def test_drift_burst_metrics_exist_with_expected_types_and_labels() -> None:
-    MetricsRegistry._instance = None
+    reset_metrics()
     registry = MetricsRegistry.get()
 
     assert isinstance(registry.stormguard_toxicity_score, Gauge)

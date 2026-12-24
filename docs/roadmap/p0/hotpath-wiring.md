@@ -177,7 +177,7 @@ disabling strict zip in a scoped fault injection makes three malformed-length ca
 ## Shutdown test investigation
 
 The unchanged `test_stop_async_stops_hotpath_before_order_drain_and_broker_logout` reproduces a
-30-second timeout in the restricted local environment. The same target loaded from `7eab35f6e`
+30-second timeout in the restricted local environment. The same target loaded from `2124e4355`
 also times out; `system.py` and the shared shutdown fake are unchanged from that revision.
 The fake's missing stop/dedup methods produce caught warnings and do not explain the wait.
 

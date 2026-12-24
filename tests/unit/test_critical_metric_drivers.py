@@ -9,13 +9,12 @@ from hft_platform.contracts.execution import FillEvent, Side
 from hft_platform.execution.positions import PositionStore
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.risk.storm_guard import StormGuard, StormGuardState
+from tests.metrics_registry import new_metrics
 
 
 @pytest.fixture
-def registry(monkeypatch: pytest.MonkeyPatch) -> MetricsRegistry:
-    fresh = MetricsRegistry()
-    monkeypatch.setattr(MetricsRegistry, "_instance", fresh)
-    return fresh
+def registry() -> MetricsRegistry:
+    return new_metrics()
 
 
 def _fill(side: Side, price: int, fill_id: str) -> FillEvent:

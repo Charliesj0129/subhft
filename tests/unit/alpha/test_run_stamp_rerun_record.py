@@ -1,4 +1,4 @@
-"""What a rerun needs, recorded in the run stamp (commit 260fee032).
+"""What a rerun needs, recorded in the run stamp (commit 7a07edcf5).
 
 A stamp used to identify a run without being enough to run it again: the maker lane read ClickHouse
 and recorded neither which windows nor what the rows were, its config hash was empty, and no run kept

@@ -13,10 +13,11 @@ from __future__ import annotations
 from prometheus_client import Counter, Gauge
 
 from hft_platform.observability.metrics import MetricsRegistry
+from tests.metrics_registry import reset_metrics
 
 
 def _fresh_registry() -> MetricsRegistry:
-    MetricsRegistry._instance = None
+    reset_metrics()
     return MetricsRegistry.get()
 
 

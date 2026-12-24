@@ -11,7 +11,7 @@ FAIL as powered once `min_sample_size` passed.
 
 The judge operating-characteristic benchmark (`config/research/capability/judge_oc_v1.yaml`,
 maker lane, sub-gates and `derive_verdict` only, synthetic round-trip results) measured the
-consequence at commit `00f8e5153`:
+consequence at commit `2c7f052e4`:
 
 - a world that passes with unlimited data was killed in 433 of 3000 runs (14.4%; 40.1% at 60
   days, 2.8% at 120, 0.4% at 250). A KILL is permanent;
@@ -85,7 +85,7 @@ as not met.
 ## Measured results
 
 ### Dev set: `judge_oc_v1`, unchanged (spec sha256 `fa75dad3...`), 44,809 worlds per run
-Baseline: rules v1 at `00f8e5153`. Candidate: rules v2, source tree of `7eeeae73e`. Scope as
+Baseline: rules v1 at `2c7f052e4`. Candidate: rules v2, source tree of `676349abd`. Scope as
 stated in the spec: maker lane, sub-gates and `derive_verdict` only, no core checks.
 
 | Target (pre-registered) | Bound | Rules v1 | Rules v2 |
@@ -111,13 +111,13 @@ The spec's truth label for the knife-edge class `above_bar_sr4` is INCONCLUSIVE 
 at 20,000 days (its winning-day share sits on the 60% floor), so it stays outside the
 "meets the bar" targets, as it did under v1.
 
-The v2 run was repeated on a clean tree at `8fb47d9dd` with a different worker count:
+The v2 run was repeated on a clean tree at `18029887b` with a different worker count:
 `summary.json` and `worlds.csv` are byte-identical to the first v2 run.
 
 ### Sealed set (authored by Codex, `~/hft_research_sealed/judge_oc`, commitment written before the candidate was scored)
 45,000 judged submissions per run; 3 no-edge, 3 sub-bar, 3 meets-bar and 2 pathological
-families the builder has not seen. Same scope limits as the dev set. Baseline `00f8e5153`
-(two runs, equal apart from time fields); candidate `8fb47d9dd` (submission 1 of 3).
+families the builder has not seen. Same scope limits as the dev set. Baseline `2c7f052e4`
+(two runs, equal apart from time fields); candidate `18029887b` (submission 1 of 3).
 
 | Target (pre-registered in the contract) | Bound | Rules v1 | Rules v2 |
 |---|---|---|---|

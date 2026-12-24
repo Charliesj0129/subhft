@@ -2,19 +2,19 @@
 
 import threading
 
+from tests.metrics_registry import reset_metrics
+
 
 class TestMetricsRegistryLock:
     def setup_method(self):
         """Reset singleton before each test to ensure a clean state."""
-        from hft_platform.observability import metrics as metrics_module
 
-        metrics_module.MetricsRegistry._instance = None
+        reset_metrics()
 
     def teardown_method(self):
         """Reset singleton after each test."""
-        from hft_platform.observability import metrics as metrics_module
 
-        metrics_module.MetricsRegistry._instance = None
+        reset_metrics()
 
     def test_instance_lock_class_attribute_exists(self):
         """_instance_lock must be present as a threading.Lock class attribute."""

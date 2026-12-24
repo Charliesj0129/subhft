@@ -488,6 +488,7 @@ class ReconciliationService:
             # CRITICAL, so a single transient sample would enter reduce-only.
             # A reading known to be corrupt is not evidence in either direction.
             fill_gen_before = getattr(self.store, "fill_generation", None)
+            local_before = self._local_net_by_symbol()
 
             # 1. Fetch positions from broker
             raw_positions = await asyncio.to_thread(self.client.get_positions)
@@ -598,7 +599,9 @@ class ReconciliationService:
                     per_strategy=per_strategy_map,
                 )
                 logger.debug("Portfolio Sync: Local State", positions=local_map)
-            self.platform_degrade_controller.update_reference_positions(local_map=local_map, broker_map=broker_map)
+            self.platform_degrade_controller.update_reference_positions(
+                local_map=local_map, broker_map=broker_map, local_before=local_before
+            )
 
             # The reference map is a best-estimate of exposure, not a drift
             # verdict, and reduce-only enforcement asks it whether an order
@@ -1093,6 +1096,12 @@ class ReconciliationService:
                 result.append(d)
                 continue
         return result
+
+    def _local_net_by_symbol(self) -> Dict[str, int] | None:
+        """The store's net per symbol, as the reduce-only gate reads it; None from a store without it."""
+        read = getattr(self.store, "net_qty_by_symbol", None)
+        result = read() if callable(read) else None
+        return result if isinstance(result, dict) else None
 
     def _local_snapshot(self) -> tuple[Dict[str, Any], Dict[str, Any]]:
         """Live positions and parked recovery lots, read under ONE ``_fill_lock``.

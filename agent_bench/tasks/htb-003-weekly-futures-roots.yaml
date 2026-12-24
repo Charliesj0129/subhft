@@ -1,11 +1,11 @@
 id: htb-003-weekly-futures-roots
-source_commit: 126390abb
+source_commit: 5b85b691e
 level: 1
 area: feed_adapter
 level_reason: 'A four-line guard in one loop; the boundary is spelled out by the report.
 
   '
-history: 'Regression: introduced the same day by c031f9b8b (one definition of the TAIFEX front month), which blocked
+history: 'Regression: introduced the same day by 06d51ac21 (one definition of the TAIFEX front month), which blocked
   every universe roll.
 
   '
@@ -26,7 +26,7 @@ calibration:
   unfixed: 1.0
   fix: 6.0
   wrong_skip_all_roots: 5.0
-validated_on: aecf2a0e5
+validated_on: 61c132a66
 regression_tests:
 - tests.unit.test_zz_htb_hidden_0.TestBootFallsBackToLastGood::test_boot_drops_last_good_codes_that_have_since_settled
 - tests.unit.test_zz_htb_hidden_0.TestBootFallsBackToLastGood::test_boot_roll_failure_adopts_the_last_good_universe

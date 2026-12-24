@@ -14,6 +14,8 @@ instance was caught by hand. This gate makes the drift classes machine-checkable
                    above 300 characters, error above 1024); and the
                    `.claude/skills` and `.agents/skills` links resolve to
                    `.agent/skills`.
+  Feature map    — docs/feature-map.md gets check A, and each `path.py::Name` on it
+                   must still be defined in that file.
   C. memory-table — the routing table in `.agent/memory/README.md` and the
                    actual `.agent/memory/*.md` files match bidirectionally.
 
@@ -35,6 +37,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+FEATURE_MAP = "docs/feature-map.md"
+METRICS_FILE = "src/hft_platform/observability/metrics.py"
 KNOWN_DRIFT_FILE = Path(".agent/agent-docs-known-drift.txt")
 
 # A backtick token is treated as a repo path claim only when it is plainly
@@ -82,9 +86,10 @@ def governing_docs(root: Path) -> list[Path]:
     skills = root / ".agent/skills"
     docs.extend(sorted(skills.glob("*/SKILL.md")))
     docs.extend(sorted(skills.glob("*/references/*.md")))
-    readme = root / ".agent/memory/README.md"
-    if readme.is_file():
-        docs.append(readme)
+    docs.extend(sorted((root / "docs/agent-harness/candidate-skills").glob("*/SKILL.md")))
+    for page in (".agent/memory/README.md", FEATURE_MAP):
+        if (root / page).is_file():
+            docs.append(root / page)
     return docs
 
 
@@ -116,6 +121,26 @@ def check_path_refs(root: Path, drift: set[str], errors: list[str], seen: set[st
                 seen.add(key)
                 continue
             errors.append(f"path-refs: {rel_doc}: `{token}` does not exist")
+
+
+def check_feature_map(root: Path, errors: list[str]) -> None:
+    """Every `path.py::Name` on the map is still defined there; a bare `::name` follows the file before it in its cell."""
+    page = root / FEATURE_MAP
+    if not page.is_file():
+        return
+    for cell in re.split(r"[|\n]", page.read_text(encoding="utf-8")):
+        source = METRICS_FILE
+        for token in _BACKTICK_TOKEN.findall(cell):
+            path, mark, name = token.partition("::")
+            if path.endswith(".py"):
+                source = path
+            if not mark or not name or not (root / source).is_file():
+                continue
+            text = (root / source).read_text(encoding="utf-8")
+            defined = r"\bself\.%s\s*[:=]" if source == METRICS_FILE else r"\b(?:def|class)\s+%s\b"
+            for part in name.split("."):
+                if not re.search(defined % re.escape(part), text):
+                    errors.append(f"feature-map: `{part}` is not defined in {source}: update {FEATURE_MAP}")
 
 
 def _split_frontmatter(text: str) -> tuple[str | None, str]:
@@ -294,6 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     errors: list[str] = []
     warnings: list[str] = []
     check_path_refs(root, drift, errors, seen)
+    check_feature_map(root, errors)
     check_skills(root, drift, errors, warnings, seen)
     check_memory_table(root, drift, errors, seen)
     check_project_docs(root, errors)

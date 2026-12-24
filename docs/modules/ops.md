@@ -18,7 +18,7 @@ Operational automation for session governance, autonomy monitoring, strategy hea
 | `platform_degrade.py` | `PlatformDegradeController` | Reduce-only mode with auto-recovery |
 | `strategy_governor.py` | `StrategyHealthGovernor` | Per-strategy quarantine |
 | `position_flattener.py` | `PositionFlattener` | Emergency position closing |
-| `margin_monitor.py` | `MarginMonitor` | Margin utilization alerts |
+| `margin_monitor.py` | `MarginMonitor` | Margin utilization alerts (Shioaji: `initial_margin / equity`; unreadable figures give `error`, never `ok`) |
 | `flatten_gate.py` | `FlattenGate` | File-based IPC for `hft ops flatten`; the engine supervisor claims it (`HFTSystem._sync_operator_flatten`) |
 | `backup.py` | `BackupManager` | ClickHouse daily backup with verify/restore |
 | `evidence.py` | `AutonomyEvidenceWriter` | Autonomy audit trail (JSONL + Markdown) |
@@ -69,7 +69,10 @@ ctrl.allow_intent(IntentType.NEW, opens_risk=True)  # False in reduce-only
 ```
 
 - Auto-recovery for feed_reconnect/feed_gap reasons (60s cooldown)
-- Reference position tracking for reduce-only enforcement
+- Reference position tracking for reduce-only enforcement. While it is active a NEW may only
+  close `max(own book, reference book less fills since the sample) - closes already sent`;
+  `OrderAdapter._pending_close_qty` counts those closes. The gate is asked again right before
+  the order is sent
 - Singleton pattern with lock
 
 ## PositionFlattener

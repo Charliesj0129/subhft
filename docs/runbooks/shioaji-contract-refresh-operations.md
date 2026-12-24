@@ -112,7 +112,7 @@ docker compose restart hft-engine
 shioaji 1.5.x 的 `fetch_contracts` 需要 inner client 的**獨佔所有權**（Arc
 strong_count 1）。我們的 facade 全程持有 74 個已註冊訂閱，永遠不釋放，所以
 **每小時的 poll 100% 失敗**（THESHOW 實測：24 h 內 100/100 失敗，重啟後 11 h
-內 44/44）。這不是競爭問題 —— `fb71b840` 把四個 facade 用 2 s 錯開之後失敗率
+內 44/44）。這不是競爭問題 —— `59a4bafa` 把四個 facade 用 2 s 錯開之後失敗率
 完全沒變，那正是「跨 facade 競爭」假設被證偽的證據。
 
 因此：

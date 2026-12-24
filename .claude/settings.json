@@ -32,6 +32,10 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PROJECT_DIR:-/home/charlie/hft_platform}/.claude/hooks/comment_feedback.py\""
+          },
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR:-/home/charlie/hft_platform}/.claude/hooks/type_feedback.py\""
           }
         ]
       },

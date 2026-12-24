@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hft_platform.observability.metrics import MetricsRegistry
+from tests.metrics_registry import reset_metrics
 
 
 @pytest.fixture(autouse=True)
@@ -25,10 +26,10 @@ def _symbols_config(tmp_path):
 @pytest.fixture()
 def metrics_registry():
     """Fresh MetricsRegistry for each test."""
-    MetricsRegistry._instance = None
+    reset_metrics()
     reg = MetricsRegistry.get()
     yield reg
-    MetricsRegistry._instance = None
+    reset_metrics()
 
 
 @pytest.fixture()

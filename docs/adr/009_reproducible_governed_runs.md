@@ -144,8 +144,8 @@ driver are under `~/hft_research_evidence_trial/` (outside the repo and the evid
 
 | Days | Commit | Rows read | Reads | Fields compared | Differences | Inputs changed | Verdict (both) |
 |---|---|---|---|---|---|---|---|
-| 5 (2026-10-22..29, one contract) | `a359808d1` | 3,388,809 | 5 | 906 | 0 | none | NEEDS-MORE-DAYS |
-| 87 (2026-06-22..11-09, five contracts, four rolls) | `948da6e91` | 73,358,223 | 90 | 2,012 | 0 | none | KILL |
+| 5 (2026-10-22..29, one contract) | `eb8d2bb77` | 3,388,809 | 5 | 906 | 0 | none | NEEDS-MORE-DAYS |
+| 87 (2026-06-22..11-09, five contracts, four rolls) | `2494bc4c4` | 73,358,223 | 90 | 2,012 | 0 | none | KILL |
 
 What this shows: on this machine the maker lane is deterministic, `rows_sha256`,
 `modules_sha256` and `lock_sha256` repeat across processes, and the only fields that differ

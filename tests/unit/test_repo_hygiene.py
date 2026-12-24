@@ -10,11 +10,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MAX_BYTES = 1_000_000
 
-# Path prefix -> why a file over MAX_BYTES has to be tracked. Remove the entry when the reason ends.
-LARGE_FILE_REASONS = {
-    "tests/fixtures/q_hat_calibration/": "read by tests/integration/test_queue_calibration.py",
-}
-
 # Below this size a repeated file is boilerplate (package markers), not a second source of truth.
 MIN_DUPLICATE_BYTES = 200
 
@@ -28,9 +23,7 @@ def _git_files(*args: str) -> list[str]:
 
 
 def _oversized(sizes: dict[str, int]) -> list[str]:
-    return sorted(
-        name for name, size in sizes.items() if size > MAX_BYTES and not name.startswith(tuple(LARGE_FILE_REASONS))
-    )
+    return sorted(name for name, size in sizes.items() if size > MAX_BYTES)
 
 
 def _broken_links(doc: Path) -> list[str]:
@@ -48,15 +41,9 @@ def test_tracked_files_stay_under_the_size_limit() -> None:
     assert _oversized(sizes) == [], f"over {MAX_BYTES} bytes; see docs/outputs_and_artifacts.md"
 
 
-def test_size_limit_rejects_an_unlisted_large_file() -> None:
-    sizes = {"docs/big.bin": MAX_BYTES + 1, "docs/ok.bin": MAX_BYTES, "tests/fixtures/q_hat_calibration/x": 9**9}
+def test_size_limit_rejects_a_larger_file() -> None:
+    sizes = {"docs/big.bin": MAX_BYTES + 1, "docs/ok.bin": MAX_BYTES}
     assert _oversized(sizes) == ["docs/big.bin"]
-
-
-def test_large_file_reasons_still_match_a_large_file() -> None:
-    large = [name for name in _git_files() if (ROOT / name).stat().st_size > MAX_BYTES]
-    stale = [prefix for prefix in LARGE_FILE_REASONS if not any(name.startswith(prefix) for name in large)]
-    assert stale == []
 
 
 def test_file_content_is_tracked_once() -> None:
