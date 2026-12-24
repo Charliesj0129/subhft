@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 from structlog import get_logger
 
 from hft_platform.core import timebase
-from hft_platform.feed_adapter.shioaji._compat import resolve_trading_account
+from hft_platform.feed_adapter.shioaji._compat import resolve_trading_account, to_plain_payload
 
 if TYPE_CHECKING:
     from hft_platform.feed_adapter.shioaji.client import ShioajiClient
@@ -17,6 +17,8 @@ logger = get_logger("feed_adapter.order_gateway")
 
 # ``OrderStatus`` values of an order that can still trade.
 _OPEN_ORDER_STATUSES = frozenset({"PendingSubmit", "PreSubmitted", "Submitted", "PartFilled"})
+
+_DEAL_STATES = frozenset({"FDEAL", "SDEAL"})
 
 
 def _trade_status_value(trade: Any) -> str:
@@ -463,6 +465,36 @@ class OrderGateway:
             raise
         self._client._record_api_latency("list_open_orders", start_ns, ok=True)
         return [t for t in trades if _trade_status_value(t) in _OPEN_ORDER_STATUSES]
+
+    def list_fill_records(self, timeout_ms: int = 10000) -> list[Any]:
+        """The broker's deal records, one plain dict per deal, futures and stock accounts.
+
+        ``order_deal_records`` returns ``(OrderState, event)`` pairs for orders
+        and deals alike; only the deal states (``FDEAL`` / ``SDEAL``) are kept.
+        Their keys are those of the live deal callback. Raises on any failure:
+        an empty list means the broker confirmed there are none. Simulation mode
+        answers without a query, as the account queries do.
+        """
+        api = self._client.api
+        if not api or self._client.mode == "simulation":
+            logger.info("fill_records_skipped", reason="simulation")
+            return []
+        if not hasattr(api, "order_deal_records"):
+            raise RuntimeError("Shioaji API missing order_deal_records")
+        resolved = (resolve_trading_account(api, name) for name in ("futopt_account", "stock_account"))
+        accounts = [account for account in resolved if account is not None]
+        if not accounts:
+            raise RuntimeError("no trading account resolved for order_deal_records")
+        start_ns = time.perf_counter_ns()
+        try:
+            records = [pair for account in accounts for pair in api.order_deal_records(account, timeout=timeout_ms)]
+        except Exception:
+            self._client._record_api_latency("list_fill_records", start_ns, ok=False)
+            raise
+        self._client._record_api_latency("list_fill_records", start_ns, ok=True)
+        return [
+            to_plain_payload(event) for state, event in records if str(getattr(state, "value", state)) in _DEAL_STATES
+        ]
 
     def cancel_order(
         self,
