@@ -109,13 +109,7 @@ jobs:
           fi
 
       - name: Detect conflict markers (AWG-03)
-        run: |
-          CONFLICTS=$(grep -rnE '^<<<<<<< |^=======$|^>>>>>>> ' src/ tests/ docs/ --include='*.py' --include='*.md' --include='*.yaml' --include='*.yml' --include='*.toml' || true)
-          if [ -n "$CONFLICTS" ]; then
-            echo "::error::Conflict markers found in tracked files — resolve before merge:"
-            echo "$CONFLICTS"
-            exit 1
-          fi
+        run: make conflict-marker-check
 
       - name: Detect worktree artifacts
         run: |

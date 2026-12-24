@@ -436,3 +436,13 @@ def test_make_check_reaches_every_blocking_gate_of_the_ci_lint_job():
 def test_make_recipes_run_only_tools_pinned_in_the_lock_file():
     recipes = [line for line in (ROOT / "Makefile").read_text(encoding="utf-8").splitlines() if line.startswith("\t")]
     assert [line.strip() for line in recipes if re.search(r"\buvx\b|\buv tool (run|install)\b", line)] == []
+
+
+@pytest.mark.skipif(not HAS_MAKE, reason="needs make")
+def test_conflict_marker_check_rejects_a_marker_and_accepts_clean_files(tmp_path):
+    for name in ("src", "tests", "docs"):
+        (tmp_path / name).mkdir()
+    command = ["make", "-f", str(ROOT / "Makefile"), "conflict-marker-check"]
+    assert subprocess.run(command, cwd=tmp_path, capture_output=True).returncode == 0
+    (tmp_path / "docs/a.md").write_text("<" * 7 + " HEAD\n")
+    assert subprocess.run(command, cwd=tmp_path, capture_output=True).returncode == 2

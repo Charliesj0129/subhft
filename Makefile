@@ -64,6 +64,10 @@ coverage-html: ## Generate HTML coverage report
 # Code Quality
 # ============================================================================
 
+.PHONY: conflict-marker-check
+conflict-marker-check: ## Refuse unresolved merge conflict markers in source, tests and docs
+	@! grep -rnE '^<<<<<<< |^=======$$|^>>>>>>> ' src tests docs --include='*.py' --include='*.md' --include='*.yaml' --include='*.yml' --include='*.toml'
+
 arch-gate: ## Run architecture conformance gate
 	$(PY) scripts/arch_conformance_gate.py
 
@@ -249,7 +253,7 @@ git-bundle-backup: ## Verified git bundle backup to DEST (existing dir OUTSIDE t
 merge-train: ## One merge-train pass (gh REST, not a CI gate): update the first behind auto-merge PR; REPO=OWNER/NAME, DRY_RUN=1 reports only
 	$(PY) scripts/ops/merge_train.py $(if $(REPO),--repo $(REPO)) $(if $(DRY_RUN),--dry-run)
 
-check: format-check lint typecheck discipline discipline-hft float-gate arch-gate dependency-boundary env-vars-guard latency-audit research-audit-strict test-hygiene-check harness-check ratchet-baselines-check ## Run all code quality checks: every blocking static gate of CI's lint job except the slow test-collection-check
+check: conflict-marker-check format-check lint typecheck discipline discipline-hft float-gate arch-gate dependency-boundary env-vars-guard latency-audit research-audit-strict test-hygiene-check harness-check ratchet-baselines-check ## Run all code quality checks: every blocking static gate of CI's lint job except the slow test-collection-check
 
 # ============================================================================
 # Benchmarks
@@ -341,7 +345,7 @@ clean-all: clean ## Clean everything
 # CI Simulation
 # ============================================================================
 
-ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check bandit coverage ## Run full CI pipeline locally
+ci: conflict-marker-check format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check bandit coverage ## Run full CI pipeline locally
 	$(MAKE) coverage-domain
 
 .PHONY: test-unit-ci coverage-branch-gate coverage-domain coverage-markdown test-integration-ci test-clickhouse-writer-smoke
