@@ -29,6 +29,7 @@ import pytest
 from hft_platform.config import _symbols_types as symbols_types
 from hft_platform.config._symbols_contracts import load_contract_cache, write_contract_cache
 from hft_platform.config.symbols import build_symbols
+from hft_platform.feed_adapter.normalizer import SymbolMetadata
 from hft_platform.feed_adapter.shioaji.contracts_runtime import _normalize_contract_row
 
 
@@ -183,3 +184,60 @@ def test_universe_build_from_a_179_cache_rolls_tmf_front_and_next_after_delivery
     assert [s["code"] for s in before_roll.symbols] == ["TMFK6", "TMFL6"]
     assert after_roll.errors == []
     assert [s["code"] for s in after_roll.symbols] == ["TMFL6", "TMFA7"]
+
+
+class _FuturesInfoWithTick(_FuturesInfo179):
+    """``FuturesInfo`` including its minimum price step, which the SDK calls ``tick``."""
+
+    __slots__ = ("tick",)
+
+    def __init__(self, code: str, root: str, delivery: dt.date, tick: object) -> None:
+        super().__init__(code, root, delivery)
+        self.tick = tick
+
+
+def test_a_future_row_carries_the_sdk_tick_as_tick_size():
+    row = _normalize_contract_row(_FuturesInfoWithTick("ZFFA7", "ZFF", dt.date(2027, 1, 20), 0.2), "TAIFEX", "future")
+
+    assert row["tick_size"] == 0.2
+    assert "price_scale" not in row
+
+
+@pytest.mark.parametrize("tick", [None, 0, -1.0, float("nan"), float("inf"), "x", True])
+def test_an_unusable_sdk_tick_is_left_out_of_the_row(tick: object):
+    row = _normalize_contract_row(_FuturesInfoWithTick("ZFFA7", "ZFF", dt.date(2027, 1, 20), tick), "TAIFEX", "future")
+
+    assert "tick_size" not in row
+
+
+def test_an_option_row_leaves_its_price_dependent_tick_out():
+    option = _OptionInfo179("TX141400K6", "TX1", dt.date(2026, 11, 4), 41400.0, "C")
+
+    class _WithTick:
+        tick = 10.0
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(option, name)
+
+    assert "tick_size" not in _normalize_contract_row(_WithTick(), "TAIFEX", "option")
+
+
+def test_the_sdk_tick_reaches_the_platform_without_changing_the_price_scale(tmp_path: Path):
+    cache = tmp_path / "contracts.json"
+    rows = [
+        _normalize_contract_row(_FuturesInfoWithTick(code, root, dt.date(2027, 1, 20), tick), "TAIFEX", "future")
+        for code, root, tick in (("ZFFA7", "ZFF", 0.2), ("TMFA7", "TMF", 1.0))
+    ]
+    write_contract_cache(rows, str(cache))
+    list_path = tmp_path / "symbols.list"
+    list_path.write_text("ZFF@front exchange=FUT\nTMF@front exchange=FUT\n", encoding="utf-8")
+    with patch.object(symbols_types, "exchange_today", return_value=dt.date(2026, 12, 23)):
+        built = build_symbols(str(list_path), load_contract_cache(str(cache), metrics_path=""))
+    symbols_yaml = tmp_path / "symbols.yaml"
+    symbols_yaml.write_text(json.dumps({"symbols": built.symbols}), encoding="utf-8")
+
+    metadata = SymbolMetadata(str(symbols_yaml))
+
+    assert built.errors == []
+    assert (metadata.price_scale("ZFFA7"), metadata.tick_size_scaled("ZFFA7")) == (10_000, 2_000)
+    assert (metadata.price_scale("TMFA7"), metadata.tick_size_scaled("TMFA7")) == (10_000, 10_000)

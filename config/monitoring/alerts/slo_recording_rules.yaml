@@ -2,8 +2,8 @@
 # which nothing loaded and the prometheus container never mounted, so every rule below had never been evaluated --
 # including slo:e2e_order_latency:p95_ms_rate5m -- and the two alerts that read slo:feed_availability and
 # slo:order_success (rules.yaml) had no input. It now sits in config/monitoring/alerts, the one directory the container
-# mounts (a directory mount: a Prometheus reload picks it up, no container recreation, and docker-compose.yml, which
-# tests/integration/test_prod_compose_parity.py compares with the locked production compose, is untouched).
+# mounts (a directory mount: a Prometheus reload picks it up, no container recreation, and docker-compose.yml
+# is untouched).
 #
 # slo:feed_availability:ratio_rate5m is 0 whenever no feed event arrived in 5 minutes and
 # slo:order_success:ratio_rate5m (and ratio_rate30m) is 0 when no order action or reject did (0 / clamp_min(0, x)): both

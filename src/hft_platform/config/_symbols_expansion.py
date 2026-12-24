@@ -79,7 +79,11 @@ def build_entry(
     result: SymbolBuildResult,
     extra_tags: list[str] | None = None,
 ) -> dict[str, Any] | None:
-    """Build a single symbol entry dict from *code*, *attrs*, and *contract*."""
+    """Build a single symbol entry dict from *code*, *attrs*, and *contract*.
+
+    A tick that comes from the contract also pins ``price_scale`` to the platform
+    value: without one, ``SymbolMetadata.price_scale`` derives it as 1/tick.
+    """
     if not code:
         return None
 
@@ -94,6 +98,8 @@ def build_entry(
                 entry["product_type"] = c_type
 
     entry.update({k: v for k, v in attrs.items() if v is not None})
+    if "tick_size" in entry and attrs.get("tick_size") is None:
+        entry.setdefault("price_scale", 10000)
 
     _product = str(entry.get("product_type") or "").lower()
     if _product in {"option", "opt", "options"} and contract:
@@ -155,12 +161,24 @@ _FUTURES_METADATA: dict[str, dict[str, int]] = {
 }
 
 
-def _enrich_future_entry(entry: dict[str, Any], code: str) -> None:
-    """Populate futures trading metadata (point_value/tick_size/price_scale) by root prefix."""
+def _enrich_future_entry(entry: dict[str, Any], code: str, attrs: dict[str, Any], result: SymbolBuildResult) -> None:
+    """Populate futures trading metadata (point_value/tick_size/price_scale) by root prefix.
+
+    The table's tick stays in force over the broker's, so the roots already
+    traded keep their value; a disagreement is reported. A tick given in the rule
+    itself wins over both.
+    """
     root = code[:3].upper()
     meta = _FUTURES_METADATA.get(root)
     if not meta:
         return
+    if attrs.get("tick_size") is None:
+        contract_tick = entry.get("tick_size")
+        if contract_tick is not None and contract_tick != meta["tick_size"]:
+            result.warnings.append(
+                f"Broker tick for {code} is {contract_tick}, platform table has {meta['tick_size']}; table kept"
+            )
+        entry["tick_size"] = meta["tick_size"]
     for key, value in meta.items():
         entry.setdefault(key, value)
 
@@ -341,7 +359,7 @@ def _expand_futures(
         entry = build_entry(str(contract.get("code")), attrs, contract, result, extra_tags=tags)
         if entry:
             entry.setdefault("exchange", "FUT")
-            _enrich_future_entry(entry, str(contract.get("code") or ""))
+            _enrich_future_entry(entry, str(contract.get("code") or ""), attrs, result)
             result.symbols.append(entry)
 
 

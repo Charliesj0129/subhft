@@ -31,7 +31,6 @@ baselines, belong to it. Each script's docstring says what it checks.
 | `deploy_drift_guard.py` | Deployment drift checker and pre-sync artifact helper |
 | `rollback_drill.py` | Verifies the rollback procedure works |
 | `soak_acceptance.py` | Daily, weekly and canary soak acceptance reports |
-| `ops/generate_locked_compose.py` | Generates the locked production compose file |
 | `ops/host_preflight.py` | Read-only host preflight (container egress + nftables flush hazard), run on the host via `make host-preflight` |
 
 ## Daily / periodic operations

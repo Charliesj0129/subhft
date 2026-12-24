@@ -64,5 +64,6 @@ The reader defaults to `localhost` and the publisher to `redis` for the same var
 | `HFT_MONITOR_LIVE_ENABLED` | `0` | `services/market_data.py:721` |
 | `HFT_MONITOR_REDIS_HOST` | `localhost` (reader) / `redis` (publisher) | see Redis section |
 | `HFT_MONITOR_REDIS_PORT` | `6379` | `monitor/_config_loader.py:76` |
+| `HFT_MONITOR_REDIS_MIN_INTERVAL_MS` | `0` (off) | `services/market_data.py:743` |
 
 SSH tunnel support from the old text: NOT VERIFIED, removed.
