@@ -55,7 +55,7 @@ _No incidents recorded._
 
 <!-- Per-amendment: date, PR link, why, what changed, who approved. -->
 
-_No amendments. Charter is at v1._
+- 2026-12-24, PR #760: removed `docker-compose.prod.locked.yml` as the deployment artifact, at the owner's direction. The production host runs `docker-compose.yml`; no container there used the locked copy, which only duplicated base + production overlay.
 
 ## Final Disposition
 

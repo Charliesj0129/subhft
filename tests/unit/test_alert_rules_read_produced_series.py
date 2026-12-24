@@ -481,7 +481,7 @@ def test_unwritten_collector_check_reports_a_registered_but_untouched_counter() 
     ]
 
 
-COMPOSE_FILES = ("docker-compose.yml", "docker-compose.prod.locked.yml")
+COMPOSE_FILES = ("docker-compose.yml",)
 _TEXTFILE_FLAG = "--collector.textfile.directory="
 _TEXTFILE_SELECTOR = re.compile(r"node_textfile_mtime_seconds\s*\{([^}]*)\}")
 _FILE_MATCHER = re.compile(r'\bfile\s*(=~|!~|!=|=)\s*"([^"]*)"')

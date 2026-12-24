@@ -446,8 +446,7 @@ The `*_gate_d` keys feed Gate D, the paper-trade and shadow keys feed Gate E.
 
 - **Canary:** `hft alpha canary status|evaluate|auto-evaluate`;
   scheduler `src/hft_platform/alpha/canary_scheduler.py`.
-- **Shadow:** the locked production compose (`docker-compose.prod.locked.yml`,
-  loop_v1 step L3a), with `HFT_INTENT_RECORDER_ENABLED=1` so the session can be replayed.
+- **Shadow:** `docker-compose.yml`, with `HFT_INTENT_RECORDER_ENABLED=1` so the session can be replayed.
 - **Replay parity before Live (ADR-003).** A `replay_parity_audit` obligation in the
   promotion YAML holds the canary: its weight does not rise and it does not graduate
   until `report.json` files from `hft run --mode replay`
