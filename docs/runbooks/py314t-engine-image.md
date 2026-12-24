@@ -19,8 +19,8 @@ The first real `docker build` is still to do; see "Not yet verified".
 | `scripts/py314t/check_gil.py` | Fails when an import re-enables the GIL; used at build time and in CI |
 | `.github/workflows/py314t-runtime.yml` | Non-blocking CI job, see "CI job" |
 
-The existing `Dockerfile`, `docker-compose.yml`, `docker-compose.production.yml` and
-`docker-compose.prod.locked.yml` are untouched. The research, wal-loader, monitor and bot images
+The existing `Dockerfile`, `docker-compose.yml` and
+`docker-compose.production.yml` are untouched. The research, wal-loader, monitor and bot images
 keep being built from `Dockerfile`.
 
 ## Build

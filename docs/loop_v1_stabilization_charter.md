@@ -6,7 +6,7 @@
 
 Prove that the single hard production loop (`R47_MAKER_TMF` on `TMFR1`) is stable enough to:
 
-1. Be deployed via the immutable release pack (`docker-compose.prod.locked.yml`).
+1. Be deployed from `docker-compose.yml` (amended 2026-12-24; see the log).
 2. Produce a deterministic replay (live ↔ replay parity ≥ phase threshold).
 3. Survive 30 trading days of live execution at single-lot / max-loss-5000-NTD risk profile.
 4. Output a canonical per-order explanation row for every order it places.
@@ -159,4 +159,4 @@ If stabilization fails irrecoverably:
 3. Switch `HFT_LOOP` env var off in production.
 4. Document the failure mode in `docs/loop_v1_stabilization_log.md` with a `## Final Disposition` section.
 
-The locked compose file (`docker-compose.prod.locked.yml`) and audit-column migrations (L7) remain in place — they are independently valuable and not coupled to loop_v1's success.
+The audit-column migrations (L7) remain in place — they are independently valuable and not coupled to loop_v1's success.

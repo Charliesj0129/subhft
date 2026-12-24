@@ -3,8 +3,8 @@
 # hft-engine on free-threaded CPython 3.14t. OPT-IN and ENGINE ONLY.
 #
 # This file sits beside the production Dockerfile and replaces nothing: the
-# Dockerfile, docker-compose.yml, docker-compose.production.yml and
-# docker-compose.prod.locked.yml are not touched and none of them references this
+# Dockerfile, docker-compose.yml and
+# docker-compose.production.yml are not touched and none of them references this
 # file, so a plain `docker compose build` never builds it. The research, wal-loader,
 # monitor and bot images keep using the Dockerfile. Rollback is "use the existing
 # image"; see docs/runbooks/py314t-engine-image.md.

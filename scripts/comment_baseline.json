@@ -176,7 +176,6 @@
  "scripts/latency/shioaji_rtt_bulk_probe.py": 22,
  "scripts/monitor_runtime_health.py": 7,
  "scripts/ops/daily_replay_diff.py": 2,
- "scripts/ops/generate_locked_compose.py": 10,
  "scripts/post_market_check.py": 2,
  "scripts/pre_market_check.py": 44,
  "scripts/py314t/check_gil.py": 3,

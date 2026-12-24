@@ -2,9 +2,8 @@
 alert reads is defined by a loaded rule.
 
 Prometheus loads only what ``rule_files:`` in ``config/monitoring/prometheus.yml`` names, and only what the compose
-``prometheus`` service mounts (``config/monitoring/alerts`` as a directory; ``docker-compose.yml`` is compared with the
-locked production compose by ``tests/integration/test_prod_compose_parity.py``, so a rule file belongs in that
-directory rather than behind a new volume). A rule file that is neither listed nor mounted is evaluated by nobody,
+``prometheus`` service mounts (``config/monitoring/alerts`` as a directory, so a rule file belongs there rather than
+behind a new volume). A rule file that is neither listed nor mounted is evaluated by nobody,
 and a path that matches no file is not an error in Prometheus. An alert
 that reads a series such as ``slo:order_success:ratio_rate5m`` that no loaded rule records has no input: it reads as
 permanently healthy rather than as broken.
