@@ -1014,6 +1014,7 @@ shioaji-broker = [
 [package.dev-dependencies]
 dev = [
     { name = "bandit", marker = "python_full_version < '3.14' or (extra == 'extra-12-hft-platform-fubon' and extra == 'extra-12-hft-platform-shioaji-broker')" },
+    { name = "defusedxml", marker = "python_full_version < '3.14' or (extra == 'extra-12-hft-platform-fubon' and extra == 'extra-12-hft-platform-shioaji-broker')" },
     { name = "hypothesis", marker = "python_full_version < '3.14' or (extra == 'extra-12-hft-platform-fubon' and extra == 'extra-12-hft-platform-shioaji-broker')" },
     { name = "mypy", marker = "python_full_version < '3.14' or (extra == 'extra-12-hft-platform-fubon' and extra == 'extra-12-hft-platform-shioaji-broker')" },
     { name = "orjson", marker = "python_full_version < '3.14' or (extra == 'extra-12-hft-platform-fubon' and extra == 'extra-12-hft-platform-shioaji-broker')" },
@@ -1070,6 +1071,7 @@ provides-extras = ["shioaji-broker", "fubon", "monitor", "bot"]
 [package.metadata.requires-dev]
 dev = [
     { name = "bandit", extras = ["toml"], specifier = ">=1.7.5" },
+    { name = "defusedxml", specifier = ">=0.7.1" },
     { name = "hypothesis", specifier = ">=6.151.13" },
     { name = "mypy", specifier = ">=1.10.0" },
     { name = "orjson", specifier = ">=3.10,<4" },

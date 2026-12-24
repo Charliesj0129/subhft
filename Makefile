@@ -176,6 +176,10 @@ suppressions-check: ## No new reasonless noqa/type-ignore in src (ratchet: scrip
 comment-ratchet-check: ## No new '#' comment lines in Python source (ratchet: scripts/comment_baseline.json)
 	$(PY) scripts/check_comment_ratchet.py
 
+.PHONY: research-fills-check
+research-fills-check: ## Detect direct midpoint fills and uncapped per-order fill estimates
+	$(PY) scripts/check_research_fills.py
+
 .PHONY: ratchet-baselines-check
 ratchet-baselines-check: ## No ratchet baseline entry rises (BASE_REF=origin/main; default: merge-base of HEAD and origin/main; scripts/ratchet_baselines.toml)
 	$(PY) scripts/check_ratchet_baselines.py $(if $(BASE_REF),--base-ref $(BASE_REF))
@@ -226,7 +230,7 @@ p0-completion-check: ## Fail if the inventory has outstanding local or productio
 p0-evidence-check: ## Verify P0 targets, status columns and command inputs
 	$(PY) scripts/check_p0_evidence.py
 
-harness-check: agent-docs-check suppressions-check p0-evidence-check p0-required-tests hotpath-profile-check ci-parity-check comment-ratchet-check workflow-pipefail-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), P0 evidence, CI-parity of pr-ready, comment ratchet, workflow pipefail
+harness-check: agent-docs-check suppressions-check p0-evidence-check p0-required-tests hotpath-profile-check ci-parity-check comment-ratchet-check workflow-pipefail-check research-fills-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), P0 evidence, CI-parity of pr-ready, comment ratchet, workflow pipefail
 	tests=$$($(PY) scripts/harness_tests.py) && uv run pytest --no-cov -q -p no:cacheprovider $$tests
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path

@@ -125,6 +125,7 @@ files = [
     "tests/unit/test_cancel_survives_expired_deadline.py",
     "tests/unit/test_cancel_timeout_is_not_retried_blind.py",
     "tests/unit/test_check_coverage_domains.py",
+    "tests/unit/test_check_research_fills.py",
     "tests/unit/test_checkpoint_atomic_accounting.py",
     "tests/unit/test_checkpoint_coverage.py",
     "tests/unit/test_checkpoint_coverage_ext.py",

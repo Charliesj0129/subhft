@@ -26,17 +26,17 @@ import time; they need an authored public-API probe before they can run.
 
 ## Protocol
 
-1. `validate [ids] --ref <ref> --workdir DIR --write` (calibration: the score must order unfixed < every variant's score < fix) — build base (fix reverted,
-   the commit's tests withheld), run withheld tests on base and on `ref`. A test
-   counts only if it fails on base, passes on the fix, and any missing name it
-   fails on appears in the prompt. `agent_bench/` and `docs/agent-harness/`
-   are stripped from every exported copy.
+1. Run `validate [ids] --ref <ref> --workdir DIR --write` to build the base with the fix
+   reverted and its tests withheld. The real fix must get all six hidden and regression
+   points. The base and every incomplete variant must score below it. A discriminating test
+   must fail on the base, pass on the fix and name only missing interfaces the prompt specifies.
+   Exported copies omit `agent_bench/`, its contract tests and `docs/agent-harness/`.
 2. Write a plan: `[{"id": "run-01", "task": "htb-…", "cond": "A", "ref": "<branch>"}]`.
    Each condition is a branch that differs only in agent-facing text.
    Pre-register conditions, tasks, repetitions and the pruning rule before running.
 3. `build plan.json --workdir DIR` — history-free single-commit copies, own venv.
-4. `run plan.json --workdir DIR --logs LOGS` — headless `claude -p` (haiku by default;
-   no Agent/Web tools, no MCP).
+4. Run `run plan.json --workdir DIR --logs LOGS --model MODEL_ID` with the same full model ID
+   for both conditions. The driver disables WebSearch, WebFetch and MCP.
 5. `score`, `audit` (text opened, skills invoked, paths outside the copy, cost),
    `judge-packet` (shuffled anonymous diffs for a blind judge), `summarize`.
 
@@ -47,3 +47,25 @@ the smaller set's by >= 2 points (`prune_decision`).
 
 `tasks/pool/` holds validated tasks outside the current ten; `tasks/pending/` tasks that cannot yet be probed
 without prescribing their design.
+
+## Compare existing scores offline
+
+    python agent_bench/stats.py A B scores.json
+    python agent_bench/stats.py A B score-A.json score-B.json
+
+The first form reads HTB's score map. A solve requires all hidden and regression points.
+The second reads two lists of runs with an arm and a boolean solved verdict. It preserves
+each recorded verdict. Use `--metric auto` for HTB's eight automatic points.
+
+The report gives B minus A, averaging repeats within each task before averaging tasks.
+Wins, ties and losses count tasks. The two-sided sign test ignores ties. The 95% bootstrap
+interval resamples task pairs with a fixed seed. Identical differences give `null` because
+resampling them cannot estimate uncertainty. Small samples can hide large differences.
+Compare the run IDs to the plan first. The command rejects unmatched tasks, unequal
+repetitions within a pair and infrastructure failures. It cannot see omissions from both
+arms. Keep the pre-registered decision rule.
+
+`audit` records the tools listed at startup, hook events, permission denials and total
+turns. Check that the task can exercise the intervention. A read-only plan cannot show
+whether a lint rule prevents faulty code. Score such a rule on executable examples and
+valid controls, then measure solving separately on fresh tasks with the rule enabled.

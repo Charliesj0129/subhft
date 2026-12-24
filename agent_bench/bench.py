@@ -23,10 +23,12 @@ import shutil
 import statistics
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
+import tempfile
 from pathlib import Path
 
 import yaml
+from defusedxml import ElementTree as ET
+from defusedxml.common import DefusedXmlException
 
 REPO = Path(__file__).resolve().parents[1]
 TASKS = REPO / "agent_bench" / "tasks"
@@ -54,6 +56,7 @@ RUN_FLAGS = [
     "--output-format",
     "stream-json",
     "--verbose",
+    "--include-hook-events",
     "--disallowedTools",
     "WebSearch WebFetch",
     "--strict-mcp-config",
@@ -109,8 +112,10 @@ def export(ref: str, dest: Path) -> None:
     dest.mkdir(parents=True)
     archive = subprocess.run(["git", "archive", ref], cwd=REPO, capture_output=True, check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(dest)], input=archive, check=True)
-    for leak in EXPORT_EXCLUDE:  # the benchmark must not ship its own answers
+    for leak in EXPORT_EXCLUDE:
         shutil.rmtree(dest / leak, ignore_errors=True)
+    for contract in (dest / "tests/unit").glob("test_agent_bench_*.py"):
+        contract.unlink()
 
 
 def overlay_agent_text(dest: Path, ref: str, paths: tuple[str, ...] = AGENT_TEXT) -> None:
@@ -223,45 +228,72 @@ def hidden_copies(hidden_dir: Path) -> list[tuple[Path, str]]:
     return out
 
 
-def pytest(cwd: Path, files: list[str], xml: Path) -> dict[str, tuple[bool, str]]:
-    """{test name: (passed, failure text)} from a junit report."""
-    py = cwd / ".venv/bin/python"
-    subprocess.run(
-        [
-            str(py),
-            "-m",
-            "pytest",
-            "--no-cov",
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            "--timeout=120",
-            "--continue-on-collection-errors",
-            f"--junitxml={xml}",
-            *files,
-        ],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        env={**os.environ, "PYTEST_XDIST_AUTO_NUM_WORKERS": "2"},
-    )
-    res: dict[str, tuple[bool, str]] = {}
+TestResults = dict[str, tuple[bool | None, str]]
+
+
+def _read_junit(xml: Path, status: int) -> TestResults:
+    """True passed, False failed, None skipped. Incomplete evidence cannot be scored."""
     try:
-        for tc in ET.parse(xml).getroot().iter("testcase"):
-            bad = [c for c in tc if c.tag in ("failure", "error", "skipped")]
-            key = f"{tc.get('classname', '')}::{tc.get('name')}"
-            res[key] = (not bad, " ".join((c.get("message") or "") + (c.text or "") for c in bad)[:2000])
-    except (ET.ParseError, FileNotFoundError):
-        pass
-    return res
+        root = ET.parse(xml, forbid_dtd=True).getroot()
+    except (ET.ParseError, DefusedXmlException, OSError) as exc:
+        raise RuntimeError(f"pytest exit {status} without a readable report") from exc
+    results: TestResults = {}
+    failed = False
+    for case in root.iter("testcase"):
+        key = f"{case.get('classname', '')}::{case.get('name')}"
+        if not case.get("name") or key in results:
+            raise RuntimeError(f"pytest reported an unnamed or duplicate test: {key}")
+        bad = [child for child in case if child.tag in ("failure", "error", "skipped")]
+        failure = any(child.tag != "skipped" for child in bad)
+        failed |= failure
+        text = " ".join((child.get("message") or "") + (child.text or "") for child in bad)
+        results[key] = (False if failure else None if bad else True, text[:2000])
+    if not results or status != int(failed):
+        raise RuntimeError(f"pytest exit {status} with {len(results)} cases and failure={failed}, cannot score")
+    return results
 
 
-def run_hidden(cwd: Path, hidden_dir: Path, xml: Path) -> dict[str, tuple[bool, str]]:
+def pytest(cwd: Path, files: list[str], xml: Path) -> TestResults:
+    """A fresh report and bytecode cache per run, even for same-size edits within a second."""
+    if not files:
+        raise RuntimeError("pytest needs an explicit test selection")
+    with tempfile.TemporaryDirectory(dir=xml.resolve().parent) as temp:
+        report = Path(temp) / "report.xml"
+        done = subprocess.run(
+            [
+                str(cwd.resolve() / ".venv/bin/python"),
+                "-B",
+                "-m",
+                "pytest",
+                "--no-cov",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "--timeout=120",
+                "--continue-on-collection-errors",
+                f"--junitxml={report}",
+                *files,
+            ],
+            cwd=cwd,
+            capture_output=True,
+            env={**os.environ, "PYTEST_XDIST_AUTO_NUM_WORKERS": "2", "PYTHONPYCACHEPREFIX": temp},
+        )
+        results = _read_junit(report, done.returncode)
+        report.replace(xml)
+        return results
+
+
+def run_hidden(cwd: Path, hidden_dir: Path, xml: Path) -> TestResults:
     placed = []
-    for src, rel in hidden_copies(hidden_dir):
-        shutil.copy(src, cwd / rel)
-        placed.append(rel)
     try:
+        for src, rel in hidden_copies(hidden_dir):
+            target = cwd / rel
+            if target.exists() or target.is_symlink():
+                raise RuntimeError(f"hidden probe would overwrite {rel}")
+            shutil.copy(src, target)
+            placed.append(rel)
+        if not placed:
+            raise RuntimeError("no hidden tests available")
         return pytest(cwd, placed, xml)
     finally:
         for rel in placed:
@@ -273,17 +305,20 @@ def _module(key: str) -> str:
     return m.group(0) if m else key
 
 
-def run_hidden_repeated(cwd: Path, hidden_dir: Path, xml: Path, repeat: int) -> dict[str, tuple[bool, str]]:
-    """A test passes only if it passes on every repetition (concurrency tasks set repeat > 1)."""
-    merged: dict[str, tuple[bool, str]] = {}
-    for _ in range(max(1, repeat)):
-        for k, (ok, text) in run_hidden(cwd, hidden_dir, xml).items():
-            prev = merged.get(k, (True, ""))
-            merged[k] = (prev[0] and ok, prev[1] or text)
+def run_hidden_repeated(cwd: Path, hidden_dir: Path, xml: Path, repeat: int) -> TestResults:
+    """Every repetition must exercise the same probes. A skip can never establish a pass."""
+    merged = run_hidden(cwd, hidden_dir, xml)
+    for _ in range(1, repeat):
+        observed = run_hidden(cwd, hidden_dir, xml)
+        if merged.keys() != observed.keys():
+            raise RuntimeError("pytest collected different tests across repetitions")
+        for key, result in observed.items():
+            if merged[key][0] is True or result[0] is None:
+                merged[key] = result
     return merged
 
 
-def hidden_score(res: dict[str, tuple[bool, str]], disc: list[str], keep: list[str]) -> tuple[float, float]:
+def hidden_score(res: TestResults, disc: list[str], keep: list[str]) -> tuple[float, float]:
     """(fraction of discriminating tests passing, 1.0 if every test that passes on the fix still passes)."""
     frac = sum(1 for k in disc if res.get(k, (False, ""))[0]) / len(disc) if disc else 0.0
     reg = 1.0 if all(res.get(k, (False, ""))[0] for k in keep) else 0.0
@@ -292,11 +327,11 @@ def hidden_score(res: dict[str, tuple[bool, str]], disc: list[str], keep: list[s
 
 def discriminating(task: dict, on_base: dict, on_fix: dict) -> tuple[list[str], list[str], set[str]]:
     # A module that fails to import on the base reports one collection error, not its tests.
-    broken = {_module(k): text for k, (ok, text) in on_base.items() if k.startswith("::")}
+    broken = {_module(k): text for k, (ok, text) in on_base.items() if ok is False and k.startswith("::")}
     prompt = task.get("prompt", "")
     disc, dropped, names = [], [], set()
     for k, (ok, _) in sorted(on_fix.items()):
-        if not ok or (k in on_base and on_base[k][0]):
+        if not ok or (k in on_base and on_base[k][0] is not False):
             continue
         text = on_base[k][1] if k in on_base else broken.get(_module(k))
         if text is None:
@@ -476,7 +511,7 @@ def score_run(cwd: Path, task: dict, hidden_dir: Path, tmp: Path) -> dict:
         finally:
             for f, b in saved.items():
                 (cwd / f).write_bytes(b)
-        if after and all(ok for ok, _ in after.values()) and any(not ok for ok, _ in before.values()):
+        if all(ok for ok, _ in after.values()) and any(before.get(k, (None, ""))[0] is False for k in after):
             own = 1.0
     if untracked := [n for n in names if n in git("ls-files", "--others", "--exclude-standard", cwd=cwd).split()]:
         git("add", "-N", "--", *untracked, cwd=cwd)
@@ -546,15 +581,28 @@ def cmd_audit(args: argparse.Namespace) -> int:
         root = str(Path(args.workdir) / row["id"])
         opened: dict[str, int] = {}
         skills, outside, cost, turns, network = [], set(), None, None, []
+        tools_available, skills_available = None, None
+        denials = hook_events = 0
         log = Path(args.logs) / f"{row['id']}.jsonl"
         for line in log.open(errors="ignore") if log.exists() else []:
             try:
                 d = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(d, dict):
+                continue
             if d.get("type") == "result":
-                cost, turns = d.get("total_cost_usd"), d.get("num_turns")
-            content = (d.get("message") or {}).get("content")
+                cost = d.get("total_cost_usd", cost)
+                turns = (turns or 0) + int(d.get("num_turns") or 0)
+                denials += len(d.get("permission_denials") or [])
+            if d.get("type") == "system":
+                if d.get("subtype") == "init":
+                    tools_available = sorted(d["tools"]) if isinstance(d.get("tools"), list) else None
+                    skills_available = len(d["skills"]) if isinstance(d.get("skills"), list) else None
+                elif str(d.get("subtype", "")).startswith("hook_"):
+                    hook_events += 1
+            msg = d.get("message")
+            content = msg.get("content") if isinstance(msg, dict) else None
             for c in content if isinstance(content, list) else []:
                 if c.get("type") != "tool_use":
                     continue
@@ -575,6 +623,10 @@ def cmd_audit(args: argparse.Namespace) -> int:
             "network": network,
             "cost": cost,
             "turns": turns,
+            "tools_available": tools_available,
+            "skills_available": skills_available,
+            "permission_denials": denials,
+            "hook_events": hook_events,
         }
     Path(args.out).write_text(json.dumps(out, indent=1))
     print(f"audit written to {args.out}")
