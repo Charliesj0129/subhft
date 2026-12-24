@@ -43,6 +43,12 @@ WatermarkRow = namedtuple(
     "WatermarkRow",
     "source product kind trading_day status rows contract_code usage_bytes_after note updated_ts",
 )
+OptDailyRow = namedtuple(
+    "OptDailyRow",
+    "source report_day root contract_month strike_points call_put session open_scaled high_scaled low_scaled "
+    "close_scaled volume settle_scaled open_interest best_bid_scaled best_ask_scaled ingest_ts",
+)
+NO_PRICE = -1
 
 
 class SourceError(RuntimeError):

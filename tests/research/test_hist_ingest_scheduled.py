@@ -57,13 +57,22 @@ exit "$FAKE_INGEST_STATUS"
     return result, calls.read_text().splitlines() if calls.exists() else [], log, env_file
 
 
-def test_scheduled_readiness_precedes_the_single_fubon_plan_invocation(tmp_path):
+def test_scheduled_fubon_job_refreshes_the_taifex_list_then_runs_one_listed_fubon_plan(tmp_path):
     result, calls, _, env_file = run_job(tmp_path, "fubon-kbars")
     assert result.returncode == 0
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert "hist_ingest.readiness" in calls[0]
     assert all(f"--env-file {env_file}" in call for call in calls)
-    assert "hist_ingest fubon-plan --max-calls 2400" in calls[1]
+    assert "hist_ingest taifex-daily" in calls[1]
+    assert "hist_ingest fubon-plan --max-calls 2400 --options-from listed" in calls[2]
+
+
+def test_scheduled_taifex_failure_is_logged_and_the_fubon_plan_still_runs(tmp_path):
+    result, calls, log, _ = run_job(tmp_path, "fubon-kbars", ingest_status=1, output="taifex_month_failed")
+    assert len(calls) == 3
+    assert "taifex-daily failed, the option list may lag a day" in log
+    assert "hist_ingest fubon-plan" in calls[2]
+    assert result.returncode == 1
 
 
 def test_scheduled_readiness_failure_stops_before_ingestion(tmp_path):
@@ -78,7 +87,7 @@ def test_scheduled_readiness_failure_stops_before_ingestion(tmp_path):
 def test_scheduled_readiness_waits_despite_docker_desktop_startup_lag(tmp_path):
     result, calls, _, _ = run_job(tmp_path, "fubon-kbars", docker_status=1)
     assert result.returncode == 0
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert "hist_ingest.readiness" in calls[0]
 
 
@@ -112,7 +121,7 @@ def test_scheduled_refused_ticks_plan_is_a_clean_stop_not_a_failure(tmp_path, st
 def test_scheduled_filtered_sdk_output_keeps_successful_fubon_invocations(tmp_path):
     result, calls, log, _ = run_job(tmp_path, "fubon-kbars", output="Response Code: 0\nInfo: ready")
     assert result.returncode == 0
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert "Response Code" not in log
     assert "Info:" not in log
     assert "end fubon-kbars" in log

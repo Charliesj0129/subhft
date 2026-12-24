@@ -17,6 +17,12 @@ each option series is its own job. For every expiry in [since, until] the plan:
    the n-th Wednesday) are UNVERIFIED without a live login; a wrong guess shows up as every weekly probe EMPTY;
 4. plans CALL and PUT at every ``strike_step`` from (range low - margin) to (range high + margin).
 
+With ``option_source="listed"`` the strike guess above is replaced by the exchange's own list: every series in
+hft.hist_opt_daily (see taifex_daily.py) with volume on some day in [since, until] becomes one job from its first
+traded report day to its last plus ``LISTED_PAD_DAYS``, so Friday weeklies, 50-point strikes, far strikes and the
+whole listed life are covered and nothing untraded is asked for. No probe is needed. A series whose watermark already
+covers that span without a gap is left out of the job list, so a resumed run does not walk it again.
+
 Cost per new option series is two calls (regular and afterhours) per window of up to 180 days; days already DONE or
 EMPTY cost nothing. ``estimate_calls`` gives the number for a plan before anything is fetched.
 """
@@ -50,6 +56,8 @@ LIFE_DAYS = {"monthly": 95, "weekly_wed": 21, "weekly_fri": 21}
 END_PAD_DAYS = 3
 SESSIONS_PER_WINDOW = 2
 MAX_PROBE_FAILURES = 3
+LISTED_PAD_DAYS = 3
+OPTION_SOURCES = ("range", "listed")
 
 
 class Expiry(NamedTuple):
@@ -196,6 +204,60 @@ def series_exists(src: FubonSource, store: HistStore, root: str, plan: OptionPla
     return exists
 
 
+_LISTED_SQL = (
+    "SELECT contract_month, strike_points, toString(call_put), min(report_day), max(report_day) "
+    "FROM hft.hist_opt_daily FINAL WHERE source = 'taifex' AND root = {root:String} AND volume > 0 "
+    "AND report_day >= {start:Date} AND report_day <= {end:Date} GROUP BY contract_month, strike_points, call_put"
+)
+_COVERED_SQL = (
+    "SELECT product, min(trading_day), max(trading_day), countIf(status IN ('DONE', 'EMPTY')), count() "
+    "FROM hft.hist_ingest_watermark FINAL WHERE source = {source:String} AND kind = 'kbars' "
+    "AND startsWith(product, {root:String}) GROUP BY product"
+)
+
+Job = tuple[FubonSeries, dt.date, dt.date]
+
+
+def _covered(store: HistStore, root: str) -> dict[str, tuple[dt.date, dt.date]]:
+    """Series key -> (first, last) day of a gapless DONE/EMPTY watermark run."""
+    rows = store.client.query(_COVERED_SQL, parameters={"source": SOURCE, "root": root}).result_rows
+    return {
+        str(key): (lo, hi)
+        for key, lo, hi, skipped, total in rows
+        if skipped == total and total >= len(weekdays(lo, hi))
+    }
+
+
+def listed_jobs(
+    store: HistStore, *, root: str, since: dt.date, until: dt.date, months: Sequence[str] = ()
+) -> list[Job]:
+    """One job per series the exchange shows traded in [since, until]; newest last-trade first."""
+    params = {"root": root, "start": since, "end": until}
+    rows = store.client.query(_LISTED_SQL, parameters=params).result_rows
+    covered = _covered(store, root)
+    wanted = set(months)
+    jobs: list[Job] = []
+    for month, strike, cp, first, last in rows:
+        if wanted and month not in wanted:
+            continue
+        series = FubonSeries(root, str(month), int(strike), "CALL" if cp == "C" else "PUT")
+        start, end = max(first, since), min(last + dt.timedelta(days=LISTED_PAD_DAYS), until)
+        days = weekdays(start, end) if start <= end else []
+        if not days:
+            continue
+        span = covered.get(series.key)
+        if span and span[0] <= days[0] and span[1] >= days[-1]:
+            continue
+        jobs.append((series, start, end))
+    jobs.sort(key=lambda j: (j[2], j[0].contract_month, j[0].strike or 0, j[0].call_put or ""), reverse=True)
+    return jobs
+
+
+def listed_calls(jobs: Sequence[Job], chunk_days: int = 180) -> int:
+    """Calls at most for ``jobs`` if none of their days is done yet: two sessions per window."""
+    return sum(math.ceil(((end - start).days + 1) / chunk_days) for _, start, end in jobs) * SESSIONS_PER_WINDOW
+
+
 def run_plan(
     src: FubonSource,
     store: HistStore,
@@ -210,15 +272,27 @@ def run_plan(
     strike_margin: int,
     force: bool = False,
     ingest: Callable[..., Counter[str]] | None = None,
+    option_source: str = "range",
+    only_months: Sequence[str] = (),
 ) -> Counter[str]:
     """Futures series first (the option plan reads their range), then options newest expiry first."""
+    if option_source not in OPTION_SOURCES:
+        raise ValueError(f"unknown option source {option_source!r}")
     from .fubon_source import ingest_series
 
     ingest = ingest or ingest_series
     totals: Counter[str] = Counter()
     jobs = [(FubonSeries(product, month), first, until) for product, month, first in futures]
     totals.update(ingest(src, store, jobs, force=force))
-    if not totals["budget_stop"]:
+    if not totals["budget_stop"] and option_source == "listed":
+        for root in option_roots:
+            listed = listed_jobs(store, root=root, since=option_since, until=until, months=only_months)
+            totals["listed_jobs"] += len(listed)
+            done = ingest(src, store, listed, force=force)
+            totals.update({k: v for k, v in done.items() if k != "calls"})
+            if done["budget_stop"]:
+                break
+    elif not totals["budget_stop"]:
         _run_options(
             src,
             store,

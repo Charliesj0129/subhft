@@ -2,7 +2,9 @@
 # Scheduled historical ingest (cron, Asia/Taipei). One job per broker, each under its own flock so a slow run never
 # overlaps the next and at most one Shioaji session of this tool is open (broker cap: 5 per person_id).
 #   fubon-kbars    Fubon 1-min K, 60 req/min (tool uses 50), no traffic quota; same-day data from ~17:30, so run
-#                  after 18:00. Continuous 1!/2! futures from 2017-06, then TXO series, within HIST_FUBON_MAX_CALLS.
+#                  after 18:00. First the free TAIFEX daily option list (recent months), then continuous 1!/2!
+#                  futures from 2017-06, then every TXO series that list shows traded (HIST_FUBON_OPTIONS_FROM=range
+#                  goes back to the strike-range guess), within HIST_FUBON_MAX_CALLS.
 #   shioaji-ticks  Shioaji ticks in a market-closed window only (weekday 05:10-07:50 / 13:50-14:50, weekend):
 #                  one session, options first, then the futures backlog, budgeted against limit_bytes with a reserve.
 # Suggested crontab (CRON_TZ=Asia/Taipei): 40 18 * * 1-5 fubon-kbars; 0 10 * * 6,0 fubon-kbars;
@@ -17,6 +19,7 @@ RESERVE_MB="${HIST_RESERVE_MB:-150}"
 RESERVE_FRACTION="${HIST_RESERVE_FRACTION:-0.3}"
 MAX_TICK_CALLS="${HIST_MAX_TICK_CALLS:-400}"
 FUBON_MAX_CALLS="${HIST_FUBON_MAX_CALLS:-2400}"
+FUBON_OPTIONS_FROM="${HIST_FUBON_OPTIONS_FROM:-listed}"
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/$JOB-$(date +%Y%m%d).log"
 exec 9>"$LOG_DIR/.$JOB.lock"
@@ -35,7 +38,8 @@ ingest() {
 echo "$(date -Is) start $JOB" >>"$LOG"
 case "$JOB" in
   fubon-kbars)
-    ingest fubon-plan --max-calls "$FUBON_MAX_CALLS"
+    ingest taifex-daily || echo "$(date -Is) taifex-daily failed, the option list may lag a day" >>"$LOG"
+    ingest fubon-plan --max-calls "$FUBON_MAX_CALLS" --options-from "$FUBON_OPTIONS_FROM"
     ;;
   shioaji-ticks)
     if ingest ticks-plan --reserve-mb "$RESERVE_MB" --reserve-fraction "$RESERVE_FRACTION" \

@@ -5,7 +5,9 @@ ticks-plan  One Shioaji session in a market-closed window: listed near-the-money
             queried after expiry), then the futures backlog; budgeted against limit_bytes with a reserve, and refused
             when the account already has too many connections.
 kbars       1-minute K bars from Fubon (default) or Shioaji, in windows from the oldest pending weekday.
-fubon-plan  Fubon 1-minute K bars for continuous futures months and TXO option series, within a call/time budget.
+fubon-plan  Fubon 1-minute K bars for continuous futures months and TXO option series, within a call/time budget;
+            ``--options-from listed`` takes the option series from hft.hist_opt_daily instead of a strike range.
+taifex-daily TAIFEX daily option market data (free exchange download, one request per month) into hft.hist_opt_daily.
 status      Watermark summary per source/product/kind/status.
 Credentials come from the environment; --env-file (default ./.env) is loaded without overriding it and never printed.
 """
@@ -23,7 +25,7 @@ from typing import Any
 
 import structlog
 
-from . import fubon_plan, fubon_source, shioaji_source
+from . import fubon_plan, fubon_source, shioaji_source, taifex_daily
 from .model import (
     TAIPEI,
     IntradayRefusedError,
@@ -90,6 +92,13 @@ def build_parser() -> argparse.ArgumentParser:
     kbars = sub.add_parser("kbars", parents=[common], help="1-minute K bars")
     kbars.add_argument("--source", choices=("fubon", "shioaji"), default="fubon")
     sub.add_parser("status", parents=[env], help="watermark summary")
+    tdaily = sub.add_parser("taifex-daily", parents=[env], help="TAIFEX daily option data, one request per month")
+    tdaily.add_argument("--roots", default="TXO", help="comma separated option roots")
+    tdaily.add_argument("--since", type=_date, default=taifex_daily.FIRST_MONTH)
+    tdaily.add_argument("--until", type=_date, help="last day (default: today)")
+    tdaily.add_argument("--refresh-days", type=int, default=40, help="download again a month ending this recently")
+    tdaily.add_argument("--force", action="store_true")
+    tdaily.add_argument("--dry-run", action="store_true")
     plan = sub.add_parser("ticks-plan", parents=[env], help="Shioaji ticks in one session, market closed only")
     plan.add_argument("--futures", default=DEFAULT_TICK_FUTURES, help="PRODUCT:first-day,... (R1 continuous)")
     plan.add_argument("--option-roots", default="TXO", help="option roots, empty to skip options")
@@ -117,6 +126,8 @@ def build_parser() -> argparse.ArgumentParser:
     fplan.add_argument("--strike-margin", type=int, default=500, help="index points beyond the underlying range")
     fplan.add_argument("--max-calls", type=int, default=2400, help="candle calls per run (50 a minute)")
     fplan.add_argument("--max-minutes", type=float, default=55.0)
+    fplan.add_argument("--options-from", choices=fubon_plan.OPTION_SOURCES, default="range")
+    fplan.add_argument("--only-months", default="", help="listed mode: contract months only, e.g. 202508F2,202406")
     fplan.add_argument("--plan-only", action="store_true", help="print the option plan, no broker login")
     fplan.add_argument("--force", action="store_true")
     fplan.add_argument("--dry-run", action="store_true")
@@ -201,11 +212,41 @@ def run_ticks_plan(args: argparse.Namespace, now: dt.datetime) -> int:
     return _failed(stats)
 
 
+def run_taifex_daily(args: argparse.Namespace, now: dt.datetime) -> int:
+    store = HistStore.from_env(dry_run=args.dry_run)
+    stats = taifex_daily.ingest_months(
+        store,
+        roots=_names(args.roots),
+        since=args.since,
+        until=args.until or now.date(),
+        today=now.date(),
+        refresh_days=args.refresh_days,
+        force=args.force,
+    )
+    log.info("ingest_done", command="taifex-daily", dry_run=args.dry_run, **stats)
+    return 1 if stats["failed"] else 0
+
+
+def _print_listed_plan(store: HistStore, roots: Sequence[str], since: dt.date, until: dt.date, months: list[str]) -> int:
+    total = 0
+    for root in roots:
+        jobs = fubon_plan.listed_jobs(store, root=root, since=since, until=until, months=months)
+        kinds = Counter("F" if "F" in s.contract_month else "W" if "W" in s.contract_month else "M" for s, _, _ in jobs)
+        calls = fubon_plan.listed_calls(jobs)
+        total += calls
+        sys.stdout.write(f"{root}\tseries={len(jobs)}\tmonthly={kinds['M']}\twed={kinds['W']}\tfri={kinds['F']}\n")
+    sys.stdout.write(f"calls_at_most={total}\thours_at_50_per_min={total / 3000:.1f}\n")
+    return 0
+
+
 def run_fubon_plan(args: argparse.Namespace, now: dt.datetime) -> int:
     import time
 
     until = fubon_last_available_day(now)
     store = HistStore.from_env(dry_run=args.dry_run)
+    only_months = [m.strip() for m in args.only_months.split(",") if m.strip()]
+    if args.plan_only and args.options_from == "listed":
+        return _print_listed_plan(store, _names(args.option_roots), args.option_since, until, only_months)
     options = {
         "option_roots": _names(args.option_roots),
         "underlying": args.option_underlying.upper(),
@@ -238,7 +279,15 @@ def run_fubon_plan(args: argparse.Namespace, now: dt.datetime) -> int:
         return 1
     src.max_calls, src.deadline = args.max_calls, time.monotonic() + args.max_minutes * 60
     try:
-        stats = fubon_plan.run_plan(src, store, futures=_fubon_futures(args.futures), force=args.force, **options)
+        stats = fubon_plan.run_plan(
+            src,
+            store,
+            futures=_fubon_futures(args.futures),
+            force=args.force,
+            option_source=args.options_from,
+            only_months=only_months,
+            **options,
+        )
     except SourceError as exc:
         log.error("ingest_aborted", error=str(exc))
         return 1
@@ -293,6 +342,8 @@ def main(argv: Sequence[str] | None = None, *, now: dt.datetime | None = None) -
         return run_ticks_plan(args, now)
     if args.command == "fubon-plan":
         return run_fubon_plan(args, now)
+    if args.command == "taifex-daily":
+        return run_taifex_daily(args, now)
     args.products = [p.strip().upper() for p in args.products.split(",") if p.strip()]
     args.since = args.since or now.date() - dt.timedelta(days=30)
     latest = fubon_last_available_day(now) if args.command == "kbars" and args.source == "fubon" else None
