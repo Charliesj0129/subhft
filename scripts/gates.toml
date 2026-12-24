@@ -122,6 +122,12 @@ ci = true
 via = "harness-check"
 tests = ["tests/unit/test_comment_ratchet.py", "tests/unit/test_comment_feedback_hook.py"]
 
+[gate.research-fills-check]
+script = "scripts/check_research_fills.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/test_check_research_fills.py"]
+
 [gate.ratchet-baselines-check]
 script = "scripts/check_ratchet_baselines.py"
 ci = true
