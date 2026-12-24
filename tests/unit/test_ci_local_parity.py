@@ -420,3 +420,14 @@ def test_pr_ready_alert_rules_runs_promtool_when_a_docker_daemon_answers(tmp_pat
         ["check", "rules"],
         ["test", "rules"],
     ]
+
+
+def test_make_check_reaches_every_blocking_gate_of_the_ci_lint_job():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    lint = workflow["jobs"]["lint"]
+    blocking = [step for step in lint["steps"] if not step.get("continue-on-error")]
+    invocations, problems = parity.ci_invocations({"jobs": {"lint": {**lint, "steps": blocking}}})
+    reached = parity.closure(parity.parse_makefile((ROOT / "Makefile").read_text(encoding="utf-8")), "check").targets
+    too_slow_while_working = {"test-collection-check"}
+    assert problems == []
+    assert {call.target for call in invocations} - reached == too_slow_while_working

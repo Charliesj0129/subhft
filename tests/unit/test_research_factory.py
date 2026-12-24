@@ -2304,3 +2304,17 @@ def test_feature_set_version_constant_matches_default_set() -> None:
 
     fs = build_default_lob_feature_set_v3()
     assert fs.feature_set_id == FEATURE_SET_VERSION
+
+
+def test_audit_prints_which_script_is_misplaced_and_how_to_register_it(monkeypatch, tmp_path: Path, capsys) -> None:
+    root = tmp_path / "research"
+    (root / "tools").mkdir(parents=True)
+    (root / "tools" / "unregistered_probe.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(factory, "ROOT", root)
+
+    rc = factory.cmd_audit(argparse.Namespace(out=str(tmp_path / "audit.json"), fail_on_warning=True, data=[]))
+
+    printed = capsys.readouterr().out
+    assert rc == 1
+    assert "tools/unregistered_probe.py" in printed
+    assert "CORE_TOOL_FILES in research/factory.py" in printed

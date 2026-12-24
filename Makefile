@@ -249,7 +249,7 @@ git-bundle-backup: ## Verified git bundle backup to DEST (existing dir OUTSIDE t
 merge-train: ## One merge-train pass (gh REST, not a CI gate): update the first behind auto-merge PR; REPO=OWNER/NAME, DRY_RUN=1 reports only
 	$(PY) scripts/ops/merge_train.py $(if $(REPO),--repo $(REPO)) $(if $(DRY_RUN),--dry-run)
 
-check: lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check ## Run all code quality checks
+check: format-check lint typecheck discipline discipline-hft float-gate arch-gate dependency-boundary env-vars-guard latency-audit research-audit-strict test-hygiene-check harness-check ratchet-baselines-check ## Run all code quality checks: every blocking static gate of CI's lint job except the slow test-collection-check
 
 # ============================================================================
 # Benchmarks

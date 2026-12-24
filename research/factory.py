@@ -274,8 +274,8 @@ def _audit_tools_layout(errors: list[str], details: dict[str, Any]) -> None:
     }
     if unexpected_root_scripts:
         errors.append(
-            "Non-core scripts found under research/tools root. "
-            "Delete them, or add them to CORE_TOOL_FILES."
+            f"Non-core scripts found under research/tools root: {', '.join(unexpected_root_scripts)}. "
+            "Delete them, or add them to CORE_TOOL_FILES in research/factory.py."
         )
 
 
@@ -2189,6 +2189,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
     _write_json(out_path, payload)
     print(f"[research.factory] audit report: {out_path}")
     print(f"[research.factory] status={'OK' if result.ok else 'FAIL'} errors={len(errors)} warnings={len(warnings)}")
+    for problem in [*errors, *warnings]:
+        print(f"[research.factory] {problem}")
 
     if args.fail_on_warning and warnings:
         return 1
