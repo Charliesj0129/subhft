@@ -2322,7 +2322,7 @@ class MarketDataService(MarketDataObservabilityMixin, MarketDataReconnectMixin, 
         """Return the max feed gap across *latched ever-active* futures symbols.
 
         Latched-set semantics with **subscription-membership de-latch**
-        (revises commit ``b80b950c`` and the RC-2 v1 recency-window patch):
+        (revises commit ``877f6766`` and the RC-2 v1 recency-window patch):
 
         * A symbol enters ``_ever_active_symbols`` once it has accumulated
           ``_ACTIVE_BASELINE_EVENT_COUNT`` (default 5) lifetime events.
@@ -2348,7 +2348,7 @@ class MarketDataService(MarketDataObservabilityMixin, MarketDataReconnectMixin, 
           any latched symbol whose silence exceeded the recency window
           from ``max_gap``.  When other latched symbols were fresh, a
           single symbol going dark for 2000s never surfaced — exactly
-          the partial-outage masking bug that ``b80b950c`` originally
+          the partial-outage masking bug that ``877f6766`` originally
           tried (and failed) to address.
         * Subscription membership cleanly separates the two cases:
           - **Expired contract** (TMFI6 dropped from

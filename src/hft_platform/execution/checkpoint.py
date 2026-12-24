@@ -220,7 +220,7 @@ class PositionCheckpointWriter:
 
         # Atomic write: write to temp then rename.
         #
-        # Bug e1967c0c (2026-04-25) regressed this path by introducing a
+        # Bug b5ee9c76 (2026-04-25) regressed this path by introducing a
         # raw ``os.close(fd)`` followed by a ``finally``-block ``_is_closed``
         # probe + second ``os.close(fd)``. Between the two ``close`` calls
         # the kernel reused the freed fd integer for the WAL batch-timer

@@ -1,6 +1,6 @@
 # Hot-path broad-except inventory
 
-Snapshot of `origin/main` at `53f8b815` (2026-10-16). Answers candidate-inventory items N89 ("94 silent broad
+Snapshot of `origin/main` at `83c5744c` (2026-10-16). Answers candidate-inventory items N89 ("94 silent broad
 excepts on the hot path, unclassified") and N11 ("148 handlers; HFT-D001 has a gap").
 
 Nothing in `src/` changed. The scan is read-only and re-runnable:
@@ -11,7 +11,7 @@ python scripts/audit_broad_except.py --list all --shape silent
 python scripts/audit_broad_except.py --format json
 ```
 
-Line numbers below are for `53f8b815`. Branches that are in flight move some of them (see "Already covered").
+Line numbers below are for `83c5744c`. Branches that are in flight move some of them (see "Already covered").
 
 ## 1. What is counted
 

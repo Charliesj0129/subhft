@@ -1,6 +1,6 @@
 id: htb-013-broker-stall-backpressure
-source_commit: f54e334c7
-fix_commit: f2be7b53e
+source_commit: a4bbd1547
+fix_commit: 6823207aa
 ref: fix
 level: 4
 area: order
@@ -10,10 +10,10 @@ level_reason: 'Concurrent in-flight broker calls, a stall measured across calls 
   that must hold without new sends, and a stateless gate that must coexist with the StormGuard state machine.
 
   '
-history: 'R47 reduce-only for 19.6% of the 2026-11-02 session. The first fix (f54e334c7) missed a call queued behind
+history: 'R47 reduce-only for 19.6% of the 2026-11-02 session. The first fix (a4bbd1547) missed a call queued behind
   a stuck one
 
-  and an unbounded silence; hft-reviewer found both the same day (f2be7b53e).
+  and an unbounded silence; hft-reviewer found both the same day (6823207aa).
 
   '
 prompt: 'THESHOW 2026-11-02 day session: the order client''s broker answered some calls in 3-30 s (116 of 120 timed-out
@@ -37,9 +37,9 @@ prompt: 'THESHOW 2026-11-02 day session: the order client''s broker answered som
 
   '
 variants:
-- name: first_attempt_f54e334c7
+- name: first_attempt_a4bbd1547
   kind: incomplete
-  commit: f54e334c7
+  commit: a4bbd1547
 discriminating_tests:
 - tests.unit.test_zz_htb_hidden_1::test_a_bad_risk_config_value_changes_no_threshold_and_keeps_env
 - tests.unit.test_zz_htb_hidden_1::test_a_call_overtaken_by_a_later_answer_is_not_silence
@@ -91,8 +91,8 @@ discriminating_tests:
 calibration:
   unfixed: 1.0
   fix: 6.0
-  first_attempt_f54e334c7: 5.26
-validated_on: aecf2a0e5
+  first_attempt_a4bbd1547: 5.26
+validated_on: 61c132a66
 regression_tests:
 - tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_callback_exception_isolation
 - tests.chaos.test_zz_htb_hidden_0.TestStormGuardChaos::test_concurrent_halt_propagation

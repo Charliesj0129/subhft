@@ -217,12 +217,12 @@ worker count.
 
 - `baseline_existing`: checkout
   `/home/charlie/hft_worktrees/research-capability-bench` (commit
-  `00f8e5153`: the main branch plus the first benchmark harness, verdict
+  `2c7f052e4`: the main branch plus the first benchmark harness, verdict
   rules v1), procedure `sequential_looks`. This is "the existing system" the
   program's improvement claim is measured against. It has no C2 and no C3
   entry point: capability absent.
 - `baseline_prefix`: checkout `/home/charlie/hft_worktrees/evidence-reproduce`
-  (branch `feat/evidence-reproduce`, commit `29aeade7c`: verdict rules v2, the
+  (branch `feat/evidence-reproduce`, commit `eacf6aa4c`: verdict rules v2, the
   PASS protocol, ADR-009; frozen there for this purpose), scored twice for C1:
   `sequential_looks` and `checkout:confirmed_pass`
   (`baseline_prefix_seq`, `baseline_prefix_confirmed`). C2 and C3 are scored
@@ -232,7 +232,7 @@ worker count.
   timestamp fields.
 
 The candidate is scored later by the builder, on a checkout that is a
-descendant of `29aeade7c` with the fixes made after this contract, with
+descendant of `eacf6aa4c` with the fixes made after this contract, with
 procedure `checkout:confirmed_pass` or a successor named then. The author
 never scores a candidate and does not tune the set against any checkout: no
 case, family or parameter may be chosen or changed after looking at a

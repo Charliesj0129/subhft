@@ -215,7 +215,7 @@ def _intent(intent_type: IntentType) -> OrderIntent:
     ("intent_type", "op"), [(IntentType.FORCE_FLAT, "place_order"), (IntentType.AMEND, "update_order")]
 )
 async def test_a_timed_out_flatten_or_amend_is_still_a_failure(tmp_config, intent_type, op):
-    # Review of dc21fd6da: only a NEW is booked again later (phantom, late
+    # Review of 1c46ad991: only a NEW is booked again later (phantom, late
     # reporter, TTL sweep); a FORCE_FLAT or AMEND timeout must count here.
     broker = _LateBroker({"order": {"ordno": "A1"}})
     adapter = _adapter(tmp_config, broker)

@@ -268,7 +268,7 @@ class TestNormalizationSkipCounter:
 
 
 # ─────────────────────────────────────────────────────────────────────
-# P2-b (commit 26b4a68b): feed_time_skew gauge + 3 severity counters
+# P2-b (commit a1cb1ba8): feed_time_skew gauge + 3 severity counters
 # ─────────────────────────────────────────────────────────────────────
 
 

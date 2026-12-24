@@ -1,4 +1,4 @@
-"""Regression test for the checkpoint fd double-close race (bug e1967c0c).
+"""Regression test for the checkpoint fd double-close race (bug b5ee9c76).
 
 The 2026-04-25 commit introduced an ``os.close(fd)`` followed by a
 ``finally`` block that probed the same fd via ``os.fstat`` and closed it
