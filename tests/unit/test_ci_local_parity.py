@@ -431,3 +431,8 @@ def test_make_check_reaches_every_blocking_gate_of_the_ci_lint_job():
     too_slow_while_working = {"test-collection-check"}
     assert problems == []
     assert {call.target for call in invocations} - reached == too_slow_while_working
+
+
+def test_make_recipes_run_only_tools_pinned_in_the_lock_file():
+    recipes = [line for line in (ROOT / "Makefile").read_text(encoding="utf-8").splitlines() if line.startswith("\t")]
+    assert [line.strip() for line in recipes if re.search(r"\buvx\b|\buv tool (run|install)\b", line)] == []

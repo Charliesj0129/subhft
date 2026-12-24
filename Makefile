@@ -68,7 +68,7 @@ arch-gate: ## Run architecture conformance gate
 	$(PY) scripts/arch_conformance_gate.py
 
 dependency-boundary: ## Enforce import-layer and protected-module contracts
-	env PYTHONPATH=src uv tool run --from import-linter lint-imports --config $(CURDIR)/.importlinter
+	env PYTHONPATH=src uv run lint-imports --config $(CURDIR)/.importlinter
 
 test-assertion-check: ## Check test functions have assertions
 	$(PY) scripts/check_test_assertions.py --max-advisory 10

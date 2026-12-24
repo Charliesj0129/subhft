@@ -41,6 +41,8 @@ dev = [
     "pre-commit>=3.7.0",
     "pytest-benchmark>=4.0.0",
     "pyarrow>=23.0.1",
+    "import-linter>=2.5",  # make dependency-boundary
+    "httpx>=0.28",  # test-only: tests/unit/research/candidate_loop
     "orjson>=3.10,<4",  # test-only: jsonfast byte-compat tests; runtime uses msgspec
 ]
 
