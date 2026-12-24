@@ -73,6 +73,13 @@ of the test files that proved a change (25 tasks), so it does not replace the wh
 - **Cost:** about 600 MB per checkout while it runs; it stops after 10 idle minutes.
 - **Undo:** remove the `type_feedback` entry from `.claude/settings.json`.
 
+### 7. The same feedback after a shell command (`.claude/hooks/bash_feedback.py`)
+
+- **Was:** the discipline, comment and type feedback ran after Edit and Write only. In 11 of 11 sampled runs (Opus 5.6, low effort) every file was written with a shell command, so none of it ever ran.
+- **Now:** after each shell command, the Python files whose time or size moved get that feedback. A new unit test or research tool is also checked against its registry.
+- **Cost:** 0.1 s when nothing changed; about 15 s for the first platform edit (mypy daemon start), 3.5 s when a new test file changed.
+- **Undo:** remove the `bash_feedback` entry from `.claude/settings.json`.
+
 ### 7. Smaller start (`.claude/context-diet.json`, `scripts/local_settings.py`)
 
 Applied to this worktree only. It turns off the claude.ai connectors and the design plugin, and leaves 33 skills this project

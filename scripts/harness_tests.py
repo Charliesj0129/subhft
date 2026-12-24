@@ -22,6 +22,7 @@ REGISTRY_PATH = Path("scripts/gates.toml")
 HARNESS_VIA = "harness-check"
 CORE_TESTS = (
     "tests/unit/test_agent_hooks.py",
+    "tests/unit/test_bash_feedback_hook.py",
     "tests/unit/test_red_line_guard.py",
     "tests/unit/test_gate_registry_contract.py",
     "tests/unit/test_discipline_broker_and_decimal.py",
