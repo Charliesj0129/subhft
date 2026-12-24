@@ -1232,6 +1232,14 @@ class HFTSystem:
             # md_client logs in via MarketDataService._connect_sequence(), but
             # order_client needs its own login for contract resolution + callbacks.
             exec_callbacks_since_ns: int | None = None
+            startup_deals: list[Any] = []
+            fill_backfill_done = False
+
+            def _on_deal(payload: Any) -> None:
+                if not fill_backfill_done:
+                    startup_deals.append(payload)
+                self._on_exec("deal", {"payload": payload})
+
             if orders_enabled:
                 login_ok = False
                 try:
@@ -1252,7 +1260,7 @@ class HFTSystem:
                     # and placing orders while every fill went nowhere.
                     self._exec_callbacks = (
                         lambda state, payload: self._on_exec("order", {"state": state, "payload": payload}),
-                        lambda payload: self._on_exec("deal", {"payload": payload}),
+                        _on_deal,
                     )
                     exec_callbacks_since_ns = timebase.now_ns()
                     self.order_client.set_execution_callbacks(
@@ -1347,7 +1355,9 @@ class HFTSystem:
                 and self.startup_fill_reconciler is not None
             ):
                 try:
-                    fill_backfill = await self.startup_fill_reconciler.run(live_since_ns=exec_callbacks_since_ns)
+                    fill_backfill = await self.startup_fill_reconciler.run(
+                        live_since_ns=exec_callbacks_since_ns, live_deals=startup_deals
+                    )
                     logger.info(
                         "Startup fill reconciliation complete",
                         broker_fills=fill_backfill.broker_fills,
@@ -1358,6 +1368,8 @@ class HFTSystem:
                     )
                 except Exception as exc:
                     logger.warning("Startup fill reconciliation failed", error=str(exc))
+            fill_backfill_done = True
+            startup_deals.clear()
 
             if orders_enabled:
                 journal = _admission_journal(self)

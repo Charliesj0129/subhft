@@ -211,6 +211,50 @@ async def test_fills_after_the_live_callbacks_started_are_left_to_them() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("offset_ns", [-1_000_000_000, 1_000_000_000])
+async def test_a_fill_near_the_registration_is_inserted_unless_a_callback_delivered_it(offset_ns: int) -> None:
+    missed = _deal(ordno="o0002", seqno="s0002")
+    reconciler, ch, _ = _setup([_deal(), missed])
+
+    result = await reconciler.run(live_since_ns=TS_NS + offset_ns, live_deals=[_deal()])
+
+    assert [row["broker_order_id"] for row in _inserted(ch)] == ["o0002"]
+    assert (result.left_to_live, result.errors) == (1, [])
+
+
+@pytest.mark.asyncio
+async def test_a_callback_still_in_flight_is_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hft_platform.services import startup_reconciler as module
+
+    delivered: list[Any] = []
+    waits: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        waits.append(seconds)
+        delivered.append(_deal())
+
+    monkeypatch.setattr(module.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(module.timebase, "now_ns", lambda: TS_NS + 1_000_000_000)
+    reconciler, ch, _ = _setup([_deal()])
+
+    result = await reconciler.run(live_since_ns=TS_NS, live_deals=delivered)
+
+    assert waits == [3.0]
+    assert (result.inserted, result.left_to_live) == (0, 1)
+    ch.insert_fill.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_live_deal_leaves_the_boundary_to_the_callbacks_and_is_an_error() -> None:
+    reconciler, ch, _ = _setup([_deal()])
+
+    result = await reconciler.run(live_since_ns=TS_NS, live_deals=[{"ordno": "o0001"}])
+
+    assert (result.inserted, result.left_to_live, len(result.errors)) == (0, 1, 1)
+    ch.insert_fill.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_the_broker_is_queried_off_the_event_loop() -> None:
     threads: list[int] = []
 

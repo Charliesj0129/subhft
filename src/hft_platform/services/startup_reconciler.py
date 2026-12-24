@@ -30,13 +30,14 @@ import math
 import os
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
 from structlog import get_logger
 
+from hft_platform.core import timebase
 from hft_platform.infra.ch_client import get_ch_client
 from hft_platform.recorder._loader_wal import parse_batch_table_name, parse_table_from_filename
 
@@ -247,15 +248,17 @@ class StartupReconciler:
         self._ch = ch_fills_query
         self._metrics = metrics
 
-    async def run(self, live_since_ns: int | None = None) -> ReconcileResult:
-        """One pass. Fills from ``live_since_ns`` on belong to the live callbacks and are not inserted.
+    async def run(self, live_since_ns: int | None = None, live_deals: Sequence[Any] = ()) -> ReconcileResult:
+        """One pass. Fills the live callbacks deliver are not inserted.
 
-        The boundary is moved back by a small margin, because the exchange clock
-        and ours differ and a callback may still deliver a fill from just before.
+        ``live_since_ns`` is when the callbacks were registered. The exchange clock
+        and ours differ, so a fill within a small margin of it may belong to either
+        side. It is left to the callbacks only if ``live_deals``, the payloads they
+        have delivered so far, holds it.
         """
         start = time.perf_counter()
         result = ReconcileResult()
-        await self._reconcile(result, live_since_ns)
+        await self._reconcile(result, live_since_ns, live_deals)
         result.elapsed_seconds = time.perf_counter() - start
         self._metrics.startup_reconciler_run_seconds.observe(result.elapsed_seconds)
         log = logger.error if result.errors else logger.info
@@ -275,7 +278,29 @@ class StartupReconciler:
         result.errors.append(message)
         self._metrics.startup_reconciler_missing_fills_total.labels(result="error").inc()
 
-    async def _reconcile(self, result: ReconcileResult, live_since_ns: int | None) -> None:
+    async def _not_live(
+        self, fills: list[_NormalizedFill], live_since_ns: int, live_deals: Sequence[Any], result: ReconcileResult
+    ) -> list[_NormalizedFill]:
+        """The fills no live callback will record.
+
+        Waits out the margin first, so a callback still in flight is not mistaken
+        for one that never came. If a delivered payload cannot be read, the fills
+        near the boundary stay with the callbacks: a duplicate row never merges.
+        """
+        first_ns, last_ns = live_since_ns - _LIVE_MARGIN_NS, live_since_ns + _LIVE_MARGIN_NS
+        settled = [fill for fill in fills if fill.ts_ns < first_ns]
+        boundary = [fill for fill in fills if first_ns <= fill.ts_ns <= last_ns]
+        if not boundary:
+            return settled
+        await asyncio.sleep(max(0, last_ns + _LIVE_MARGIN_NS - timebase.now_ns()) / 1_000_000_000)
+        try:
+            delivered = {_parse_record(deal).recorded() for deal in tuple(live_deals)}
+        except ValueError as exc:
+            self._fail(result, f"live_deal_unreadable: {exc}")
+            return settled
+        return settled + _missing_fills(boundary, delivered)
+
+    async def _reconcile(self, result: ReconcileResult, live_since_ns: int | None, live_deals: Sequence[Any]) -> None:
         """Compare and insert.
 
         Recorded rows are read from 12 h before the first broker fill to 12 h
@@ -292,6 +317,7 @@ class StartupReconciler:
             if not isinstance(records, list):
                 raise TypeError(f"fill records are {type(records).__name__}, not a list")
         except Exception as exc:  # noqa: BLE001
+            logger.error("startup_reconciler.broker_query_failed", error_type=type(exc).__name__, error=str(exc))
             result.broker_query_error = True
             self._fail(result, f"broker:{type(exc).__name__}: {exc}")
             return
@@ -299,9 +325,9 @@ class StartupReconciler:
         result.broker_fills = len(records)
         fills = self._parse_records(records, result)
         if live_since_ns is not None:
-            settled = [fill for fill in fills if fill.ts_ns < live_since_ns - _LIVE_MARGIN_NS]
-            result.left_to_live = len(fills) - len(settled)
-            fills = settled
+            not_live = await self._not_live(fills, live_since_ns, live_deals, result)
+            result.left_to_live = len(fills) - len(not_live)
+            fills = not_live
         if not fills:
             return
 
@@ -311,6 +337,7 @@ class StartupReconciler:
                 min(times) - _WINDOW_MARGIN_NS, max(times) + _WINDOW_MARGIN_NS
             )
         except Exception as exc:  # noqa: BLE001
+            logger.error("startup_reconciler.recorded_fills_failed", error_type=type(exc).__name__, error=str(exc))
             result.broker_query_error = True
             self._fail(result, f"recorded_fills:{type(exc).__name__}: {exc}")
             return
@@ -320,6 +347,7 @@ class StartupReconciler:
             try:
                 await self._ch.insert_fill(self._fill_to_row(fill))
             except Exception as exc:  # noqa: BLE001
+                logger.error("startup_reconciler.insert_failed", error_type=type(exc).__name__, error=str(exc))
                 self._fail(result, f"insert:{fill.broker_order_id}/{fill.fill_id}:{type(exc).__name__}: {exc}")
                 continue
             result.inserted += 1

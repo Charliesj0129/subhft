@@ -252,7 +252,7 @@ class TestStartupFillBackfill:
         monkeypatch.setenv("HFT_LOOP_STALL_KILL_S", "0")
         events: list[str] = []
 
-        async def _run_backfill(*, live_since_ns):
+        async def _run_backfill(*, live_since_ns, live_deals):
             events.append("startup_fill_backfill")
             return SimpleNamespace(
                 inserted=2,
@@ -481,7 +481,7 @@ def _startup_stub(events: list[str], *, bus: SimpleNamespace, md_record_direct: 
     """The HFTSystem.run() collaborators, reduced to what orders the startup; every started service is logged."""
     from hft_platform.services.system import HFTSystem
 
-    async def _run_backfill(*, live_since_ns):
+    async def _run_backfill(*, live_since_ns, live_deals):
         return SimpleNamespace(
             inserted=0,
             broker_fills=0,
@@ -573,8 +573,12 @@ async def test_the_fill_backfill_is_told_when_the_live_callbacks_were_registered
     )
     seen: list[int | None] = []
 
-    async def _run(*, live_since_ns):
+    async def _run(*, live_since_ns, live_deals):
         seen.append(live_since_ns)
+        if login_ok:
+            on_deal = sys_obj.order_client.set_execution_callbacks.call_args.kwargs["on_deal"]
+            on_deal({"ordno": "o0001"})
+            assert live_deals == [{"ordno": "o0001"}]
         return SimpleNamespace(inserted=0, broker_fills=0, platform_fills=0, broker_query_error=False, errors=[])
 
     sys_obj.startup_fill_reconciler = SimpleNamespace(run=_run)
