@@ -6,7 +6,7 @@
 
 ## Overview
 
-Operational automation for session governance, autonomy monitoring, strategy health, position flattening, margin monitoring, and backup management. 14 files.
+Operational automation for session governance, autonomy monitoring, strategy health, position flattening, margin monitoring, and backup management. 26 files.
 
 ## Files
 
@@ -69,7 +69,10 @@ ctrl.allow_intent(IntentType.NEW, opens_risk=True)  # False in reduce-only
 ```
 
 - Auto-recovery for feed_reconnect/feed_gap reasons (60s cooldown)
-- Reference position tracking for reduce-only enforcement
+- Reference position tracking for reduce-only enforcement. While it is active a NEW may only
+  close `max(own book, reference book less fills since the sample) - closes already sent`;
+  `OrderAdapter._pending_close_qty` counts those closes. The gate is asked again right before
+  the order is sent
 - Singleton pattern with lock
 
 ## PositionFlattener

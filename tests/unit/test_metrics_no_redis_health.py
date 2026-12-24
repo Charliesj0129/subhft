@@ -9,12 +9,13 @@ never `.set()` anywhere in the codebase. Engine containers do not have the
 
 from __future__ import annotations
 
+from tests.metrics_registry import new_metrics
+
 
 def test_metrics_registry_has_no_redis_connection_health():
     """Engine's MetricsRegistry must not declare `redis_connection_health`."""
-    from hft_platform.observability.metrics import MetricsRegistry
 
-    registry = MetricsRegistry()
+    registry = new_metrics()
     assert not hasattr(registry, "redis_connection_health"), (
         "redis_connection_health gauge must be removed — no code sets it and "
         "engine does not use Redis. See docs/incidents debug-team R2 analysis."

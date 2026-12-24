@@ -1,0 +1,22 @@
+# Ratchet baseline files that scripts/check_ratchet_baselines.py guards: no PR may raise an entry of any of them.
+#
+# path       repo-relative file, normalised, inside the repo
+# shape      count-map: a JSON object of file -> non-negative integer (the only shape so far)
+# bootstrap  optional, default false. true lets a baseline file that is absent at the base commit appear once with any
+#            values. It is ignored while the file exists at base, so remove it after the first merge.
+#
+# A path registered at the base commit cannot be dropped from this file in a later change.
+
+[[baseline]]
+path = "scripts/suppression_baseline.json"
+shape = "count-map"
+
+[[baseline]]
+path = "scripts/comment_baseline.json"
+shape = "count-map"
+bootstrap = true
+
+[[baseline]]
+path = "scripts/silent_except_baseline.json"
+shape = "count-map"
+bootstrap = true

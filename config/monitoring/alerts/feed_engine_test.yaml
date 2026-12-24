@@ -1,0 +1,643 @@
+# promtool unit tests for 15 critical feed and engine alerts: the scrape target, the quote pool, the Shioaji session threads,
+# the event bus, the quote schema guard, the feature shadow parity check, replay parity and the execution heartbeats.
+# Each alert has a case that makes it fire (the exact labels and rendered annotations) and a case that stays quiet.
+#
+# Run:  docker run --rm --entrypoint promtool -v "$PWD:/w:ro" -w /w \
+#         prom/prometheus:v3.17.0 test rules config/monitoring/alerts/feed_engine_test.yaml
+#
+# Cost: same rule as rules_test.yaml (see its header): every rule of rule_files is evaluated at every evaluation_interval
+# step up to the largest eval_time of a group. The longest group here is 10m, set by ShioajiSessionRefreshThreadDown's for: 10m.
+#
+# FeedGapCritical and ShioajiWatchdogThreadDown used to join their labelled series to the label-free
+# market_trading_hours_active with a bare `and`, which matches on the whole label set and so never matched: neither
+# alert could fire. Both now use `and on()`; FeedGapCritical sums the feed rate per target first, so a quiet tick
+# stream while quotes still flow is not a gap.
+
+rule_files:
+  - rules.yaml
+  - slo_recording_rules.yaml
+  - replay_parity_alert.yml
+
+evaluation_interval: 1m
+
+tests:
+  # HFTEngineDown: up{job="hft-engine"} == 0 for 30s. The file evaluates every 1m (production: 5s, prometheus.yml), so a
+  # for: shorter than one evaluation is met by the next evaluation: pending at 0m, firing at 1m.
+  - interval: 1m
+    name: engine-down fires once the scrape target stays down
+    input_series:
+      - series: 'up{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x3"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: HFTEngineDown
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: HFTEngineDown
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              job: "hft-engine"
+              instance: "hft-engine:9090"
+            exp_annotations:
+              summary: "HFT Engine scrape target is down"
+              description: "hft-engine:9090 has been unreachable for >30s. The trading process may have crashed."
+
+  - interval: 1m
+    name: engine-down stays quiet for a healthy target, a target that recovers and other jobs
+    input_series:
+      - series: 'up{job="hft-engine",instance="hft-engine:9090"}'
+        values: "1+0x3"
+      - series: 'up{job="hft-engine",instance="hft-engine:9091"}'
+        values: "0 1 1 1"
+      - series: 'up{job="node",instance="172.18.0.1:9100"}'
+        values: "0+0x3"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HFTEngineDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: HFTEngineDown
+        exp_alerts: []
+
+  # SymbolConfigReloadFailed: increase(feed_symbol_config_reload_total{result!="ok"}[5m]) > 0 for 1m. The ok series rises too and
+  # must not appear in the alert.
+  - interval: 1m
+    name: symbol-reload failure fires one evaluation after a non-ok reload
+    input_series:
+      - series: 'feed_symbol_config_reload_total{result="exceeds_limit"}'
+        values: "0 1 1 1 1"
+      - series: 'feed_symbol_config_reload_total{result="ok"}'
+        values: "0+1x4"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SymbolConfigReloadFailed
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: SymbolConfigReloadFailed
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              result: "exceeds_limit"
+            exp_annotations:
+              summary: "Symbol reload preflight failed"
+              description: |
+                ShioajiClient._load_config() exited with result="exceeds_limit"
+                at least once in the last 5m. Symbol subscriptions are stale until
+                the next successful reload (~25min cadence). RC-1 root cause:
+                universe size > HFT_MAX_SUBSCRIPTIONS preflight ceiling. Check
+                recent config/symbols.yaml diffs and ensure HFT_MAX_SUBSCRIPTIONS
+                >= len(symbols).
+              runbook_url: "docs/runbooks/SymbolConfigReloadFailed.md"
+
+  - interval: 1m
+    name: symbol-reload stays quiet while every reload is ok
+    input_series:
+      - series: 'feed_symbol_config_reload_total{result="ok"}'
+        values: "0+1x4"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SymbolConfigReloadFailed
+        exp_alerts: []
+
+  # QuotePoolFullyUnsubscribed: sum(hft_quote_conn_subscribed_count) == 0 and on() market_trading_hours_active == 1 for 2m.
+  - interval: 1m
+    name: quote pool with zero subscriptions fires after 2m in session
+    input_series:
+      - series: 'hft_quote_conn_subscribed_count{conn_id="0"}'
+        values: "0+0x3"
+      - series: 'hft_quote_conn_subscribed_count{conn_id="1"}'
+        values: "0+0x3"
+      - series: 'market_trading_hours_active'
+        values: "1+0x3"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: QuotePoolFullyUnsubscribed
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: QuotePoolFullyUnsubscribed
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "Quote pool holds zero subscriptions during trading hours"
+              description: "Every quote connection reports subscribed_count=0 while the market is open — the engine is connected but receiving nothing. FeedState=CONNECTED does not catch this."
+              runbook_url: "docs/runbooks/feed-reconnect.md"
+
+  - interval: 1m
+    name: quote pool with one subscribed connection stays quiet
+    input_series:
+      - series: 'hft_quote_conn_subscribed_count{conn_id="0"}'
+        values: "0+0x3"
+      - series: 'hft_quote_conn_subscribed_count{conn_id="1"}'
+        values: "74+0x3"
+      - series: 'market_trading_hours_active'
+        values: "1+0x3"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: QuotePoolFullyUnsubscribed
+        exp_alerts: []
+
+  # QuoteFacadeDataStalled: hft_quote_conn_last_data_age_s > 300 and on() market_trading_hours_active == 1 for 5m. Connection 1 is
+  # healthy and must not appear.
+  - interval: 1m
+    name: quote facade silent for 5m fires for that connection only
+    input_series:
+      - series: 'hft_quote_conn_last_data_age_s{conn_id="0"}'
+        values: "600+0x6"
+      - series: 'hft_quote_conn_last_data_age_s{conn_id="1"}'
+        values: "0.5+0x6"
+      - series: 'market_trading_hours_active'
+        values: "1+0x6"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: QuoteFacadeDataStalled
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: QuoteFacadeDataStalled
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              conn_id: "0"
+            exp_annotations:
+              summary: "A quote facade has delivered no data for >5m during trading hours"
+              description: "Per-connection liveness. FeedGapCritical only sees rate(feed_events_total), which stays healthy while any facade still ticks, and hft_quote_conn_subscribed_count holds len(subscribed_codes) from the last successful subscribe, which simply persists across a logout — so it stays at 74 even for a dead facade. This gauge is the only signal that catches a facade which is logged in but silent. Measured 2026-07-22..26: healthy facades sit at p95 < 1s during trading hours, so 300s has no observed false-positive. It is only as good as its publisher — see QuotePoolMetricsPublisherStalled."
+              runbook_url: "docs/runbooks/feed-reconnect.md"
+
+  - interval: 1m
+    name: quote facade stays quiet when the silence ends before 5m or sits at the threshold
+    input_series:
+      - series: 'hft_quote_conn_last_data_age_s{conn_id="2"}'
+        values: "400 400 400 0 0 0 0 0"
+      - series: 'hft_quote_conn_last_data_age_s{conn_id="3"}'
+        values: "300+0x7"
+      - series: 'market_trading_hours_active'
+        values: "1+0x7"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: QuoteFacadeDataStalled
+        exp_alerts: []
+
+  # QuotePoolMetricsPublisherStalled: rate(hft_quote_pool_metrics_published_total[5m]) == 0 and on() market_trading_hours_active == 1
+  # for 5m. rate() needs two samples, so the condition holds from 1m and the alert fires at 6m.
+  - interval: 1m
+    name: quote pool metrics publisher stalled fires after 5m without a publish
+    input_series:
+      - series: 'hft_quote_pool_metrics_published_total'
+        values: "10+0x7"
+      - series: 'market_trading_hours_active'
+        values: "1+0x7"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: QuotePoolMetricsPublisherStalled
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: QuotePoolMetricsPublisherStalled
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "Per-connection quote metrics are no longer being published"
+              description: "QuoteConnectionPool.update_metrics() is the sole writer of hft_quote_conn_{logged_in,last_data_age_s,subscribed_count,state}. If it stops, those gauges freeze at their last value rather than going stale-absent, so a frozen last_data_age_s below 300 silently disables QuoteFacadeDataStalled — the detector fails exactly the way the 2026-07-25 facade did. This rule watches the detector itself."
+              runbook_url: "docs/runbooks/feed-reconnect.md"
+
+  - interval: 1m
+    name: quote pool metrics publisher stays quiet while publishing and when it resumes before 5m
+    input_series:
+      - series: 'hft_quote_pool_metrics_published_total{instance="healthy"}'
+        values: "0+2x7"
+      - series: 'hft_quote_pool_metrics_published_total{instance="resumes"}'
+        values: "5 5 5 5 6 7 8 9"
+      - series: 'market_trading_hours_active'
+        values: "1+0x7"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: QuotePoolMetricsPublisherStalled
+        exp_alerts: []
+
+  # ShioajiSessionRefreshThreadDown: max_over_time(shioaji_thread_alive{thread="session_refresh"}[5m]) < 1 for 10m. No
+  # market_trading_hours_active series exists here on purpose: the rule is deliberately not gated. The live connection 0 and
+  # the dead quote_watchdog thread of connection 1 must not appear.
+  - interval: 1m
+    name: session-refresh thread down fires after 10m and is not gated on the session
+    input_series:
+      - series: 'shioaji_thread_alive{thread="session_refresh",conn_id="1"}'
+        values: "0+0x11"
+      - series: 'shioaji_thread_alive{thread="session_refresh",conn_id="0"}'
+        values: "1+0x11"
+      - series: 'shioaji_thread_alive{thread="quote_watchdog",conn_id="1"}'
+        values: "0+0x11"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ShioajiSessionRefreshThreadDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ShioajiSessionRefreshThreadDown
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              thread: "session_refresh"
+              conn_id: "1"
+            exp_annotations:
+              summary: "Shioaji session refresh thread is dead"
+              description: "The preventive session-refresh thread exited. It owns re-login after a failed refresh, so once it is gone the facade cannot recover on its own. Deliberately NOT gated on market_trading_hours_active: the thread dying while the market is shut is exactly the case that stranded a facade for 24h on 2026-07-25, and it must be fixed before the next open."
+              runbook_url: "docs/runbooks/feed-reconnect.md"
+
+  - interval: 1m
+    name: session-refresh thread stays quiet when it is revived within the window
+    input_series:
+      - series: 'shioaji_thread_alive{thread="session_refresh",conn_id="0"}'
+        values: "0 0 0 0 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ShioajiSessionRefreshThreadDown
+        exp_alerts: []
+
+  # ShioajiCrashSignatureDetected: increase(shioaji_crash_signature_total[10m]) > 0 and on() market_trading_hours_active == 1, for 0s.
+  - interval: 1m
+    name: crash signature fires as soon as the counter rises in session
+    input_series:
+      - series: 'shioaji_crash_signature_total{signature="none_subscribe",context="quote_event"}'
+        values: "0 0 1 1 1 1"
+      - series: 'market_trading_hours_active'
+        values: "1+0x5"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ShioajiCrashSignatureDetected
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: ShioajiCrashSignatureDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              signature: "none_subscribe"
+              context: "quote_event"
+            exp_annotations:
+              summary: "Shioaji crash precursor signature detected"
+              description: "Detected known crash signature none_subscribe in quote_event path in the last 10m."
+              runbook_url: "docs/runbooks/ShioajiCrashSignatureDetected.md"
+
+  # The same four conditions that fire above, with market_trading_hours_active == 0: QuotePoolFullyUnsubscribed (2m),
+  # QuoteFacadeDataStalled (5m), QuotePoolMetricsPublisherStalled (6m) and ShioajiCrashSignatureDetected (0s). 6m is the first
+  # evaluation at which every one of them would already be firing.
+  - interval: 1m
+    name: gated feed alerts stay quiet while the market is closed
+    input_series:
+      - series: 'market_trading_hours_active'
+        values: "0+0x7"
+      - series: 'hft_quote_conn_subscribed_count{conn_id="0"}'
+        values: "0+0x7"
+      - series: 'hft_quote_conn_last_data_age_s{conn_id="0"}'
+        values: "900+0x7"
+      - series: 'hft_quote_pool_metrics_published_total'
+        values: "10+0x7"
+      - series: 'shioaji_crash_signature_total{signature="none_subscribe",context="quote_event"}'
+        values: "0+1x7"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: QuotePoolFullyUnsubscribed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: QuoteFacadeDataStalled
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: QuotePoolMetricsPublisherStalled
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ShioajiCrashSignatureDetected
+        exp_alerts: []
+
+  # BusOverflowCritical: increase(bus_overflow_total[1m]) > 0 for 1s. The counter rises every 15s, so [1m] holds 5 samples. A single
+  # burst would be visible to one 1m evaluation only; production evaluates every 5s and sees it for 12 of them.
+  - interval: 15s
+    name: bus overflow fires when overflow continues across evaluations
+    input_series:
+      - series: 'bus_overflow_total'
+        values: "0+1x16"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BusOverflowCritical
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: BusOverflowCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "Event Bus Overflow"
+              description: "Events dropped due to full ring buffer."
+
+  - interval: 15s
+    name: bus overflow stays quiet while the counter is flat
+    input_series:
+      - series: 'bus_overflow_total'
+        values: "5+0x16"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: BusOverflowCritical
+        exp_alerts: []
+
+  # QuoteSchemaMismatchDetected: increase(quote_schema_mismatch_total[5m]) > 0, for 0s.
+  - interval: 1m
+    name: quote schema mismatch fires as soon as the counter rises
+    input_series:
+      - series: 'quote_schema_mismatch_total{expected="v1",reason="topic_string_arg_v0_shape"}'
+        values: "0 0 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: QuoteSchemaMismatchDetected
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: QuoteSchemaMismatchDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              expected: "v1"
+              reason: "topic_string_arg_v0_shape"
+            exp_annotations:
+              summary: "Quote schema mismatch rejected"
+              description: "Shioaji callback payload failed quote schema guard."
+
+  - interval: 1m
+    name: quote schema mismatch stays quiet while the counter is flat
+    input_series:
+      - series: 'quote_schema_mismatch_total{expected="v1",reason="topic_string_arg_v0_shape"}'
+        values: "3+0x5"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: QuoteSchemaMismatchDetected
+        exp_alerts: []
+
+  # FeatureShadowParityMismatchDetected: increase(feature_shadow_parity_mismatch_total[10m]) > 0 for 2m. One mismatch keeps the
+  # condition true for 10m, so the for: can never lapse on a single mismatch; the alert is pending at 2m and fires at 4m.
+  - interval: 1m
+    name: feature shadow parity mismatch fires 2m after the first mismatch
+    input_series:
+      - series: 'feature_shadow_parity_mismatch_total{feature_set="lob_shared_v1",feature_id="ofi_l1_raw"}'
+        values: "0 0 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: FeatureShadowParityMismatchDetected
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: FeatureShadowParityMismatchDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              feature_set: "lob_shared_v1"
+              feature_id: "ofi_l1_raw"
+            exp_annotations:
+              summary: "Feature shadow parity mismatch detected"
+              description: "Feature shadow parity mismatches occurred in the last 10m."
+
+  - interval: 1m
+    name: feature shadow parity mismatch stays quiet while the counter is flat
+    input_series:
+      - series: 'feature_shadow_parity_mismatch_total{feature_set="lob_shared_v1",feature_id="ofi_l1_raw"}'
+        values: "7+0x5"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FeatureShadowParityMismatchDetected
+        exp_alerts: []
+
+  # ReplayParityLiveDegraded lives in replay_parity_alert.yml: hft_replay_match_pct{phase="live",eligibility="eligible"} < 95, for 0s.
+  - interval: 1m
+    name: live replay parity below 95 fires at once
+    input_series:
+      - series: 'hft_replay_match_pct{loop_id="loop_v1",strategy_id="r47_tmf_v1",eligibility="eligible",phase="live"}'
+        values: "93.5+0x2"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ReplayParityLiveDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              loop_phase: "live"
+              loop_id: "loop_v1"
+              strategy_id: "r47_tmf_v1"
+              eligibility: "eligible"
+              phase: "live"
+            exp_annotations:
+              summary: "Live-phase replay parity below 95% threshold"
+              description: |
+                loop_id=loop_v1 strategy_id=r47_tmf_v1
+                match_pct=93.5 (threshold: 95% for live phase).
+                Live parity breach. Update docs/loop_v1_stabilization_log.md with the
+                breach count; if cumulative breach count exceeds 5/30, halt promotion
+                and rollback to shadow.
+              runbook_url: "docs/loop_v1_stabilization_charter.md#live-phase-failure-protocol"
+
+  - interval: 1m
+    name: live replay parity stays quiet at the threshold, above it, for other phases and for pre-recorder sessions
+    input_series:
+      - series: 'hft_replay_match_pct{loop_id="loop_ok",strategy_id="r47_tmf_v1",eligibility="eligible",phase="live"}'
+        values: "97+0x2"
+      - series: 'hft_replay_match_pct{loop_id="loop_edge",strategy_id="r47_tmf_v1",eligibility="eligible",phase="live"}'
+        values: "95+0x2"
+      - series: 'hft_replay_match_pct{loop_id="loop_pre",strategy_id="r47_tmf_v1",eligibility="pre_recorder",phase="live"}'
+        values: "-1+0x2"
+      - series: 'hft_replay_match_pct{loop_id="loop_shadow",strategy_id="r47_tmf_v1",eligibility="eligible",phase="shadow"}'
+        values: "80+0x2"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ReplayParityLiveDegraded
+        exp_alerts: []
+
+  # ExecutionRouterHeartbeatStale: time() - execution_router_heartbeat_ts > 120 and execution_router_heartbeat_ts > 0, for 0s.
+  # The heartbeat equals the evaluation time in seconds until 5m (0+60x5; promtool's clock starts at 0), then freezes at 300.
+  # At 7m the age is exactly 120, which is not > 120.
+  - interval: 1m
+    name: router heartbeat fires once it is more than 120s old
+    input_series:
+      - series: 'execution_router_heartbeat_ts'
+        values: "0+60x5 300+0x10"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ExecutionRouterHeartbeatStale
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: ExecutionRouterHeartbeatStale
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: ExecutionRouterHeartbeatStale
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "Execution router heartbeat stale"
+              description: "Execution router heartbeat has not been updated for > 120s; router may be hung or crashed."
+
+  # A Gauge reads 0 until the router first beats; time() - 0 is far past 120, and only the > 0 gate keeps the alert quiet.
+  - interval: 1m
+    name: router heartbeat stays quiet while unset since process start
+    input_series:
+      - series: 'execution_router_heartbeat_ts'
+        values: "0+0x10"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ExecutionRouterHeartbeatStale
+        exp_alerts: []
+
+  - interval: 1m
+    name: router heartbeat stays quiet while it keeps beating
+    input_series:
+      - series: 'execution_router_heartbeat_ts'
+        values: "0+60x10"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: ExecutionRouterHeartbeatStale
+        exp_alerts: []
+
+  # ExecutionGatewayHeartbeatStale: execution_gateway_heartbeat_ts > 0 and time() - execution_gateway_heartbeat_ts > 60 and on()
+  # stormguard_mode != 3, for 30s. The heartbeat equals the evaluation time until 3m, then freezes at 180: the age is exactly 60 at
+  # 4m (not > 60), 120 at 5m (pending) and the alert fires at 6m.
+  - interval: 1m
+    name: gateway heartbeat stale fires on the evaluation after it first reads over 60s old
+    input_series:
+      - series: 'execution_gateway_heartbeat_ts'
+        values: "0+60x3 180+0x10"
+      - series: 'stormguard_mode{strategy="system"}'
+        values: "0+0x13"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ExecutionGatewayHeartbeatStale
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ExecutionGatewayHeartbeatStale
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ExecutionGatewayHeartbeatStale
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations:
+              summary: "Execution Gateway heartbeat is stale (>60s)"
+              description: "execution_gateway_heartbeat_ts has not been updated in >60 seconds while StormGuard was not HALTed."
+
+  # The same frozen heartbeat as above, with stormguard_mode == 3: the gateway stops its heartbeat on purpose during a HALT.
+  - interval: 1m
+    name: gateway heartbeat stays quiet while StormGuard is in HALT
+    input_series:
+      - series: 'execution_gateway_heartbeat_ts'
+        values: "0+60x3 180+0x10"
+      - series: 'stormguard_mode{strategy="system"}'
+        values: "3+0x13"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ExecutionGatewayHeartbeatStale
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ExecutionGatewayHeartbeatStale
+        exp_alerts: []
+
+  # The heartbeat reads 120s old at 5m (pending) and is fresh again at 6m, so the alert never fires.
+  - interval: 1m
+    name: gateway heartbeat stays quiet when it resumes before the next evaluation
+    input_series:
+      - series: 'execution_gateway_heartbeat_ts'
+        values: "0 60 120 180 180 180 360 420 480 540"
+      - series: 'stormguard_mode{strategy="system"}'
+        values: "0+0x9"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ExecutionGatewayHeartbeatStale
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: ExecutionGatewayHeartbeatStale
+        exp_alerts: []
+
+  # ── FeedGapCritical ──────────────────────────────────────────────────────────────────────────────────────────────────
+  # sum by (job, instance) (rate(feed_events_total[30s])) == 0 and on() market_trading_hours_active == 1, for 5s.
+  # rate() over 30s needs two samples inside the window, so these series are sampled every 15s; the condition holds from
+  # 1m (pending) and the alert fires at 2m.
+  - interval: 15s
+    name: feed gap fires when no feed event of any type arrives during trading hours
+    input_series:
+      - series: 'feed_events_total{job="hft-engine",instance="hft-engine:9090",type="tick"}'
+        values: "100+0x16"
+      - series: 'feed_events_total{job="hft-engine",instance="hft-engine:9090",type="bidask"}'
+        values: "500+0x16"
+      - series: 'market_trading_hours_active{job="hft-engine",instance="hft-engine:9090"}'
+        values: "1+0x16"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FeedGapCritical
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: FeedGapCritical
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              job: "hft-engine"
+              instance: "hft-engine:9090"
+            exp_annotations:
+              summary: "Market Data Gap Detected"
+              description: "No feed events for >5s during uptime."
+              runbook_url: "docs/runbooks/FeedGapCritical.md"
+
+  - interval: 15s
+    name: feed gap stays quiet while quotes flow without trades, and outside trading hours
+    input_series:
+      - series: 'feed_events_total{job="hft-engine",instance="hft-engine:9090",type="tick"}'
+        values: "100+0x16"
+      - series: 'feed_events_total{job="hft-engine",instance="hft-engine:9090",type="bidask"}'
+        values: "500+10x16"
+      - series: 'market_trading_hours_active{job="hft-engine",instance="hft-engine:9090"}'
+        values: "1+0x16"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: FeedGapCritical
+        exp_alerts: []
+
+  - interval: 15s
+    name: feed gap stays quiet when the market is closed
+    input_series:
+      - series: 'feed_events_total{job="hft-engine",instance="hft-engine:9090",type="bidask"}'
+        values: "500+0x16"
+      - series: 'market_trading_hours_active{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x16"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: FeedGapCritical
+        exp_alerts: []
+
+  # ── ShioajiWatchdogThreadDown ────────────────────────────────────────────────────────────────────────────────────────
+  # max_over_time(shioaji_thread_alive{thread="quote_watchdog"}[5m]) < 1 and on() market_trading_hours_active == 1, for 1m.
+  - interval: 1m
+    name: quote watchdog down fires per connection during trading hours
+    input_series:
+      - series: 'shioaji_thread_alive{job="hft-engine",instance="hft-engine:9090",thread="quote_watchdog",conn_id="0"}'
+        values: "0+0x4"
+      - series: 'shioaji_thread_alive{job="hft-engine",instance="hft-engine:9090",thread="quote_watchdog",conn_id="1"}'
+        values: "1+0x4"
+      - series: 'market_trading_hours_active{job="hft-engine",instance="hft-engine:9090"}'
+        values: "1+0x4"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: ShioajiWatchdogThreadDown
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: ShioajiWatchdogThreadDown
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              job: "hft-engine"
+              instance: "hft-engine:9090"
+              thread: "quote_watchdog"
+              conn_id: "0"
+            exp_annotations:
+              summary: "Shioaji quote watchdog thread down"
+              description: "quote_watchdog liveness gauge has been 0 for >1m."
+              runbook_url: "docs/runbooks/ShioajiWatchdogThreadDown.md"
+
+  - interval: 1m
+    name: quote watchdog down stays quiet when the market is closed
+    input_series:
+      - series: 'shioaji_thread_alive{job="hft-engine",instance="hft-engine:9090",thread="quote_watchdog",conn_id="0"}'
+        values: "0+0x4"
+      - series: 'market_trading_hours_active{job="hft-engine",instance="hft-engine:9090"}'
+        values: "0+0x4"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ShioajiWatchdogThreadDown
+        exp_alerts: []

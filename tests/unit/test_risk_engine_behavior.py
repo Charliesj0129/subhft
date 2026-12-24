@@ -1,10 +1,10 @@
 """Behavior tests for RiskEngine (risk/engine.py).
 
-Targets: _load_rust_risk_validator caching/fallback/fail, _obs_policy,
+Targets: _obs_policy,
 _get_trace_sampler ImportError, _init_fast_gate disabled/ValueError/risk sources,
-_init_rust_validator disabled/None/per-strategy config/raises, reload_config,
+reload_config,
 run() async loop (approved/rejected/exception/CancelledError), evaluate fast gate
-OSError/unknown code, evaluate rust validator with LOB, typed frame view/create command,
+OSError/unknown code, typed frame view/create command,
 monotonic cmd_id, emit reject metric edge cases, audit risk decision, emit trace,
 notify fill pnl no validator, shared scale cache.
 """
@@ -56,7 +56,7 @@ strategies:
 def engine(cfg_path):
     q_in = asyncio.Queue()
     q_out = asyncio.Queue()
-    return RiskEngine(cfg_path, q_in, q_out)
+    return RiskEngine(cfg_path, q_in, q_out, position_provider=lambda *_: 0)
 
 
 def _intent(
@@ -115,13 +115,13 @@ def test_init_fast_gate_disabled_by_default(engine):
 
 
 def test_init_fast_gate_enabled_but_import_fails(cfg_path, monkeypatch):
-    """If FastGate import fails, returns None gracefully."""
+    """An explicitly enabled gate cannot be silently disabled."""
     monkeypatch.setenv("HFT_RISK_FAST_GATE", "1")
     with patch.dict("sys.modules", {"hft_platform.risk.fast_gate": None}):
         q_in = asyncio.Queue()
         q_out = asyncio.Queue()
-        e = RiskEngine(cfg_path, q_in, q_out)
-        assert e._fast_gate is None
+        with pytest.raises(ImportError):
+            RiskEngine(cfg_path, q_in, q_out)
 
 
 def test_init_fast_gate_invalid_scale(cfg_path, monkeypatch):
@@ -142,9 +142,6 @@ def test_init_fast_gate_invalid_scale(cfg_path, monkeypatch):
         if mock_gate_cls.called:
             call_kwargs = mock_gate_cls.call_args[1]
             assert call_kwargs.get("price_scale", 10_000) == 10_000
-
-
-# ── _init_rust_validator ───────────────────────────────────────────────────
 
 
 # ── reload_config ──────────────────────────────────────────────────────────
@@ -381,9 +378,6 @@ def test_evaluate_cancel_intent_skips_fast_gate(engine):
     assert decision.approved
 
 
-# ── evaluate: rust validator with LOB ─────────────────────────────────────
-
-
 # ── typed_frame_view / create_command ─────────────────────────────────────
 
 
@@ -586,4 +580,6 @@ def test_on_config_reload_clears_validator_caches(engine):
     engine.on_config_reload(new_config)
 
     for v in engine.validators:
-        assert v.config is new_config
+        assert v.config is engine.config
+        assert v.config == new_config
+        assert v.config is not new_config

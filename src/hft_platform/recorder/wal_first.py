@@ -17,7 +17,7 @@ from typing import Any
 from structlog import get_logger
 
 from hft_platform.recorder.disk_monitor import DiskPressureLevel, DiskPressureMonitor
-from hft_platform.recorder.wal import WALBatchWriter
+from hft_platform.recorder.wal import WALBatchWriter, _BufferedBeforeFlush, _RetainedAfterFlushFailure
 
 logger = get_logger("recorder.wal_first")
 
@@ -33,10 +33,13 @@ class WALFirstWriter:
         self._wal = wal_batch_writer
         self._disk = disk_monitor
 
-    async def write(self, table: str, rows: list[dict[str, Any]]) -> bool:
+    async def write(
+        self, table: str, rows: list[dict[str, Any]]
+    ) -> bool | _RetainedAfterFlushFailure | _BufferedBeforeFlush:
         """Write rows to WAL.
 
-        Returns True on success, False if data was dropped (HALT/drop policy).
+        Returns True after a successful flush, WAL_BUFFERED for accepted rows,
+        WAL_RETAINED for rows awaiting retry, and False if data was dropped.
         """
         level = self._disk.get_level()
 
@@ -66,8 +69,8 @@ class WALFirstWriter:
                 return False
             # policy == "write": fall through to normal write
 
-        return await self._wal.add(table, rows)
+        return await self._wal.add(table, rows, _report_buffered=True)
 
-    async def flush(self) -> None:
+    async def flush(self) -> bool:
         """Force flush the underlying WAL batch buffer."""
-        await self._wal.flush()
+        return await self._wal.flush()

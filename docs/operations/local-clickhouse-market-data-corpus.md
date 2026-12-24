@@ -83,15 +83,39 @@ Dry-run is the default; writing requires `--sync`.
 Properties that matter, and why:
 
 - **Read-only upstream.** Every remote statement is a `SELECT`.
-- **Refuses a partition that already holds local rows.** `market_data` is a plain
-  `MergeTree`, so re-inserting *duplicates* rather than replaces. This is exactly why
-  the 2-row shortfall on partition `20260804` cannot be repaired by re-pulling it —
-  that would duplicate 7.3M rows. Those 2 rows stay missing.
+- **Stages, verifies, then inserts.** Each partition is streamed into its own staging
+  table `hft.market_data_sync_stage_<YYYYMMDD>` and compared with upstream by `count()`
+  and digest. `hft.market_data` is written only after that check passes. The staging
+  table is dropped after success and kept (its name is printed) on any failure; the
+  script never drops a kept one itself, and refuses to run a partition while its
+  staging table still exists.
+- **Never deletes or overwrites local rows.** `market_data` is a plain `MergeTree`, so
+  re-inserting *duplicates* rather than replaces. The insert is a `LEFT ANTI JOIN` on
+  `(symbol, exch_ts, ingest_ts, seq_no)`: only keys missing locally are added.
+- **A partial local partition is an error.** A partition whose local row count differs
+  from upstream (inventory) or whose count or digest differs (when it is synced) is
+  reported with its remediation and makes the script **exit 1**, dry-run included. When
+  the local side is smaller, the remediation is
+  `uv run python scripts/sync_market_data_archive.py --partitions <P> --sync --repair-partial`,
+  which inserts only the missing keys; `--repair-partial` without `--partitions` repairs
+  every such partition. This is how the 2-row shortfall on `20260804` can now be filled.
+  When the local side has as many or more rows, it is not repairable by an insert and
+  needs manual inspection.
+- **Staged keys must be unique before a repair.** If the partition already holds local
+  rows and the staged keys are not unique (`count()` vs `uniqExact`; `seq_no` can be 0
+  from the recorder), the insert is refused, example duplicate keys are printed, and the
+  staging table is kept.
+- **The final insert is not atomic.** If it times out or the client fails, some blocks
+  may have landed. The error names the kept staging table. Once the server is no longer
+  running that INSERT (`system.processes`), `DROP TABLE` the staging table and rerun
+  with `--repair-partial`: it adds only keys still missing, so it converges. A partition
+  that already matches upstream but still has a staging table is reported, not skipped.
 - **Skips the in-flight partition** (today, UTC): a partition still being written
   cannot be hash-verified.
 - **Verifies both sides** with `count()` + `sum(cityHash64(symbol, exch_ts, ingest_ts,
-  price_scaled, volume, seq_no))` before and after each transfer. On mismatch it aborts
-  and prints the `DROP PARTITION` remediation rather than dropping anything itself.
+  price_scaled, volume, seq_no))` before and after each transfer. A partition that
+  already matches is skipped. On mismatch it aborts and prints the remediation; it
+  never drops a partition or deletes rows.
 - **Column order is read from `system.columns` at runtime** and named explicitly on
   both the `SELECT` and the `INSERT`, because the two tables order `instrument_type`
   differently in their physical schema.

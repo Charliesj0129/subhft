@@ -5,7 +5,7 @@
 
 ## Overview
 
-CLI entry point (`hft` command) with 13 subcommand modules covering runtime, alpha governance, feature management, health checks, and operational tools.
+CLI entry point (`hft` command) with 12 `_*.py` command modules (`_parser.py` and `_utils.py` excluded) covering runtime, alpha governance, feature management, health checks, and operational tools.
 
 ## Commands
 
@@ -25,10 +25,11 @@ CLI entry point (`hft` command) with 13 subcommand modules covering runtime, alp
 | `hft health` | `_health.py` | Health check queries |
 | `hft ops` | `_ops.py` | Operational tools |
 | `hft risk` | `_risk.py` | Risk management tools |
-| `hft symbols` | `_symbols.py` | Symbol resolution |
+| `hft config validate` (symbols) | `_symbols.py` | Symbol resolution |
 | `hft tca` | `_tca.py` | Transaction cost analysis |
 | `hft feasibility` | `_feasibility.py` | Alpha feasibility checks |
 | `hft golive` | `_golive.py` | Go-live readiness checks |
+| (research forwarding) | `_research.py` | Forwards to research tooling; subcommand name NOT VERIFIED |
 
 ## Usage
 
@@ -37,7 +38,7 @@ uv run hft run sim                    # Start in simulation mode
 uv run hft run live                   # Start in live mode (real money!)
 uv run hft check                     # Pre-flight validation
 uv run hft alpha validate <alpha_id> # Run alpha validation gates
-uv run hft feature status            # Feature engine status
+uv run hft feature rollout-status   # Feature rollout state
 ```
 
 ## Entry Point

@@ -59,7 +59,7 @@ def test_canonical_not_truncated_by_runtime_snapshot(canonical_data: dict) -> No
 def test_canonical_contains_required_taifex_futures(symbol_index: dict[str, dict]) -> None:
     """Front + next-month TXF/MXF/TMF rollover-resolved codes must be present
     so ``SymbolMetadata.product_type()`` returns 'future' for risk caps.
-    See ``d6b86020 fix(symbols): set product_type on TAIFEX rollover-resolved
+    See ``ec92eb50 fix(symbols): set product_type on TAIFEX rollover-resolved
     futures codes`` for the related defence layer."""
     required = ("TXFF6", "TXFI6", "MXFF6", "MXFI6", "TMFF6", "TMFI6")
     missing = [code for code in required if code not in symbol_index]

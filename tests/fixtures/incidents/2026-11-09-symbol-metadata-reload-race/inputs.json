@@ -1,0 +1,27 @@
+{
+  "roll_overlay": [
+    {
+      "code": "TMFK6",
+      "exchange": "FUT",
+      "product_type": "future",
+      "tick_size": 1,
+      "price_scale": 10000,
+      "point_value": 10,
+      "name": "rolled"
+    }
+  ],
+  "futures_code": "TMFK6",
+  "stock_code": "2330",
+  "order": {
+    "contract_code": "TMFK6",
+    "exchange": "FUT",
+    "action": "Sell",
+    "price": 27000,
+    "qty": 1,
+    "order_type": "ROD",
+    "tif": "ROD",
+    "price_type": "LMT",
+    "timeout": 0
+  },
+  "broker_security_type": "FUT"
+}

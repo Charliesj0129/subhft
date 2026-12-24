@@ -20,10 +20,10 @@
 - `config/symbols.list`（來源）
 - `config/symbols.yaml`（產物）
 - `config/contracts.json`（合約快取）
-- `config/base/strategies.yaml`、`config/strategies.yaml`
-- `config/base/strategy_limits.yaml`、`config/strategy_limits.yaml`
-- `config/base/order_adapter.yaml`、`config/order_adapter.yaml`
-- `config/risk.yaml`、`config/execution.yaml`、`config/recorder.yaml`
+- `config/live/strategies.yaml`（`StrategyRunner` 預設路徑，可用 `HFT_STRATEGY_CONFIG` 覆蓋）、`config/strategies.yaml`
+- `config/base/strategy_limits.yaml`
+- `config/base/order_adapter.yaml`
+- `config/risk.yaml`
 - `config/feature_profiles.yaml`
 
 ## 3. 核心環境變數
@@ -67,7 +67,6 @@
 
 ### 3.4 Feed/Normalizer
 - `HFT_EVENT_MODE=tuple|event`
-- `HFT_RUST_ACCEL=1|0`
 - `HFT_MD_SYNTHETIC_SIDE=1|0`
 - `HFT_MD_SYNTHETIC_TICKS=<n>`
 - `HFT_TS_MAX_LAG_S`
@@ -97,7 +96,7 @@
 
 ### 3.7 Feature Plane
 - `HFT_FEATURE_ENGINE_ENABLED=0|1`
-- `HFT_FEATURE_ENGINE_BACKEND=python` (only `python` exists; other values log `feature_backend_retired` and still run Python)
+- `HFT_FEATURE_ENGINE_BACKEND=python`（Rust 於 2026-11-23 移除，只有 `python`；其他值記錄 `feature_backend_retired` 後仍以 Python 執行）
 - `HFT_FEATURE_PROFILES_CONFIG=config/feature_profiles.yaml`
 - `HFT_FEATURE_PROFILE_ID=<id>`
 - `HFT_FEATURE_ROLLOUT_STATE_PATH=outputs/feature_rollout_state.json`
@@ -107,6 +106,11 @@
 - `HFT_DIAG_TRACE_SAMPLE_EVERY`
 - `HFT_DIAG_TRACE_DIR=outputs/decision_traces`
 - `HFT_DIAG_TRACE_MAX_BYTES`
+- `HFT_DIAG_TRACE_CRITICAL_CAPACITY`
+- `HFT_FAULT_DETECT_ENABLED=1|0`
+- `HFT_FAULT_CHECK_INTERVAL_MS=20`
+- `HFT_FAULT_LOOP_STALL_MS=50`
+- `HFT_FAULT_EVIDENCE_DIR=outputs/fault_detections` (`off` to disable)
 
 ### 3.9 Gateway / CE-M2/HA
 - `HFT_GATEWAY_ENABLED`（單節點 shadow 部署建議維持 `0`）

@@ -58,13 +58,24 @@ scrape_configs:
     # without a job matcher.
     metric_relabel_configs:
       - source_labels: [__name__]
-        regex: "(wal|dlq)_.*"
+        regex: "(wal|dlq)_.*|hft_metrics_partial_scrape"
         action: keep
 
   - job_name: "node"
     static_configs:
       - targets:
           - "node-exporter:9100"
+
+  # AlertDeliveryFailing reads alertmanager_notifications_failed_total. Without this job that series does not exist in
+  # Prometheus, the alert has no input and reads as healthy exactly when delivery is broken (2026-12-13: Alertmanager
+  # -> hft-bot -> Telegram failed for ~32 h with Prometheus firing and nobody told). The target is the same
+  # alertmanager:9093 Prometheus sends alerts to (alerting: above); ScrapeTargetDown covers this job once it is up.
+  # tests/unit/test_prometheus_scrape_jobs_cover_alert_reads.py pins job, target and the alerts that need it.
+  # Host config change: the production prometheus.yml is host-authoritative, merge this job into it, do not overwrite.
+  - job_name: "alertmanager"
+    static_configs:
+      - targets:
+          - "alertmanager:9093"
 
   - job_name: 'loki'
     static_configs:

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from unittest.mock import MagicMock
 
 from hft_platform.contracts.strategy import (
     IntentType,
@@ -51,37 +50,32 @@ def _make_cmd(intent, cmd_id: int = 1):
     )
 
 
-def _build_engine_with_position(short_position: int):
-    """Build a bare RiskEngine exposing _drain_order_dlq with position provider."""
-    from collections import deque
-
+def _build_engine_with_position(tmp_path, short_position: int):
+    """Exercise DLQ replay through the initialized risk engine."""
     from hft_platform.risk.engine import RiskEngine
 
-    engine = RiskEngine.__new__(RiskEngine)
-    engine._order_dlq = deque()
-    engine._ORDER_DLQ_MAX = 256
+    config = tmp_path / "risk.yaml"
+    config.write_text("global_defaults:\n  max_position_lots: 5\n  max_price_cap_TMFE6: 50000\n")
+    engine = RiskEngine(
+        str(config),
+        asyncio.Queue(),
+        asyncio.Queue(maxsize=128),
+        position_provider=lambda symbol, sid: (short_position if (symbol, sid) == ("TMFE6", "R47_MAKER_TMF") else 0),
+        pending_provider=lambda symbol, sid: (0, 0),
+    )
     engine._dlq_ttl_ns = 30_000_000_000
     engine._dlq_drain_counter = 0
     engine._dlq_drain_interval = 1
-    engine._rejection_sink = None
-    engine.order_queue = asyncio.Queue(maxsize=128)
-    engine.metrics = MagicMock()
-    engine.validators = []
-    engine._position_provider = lambda symbol, sid: (
-        short_position if (symbol, sid) == ("TMFE6", "R47_MAKER_TMF") else 0
-    )
-    sg = MagicMock()
-    sg.state = StormGuardState.HALT
-    engine.storm_guard = sg
+    engine.storm_guard.state = StormGuardState.HALT
     return engine
 
 
 class TestDlqDrainPreservesCoversOnHalt:
     """Bug 25: covers survive HALT/STORM blanket clear; openers are dropped."""
 
-    def test_cover_preserved_openings_cleared_on_halt(self):
+    def test_cover_preserved_openings_cleared_on_halt(self, tmp_path):
         """Short position -1; DLQ has [cover BUY, open SELL]. Only BUY survives."""
-        engine = _build_engine_with_position(short_position=-1)
+        engine = _build_engine_with_position(tmp_path, short_position=-1)
         cover = _make_cmd(_make_intent(1, side=Side.BUY), cmd_id=1)
         opener = _make_cmd(_make_intent(2, side=Side.SELL), cmd_id=2)
 
@@ -101,9 +95,9 @@ class TestDlqDrainPreservesCoversOnHalt:
         assert 2 not in remaining_cmds + drained_cmds, "Opener must be cleared"
         assert 1 in remaining_cmds + drained_cmds, "Cover must survive (preserved or drained)"
 
-    def test_all_openers_still_blanket_cleared_when_flat(self):
+    def test_all_openers_still_blanket_cleared_when_flat(self, tmp_path):
         """Backward compat: with position=0, all DLQ entries are opening → cleared."""
-        engine = _build_engine_with_position(short_position=0)
+        engine = _build_engine_with_position(tmp_path, short_position=0)
         opener1 = _make_cmd(_make_intent(1, side=Side.SELL), cmd_id=1)
         opener2 = _make_cmd(_make_intent(2, side=Side.SELL), cmd_id=2)
 
@@ -115,21 +109,21 @@ class TestDlqDrainPreservesCoversOnHalt:
 
         assert len(engine._order_dlq) == 0, "Opening orders must still be cleared (flat position)"
 
-    def test_helper_identifies_reducing_cover(self):
+    def test_helper_identifies_reducing_cover(self, tmp_path):
         """_cmd_reduces_position returns True for NEW BUY covering a short."""
-        engine = _build_engine_with_position(short_position=-1)
+        engine = _build_engine_with_position(tmp_path, short_position=-1)
         cover = _make_cmd(_make_intent(1, side=Side.BUY))
         assert engine._cmd_reduces_position(cover) is True
 
-    def test_helper_identifies_opening(self):
+    def test_helper_identifies_opening(self, tmp_path):
         """_cmd_reduces_position returns False for opening SELL from flat."""
-        engine = _build_engine_with_position(short_position=0)
+        engine = _build_engine_with_position(tmp_path, short_position=0)
         opener = _make_cmd(_make_intent(1, side=Side.SELL))
         assert engine._cmd_reduces_position(opener) is False
 
-    def test_helper_returns_false_without_provider(self):
+    def test_helper_returns_false_without_provider(self, tmp_path):
         """Defensive: no position_provider → conservative False (cleared on HALT)."""
-        engine = _build_engine_with_position(short_position=-1)
+        engine = _build_engine_with_position(tmp_path, short_position=-1)
         engine._position_provider = None
         cover = _make_cmd(_make_intent(1, side=Side.BUY))
         assert engine._cmd_reduces_position(cover) is False

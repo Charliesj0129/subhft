@@ -17,6 +17,7 @@ Economics (TMFD6 — 微台期):
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import deque
 
@@ -312,7 +313,8 @@ def _fill_dedup_key(event: FillEvent) -> str:
     Built locally: strategies depend on contracts, not on the execution layer.
     """
     return (
-        f"v2|{event.symbol}|{event.order_id}|{event.side}|{event.price}|{event.qty}|{event.match_ts_ns}|{event.fill_id}"
+        f"v4|{len(event.account_id)}:{event.account_id}|{event.symbol}|{event.order_id}|{event.side}"
+        f"|{event.price}|{event.qty}|{event.match_ts_ns}|{event.fill_id}"
     )
 
 
@@ -498,6 +500,7 @@ class R47MakerStrategy(SimpleMarketMaker):
         # populated before the next placement (D2 fix 2026-04-21). Default
         # 1000 ms covers Shioaji P95 RTT ~800 ms with safety margin.
         self._last_quote_ns: dict[str, int] = {}
+        self._decision_clock: tuple[LOBStatsEvent, int] | None = None
         self._QUOTE_COOLDOWN_NS: int = quote_cooldown_ms * 1_000_000
 
         logger.info(
@@ -619,7 +622,10 @@ class R47MakerStrategy(SimpleMarketMaker):
         if fid:
             dedup_key = _fill_dedup_key(event)
             if dedup_key in self._seen_fill_ids:
-                logger.warning("r47_duplicate_fill_skipped", fill_id=fid, dedup_key=dedup_key, symbol=event.symbol)
+                fields = (event.symbol, event.order_id, event.side, event.price, event.qty, event.match_ts_ns, fid)
+                logger.warning(
+                    "r47_duplicate_fill_skipped", fill_digest=hashlib.sha256(repr(fields).encode()).hexdigest()
+                )
                 return
             self._seen_fill_ids.add(dedup_key)
             if len(self._seen_fill_ids) > self._FILL_DEDUP_MAX:
@@ -1006,7 +1012,7 @@ class R47MakerStrategy(SimpleMarketMaker):
 
         # Bug 9 defense-in-depth: cooldown prevents rapid re-quoting even if
         # pending counters are corrupted by async feedback with side=None.
-        now_ns = _now_ns()
+        now_ns = self._decision_now_ns(event)
         last_q = self._last_quote_ns.get(exec_sym, 0)
         if last_q > 0 and (now_ns - last_q) < self._QUOTE_COOLDOWN_NS:
             return
@@ -1114,6 +1120,18 @@ class R47MakerStrategy(SimpleMarketMaker):
             quoted = True
         if quoted:
             self._last_quote_ns[exec_sym] = now_ns
+
+    def _decision_now_ns(self, event: LOBStatsEvent) -> int:
+        """Return the wall time this stats event is decided at.
+
+        A loop-driven shadow kernel hands R47 the clock reading it decided the same event with, so both
+        cooldowns compare the same instant. The reading counts only for that event object; any other event,
+        or no hand-off at all, reads the clock now.
+        """
+        clock = self._decision_clock
+        if clock is not None and clock[0] is event:
+            return int(clock[1])
+        return _now_ns()
 
     def _compute_mfg_widening(self, mfg: _MFGState, spread_scaled: int) -> tuple[int, int]:
         """D3: Asymmetric spread widening on capitulation side."""

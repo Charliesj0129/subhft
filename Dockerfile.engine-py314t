@@ -26,11 +26,11 @@
 #                      the GIL.
 # Not pinned: Debian packages from apt (bookworm security updates are wanted).
 #
-# Interpreter patch level: the newest 3.14t patch known when this file was written
-# is 3.14.10. gh-159449 (free-threaded asyncio task-list race, can segfault) is fixed
-# only in 3.14.11 and later. Until PYTHON_314T_VERSION is bumped to 3.14.11 or newer
-# the build prints a warning; --build-arg REQUIRE_GH159449_FIX=1 turns it into a
-# failure. Do not run this image against live orders on a pre-fix patch.
+# Interpreter patch level: PYTHON_314T_VERSION is 3.14.11, the first 3.14t patch
+# with the gh-159449 fix (free-threaded asyncio task-list race, can segfault). A
+# build with an older PYTHON_314T_VERSION override still prints a warning;
+# --build-arg REQUIRE_GH159449_FIX=1 turns it into a failure. Do not run this image
+# against live orders on a pre-fix patch.
 
 # Builder stage: fetch the interpreter and install the hashed lock into /opt/venv
 FROM python:3.12-slim-bookworm@sha256:54c85f3c47607a77f32adec749d3c81d1348bf25833671f512b26a9b6d778cb3 AS builder
@@ -39,9 +39,9 @@ WORKDIR /app
 
 # Exact free-threaded patch release. Bump together with the uv pin in
 # docker/build/requirements.txt: a uv release can only fetch the interpreters it knows.
-ARG PYTHON_314T_VERSION=3.14.10
+ARG PYTHON_314T_VERSION=3.14.11
 
-# uv and maturin, pinned with hashes (only uv is used here).
+# uv, pinned with hashes.
 COPY docker/build/requirements.txt /tmp/build-requirements.txt
 RUN pip install --no-cache-dir --require-hashes --timeout 600 --retries 10 \
         -r /tmp/build-requirements.txt

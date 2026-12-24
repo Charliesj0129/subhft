@@ -4,6 +4,8 @@ import os
 from datetime import date
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
+import numpy as np
+
 from hft_platform.contracts.execution import FillEvent, OrderEvent
 from hft_platform.core.pricing import PriceCodec, SymbolMetadataPriceScaleProvider
 from hft_platform.events import BidAskEvent, TickEvent
@@ -65,14 +67,14 @@ def _to_ch_price_scaled(
     """Convert internal/native price directly to CH scaled price when possible."""
     if isinstance(value, bool):
         return _to_scaled_int(float(value))
-    if isinstance(value, int):
+    if isinstance(value, (int, np.integer)):
         try:
             scale = int(metadata.price_scale(symbol))
         except Exception as _exc:  # noqa: BLE001
             scale = 0
         if scale > 0:
             # Internal normalized events often carry scaled ints; convert directly.
-            return int(round((value * CLICKHOUSE_PRICE_SCALE) / scale))
+            return int(round((int(value) * CLICKHOUSE_PRICE_SCALE) / scale))
     descaled = _descale(symbol, value, metadata, price_codec)
     return _to_scaled_int(descaled)
 
@@ -171,6 +173,11 @@ def map_event_to_record(
         latency_us = 0
         if event.broker_ts_ns and event.ingest_ts_ns:
             latency_us = max(0, int((event.ingest_ts_ns - event.broker_ts_ns) / 1000))
+        status = str(event.status.name if hasattr(event.status, "name") else event.status)
+        if event.rejected_operation == "UNRESOLVED":
+            status = "UNRESOLVED_REJECTION"
+        elif event.rejected_operation:
+            status = "CANCEL_REJECTED" if event.rejected_operation == "CANCEL" else "CHANGE_REJECTED"
         order_record: Dict[str, Any] = {
             "order_id": event.order_id,
             "client_order_id": event.client_order_id,
@@ -179,7 +186,7 @@ def map_event_to_record(
             "side": str(event.side.name if hasattr(event.side, "name") else event.side),
             "price_scaled": _to_ch_price_scaled(symbol, event.price, metadata, price_codec),
             "qty": int(event.submitted_qty),
-            "status": str(event.status.name if hasattr(event.status, "name") else event.status),
+            "status": status,
             "ingest_ts": int(event.ingest_ts_ns),
             "latency_us": latency_us,
             "instrument_type": _instrument_fields(symbol, metadata).get("instrument_type", ""),

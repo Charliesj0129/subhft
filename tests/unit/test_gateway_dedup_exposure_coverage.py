@@ -137,7 +137,7 @@ class TestIdempotencyStorePersist:
         store.load()
         assert store.size() == 0
 
-    def test_load_enforces_window_size(self, tmp_path):
+    def test_load_preserves_identities_above_window_size(self, tmp_path):
         path = str(tmp_path / "dedup.jsonl")
         store = IdempotencyStore(window_size=100, persist_enabled=True, persist_path=path)
         for i in range(10):
@@ -146,7 +146,9 @@ class TestIdempotencyStorePersist:
 
         store2 = IdempotencyStore(window_size=3, persist_enabled=True, persist_path=path)
         store2.load()
-        assert store2.size() == 3
+        assert store2.size() == 10
+        assert store2.check_or_reserve_protected("k0") is not None
+        assert store2.check_or_reserve("new").reason_code == "DEDUP_CAPACITY"
 
     def test_load_skips_corrupt_lines(self, tmp_path):
         path = str(tmp_path / "dedup.jsonl")
@@ -456,16 +458,6 @@ class TestExposureStoreGetters:
 
 
 # ===========================================================================
-# _load_rust_exposure() — lines 34-48
-# ===========================================================================
-
-
-# ===========================================================================
-# _init_rust_store() — lines 109-121
-# ===========================================================================
-
-
-# ===========================================================================
 # _rollback_amend() — line 436 (delta == 0 early return)
 # ===========================================================================
 
@@ -483,7 +475,7 @@ class TestRollbackAmendZeroDelta:
 
         # Call _rollback_amend with a target that has no pending amend delta
         # (never had an AMEND — so _pending_amend_deltas has no entry, pop returns 0)
-        store._rollback_amend(key, "o1")
+        store._rollback_amend(key, "o1", "a1")
 
         # Nothing should change
         assert store.global_notional == notional_before
@@ -507,10 +499,10 @@ class TestRollbackAmendZeroDelta:
         notional_after_amend = store.global_notional
 
         # First rollback consumes the delta
-        store._rollback_amend(key, "o1")
+        store._rollback_amend(key, "o1", "a1")
         notional_after_first_rollback = store.global_notional
         assert notional_after_first_rollback < notional_after_amend
 
         # Second rollback: delta is 0 (already popped) → early return at line 436
-        store._rollback_amend(key, "o1")
+        store._rollback_amend(key, "o1", "a1")
         assert store.global_notional == notional_after_first_rollback

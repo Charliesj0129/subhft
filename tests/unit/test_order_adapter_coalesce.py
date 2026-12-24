@@ -7,6 +7,7 @@ silently dropped by the coalesce window (X-C2 fix).
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,6 +19,11 @@ from hft_platform.contracts.strategy import (
     Side,
     StormGuardState,
 )
+from hft_platform.gateway.channel import IntentEnvelope, LocalIntentChannel
+from hft_platform.gateway.dedup import IdempotencyStore
+from hft_platform.gateway.exposure import ExposureKey, ExposureStore
+from hft_platform.gateway.policy import GatewayPolicy
+from hft_platform.gateway.service import GatewayService
 from hft_platform.order.adapter import OrderAdapter
 
 
@@ -126,3 +132,52 @@ def test_coalesce_key_includes_intent_id_for_new(tmp_config):
     cmd = _make_cmd(intent_id=42)
     key = adapter._coalesce_key(cmd)
     assert key == ("new", "s1", "2330", 42)
+
+
+@pytest.mark.asyncio
+async def test_unkeyed_amend_coalescing_keeps_remaining_command_exposure(tmp_config, monkeypatch):
+    adapter = _make_adapter(tmp_config)
+    store = ExposureStore(global_max_notional=300)
+    key = ExposureKey("default", "s1", "2330")
+    assert store.check_and_update_typed(key, intent_type=IntentType.NEW, price=100, qty=1, order_key="order") == (
+        True,
+        "OK",
+    )
+
+    async def enqueue(self, cmd):
+        self._store_pending(cmd)
+        return True
+
+    monkeypatch.setattr(OrderAdapter, "execute_with_outcome", enqueue)
+    risk = MagicMock()
+    risk.evaluate.side_effect = lambda intent: SimpleNamespace(approved=True, intent=intent)
+    risk.create_command.side_effect = lambda intent: OrderCommand(
+        cmd_id=intent.intent_id, intent=intent, deadline_ns=0, storm_guard_state=StormGuardState.NORMAL
+    )
+    policy = GatewayPolicy()
+    policy._startup_holdoff_until = 0
+    service = GatewayService(
+        channel=LocalIntentChannel(maxsize=4),
+        risk_engine=risk,
+        order_adapter=adapter,
+        exposure_store=store,
+        dedup_store=IdempotencyStore(persist_enabled=False),
+        storm_guard=SimpleNamespace(state=StormGuardState.NORMAL),
+        policy=policy,
+    )
+    service._metrics_enabled = False
+    for intent_id, price in ((1, 200), (2, 300)):
+        cmd = _make_cmd(intent_id, IntentType.AMEND, target_order_id="order")
+        cmd.intent.price, cmd.intent.qty = price, 1
+        await service._process_envelope(IntentEnvelope(cmd.intent, 0, str(intent_id)))
+    assert next(iter(adapter._api_pending.values())).intent.price == 300
+    assert store.global_notional == 300
+    assert store.check_and_update_typed(key, intent_type=IntentType.NEW, price=1, qty=1, order_key="other") == (
+        False,
+        "GLOBAL_EXPOSURE_LIMIT",
+    )
+    unknown = _make_cmd(3, IntentType.AMEND, target_order_id="order")
+    adapter._resolve_not_sent(unknown, "NOT_SENT")
+    assert store.global_notional == 300
+    adapter._resolve_not_sent(next(iter(adapter._api_pending.values())), "NOT_SENT")
+    assert store.global_notional == 200

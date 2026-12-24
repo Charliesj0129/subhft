@@ -1,10 +1,10 @@
-"""Alpha promotion pipeline — Gate D (backtest) + Gate E (paper-trade) + Gate F (Rust readiness).
+"""Alpha promotion pipeline — Gate D (backtest) + Gate E (paper-trade) + Gate F (readiness).
 
 ``promote_alpha`` is the single entry point.  It:
   1. Loads the backtest scorecard produced by Gate C.
   2. Evaluates Gate D (quantitative thresholds: Sharpe, drawdown, turnover, correlation).
   3. Evaluates Gate E (paper-trade governance: 1-week span, drift, rejection quality).
-  4. Evaluates Gate F (Rust readiness: manifest + parity tests [+ optional perf gate]).
+  4. Evaluates Gate F (readiness: manifest + parity tests [+ optional perf gate]).
   5. Writes ``integration_report.json``, ``paper_governance_report.json``, and
      ``promotion_decision.json`` under experiments promotions.
   6. On approval, writes a YAML promotion config under ``config/strategy_promotions/``.
@@ -27,7 +27,14 @@ import structlog
 import yaml
 
 from hft_platform.alpha import shadow_parity
-from hft_platform.alpha.evidence import EvidenceWriter, GovernedRunRefused, RunMode, is_sealed, require_governed
+from hft_platform.alpha.evidence import (
+    EvidenceWriter,
+    GovernedRunRefused,
+    RunMode,
+    is_sealed,
+    require_governed,
+    rerun_refusal,
+)
 from hft_platform.alpha.outcomes import Outcome, Verdict, VerdictResult, derive_verdict, resolve_outcome
 from hft_platform.alpha.provenance import file_sha256, git_state
 from hft_platform.core import timebase
@@ -200,6 +207,8 @@ def promote_alpha(config: PromotionConfig) -> PromotionResult:  # noqa: C901
     if not scorecard_path.exists():
         raise FileNotFoundError(f"scorecard not found: {scorecard_path}")
 
+    if refusal := rerun_refusal(scorecard_path):
+        raise PromotionError(refusal)
     writer, commit = _governed_promotion_writer(config, root, scorecard_path)
     _verify_sealed_scorecard(scorecard_path)
     scorecard = json.loads(scorecard_path.read_text())
@@ -1012,7 +1021,7 @@ def _evaluate_gate_f(config: PromotionConfig, root: Path) -> tuple[bool, dict[st
     profile = getattr(config, "validation_profile", None)
     na_reason = (getattr(profile, "not_applicable_gates", None) or {}).get("gate_f")
     if na_reason:
-        # The profile declares Gate F not applicable (Rust is paused): it
+        # The profile declares Gate F not applicable (Rust removed 2026-11-23): it
         # does not block, and it is recorded as NOT_APPLICABLE, not as a PASS.
         return True, {
             "skipped": True,
@@ -1241,7 +1250,7 @@ def build_promotion_checklist(
             ]
         )
     if (gate_f_checks or {}).get("outcome") == Outcome.NOT_APPLICABLE.value:
-        # The profile declared Gate F not applicable; there are no Rust checks to list.
+        # The profile declared Gate F not applicable; there are no readiness checks to list.
         items.append(
             PromotionChecklistItem(
                 label="Gate F: not applicable",

@@ -7,7 +7,6 @@ Tests cover:
 - Position flipping (long -> short in single fill)
 - Zero-quantity fill edge case
 - Eviction of flat positions at capacity
-- Rust/Python parity (when Rust is available)
 """
 
 from __future__ import annotations
@@ -333,8 +332,3 @@ class TestEviction:
         # The new symbol should exist
         key_new = "ACC1:STRAT1:NEW1"
         assert key_new in store.positions
-
-
-# ---------------------------------------------------------------------------
-# 7. Rust/Python parity (conditional on Rust availability)
-# ---------------------------------------------------------------------------

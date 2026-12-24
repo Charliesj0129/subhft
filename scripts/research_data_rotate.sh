@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/research_data_rotate.sh — research data rotation per data-retention-policy.md
+# scripts/research_data_rotate.sh — research data rotation per docs/outputs_and_artifacts.md.md
 #
 # Usage: research_data_rotate.sh [--dry-run | --apply]
 #   no argument / --dry-run   print what would happen; nothing is archived, deleted or created
@@ -102,7 +102,7 @@ fi
 # --- Tier 2: processed/ — remove a stale directory of an alpha that is not GATE_B or above ---
 # A directory's own mtime only moves when an entry is added or removed, so a file rewritten in place does not refresh
 # it. Staleness is therefore judged by the newest FILE inside, not by the directory.
-# Protected: research/data/processed/smoke/smoke_v1.npy (must-keep per data-retention-policy)
+# Protected: research/data/processed/smoke/smoke_v1.npy (must-keep per docs/outputs_and_artifacts.md)
 log "=== Tier 2: research/data/processed/ ==="
 if [ -d "${DATA_DIR}/processed" ]; then
     find "${DATA_DIR}/processed" -mindepth 1 -maxdepth 1 -type d -mtime "+${RAW_RETAIN_DAYS}" | while read -r dir; do

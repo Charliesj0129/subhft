@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from hft_platform.recorder.writer import DataWriter
+from tests.unit.time_stub import sleepless_time
 
 
 class TestDataWriterRetry(unittest.TestCase):
@@ -91,8 +92,8 @@ class TestDataWriterRetry(unittest.TestCase):
         mock_ch.get_client.assert_called_once()
 
     @patch("hft_platform.recorder.writer.clickhouse_connect")
-    @patch("hft_platform.recorder.writer.time.sleep")
-    def test_connect_retry_on_failure(self, mock_sleep, mock_ch):
+    @patch("hft_platform.recorder.writer.time", new_callable=sleepless_time)
+    def test_connect_retry_on_failure(self, stub_time, mock_ch):
         """Test connection retry with backoff on failure."""
         mock_ch.get_client.side_effect = [
             ConnectionError("Connection refused"),
@@ -116,11 +117,11 @@ class TestDataWriterRetry(unittest.TestCase):
 
         self.assertTrue(writer.connected)
         self.assertEqual(mock_ch.get_client.call_count, 3)
-        self.assertEqual(mock_sleep.call_count, 2)
+        self.assertEqual(stub_time.sleep.call_count, 2)
 
     @patch("hft_platform.recorder.writer.clickhouse_connect")
-    @patch("hft_platform.recorder.writer.time.sleep")
-    def test_connect_fails_after_max_retries(self, mock_sleep, mock_ch):
+    @patch("hft_platform.recorder.writer.time", new_callable=sleepless_time)
+    def test_connect_fails_after_max_retries(self, stub_time, mock_ch):
         """Test connection fails after max retries exhausted."""
         mock_ch.get_client.side_effect = ConnectionError("Connection refused")
 

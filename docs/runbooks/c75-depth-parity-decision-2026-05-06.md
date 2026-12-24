@@ -61,7 +61,7 @@ grep -n "multi-level depth momentum" research/alphas/c75_tmf_mw_ofi_taker/README
 
 ## D1 follow-up (deferred)
 
-If c75 PROMOTEs to Gate E with the 2-term form, file a follow-up under `docs/superpowers/specs/` titled "backtest-adapter-multi-level-depth-parity-2026-XX-XX" covering:
+If c75 PROMOTEs to Gate E with the 2-term form, file a follow-up spec（原 specs 目錄已於 2026-11-29 刪除，見 git 歷史） titled "backtest-adapter-multi-level-depth-parity-2026-XX-XX" covering:
 
 * `_build_multi_level_bidask_event` design.
 * hftbacktest depth API discovery (which version, which accessor, how DEPTH_CLEAR interacts).

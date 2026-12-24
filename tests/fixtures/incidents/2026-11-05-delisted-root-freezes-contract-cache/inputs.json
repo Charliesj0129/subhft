@@ -1,0 +1,654 @@
+{
+  "as_of": "2026-11-05T09:00:00",
+  "cache_version_before": 2393,
+  "rewrite_attempts": 44,
+  "delisted_root": "QBF",
+  "protected_configured_codes": [
+    "TMFK6"
+  ],
+  "cached_contracts": [
+    {
+      "code": "TXFK6",
+      "root": "TXF",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "MXFK6",
+      "root": "MXF",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "TMFK6",
+      "root": "TMF",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "TMFL6",
+      "root": "TMF",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q00K6",
+      "root": "Q00",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q01K6",
+      "root": "Q01",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q02K6",
+      "root": "Q02",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q03K6",
+      "root": "Q03",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q04K6",
+      "root": "Q04",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q05K6",
+      "root": "Q05",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q06K6",
+      "root": "Q06",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q07K6",
+      "root": "Q07",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q08K6",
+      "root": "Q08",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q09K6",
+      "root": "Q09",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q10K6",
+      "root": "Q10",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q11K6",
+      "root": "Q11",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q12K6",
+      "root": "Q12",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q13K6",
+      "root": "Q13",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q14K6",
+      "root": "Q14",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q15K6",
+      "root": "Q15",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q16K6",
+      "root": "Q16",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q17K6",
+      "root": "Q17",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q18K6",
+      "root": "Q18",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q19K6",
+      "root": "Q19",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q00L6",
+      "root": "Q00",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q01L6",
+      "root": "Q01",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q02L6",
+      "root": "Q02",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q03L6",
+      "root": "Q03",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q04L6",
+      "root": "Q04",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q05L6",
+      "root": "Q05",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q06L6",
+      "root": "Q06",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q07L6",
+      "root": "Q07",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q08L6",
+      "root": "Q08",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q09L6",
+      "root": "Q09",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q10L6",
+      "root": "Q10",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q11L6",
+      "root": "Q11",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q12L6",
+      "root": "Q12",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q13L6",
+      "root": "Q13",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q14L6",
+      "root": "Q14",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q15L6",
+      "root": "Q15",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q16L6",
+      "root": "Q16",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q17L6",
+      "root": "Q17",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q18L6",
+      "root": "Q18",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q19L6",
+      "root": "Q19",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "QBFK6",
+      "root": "QBF",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "QBFL6",
+      "root": "QBF",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    }
+  ],
+  "fresh_listing": [
+    {
+      "code": "TXFK6",
+      "root": "TXF",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "MXFK6",
+      "root": "MXF",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "TMFK6",
+      "root": "TMF",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "TMFL6",
+      "root": "TMF",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q00K6",
+      "root": "Q00",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q01K6",
+      "root": "Q01",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q02K6",
+      "root": "Q02",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q03K6",
+      "root": "Q03",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q04K6",
+      "root": "Q04",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q05K6",
+      "root": "Q05",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q06K6",
+      "root": "Q06",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q07K6",
+      "root": "Q07",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q08K6",
+      "root": "Q08",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q09K6",
+      "root": "Q09",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q10K6",
+      "root": "Q10",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q11K6",
+      "root": "Q11",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q12K6",
+      "root": "Q12",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q13K6",
+      "root": "Q13",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q14K6",
+      "root": "Q14",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q15K6",
+      "root": "Q15",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q16K6",
+      "root": "Q16",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q17K6",
+      "root": "Q17",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q18K6",
+      "root": "Q18",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q19K6",
+      "root": "Q19",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/11/18"
+    },
+    {
+      "code": "Q00L6",
+      "root": "Q00",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q01L6",
+      "root": "Q01",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q02L6",
+      "root": "Q02",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q03L6",
+      "root": "Q03",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q04L6",
+      "root": "Q04",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q05L6",
+      "root": "Q05",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q06L6",
+      "root": "Q06",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q07L6",
+      "root": "Q07",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q08L6",
+      "root": "Q08",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q09L6",
+      "root": "Q09",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q10L6",
+      "root": "Q10",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q11L6",
+      "root": "Q11",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q12L6",
+      "root": "Q12",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q13L6",
+      "root": "Q13",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q14L6",
+      "root": "Q14",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q15L6",
+      "root": "Q15",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q16L6",
+      "root": "Q16",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q17L6",
+      "root": "Q17",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q18L6",
+      "root": "Q18",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "Q19L6",
+      "root": "Q19",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2026/12/16"
+    },
+    {
+      "code": "TXFM6",
+      "root": "TXF",
+      "type": "future",
+      "exchange": "TAIFEX",
+      "delivery_date": "2027/01/20"
+    }
+  ],
+  "new_contract_code": "TXFM6",
+  "minimised_inputs": [
+    "twenty synthetic stock-future roots stand for the roughly 250 real ones; only the delisted root, the index roots and one new contract are real codes"
+  ]
+}

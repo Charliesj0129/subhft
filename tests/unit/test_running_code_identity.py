@@ -34,6 +34,7 @@ from hft_platform.observability.code_identity import (
     log_code_identity,
     running_code_sha,
 )
+from tests.metrics_registry import new_metrics
 
 
 def _tree(root: Path, files: dict[str, str]) -> Path:
@@ -211,9 +212,9 @@ def test_the_build_info_gauge_exposes_the_running_code_sha() -> None:
     it described the image."""
     from prometheus_client import REGISTRY
 
-    from hft_platform.observability.metrics import MetricsRegistry, _pn
+    from hft_platform.observability.metrics import _pn
 
-    MetricsRegistry()
+    new_metrics()
 
     for metric in REGISTRY.collect():
         if metric.name == _pn("build_info"):

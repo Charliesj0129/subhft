@@ -9,44 +9,50 @@ from __future__ import annotations
 import asyncio
 import os
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Dict, List
 
-from prometheus_client import Gauge
 from structlog import get_logger
 
 from hft_platform.contracts.constants import MANUAL_STRATEGY_ID
 from hft_platform.contracts.ref import FutureRef, parse_display
 from hft_platform.core import timebase
-from hft_platform.core.market_calendar import taifex_delivery_cutoff, taifex_monthly_delivery_date
+from hft_platform.core.market_calendar import get_calendar, taifex_delivery_cutoff, taifex_third_wednesday
 from hft_platform.core.symbol_classifier import is_futures_symbol
 from hft_platform.execution.positions import PositionStore
 from hft_platform.execution.reconciliation import (
     PositionDiscrepancy,
     ReconciliationService,
+    _extract_positions_error,
 )
+from hft_platform.observability.metrics import MetricsRegistry
 
 logger = get_logger("startup_recon")
 
-# 0=not_run, 1=pass, 2=discrepancy, 3=error
-startup_recon_status = Gauge(
-    "startup_recon_status",
-    "Startup position reconciliation status (0=not_run, 1=pass, 2=discrepancy, 3=error)",
-)
-startup_recon_status.set(0)
-startup_recon_positions_loaded = Gauge(
-    "startup_recon_positions_loaded",
-    "Number of symbols loaded into PositionStore at startup",
-)
-startup_recon_auto_corrected = Gauge(
-    "startup_recon_auto_corrected",
-    "Number of position discrepancies auto-corrected at startup",
-)
-startup_recon_not_comparable = Gauge(
-    "startup_recon_not_comparable",
-    "Symbols the broker could not confirm at startup because orders route to a paper venue",
-)
-startup_recon_not_comparable.set(0)
+
+def _set_recon_status(value: int) -> None:
+    metrics = MetricsRegistry.get()
+    if metrics is not None:
+        metrics.startup_recon_status.set(value)
+
+
+def _set_recon_positions_loaded(value: int) -> None:
+    metrics = MetricsRegistry.get()
+    if metrics is not None:
+        metrics.startup_recon_positions_loaded.set(value)
+
+
+def _set_recon_auto_corrected(value: int) -> None:
+    metrics = MetricsRegistry.get()
+    if metrics is not None:
+        metrics.startup_recon_auto_corrected.set(value)
+
+
+def _set_recon_not_comparable(value: int) -> None:
+    metrics = MetricsRegistry.get()
+    if metrics is not None:
+        metrics.startup_recon_not_comparable.set(value)
+
 
 #: Order modes under which the broker cannot confirm the platform's own
 #: positions, because orders are routed to a paper venue while
@@ -69,7 +75,9 @@ def _settled_delivery_date(symbol: str, *, cutoff: date) -> date | None:
     Derived from the code, not looked up: once a contract settles the broker
     delists it, so there is no record left to read a ``delivery_date`` from.
     The date is the third Wednesday, or the next trading day when that is a
-    holiday, see ``taifex_monthly_delivery_date``.
+    holiday. Query the underlying exchange calendar directly because
+    ``MarketCalendar.is_trading_day`` falls back to weekdays on lookup failure.
+    Calendar failures and unsupported roots propagate so recovery can halt.
     """
     try:
         ref = parse_display(symbol, base_year=cutoff.year)
@@ -77,8 +85,17 @@ def _settled_delivery_date(symbol: str, *, cutoff: date) -> date | None:
         return None
     if not isinstance(ref, FutureRef):
         return None
-    delivered = taifex_monthly_delivery_date(ref.expiry.year, ref.expiry.month)
-    return delivered if delivered < cutoff else None
+    if ref.root not in {"TMF", "TXF", "MXF", "TEF", "TFF"}:
+        raise ValueError("monthly settlement calendar unavailable for contract root")
+    calendar = get_calendar()._cal
+    if calendar is None:
+        raise ValueError("monthly settlement calendar unavailable")
+    delivered = taifex_third_wednesday(ref.expiry.year, ref.expiry.month)
+    for _ in range(14):
+        if calendar.is_session(delivered):
+            return delivered if delivered < cutoff else None
+        delivered += timedelta(days=1)
+    raise ValueError("monthly delivery calendar has no trading day within 14 days")
 
 
 @dataclass(slots=True)
@@ -118,6 +135,7 @@ class StartupPositionVerifier:
         #: ``checkpoint_identity()`` of the running engine, set by bootstrap.
         #: A checkpoint stamped with a different identity is not restored.
         self.identity: Dict[str, str] | None = None
+        self.broker_is_truth: bool = False
 
         if blocking is not None:
             self.blocking = blocking
@@ -156,10 +174,12 @@ class StartupPositionVerifier:
 
         try:
             # 1. Fetch broker positions
+            fill_gen_before = getattr(self.store, "fill_generation", None)
             broker_map = await self._fetch_broker_positions()
 
             # 2. Build local position map
-            local_map = self._build_local_map()
+            local_accounts: set[str] = set()
+            local_map = self._build_local_map(local_accounts)
 
             # 3. Optionally merge checkpoint data (for symbols not in local store)
             if self.checkpoint_path:
@@ -177,6 +197,9 @@ class StartupPositionVerifier:
                     checkpoint_map: Dict[str, int] = {}
                     for _key, pos_data in ckpt_positions.items():
                         sym = pos_data.get("symbol", _key.split(":")[-1])
+                        account = pos_data.get("account_id") or self._parse_composite_key(_key)[0]
+                        if pos_data.get("net_qty", 0) and account:
+                            local_accounts.add(str(account))
                         checkpoint_map[sym] = checkpoint_map.get(sym, 0) + pos_data.get("net_qty", 0)
                     if checkpoint_map:
                         logger.info(
@@ -187,57 +210,59 @@ class StartupPositionVerifier:
                             if sym not in local_map:
                                 local_map[sym] = qty
 
-            # 4. Compute discrepancies via the same logic as ReconciliationService
-            self.discrepancies = ReconciliationService._compute_discrepancies(
-                None,  # type: ignore[arg-type]  # static-compatible call
-                local_map,
-                broker_map,
-            )
+            if len(local_accounts) > 1:
+                raise ValueError("broker position snapshot has no account attribution")
 
-            elapsed_us = (timebase.now_ns() - t0) // 1000
-            if self.discrepancies:
-                self.status = 2
-                startup_recon_status.set(2)
-                logger.warning(
-                    "startup_recon: discrepancies found",
-                    count=len(self.discrepancies),
-                    elapsed_us=elapsed_us,
-                    discrepancies=[
-                        {
-                            "symbol": d.symbol,
-                            "local": d.local_qty,
-                            "broker": d.broker_qty,
-                            "diff": d.diff,
-                        }
-                        for d in self.discrepancies
-                    ],
+            with self.store._fill_lock:
+                if fill_gen_before != getattr(self.store, "fill_generation", None):
+                    raise ValueError("broker position snapshot straddled a fill")
+                self.discrepancies = ReconciliationService._compute_discrepancies(
+                    local_map,
+                    broker_map,
                 )
-                if self.blocking:
-                    raise RuntimeError(
-                        f"startup_recon: {len(self.discrepancies)} position "
-                        f"discrepancies found in blocking mode — refusing to start"
+
+                elapsed_us = (timebase.now_ns() - t0) // 1000
+                if self.discrepancies:
+                    self.status = 2
+                    _set_recon_status(2)
+                    logger.warning(
+                        "startup_recon: discrepancies found",
+                        count=len(self.discrepancies),
+                        elapsed_us=elapsed_us,
+                        discrepancies=[
+                            {
+                                "symbol": d.symbol,
+                                "local": d.local_qty,
+                                "broker": d.broker_qty,
+                                "diff": d.diff,
+                            }
+                            for d in self.discrepancies
+                        ],
                     )
-            else:
-                self.status = 1
-                startup_recon_status.set(1)
-                logger.info(
-                    "startup_recon: positions match",
-                    symbols_checked=len(set(local_map) | set(broker_map)),
-                    elapsed_us=elapsed_us,
-                )
+                else:
+                    self.status = 1
+                    _set_recon_status(1)
+                    logger.info(
+                        "startup_recon: positions match",
+                        symbols_checked=len(set(local_map) | set(broker_map)),
+                        elapsed_us=elapsed_us,
+                    )
 
-        except RuntimeError:
-            # Re-raise blocking-mode errors without masking
-            raise
         except Exception as exc:
             self.status = 3
-            startup_recon_status.set(3)
+            _set_recon_status(3)
             logger.error(
                 "startup_recon: verification failed",
                 error=str(exc),
             )
             if self.blocking:
                 raise RuntimeError(f"startup_recon: verification error in blocking mode — {exc}") from exc
+
+        if self.blocking and self.status == 2:
+            raise RuntimeError(
+                f"startup_recon: {len(self.discrepancies)} position "
+                f"discrepancies found in blocking mode — refusing to start"
+            )
 
         return self.discrepancies
 
@@ -248,13 +273,17 @@ class StartupPositionVerifier:
     async def _fetch_broker_positions(self) -> Dict[str, int]:
         """Fetch positions from broker and return {symbol: qty} map."""
         raw_positions = await asyncio.to_thread(self.client.get_positions)
+        if raw_positions is None or _extract_positions_error(self.client):
+            raise ValueError("broker position snapshot unavailable or incomplete")
         return ReconciliationService._build_broker_map(raw_positions)
 
-    def _build_local_map(self) -> Dict[str, int]:
+    def _build_local_map(self, accounts: set[str] | None = None) -> Dict[str, int]:
         """Build {symbol: qty} map from PositionStore."""
         local_map: Dict[str, int] = {}
         for _key, pos in self.store.snapshot_open_positions().items():
             symbol = pos.symbol
+            if accounts is not None and pos.net_qty and getattr(pos, "account_id", None):
+                accounts.add(str(pos.account_id))
             local_map[symbol] = local_map.get(symbol, 0) + pos.net_qty
         return local_map
 
@@ -286,11 +315,14 @@ class StartupPositionVerifier:
             trading_date = _taifex_trading_date()
 
         logger.info("position_recovery: starting", trading_date=trading_date)
+        fill_gen_before = self.store.fill_generation
 
         # 1. Load checkpoint
         ckpt_data = None
         ckpt_positions: Dict[str, Dict[str, Any]] = {}
         ckpt_valid = False
+        ckpt_aggregates: tuple[int, int] | None = None
+        self._ckpt_total_rpnl = None
 
         if self.checkpoint_path:
             ckpt_data = PositionCheckpointWriter.load_checkpoint(self.checkpoint_path)
@@ -319,18 +351,7 @@ class StartupPositionVerifier:
                     if has_aggregates:
                         peak_equity = int(ckpt_data.get("peak_equity_scaled") or 0)
                         total_rpnl = int(ckpt_data.get("total_realized_pnl_scaled") or 0)
-                        self.store.restore_portfolio_aggregates(
-                            peak_equity_scaled=peak_equity,
-                            total_realized_pnl_scaled=total_rpnl,
-                        )
-                        # Positions are written later and will not account for
-                        # all of this total; _write_to_store rebanks the rest.
-                        self._ckpt_total_rpnl = total_rpnl
-                        logger.info(
-                            "position_recovery: portfolio aggregates restored",
-                            peak_equity_scaled=peak_equity,
-                            total_realized_pnl_scaled=total_rpnl,
-                        )
+                        ckpt_aggregates = (peak_equity, total_rpnl)
                     logger.info("position_recovery: checkpoint valid", symbols=len(ckpt_positions))
                 else:
                     logger.warning(
@@ -351,18 +372,26 @@ class StartupPositionVerifier:
         except Exception as exc:
             logger.warning("position_recovery: broker unavailable", error=str(exc))
 
-        # 3. Determine source and act
-        if ckpt_valid and broker_available:
-            result = self._recover_dual(ckpt_positions, broker_map, account_id)
-        elif broker_available:
-            result = self._recover_broker_only(broker_map, account_id)
-        elif ckpt_valid:
-            result = self._recover_checkpoint_only(ckpt_positions, account_id)
-        else:
-            startup_recon_status.set(3)
-            result = RecoveryResult(source="empty", halted=True)
-
-        self._rebank_unaccounted_realized_pnl()
+        with self.store._fill_lock:
+            if fill_gen_before != 0 or self.store.fill_generation != fill_gen_before:
+                logger.error("position_recovery: fill raced with recovery; refusing baseline")
+                _set_recon_status(3)
+                result = RecoveryResult(source="fill_race", halted=True)
+            else:
+                if ckpt_aggregates is not None:
+                    peak_equity, total_rpnl = ckpt_aggregates
+                    self.store._restore_portfolio_aggregates_locked(peak_equity, total_rpnl)
+                    self._ckpt_total_rpnl = total_rpnl
+                if ckpt_valid and broker_available:
+                    result = self._recover_dual(ckpt_positions, broker_map, account_id)
+                elif broker_available:
+                    result = self._recover_broker_only(broker_map, account_id)
+                elif ckpt_valid:
+                    result = self._recover_checkpoint_only(ckpt_positions, account_id)
+                else:
+                    _set_recon_status(3)
+                    result = RecoveryResult(source="empty", halted=True)
+                self._rebank_unaccounted_realized_pnl()
         return result
 
     def _refuse_foreign_checkpoint(self, ckpt_data: Dict[str, Any]) -> bool:
@@ -394,7 +423,8 @@ class StartupPositionVerifier:
         try:
             from hft_platform.observability.metrics import MetricsRegistry  # noqa: PLC0415
 
-            MetricsRegistry.get().startup_warnings_total.labels(component="checkpoint_identity").inc()
+            if (metrics := MetricsRegistry.get()) is not None:
+                metrics.startup_warnings_total.labels(component="checkpoint_identity").inc()
         except Exception as exc:  # noqa: BLE001 - metrics must never block recovery
             logger.debug("checkpoint_identity_metric_failed", error=str(exc))
         return True
@@ -469,6 +499,18 @@ class StartupPositionVerifier:
         contracts delivering before it have settled. Defaults to now.
         """
         cutoff = delivery_cutoff if delivery_cutoff is not None else taifex_delivery_cutoff(timebase.now_ns())
+        accounts = {
+            str(data.get("account_id") or self._parse_composite_key(key)[0] or account_id)
+            for key, data in ckpt_positions.items()
+            if data.get("net_qty", 0)
+        }
+        if len(accounts) > 1:
+            _set_recon_status(3)
+            return RecoveryResult(
+                source="dual",
+                halted=True,
+                mismatches=[{"action": "halt_account_attribution_unavailable"}],
+            )
         all_symbols = set(broker_map.keys())
         for pos_data in ckpt_positions.values():
             sym = pos_data.get("symbol", "")
@@ -500,6 +542,7 @@ class StartupPositionVerifier:
 
             # Exactly ONE direction is undefined under a paper order path: a
             # position the checkpoint holds and the live account reports as 0.
+
             # That is the configured routing, not drift, and on 2026-09-04 it
             # halted the engine on checkpoint -4 vs broker 0.
             #
@@ -508,40 +551,44 @@ class StartupPositionVerifier:
             # does not hold was placed outside this platform, and paper routing
             # explains nothing about it. Same partition as
             # ``ReconciliationService`` draws for the steady-state loop.
-            if sim_unverifiable and broker_qty == 0 and ckpt_qty != 0:
-                # Except when the contract no longer exists. The exchange
-                # settled it on its delivery date, so broker 0 is a fact and
-                # no longer a gap in what paper routing can confirm. Restored
-                # anyway, it could never be priced or closed, so the
-                # mark-to-market stayed incomplete and a daily stop could never
-                # release. That was TMFI6 +1 on THESHOW from 2026-09-16, and a
-                # plain restart would have brought it back every time.
-                #
-                # Its realized PnL is kept: _rebank_unaccounted_realized_pnl
-                # banks whatever the surviving positions do not carry. The
-                # final-settlement mark is not booked, because the platform has
-                # no settlement price to book it at.
-                settled_on = _settled_delivery_date(symbol, cutoff=cutoff)
+            has_open_entries = any(data.get("net_qty", 0) != 0 for _, data in entries)
+            if broker_qty == 0 and has_open_entries and (sim_unverifiable or ckpt_qty == 0):
+                try:
+                    settled_on = _settled_delivery_date(symbol, cutoff=cutoff)
+                except Exception as exc:
+                    has_critical = True
+                    mismatches.append({"symbol": symbol, "action": "halt_settlement_unproven"})
+                    logger.warning("settlement_calendar_unavailable", symbol=symbol, error=str(exc))
+                    continue
                 if settled_on is not None:
-                    auto_corrected += 1
+                    has_critical = has_critical or ckpt_qty == 0
+                    if ckpt_qty != 0:
+                        auto_corrected += 1
                     mismatches.append(
                         {
                             "symbol": symbol,
                             "checkpoint_qty": ckpt_qty,
                             "broker_qty": broker_qty,
-                            "action": "dropped_settled",
+                            "action": "halt_settlement_unproven" if ckpt_qty == 0 else "dropped_settled",
                         }
                     )
                     logger.warning(
-                        "expired_contract_position_settled",
+                        "expired_contract_settlement_unproven"
+                        if ckpt_qty == 0
+                        else "expired_contract_position_settled",
                         symbol=symbol,
                         qty=ckpt_qty,
                         delivery_date=settled_on.isoformat(),
                         delivery_cutoff=cutoff.isoformat(),
                         order_mode=self._order_mode,
-                        consequence="not restored; the exchange settled it and the settlement PnL is not booked",
+                        consequence=(
+                            "recovery halted pending settlement evidence and accounting"
+                            if ckpt_qty == 0
+                            else "not restored; the exchange settled it and the settlement PnL is not booked"
+                        ),
                     )
                     continue
+            if sim_unverifiable and broker_qty == 0 and has_open_entries:
                 not_comparable += 1
                 mismatches.append(
                     {
@@ -556,35 +603,17 @@ class StartupPositionVerifier:
                 self._distribute_correction(entries, ckpt_qty, account_id, merged, symbol=symbol)
                 continue
 
-            if classification == "critical":
-                has_critical = True
-                mismatches.append(
-                    {
-                        "symbol": symbol,
-                        "checkpoint_qty": ckpt_qty,
-                        "broker_qty": broker_qty,
-                        "action": "halt",
-                    }
+            if classification in {"critical", "minor"}:
+                resolved = self._resolve_quantity_mismatch(
+                    entries, ckpt_qty, broker_qty, account_id, merged, symbol, mismatches
                 )
-            elif classification == "minor":
-                auto_corrected += 1
-                mismatches.append(
-                    {
-                        "symbol": symbol,
-                        "checkpoint_qty": ckpt_qty,
-                        "broker_qty": broker_qty,
-                        "action": "corrected",
-                    }
-                )
-                # Distribute broker correction across per-strategy entries.
-                # For single-strategy symbols, use broker qty directly.
-                # For multi-strategy, scale proportionally (preserving sum = broker_qty).
-                self._distribute_correction(entries, broker_qty, account_id, merged, symbol=symbol)
+                has_critical = has_critical or not resolved
+                auto_corrected += int(resolved)
             else:
-                if broker_qty != 0:
+                if broker_qty != 0 or entries:
                     self._distribute_correction(entries, broker_qty, account_id, merged, symbol=symbol)
 
-        startup_recon_not_comparable.set(not_comparable)
+        _set_recon_not_comparable(not_comparable)
         if not_comparable:
             logger.warning(
                 "startup_recon_not_comparable_under_sim_order_mode",
@@ -597,7 +626,7 @@ class StartupPositionVerifier:
             )
 
         if has_critical:
-            startup_recon_status.set(3)
+            _set_recon_status(3)
             return RecoveryResult(source="dual", halted=True, mismatches=mismatches)
 
         loaded = self._write_to_store(merged, account_id)
@@ -605,9 +634,9 @@ class StartupPositionVerifier:
         # matched anything, and a startup that verified nothing must not read as
         # a clean pass on the one gauge an operator looks at.
         status_val = 2 if (auto_corrected > 0 or not_comparable > 0) else 1
-        startup_recon_status.set(status_val)
-        startup_recon_positions_loaded.set(loaded)
-        startup_recon_auto_corrected.set(auto_corrected)
+        _set_recon_status(status_val)
+        _set_recon_positions_loaded(loaded)
+        _set_recon_auto_corrected(auto_corrected)
         return RecoveryResult(
             source="dual",
             positions_loaded=loaded,
@@ -700,6 +729,63 @@ class StartupPositionVerifier:
                 "strategy_id": ckpt_strat,
             }
 
+    def _resolve_quantity_mismatch(
+        self,
+        entries: list[tuple[str, Dict[str, Any]]],
+        ckpt_qty: int,
+        broker_qty: int,
+        account_id: str,
+        merged: Dict[str, Dict[str, Any]],
+        symbol: str,
+        mismatches: list[dict],
+    ) -> bool:
+        """Record a checkpoint/broker quantity mismatch; True when it was resolved.
+
+        Without ``broker_is_truth`` it is a halt, as it always was. With it (set by
+        ``services/system.py`` when automatic restart recovery owns the boot), the
+        broker quantity is restored (``_apply_broker_truth``) and recovery goes on.
+        """
+        action = "broker_truth" if self.broker_is_truth else "halt"
+        mismatches.append(
+            {
+                "symbol": symbol,
+                "checkpoint_qty": ckpt_qty,
+                "broker_qty": broker_qty,
+                "action": action,
+            }
+        )
+        if not self.broker_is_truth:
+            return False
+        self._apply_broker_truth(entries, broker_qty, account_id, merged, symbol=symbol)
+        return True
+
+    def _apply_broker_truth(
+        self,
+        entries: list[tuple[str, Dict[str, Any]]],
+        broker_qty: int,
+        account_id: str,
+        merged: Dict[str, Dict[str, Any]],
+        symbol: str,
+    ) -> None:
+        """Restore *symbol* at the broker's quantity, keeping the checkpoint's attribution.
+
+        The split across strategies follows ``_distribute_correction``. A cost
+        basis is kept only where the corrected entry is the same side as the
+        recorded one and no larger: a lot that flipped side or grew has an
+        unknown basis, written as the ``-1`` sentinel every consumer detects.
+        """
+        recorded = {key: int(data.get("net_qty", 0) or 0) for key, data in entries}
+        before = set(merged)
+        self._distribute_correction(entries, broker_qty, account_id, merged, symbol=symbol)
+        touched = (set(merged) - before) | (set(recorded) & set(merged))
+        for key in touched:
+            data = merged[key]
+            old_qty = recorded.get(key, 0)
+            new_qty = int(data.get("net_qty", 0) or 0)
+            same_side = (old_qty > 0 and new_qty > 0) or (old_qty < 0 and new_qty < 0)
+            if new_qty != 0 and not (same_side and abs(new_qty) <= abs(old_qty)):
+                data["avg_price_scaled"] = -1
+
     def _recover_broker_only(self, broker_map: Dict[str, int], account_id: str) -> RecoveryResult:
         """Use broker positions only (no valid checkpoint).
 
@@ -725,8 +811,8 @@ class StartupPositionVerifier:
                     "strategy_id": MANUAL_STRATEGY_ID,
                 }
         loaded = self._write_to_store(merged, account_id)
-        startup_recon_status.set(1)
-        startup_recon_positions_loaded.set(loaded)
+        _set_recon_status(1)
+        _set_recon_positions_loaded(loaded)
         return RecoveryResult(source="broker_only", positions_loaded=loaded)
 
     def _recover_checkpoint_only(
@@ -742,7 +828,7 @@ class StartupPositionVerifier:
         for _key, pos_data in ckpt_positions.items():
             ckpt_acct, ckpt_strat, sym = self._parse_composite_key(_key)
             qty = pos_data.get("net_qty", 0)
-            if qty != 0:
+            if qty != 0 or (ckpt_strat and (pos_data.get("realized_pnl_scaled", 0) or pos_data.get("fees_scaled", 0))):
                 merged[_key] = {
                     "symbol": pos_data.get("symbol", sym),
                     "net_qty": qty,
@@ -753,9 +839,9 @@ class StartupPositionVerifier:
                     "strategy_id": ckpt_strat,
                 }
         loaded = self._write_to_store(merged, account_id)
-        startup_recon_status.set(1)
-        startup_recon_positions_loaded.set(loaded)
-        return RecoveryResult(source="checkpoint_only", positions_loaded=loaded)
+        _set_recon_status(3)
+        _set_recon_positions_loaded(loaded)
+        return RecoveryResult(source="checkpoint_only", positions_loaded=loaded, halted=True)
 
     def _classify_discrepancy(self, symbol: str, ckpt_qty: int, broker_qty: int) -> str:
         """Returns 'match', 'minor', or 'critical'."""
@@ -809,7 +895,8 @@ class StartupPositionVerifier:
         disappears, while ``_peak_equity_scaled`` keeps it: the difference is
         reported as drawdown that never happened.
 
-        Called on every exit from ``recover``, including the halted ones. Those
+        Caller holds the store's fill lock. Called on recovery exits with a
+        checkpoint, including the halted ones. Those
         leave the store holding restored aggregates and no positions at all,
         which is the largest shortfall of the lot -- a halt that also leaves the
         store internally inconsistent is not fail-closed.
@@ -817,7 +904,7 @@ class StartupPositionVerifier:
         ckpt_total = self._ckpt_total_rpnl
         if ckpt_total is None:
             return
-        banked = self.store.rebank_unaccounted_realized_pnl(ckpt_total)
+        banked = self.store._rebank_unaccounted_realized_pnl_locked(ckpt_total)
         if banked:
             logger.info(
                 "position_recovery: unaccounted realized PnL banked",

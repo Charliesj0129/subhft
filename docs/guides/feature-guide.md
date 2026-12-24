@@ -85,8 +85,8 @@ hft backtest run --data <npz> --symbol 2330 --report
 3. 補 unit test
 
 ### 新增 CLI
-1. 更新 `src/hft_platform/cli.py`
-2. 補 `docs/cli_reference.md`
+1. 更新 `src/hft_platform/cli/` 套件（`_parser.py` 註冊子命令）
+2. 補 `docs/guides/cli-reference.md`
 3. 補對應測試
 
 ## 10. Phase 18 FeatureEngine — 27 Features (v3)
@@ -96,7 +96,7 @@ hft backtest run --data <npz> --symbol 2330 --report
 ### 啟用方式
 ```bash
 HFT_FEATURE_ENGINE_ENABLED=1    # 啟用 FeatureEngine（預設啟用）
-HFT_FEATURE_ENGINE_BACKEND=python  # 只支援 python；其他值記錄警告後仍用 python
+HFT_FEATURE_ENGINE_BACKEND=python  # 只支援 python（Rust 於 2026-11-23 移除）；其他值記錄 feature_backend_retired 後仍用 python
 ```
 
 ### Schema 版本
@@ -123,6 +123,5 @@ HFT_FEATURE_ENGINE_BACKEND=python  # 只支援 python；其他值記錄警告後
 
 ### 架構
 - Python 實作：`src/hft_platform/feature/engine.py`
-- Rust 核心：`RustFeatureEngineV2`、`LobFeatureKernelV1`、`RustFeaturePipelineV1`
 - Feature Registry：`src/hft_platform/feature/registry.py`（版本化 feature-set）
-- Shadow parity 驗證：`HFT_FEATURE_SHADOW_PARITY=1` 啟用 Python/Rust 比對
+- Shadow parity 驗證：`HFT_FEATURE_SHADOW_PARITY=1` 啟用 shadow 比對（shadow backend 只支援 `python`）

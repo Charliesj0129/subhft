@@ -78,6 +78,8 @@ docker compose restart hft-engine
 ```
 4. 系統在 refresh 失敗期間會繼續使用舊快取運作，非緊急情況可等待下一個 refresh 週期。
 
+**重試退避（2026-12-18）**：失敗的 pass（例外，或 pass 回報 `result=error`）不再等滿一個 `HFT_CONTRACT_REFRESH_S`（預設 86400 s）才重試，而是依序在 5、10、20、40 分鐘後重試，之後每 60 分鐘一次，直到有一次成功（各次 ±10% 抖動，四個 facade 不會同步）。每個失敗的 pass 計入 `contract_refresh_failures_total{trigger=startup|scheduled|retry}`（三個子系列啟動即為 0）。重試只讀 SDK 記憶體中的合約並經由行程共用的 login slot（2 s 間隔）序列化，**不會登入、也不呼叫 `fetch_contracts`**，所以不增加 broker 的登入或合約下載次數；上述「獨佔所有權」限制不受影響。沒有執行的 pass（沒有 api，或 refresh lock 被占用而回報 `skipped_locked`）既不算成功也不算失敗：不計入 `contract_refresh_failures_total`、不清除失敗計數，並依同一組退避（5 分鐘起）重試，不會因此等滿一個週期。每個 facade 以 `contract_refresh_consecutive_failures{conn_id}` 輸出連續失敗的 pass 數（首次失敗的 startup 或 scheduled pass 記 1，其後每次失敗的重試加 1，一次成功即歸零，執行緒啟動時先設為 0）。`ContractRefreshRetriesFailing`（warning）依 `conn_id` 分別判斷：該 facade 連續 4 個 pass 失敗（首次失敗加 3 次重試；第 3 次重試約在首次失敗後 35 分鐘，各次 ±10% 抖動），再維持 5 分鐘（`for: 5m`）後觸發，所以通常在首次失敗後約 40 分鐘；各 facade 各自失敗一次不會湊成門檻，另一個 facade 的成功也不會讓仍在失敗的 facade 靜音。處置同本模式。
+
 ### 模式 2：Symbols 異常減少（>5%）
 **徵兆**: `contract_refresh_symbols_changed_total[change=removed]` 單次大量出現。
 
@@ -94,7 +96,7 @@ docker compose restart hft-engine
 ### 模式 3：Thread 鎖死（skipped_locked 持續累積）
 **徵兆**: `contract_refresh_total[result=skipped_locked]` 持續遞增，無 `ok` 記錄。
 
-**原因**: Refresh lock 未正常釋放（前次 refresh 執行緒崩潰）。
+**原因**: Refresh lock 未正常釋放（前次 refresh 執行緒崩潰）。2026-12-14 起 `refresh_contracts_and_symbols` 在任何離開路徑都會釋放該鎖（`try/finally`），此模式只應出現在舊版本。
 
 **處置**:
 ```bash
@@ -110,7 +112,7 @@ docker compose restart hft-engine
 shioaji 1.5.x 的 `fetch_contracts` 需要 inner client 的**獨佔所有權**（Arc
 strong_count 1）。我們的 facade 全程持有 74 個已註冊訂閱，永遠不釋放，所以
 **每小時的 poll 100% 失敗**（THESHOW 實測：24 h 內 100/100 失敗，重啟後 11 h
-內 44/44）。這不是競爭問題 —— `fb71b840` 把四個 facade 用 2 s 錯開之後失敗率
+內 44/44）。這不是競爭問題 —— `59a4bafa` 把四個 facade 用 2 s 錯開之後失敗率
 完全沒變，那正是「跨 facade 競爭」假設被證偽的證據。
 
 因此：
@@ -141,6 +143,14 @@ Broker 會在 `APISUB/V1/SYS/CONTRACT` 主動推播合約異動，
 我們就是可證明地過期了 —— 不需要任何節奏假設。
 
 `ContractRefreshFetchFailing` 已刪除：對一個結構上不可能成功的呼叫告警沒有意義。
+
+**`ShioajiContractRefreshThreadDown`**（2026-12-14，warning）— `shioaji_thread_alive{thread="contract_refresh"}` 在 5 分鐘窗內從未為 1，持續 10 分鐘。
+2026-12-13 THESHOW 的 contract-refresh 執行緒死於 `shioaji.AuthError`，但 running 旗標與這個 gauge 都停在 1，
+死了 32 小時沒有任何告警能看見。現在執行緒在任何離開路徑都會把兩者清成 0，單次 pass 的例外也不再結束執行緒，
+所以 0 代表執行緒真的不在了（facade 被 `close()`，或例外逃出了每次 pass 的保護）。不依賴交易時段：
+off-hours 死掉的執行緒要在下一次開盤前修好。依 `conn_id` 分系列；沒有啟動過執行緒的 facade 沒有系列，不會誤報。
+處置：查引擎 log 的 `contract_refresh_loop_iteration_failed` 與 `Exception in thread shioaji-contract-refresh`，
+再看 `contract_refresh_total` 各 result；執行緒不會自己重啟，需重啟引擎（登入時會重載合約）。
 
 ### 尚未證實的部分（重要）
 
@@ -175,5 +185,5 @@ Response Code: 200 | Event Code: 16 | Info: APISUB/V1/SYS/CONTRACT | Event: Subs
 ## 相關文件
 
 - 環境變數完整參考：`docs/operations/env-vars-reference.md`
-- Feed Gap runbook：`docs/runbooks.md` Section 1
+- Feed Gap runbook：`docs/runbooks/quick-reference.md` Section 1
 - Shioaji 解耦計畫：`docs/architecture/shioaji-client-resilience-decoupling-plan.md`

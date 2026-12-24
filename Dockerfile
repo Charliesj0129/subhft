@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 
 # Reproducibility contract (do not weaken without reading this):
 #   * base image      pinned by digest (Dependabot `docker` bumps tag + digest)
@@ -8,12 +8,16 @@
 #     `--require-hashes`. uv.lock is the single source: there is no second
 #     committed file that could drift from it.
 #   * build tools    pinned with hashes (docker/build/requirements.txt)
-# Not pinned: Debian packages from apt (bookworm security updates are wanted).
+#   * Debian packages   upgraded and installed from the snapshot.debian.org timestamps in
+#                       docker/build/debian.sources, so security fixes arrive by bumping them
+#   * timestamps         SOURCE_DATE_EPOCH + rewrite-timestamp (scripts/verify_reproducible_build.py)
 
 # Build stage
-FROM python:3.12-slim-bookworm@sha256:54c85f3c47607a77f32adec749d3c81d1348bf25833671f512b26a9b6d778cb3 AS builder
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS builder
 
 WORKDIR /app
+
+ARG SOURCE_DATE_EPOCH
 
 # uv and Hatchling, pinned with hashes.
 COPY docker/build/requirements.txt /tmp/build-requirements.txt
@@ -32,7 +36,7 @@ COPY src/ ./src/
 RUN python -m hatchling build --target wheel --directory /tmp/wheels
 
 # Runtime stage
-FROM python:3.12-slim-bookworm@sha256:54c85f3c47607a77f32adec749d3c81d1348bf25833671f512b26a9b6d778cb3
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
 WORKDIR /app
 
@@ -42,6 +46,7 @@ WORKDIR /app
 # services. Use --build-arg from CI / Makefile or pass directly to `docker build`.
 ARG GIT_SHA=unknown
 ARG BUILD_TS=unknown
+ARG SOURCE_DATE_EPOCH
 ENV HFT_GIT_SHA=${GIT_SHA} \
     HFT_BUILD_TS=${BUILD_TS}
 RUN echo "${GIT_SHA}" > /app/REVISION && echo "${BUILD_TS}" > /app/BUILD_TS
@@ -50,12 +55,14 @@ RUN echo "${GIT_SHA}" > /app/REVISION && echo "${BUILD_TS}" > /app/BUILD_TS
 RUN groupadd -g 1000 hftuser && useradd -m -u 1000 -g hftuser hftuser
 
 # Install system dependencies (including libfaketime for simulation date spoofing)
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+COPY --chmod=0644 docker/build/debian.sources /etc/apt/sources.list.d/debian.sources
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 upgrade -y --no-install-recommends \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
         libfaketime \
         curl \
         tzdata \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache
 
 # Default container timezone (override with TZ env if needed)
 ENV TZ=Asia/Taipei

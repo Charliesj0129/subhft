@@ -54,6 +54,12 @@ def _kill(alpha_id: str, kill_id: str, killed_by: str = "cli:kill:op", reason: s
     return {"alpha_id": alpha_id, "kill_id": kill_id, "gate": "C", "reason": reason, "killed_by": killed_by}
 
 
+def test_known_alpha_ids_includes_alphas_archived_without_a_manifest(research_tree: Path) -> None:
+    (research_tree / "archive" / "killed_without_manifest.jsonl").write_text('{"alpha_id": "bare"}\n', encoding="utf-8")
+
+    assert legacy_evidence.known_alpha_ids() == {"real", "old", "bare"}
+
+
 # --- evidence root ---------------------------------------------------------
 
 
@@ -150,7 +156,51 @@ def test_run_stats_counts_only_unquarantined_runs(research_tree: Path) -> None:
         "latest_run_id": "r3",
         "latest_timestamp": "2026-05-02",
         "quarantined_count": 1,
+        "rerun_count": 0,
     }
+
+
+def test_run_stats_leaves_a_rerun_out_of_the_count_and_of_latest(research_tree: Path) -> None:
+    """ADR-009: a rerun is newer than the run it repeats and is not the alpha's latest run."""
+    runs = [
+        legacy_evidence.LegacyRun("real", "orig", "2026-11-01", None),
+        legacy_evidence.LegacyRun("real", "again", "2026-11-02", None, reproduces="orig"),
+    ]
+    assert legacy_evidence.run_stats(runs)["real"] == {
+        "run_count": 1,
+        "latest_run_id": "orig",
+        "latest_timestamp": "2026-11-01",
+        "quarantined_count": 0,
+        "rerun_count": 1,
+    }
+
+
+def test_run_stats_of_an_alpha_with_only_a_rerun_has_no_latest_run(research_tree: Path) -> None:
+    runs = [legacy_evidence.LegacyRun("real", "again", "2026-11-02", None, reproduces="orig")]
+    stats = legacy_evidence.run_stats(runs)["real"]
+    assert (stats["run_count"], stats["latest_run_id"], stats["rerun_count"]) == (0, "", 1)
+
+
+def test_read_runs_takes_the_rerun_link_from_the_recorded_config(research_tree: Path, evidence: Path) -> None:
+    stamp = {"git_commit": "c0ffee", "invocation": {"config": {"alpha_id": "real", "reproduces": "gov1"}}}
+    _meta(evidence / "runs", "gov1", "real", "2026-11-01T00:00:00", run_stamp={"git_commit": "c0ffee"})
+    _meta(evidence / "runs", "gov2", "real", "2026-11-02T00:00:00", run_stamp=stamp)
+    rows = {row.run_id: row for row in legacy_evidence.read_runs(evidence / "runs", frozenset(), quarantine=False)}
+    assert rows["gov1"].reproduces is None
+    assert rows["gov2"].reproduces == "gov1"
+
+
+def test_combined_run_stats_reports_the_original_as_latest_and_counts_the_rerun(
+    research_tree: Path, evidence: Path
+) -> None:
+    stamp = {"invocation": {"config": {"reproduces": "gov1"}}}
+    _meta(evidence / "runs", "gov1", "real", "2026-11-01T00:00:00")
+    _meta(evidence / "runs", "gov2", "real", "2026-11-02T00:00:00", run_stamp=stamp)
+    stats = legacy_evidence.combined_run_stats(evidence)["real"]
+    assert stats["latest_run_id"] == "gov1"
+    assert stats["governed_run_count"] == 1
+    assert stats["run_count"] == 1
+    assert stats["rerun_count"] == 1
 
 
 def test_combined_run_stats_counts_both_roots(research_tree: Path, evidence: Path) -> None:
@@ -164,6 +214,7 @@ def test_combined_run_stats_counts_both_roots(research_tree: Path, evidence: Pat
         "governed_run_count": 1,
         "run_count": 2,
         "quarantined_run_count": 0,
+        "rerun_count": 0,
         "latest_run_id": "gov1",
         "latest_timestamp": "2026-10-26T00:00:00",
     }

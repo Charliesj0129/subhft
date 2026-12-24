@@ -28,6 +28,7 @@ from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, Order
 from hft_platform.core import timebase
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.risk.storm_guard import StormGuardState
+from tests.metrics_registry import reset_metrics
 
 _STRATEGY = "R47_MAKER_TMF"
 _KEY = f"{_STRATEGY}:6816"
@@ -391,7 +392,7 @@ def test_order_datetime_unreadable_is_none(stamp):
 def test_registry_creates_each_phantom_claim_outcome_at_zero() -> None:
     from hft_platform.observability.metrics import PHANTOM_CLAIM_OUTCOMES, MetricsRegistry
 
-    MetricsRegistry._instance = None
+    reset_metrics()
     try:
         counter = MetricsRegistry.get().phantom_claim_total
         samples = {
@@ -401,7 +402,7 @@ def test_registry_creates_each_phantom_claim_outcome_at_zero() -> None:
             if s.name.endswith("_total")
         }
     finally:
-        MetricsRegistry._instance = None
+        reset_metrics()
 
     assert set(PHANTOM_CLAIM_OUTCOMES) == {"tentative", "confirmed", "misattributed", "unverified"}
     assert {o: samples.get(o) for o in PHANTOM_CLAIM_OUTCOMES} == dict.fromkeys(PHANTOM_CLAIM_OUTCOMES, 0.0)

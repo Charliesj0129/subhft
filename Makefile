@@ -4,9 +4,11 @@
 -include .env
 export
 
-.PHONY: dev feature-parity test test-all test-integration verify-ce3 coverage coverage-html arch-gate dependency-boundary test-assertion-check test-name-check test-quality-pattern-check test-collection-check test-hygiene-check test-file test-node shioaji-surface shioaji-surface-regen shioaji-diff shioaji-guard shioaji-watch shioaji-decision-evidence lint lint-fix format format-check typecheck check latency-gate-ci benchmark benchmark-baseline benchmark-compare start start-engine start-monitor start-maintenance stop logs swarm-start swarm-stop swarm-logs clean clean-all ci recorder-status wal-dlq-status wal-dlq-replay wal-dlq-replay-dry-run wal-manifest-tmp-cleanup drill-ck-down drill-wal-pressure drill-loader-lag wal-archive-cleanup soak-daily-report soak-weekly-report soak-canary-report deploy-drift-snapshot deploy-drift-check deploy-pre-sync-template release-channel-gate release-channel-promote release-converge-scan release-converge-clean release-converge release-converge-mvp release-first-ops-gate release-first-ops-promote release-readiness-check canary-snapshot canary-evaluate canary-auto reliability-monthly-pack roadmap-delivery-check roadmap-delivery-execute ch-query-guard-check ch-query-guard-run ch-query-guard-suite env-vars-guard docs-contract-check feature-canary-report callback-latency-report incident-timeline history-repair research-init research-converge-tools research-clean research-audit research-audit-strict research-index research-optimize research research-run research-triage research-scaffold research-report research-fetch-paper research-search-papers research-paper-prototype research-record-paper research-summarize-paper research-check-paper-governance research-gen-synth-lob research-stamp-data-meta research-validate-data-meta research-export-l2-ticks research-validate-l2-ticks research-data-quality research-archive-sync research-hftbacktest monitor-remote experiment-gc experiment-gc-dry-run help rebuild-symbols-yaml pre-market-check post-market-check alert-test drill-recon-mismatch rollback-drill git-precheck git-postcheck git-session-check
+.PHONY: dev feature-parity test test-all test-integration verify-ce3 coverage coverage-html arch-gate dependency-boundary test-assertion-check test-name-check test-quality-pattern-check test-collection-check test-hygiene-check test-file test-node shioaji-surface shioaji-surface-regen shioaji-diff shioaji-guard shioaji-watch shioaji-decision-evidence lint lint-fix format format-check typecheck check latency-gate-ci benchmark benchmark-baseline benchmark-compare start start-engine start-monitor start-maintenance stop logs swarm-start swarm-stop swarm-logs clean clean-all ci recorder-status wal-dlq-status wal-dlq-replay wal-dlq-replay-dry-run wal-manifest-tmp-cleanup drill-ck-down drill-wal-pressure drill-loader-lag wal-archive-cleanup soak-daily-report soak-weekly-report soak-canary-report deploy-drift-snapshot deploy-drift-check deploy-host-drift-check deploy-pre-sync-template release-channel-gate release-channel-promote release-readiness-check canary-snapshot canary-evaluate canary-auto reliability-monthly-pack ch-query-guard-check ch-query-guard-run ch-query-guard-suite env-vars-guard docs-contract-check feature-canary-report callback-latency-report incident-timeline history-repair research-init research-converge-tools research-clean research-audit research-audit-strict research-index research-optimize research research-run research-triage research-scaffold research-report research-fetch-paper research-search-papers research-paper-prototype research-record-paper research-summarize-paper research-check-paper-governance research-gen-synth-lob research-stamp-data-meta research-validate-data-meta research-export-l2-ticks research-validate-l2-ticks research-data-quality research-archive-sync research-hftbacktest monitor-remote experiment-gc experiment-gc-dry-run help rebuild-symbols-yaml pre-market-check post-market-check alert-test drill-recon-mismatch rollback-drill git-precheck git-postcheck git-session-check host-preflight
 
 PY ?= uv run python
+# Local runs print a summary and save the whole output; FULL=1 or CI prints everything (scripts/brief.py).
+BRIEF := python3 $(dir $(abspath $(firstword $(MAKEFILE_LIST))))scripts/brief.py --
 
 # Default target
 .DEFAULT_GOAL := help
@@ -25,15 +27,19 @@ feature-parity: ## Run cross-path feature parity gate (Python/hftbacktest)
 # Testing
 # ============================================================================
 
+# pytest-cov combines every worker shard in a checkout. Hold the directory
+# lock across the entire run so another Make target cannot erase or mix them.
+COVERAGE_PYTEST := flock --nonblock --verbose . uv run pytest
+
 # Sharded across cores (see test-unit-ci for why). -q rather than -v: with
 # workers interleaving output, per-test lines arrive out of order and are more
 # noise than signal — use `make test-file` / `make test-node` when you want to
 # watch an individual test.
 test: ## Run unit tests
-	uv run pytest tests/unit -q --tb=short -n auto --dist worksteal
+	@$(BRIEF) $(COVERAGE_PYTEST) tests/unit -q --tb=short -n auto --dist worksteal
 
 test-all: ## Run all tests (unit + integration)
-	uv run pytest tests/ -q --tb=short -n auto --dist worksteal
+	$(COVERAGE_PYTEST) tests/ -q --tb=short -n auto --dist worksteal
 
 test-integration: ## Run integration tests only
 	uv run pytest tests/integration -v --tb=short -m "not slow" --no-cov
@@ -45,13 +51,13 @@ verify-ce3: ## Verify CE3 hardening (scale-out + replay contract + outage drills
 		tests/integration/test_wal_outage_drills.py -q
 
 test-collect: ## Verify all tests can be collected (no import errors)
-	uv run pytest tests/unit --collect-only -q
+	$(COVERAGE_PYTEST) tests/unit --collect-only -q
 
 coverage: ## Run tests with coverage (70% minimum)
-	uv run pytest tests/unit --cov-fail-under=70 -q -n auto --dist worksteal
+	$(COVERAGE_PYTEST) tests/unit --cov-fail-under=70 --cov-report=xml -q -n auto --dist worksteal
 
 coverage-html: ## Generate HTML coverage report
-	uv run pytest tests/unit --cov-report=html:htmlcov
+	$(COVERAGE_PYTEST) tests/unit --cov-report=html:htmlcov
 	@echo "Coverage report: htmlcov/index.html"
 
 # ============================================================================
@@ -73,19 +79,24 @@ test-name-check: ## Enforce behavior-oriented test naming
 test-quality-pattern-check: ## Detect weak tautological test patterns
 	$(PY) scripts/check_test_quality_patterns.py
 
-test-hygiene-check: test-assertion-check test-name-check test-quality-pattern-check ## Run test quality gates
+test-hygiene-check: test-assertion-check test-name-check test-quality-pattern-check critical-tests-check ## Run test quality gates
 
 test-file: ## Run one test file without repository-wide coverage gate
 	@test -n "$(FILE)" || (echo "Usage: make test-file FILE=tests/unit/test_x.py" && exit 1)
-	uv run pytest --no-cov $(FILE) -q
+	@$(BRIEF) uv run pytest --no-cov $(FILE) -q
+
+.PHONY: test-changed
+test-changed: ## Run the unit tests that import what this branch changed: make test-changed [FILES="src/hft_platform/x.py"]
+	@tests=$$($(PY) scripts/select_tests.py $(FILES)) || exit $$?; \
+	test -n "$$tests" || { echo "no unit test imports the changed files"; exit 0; }; \
+	$(BRIEF) uv run pytest --no-cov -q --tb=short -n 8 --dist worksteal $$tests
 
 test-node: ## Run one pytest node without repository-wide coverage gate
 	@test -n "$(NODE)" || (echo "Usage: make test-node NODE=tests/unit/test_x.py::test_y" && exit 1)
-	uv run pytest --no-cov $(NODE) -q
+	@$(BRIEF) uv run pytest --no-cov $(NODE) -q
 
 # VERSIONS is overridable because the hardcoded list is why this was never
 # re-run: `make shioaji-watch` prints the exact invocation for whatever is new.
-SHIOAJI_VERSIONS ?= 1.2.9 1.3.3 1.5.3 1.5.5 1.5.6 1.5.7 1.7.0 1.7.1 1.7.2 1.7.3 1.7.4
 
 shioaji-watch: ## List PyPI shioaji releases newer than the pin (exit 1 if any awaits a decision)
 	$(PY) -m scripts.shioaji_api_diff watch --strict
@@ -94,13 +105,13 @@ shioaji-decision-evidence: ## Rebuild the pin-to-candidate diff each upgrade dec
 	$(PY) -m scripts.shioaji_api_diff decision-evidence
 
 shioaji-surface: ## Capture shioaji API surfaces across versions in throwaway /tmp venvs
-	$(PY) -m scripts.shioaji_api_diff orchestrate --versions $(or $(VERSIONS),$(SHIOAJI_VERSIONS)) --jobs 5
+	$(PY) -m scripts.shioaji_api_diff orchestrate $(if $(VERSIONS),--versions $(VERSIONS)) --jobs 5
 
 shioaji-surface-regen: ## Recapture the CURRENTLY-installed shioaji surface into its golden
 	$(PY) -m scripts.shioaji_api_diff guard-regen
 
 shioaji-diff: ## Build machine diffs + the human runbook (docs/runbooks/shioaji-version-diff.md)
-	$(PY) -m scripts.shioaji_api_diff report --versions $(or $(VERSIONS),$(SHIOAJI_VERSIONS))
+	$(PY) -m scripts.shioaji_api_diff report $(if $(VERSIONS),--versions $(VERSIONS))
 
 shioaji-guard: ## Run only the shioaji surface regression guard (no coverage gate)
 	uv run pytest --no-cov tests/unit/feed_adapter/shioaji/test_sdk_surface_golden.py -q
@@ -108,8 +119,16 @@ shioaji-guard: ## Run only the shioaji surface regression guard (no coverage gat
 test-collection-check: ## Verify zero test collection errors
 	$(PY) scripts/check_test_collection.py
 
+.PHONY: diff
+diff: ## Changed files with line counts, whole patch saved to a file: make diff [ARGS="origin/main..."]
+	@python3 scripts/brief.py --diff $(ARGS)
+
+.PHONY: replay
+replay: ## Print recorded orders from creation to end, no broker: make replay [ARGS="--day 2026-04-08 --at 09:30 --order 7"]
+	@uv run python scripts/replay_orders.py $(ARGS)
+
 lint: ## Run ruff linter
-	uv run ruff check src/ tests/
+	@$(BRIEF) uv run ruff check --output-format concise src/ tests/
 
 lint-fix: ## Run ruff linter with auto-fix
 	uv run ruff check --fix src/ tests/
@@ -118,13 +137,15 @@ format: ## Format code with ruff
 	uv run ruff format src/ tests/
 
 format-check: ## Check code formatting without changes
-	uv run ruff format --check src/ tests/
+	@$(BRIEF) uv run ruff format --check src/ tests/
 
 typecheck: ## Run mypy type checker
-	uv run mypy
+	@$(BRIEF) uv run mypy
+	@$(BRIEF) uv run mypy --strict src/hft_platform/observability/metric_write.py src/hft_platform/gateway/dedup_snapshot.py src/hft_platform/execution/fill_validation.py
 
-discipline: ## Run AST-based discipline enforcement (9 rules)
-	uv run python scripts/check_discipline.py --ci
+discipline: ## Run AST-based discipline enforcement (HFT-* rules in scripts/check_discipline.py)
+	@$(BRIEF) uv run python scripts/check_discipline.py --ci
+	@$(BRIEF) uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_discipline_module_metrics.py tests/unit/test_discipline_thread_loops.py
 
 discipline-strict: ## Run discipline enforcement in strict mode (warnings block too)
 	uv run python scripts/check_discipline.py --ci --strict
@@ -145,21 +166,93 @@ git-postcheck: ## Verify git state after merge/rebase (no conflict markers)
 git-session-check: ## Full git hygiene check (worktrees, branches, stash, conflicts)
 	bash scripts/check_git_preconditions.sh --full
 
+.PHONY: harness-check agent-docs-check suppressions-check p0-evidence-check
 agent-docs-check: ## Verify agent governing docs match the tree (paths, skill index, memory table)
 	$(PY) scripts/check_agent_docs.py
+
+suppressions-check: ## No new reasonless noqa/type-ignore in src (ratchet: scripts/suppression_baseline.json)
+	$(PY) scripts/check_suppressions.py
+
+comment-ratchet-check: ## No new '#' comment lines in Python source (ratchet: scripts/comment_baseline.json)
+	$(PY) scripts/check_comment_ratchet.py
+
+.PHONY: ratchet-baselines-check
+ratchet-baselines-check: ## No ratchet baseline entry rises (BASE_REF=origin/main; default: merge-base of HEAD and origin/main; scripts/ratchet_baselines.toml)
+	$(PY) scripts/check_ratchet_baselines.py $(if $(BASE_REF),--base-ref $(BASE_REF))
+
+.PHONY: workflow-pipefail-check
+workflow-pipefail-check: ## Every workflow run step that pipes must run with pipefail (scripts/check_workflow_pipefail.py)
+	$(PY) scripts/check_workflow_pipefail.py
+
+commit-msg-check: ## Check a commit message file: make commit-msg-check MSG=.git/COMMIT_EDITMSG
+	$(PY) scripts/check_commit_msg.py $(or $(MSG),.git/COMMIT_EDITMSG)
+
+ci-parity-check: ## Every make target CI runs on a pull request is reached by pr-ready, or allowlisted with a reason (scripts/ci_local_parity_allowlist.toml)
+	$(PY) scripts/check_ci_local_parity.py
+
+.PHONY: hotpath-profile-check
+hotpath-profile-check: ## Refuse hot-path shadow/enforce in any shipped profile that cannot pair the R47 lockstep
+	$(PY) scripts/check_hotpath_profiles.py
+
+.PHONY: p0-required-tests
+p0-required-tests: ## P0 tests the required_tests plugin must see run, by node id where a file is too slow to run whole
+	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider \
+		tests/unit/test_shared_admission.py tests/unit/test_admission_journal.py tests/unit/test_admission_release_adapter.py \
+		tests/unit/hotpath/test_hotpath_assembly.py::test_full_journal_blocks_arming_on_initial_build_and_roll \
+		tests/unit/hotpath/test_hotpath_journal.py::test_segment_header_survives_partial_writes_or_refuses_no_progress \
+		tests/unit/hotpath/test_hotpath_journal.py::test_full_flag_clears_only_after_breaker_transition_is_published \
+		tests/unit/test_check_coverage_domains.py tests/unit/test_coverage_writer_lock.py tests/unit/test_roadmap_07_default_assembly.py \
+		tests/unit/test_required_tests.py tests/unit/test_unit01_causal_trace.py \
+		tests/unit/test_unit03_snapshot_integrity.py tests/unit/test_unit03_corrupt_dedup_snapshot.py \
+		tests/unit/test_bootstrap_coverage.py::TestGatewayServiceWiring::test_gateway_enabled_creates_gateway_service \
+		tests/unit/test_cancel_before_deal.py tests/unit/test_auto_recovery.py tests/unit/test_p0_third_review_fixes.py tests/unit/test_p0_fourth_review_fixes.py \
+		tests/unit/test_unit04_execution_boundaries.py tests/unit/test_unit04_metric_scope.py \
+		tests/unit/test_admission_release_hooks.py tests/unit/test_reconciliation_latch_ends_when_books_agree.py \
+		tests/unit/test_unit08_latch_integrity.py tests/unit/test_unit08_kill_switch_release.py tests/unit/test_unit08_manual_latch_generation.py \
+		tests/unit/test_unit08_latch_unreadable.py tests/unit/test_unit08_unreadable_release.py \
+		tests/unit/test_unit08_manual_latch_race.py tests/unit/test_unit08_kill_switch_generation.py \
+		tests/unit/test_unit09_directory_sync_coalescing.py tests/unit/test_unit09_recorder_single_copy.py \
+		tests/unit/test_unit10_branch_closure_execution.py tests/unit/test_unit10_branch_closure_order.py \
+		tests/unit/test_unit10_branch_closure_risk.py
+	uv run python -m pytest -p scripts.required_tests --no-cov -q -p no:cacheprovider \
+		tests/integration/test_execution_restart_recovery.py tests/integration/test_gateway_multi_runner.py \
+		tests/integration/test_order_risk_halt_pipeline.py tests/integration/test_risk_order_execution_pipeline.py
+	$(PY) scripts/roadmap/unit01_causal_probe.py
+
+.PHONY: p0-completion-check
+p0-completion-check: ## Fail if the inventory has outstanding local or production targets
+	$(PY) scripts/check_p0_evidence.py --require-complete
+
+p0-evidence-check: ## Verify P0 targets, status columns and command inputs
+	$(PY) scripts/check_p0_evidence.py
+
+harness-check: agent-docs-check suppressions-check p0-evidence-check p0-required-tests hotpath-profile-check ci-parity-check comment-ratchet-check workflow-pipefail-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), P0 evidence, CI-parity of pr-ready, comment ratchet, workflow pipefail
+	tests=$$($(PY) scripts/harness_tests.py) && uv run pytest --no-cov -q -p no:cacheprovider $$tests
+
+broad-except-audit: ## Report-only inventory of broad excepts on the hot path
+	$(PY) scripts/audit_broad_except.py
+
+workspace-gc: ## Plan (or APPLY=1: archive, verify, remove) workspace dirs: make workspace-gc TARGETS="..." ARCHIVE=<dir>
+	@test -n "$(TARGETS)" || { echo "TARGETS=<dirs under ~/hft_worktrees> is required"; exit 2; }
+	@test -n "$(ARCHIVE)" || { echo "ARCHIVE=<existing archive dir> is required"; exit 2; }
+	$(PY) scripts/workspace_gc.py $(TARGETS) --allowed-root $(HOME)/hft_worktrees --allowed-root $(CURDIR)/.runtime/worktrees --archive-root "$(ARCHIVE)" $(if $(APPLY),--apply,)
 
 git-bundle-backup: ## Verified git bundle backup to DEST (existing dir OUTSIDE the repo; required)
 	@test -n "$(DEST)" || { echo "DEST=<existing dir outside the repo> is required"; exit 2; }
 	$(PY) scripts/git_bundle_backup.py --dest "$(DEST)"
 
-check: lint typecheck discipline float-gate dependency-boundary test-hygiene-check agent-docs-check ## Run all code quality checks
+.PHONY: merge-train
+merge-train: ## One merge-train pass (gh REST, not a CI gate): update the first behind auto-merge PR; REPO=OWNER/NAME, DRY_RUN=1 reports only
+	$(PY) scripts/ops/merge_train.py $(if $(REPO),--repo $(REPO)) $(if $(DRY_RUN),--dry-run)
+
+check: lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check ## Run all code quality checks
 
 # ============================================================================
 # Benchmarks
 # ============================================================================
 
-latency-gate-ci: ## Run latency regression benchmarks (CI)
-	uv run pytest tests/bench/ -m bench -v --tb=short
+latency-gate-ci: ## Run latency regression benchmarks (CI); --no-cov: coverage tracing inflates every sample and fails the 70% gate
+	uv run pytest tests/bench/ -m bench -v --tb=short --no-cov
 
 benchmark: ## Run benchmarks (pytest-benchmark)
 	uv run pytest tests/benchmark \
@@ -221,6 +314,10 @@ logs: ## Show hft-engine logs (Docker Compose)
 swarm-logs: ## Show hft-engine service logs (Swarm)
 	docker service logs -f hft_hft-engine
 
+.PHONY: verify-reproducible-build
+verify-reproducible-build: ## Build HEAD's image twice, independently, and compare digests (needs Docker; takes minutes)
+	$(PY) scripts/verify_reproducible_build.py $(REPRO_ARGS)
+
 # ============================================================================
 # Cleanup
 # ============================================================================
@@ -240,7 +337,8 @@ clean-all: clean ## Clean everything
 # CI Simulation
 # ============================================================================
 
-ci: format-check lint typecheck dependency-boundary test-hygiene-check coverage ## Run full CI pipeline locally
+ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check bandit coverage ## Run full CI pipeline locally
+	$(MAKE) coverage-domain
 
 .PHONY: test-unit-ci coverage-branch-gate coverage-domain coverage-markdown test-integration-ci test-clickhouse-writer-smoke
 .PHONY: perf-gate-default perf-gate-recorder-io perf-gate-risk-heavy
@@ -256,19 +354,35 @@ ci: format-check lint typecheck dependency-boundary test-hygiene-check coverage 
 # pytest-cov combines the per-worker data files itself, so the branch and
 # domain coverage gates below are unaffected.
 test-unit-ci: ## Run unit tests in CI mode and emit coverage.xml
-	uv run pytest tests/unit -q -n auto --dist worksteal --cov=src/hft_platform --cov-report=term-missing --cov-report=xml --timeout=10 -p no:hypothesis -p no:faulthandler
+	$(COVERAGE_PYTEST) tests/unit -q -n auto --dist worksteal --cov=src/hft_platform --cov-report=term-missing --cov-report=xml --timeout=10 -p no:hypothesis -p no:faulthandler
+
+CRITICAL_SHARD ?= 1/1
+CRITICAL_WORKERS ?= auto
+
+.PHONY: critical-tests-check test-critical
+
+critical-tests-check: ## Every unit test file in a money-safety domain is critical or deferred with a reason (scripts/critical_tests.toml)
+	$(PY) scripts/critical_tests.py check
+
+test-critical: critical-tests-check ## Fast critical unit tests without coverage; fails closed on zero tests: make test-critical CRITICAL_SHARD=2/5 CRITICAL_WORKERS=2
+	$(PY) scripts/critical_tests.py run --shard $(CRITICAL_SHARD) --workers $(CRITICAL_WORKERS)
 
 coverage-branch-gate: ## Enforce minimum coverage threshold from latest unit-test run
 	uv run coverage report --fail-under=70
 
 coverage-domain: ## Enforce per-package coverage floors (risk/order/execution/gateway/recorder/alpha)
-	uv run python scripts/check_coverage_domains.py coverage.xml
+	uv run python scripts/check_coverage_domains.py --require-all coverage.xml
 
 coverage-markdown: ## Print coverage summary in markdown-friendly text
 	uv run coverage report
 
 test-integration-ci: ## Run integration tests in CI mode (excluding slow markers)
 	uv run pytest tests/integration -v --tb=short -m "not slow" --no-cov
+
+.PHONY: q-hat-check
+q-hat-check: ## Re-derive the committed q_hat tables from the local raw ticks (research/data/q_hat_calibration, not in git)
+	@test -d research/data/q_hat_calibration || { echo "research/data/q_hat_calibration is missing: scripts/generate_q_hat_fixtures.py rebuilds it from ClickHouse"; exit 2; }
+	uv run pytest tests/integration/test_queue_calibration.py --no-cov -q
 
 test-clickhouse-writer-smoke: ## Smoke test ClickHouse writer roundtrip path
 	uv run pytest tests/system/test_clickhouse_writer.py::test_clickhouse_writer_roundtrip --no-cov -q
@@ -302,10 +416,12 @@ render-incident-timeline-json: ## Render incident timeline JSON from nightly_tra
 render-incident-timeline-md: ## Render incident timeline markdown from nightly_trace.jsonl
 	PYTHONPATH=src $(PY) scripts/render_incident_timeline.py nightly_trace.jsonl --format md --out diagnostics_timeline.md
 
-security-audit: ## Dependency security scan with pip-audit fallback to pip check
+PIP_AUDIT_IGNORE := PYSEC-2026-4403 PYSEC-2026-4404 PYSEC-2026-4405 PYSEC-2026-4406 CVE-2026-137940
+
+security-audit: ## Dependency security scan with pip-audit fallback to pip check (PIP_AUDIT_IGNORE: advisories with no fixed release: orjson 3.13.0, 2026-12-13; pillow 13.0.0, 2026-12-22)
 	@set -e; \
 	if uv run python -c "import pip_audit" >/dev/null 2>&1; then \
-		rc=0; uv run python -m pip_audit --progress-spinner off > audit-output.txt || rc=$$?; \
+		rc=0; uv run python -m pip_audit --progress-spinner off $(foreach id,$(PIP_AUDIT_IGNORE),--ignore-vuln $(id)) > audit-output.txt || rc=$$?; \
 		cat audit-output.txt; exit $$rc; \
 	else \
 		echo "pip-audit unavailable; fallback to pip check" > audit-output.txt; \
@@ -313,8 +429,29 @@ security-audit: ## Dependency security scan with pip-audit fallback to pip check
 		cat audit-output.txt; exit $$rc; \
 	fi
 
+.PHONY: bandit
+bandit: ## Code security scan, the same command as the CI Security Scan job
+	uv run bandit -r src/hft_platform/ -c pyproject.toml -ll -q
+
 latency-audit: ## Validate alpha scorecards declare latency profile + pass Gate D 80% tolerance
 	uv run python -m hft_platform.alpha.latency_audit --strict
+
+.PHONY: ci-parity-check pr-ready pr-ready-skipped pr-ready-alert-rules
+
+pr-ready-skipped: ## Print a loud SKIPPED line for every CI target pr-ready cannot run locally (scripts/ci_local_parity_allowlist.toml)
+	$(PY) scripts/check_ci_local_parity.py --report-skipped
+
+pr-ready-alert-rules: ## alert-rules-test when a Docker daemon is reachable, else a loud SKIPPED line (CI still runs it)
+	@if docker info >/dev/null 2>&1; then \
+		$(MAKE) --no-print-directory alert-rules-test; \
+	else \
+		echo "!!! SKIPPED make alert-rules-test -- no reachable Docker daemon here; CI job alert-rules still runs it"; \
+	fi
+
+# make ci plus every other make target .github/workflows/ci.yml runs on a pull request. scripts/check_ci_local_parity.py
+# (ci-parity-check, part of harness-check) fails when CI gains a target this list lacks. Run it serially (no -j): the
+# coverage gates read the data test-unit-ci writes. `make -k pr-ready` keeps going to show every failure CI would show.
+pr-ready: ci-parity-check pr-ready-skipped ci discipline-hft latency-audit arch-gate test-collection-check research-audit-strict env-vars-guard docs-contract-check dead-config-scan dead-metrics-scan research-check security-audit test-unit-ci test-critical feature-parity coverage-branch-gate coverage-domain coverage-markdown perf-gate-default benchmark-ci latency-gate-ci test-integration-ci test-clickhouse-writer-smoke pr-ready-alert-rules ## Everything CI runs on a pull request (ci + the targets it lacks); SKIPPED lines name what cannot run here
 
 # ============================================================================
 # Failure Simulation / Drill Targets
@@ -349,6 +486,19 @@ post-market-check: ## Run post-market health checks (WAL, recorder, ClickHouse r
 
 alert-test: ## Send test alert to alertmanager and verify delivery
 	$(PY) scripts/alert_test.py
+
+# promtool is not installed on the host or the CI runner; run it from the image docker-compose.yml runs.
+PROMTOOL_IMAGE ?= prom/prometheus:v3.17.0
+# Every rule file config/monitoring/prometheus.yml loads (tests/unit/test_alert_rules_test_yaml.py keeps the two lists equal).
+ALERT_RULE_FILES := config/monitoring/alerts/rules.yaml config/monitoring/alerts/replay_parity_alert.yml config/monitoring/alerts/slo_recording_rules.yaml
+
+# Every promtool unit-test file; one file per area so tests can be added without editing a shared file.
+ALERT_TEST_FILES := $(sort $(wildcard config/monitoring/alerts/*_test.yaml))
+
+.PHONY: alert-rules-test
+alert-rules-test: ## Run promtool check rules and test rules on config/monitoring/alerts in Docker (Prometheus v3.17.0)
+	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) check rules $(ALERT_RULE_FILES)
+	docker run --rm --entrypoint promtool -v "$(CURDIR):/w:ro" -w /w $(PROMTOOL_IMAGE) test rules $(ALERT_TEST_FILES)
 
 drill-recon-mismatch: ## Run reconciliation mismatch drill (integration test)
 	uv run pytest tests/integration/test_recon_mismatch_drill.py -v --no-cov
@@ -424,6 +574,9 @@ soak-weekly-report: ## Generate weekly soak summary from latest 7 daily reports
 soak-canary-report: ## Evaluate feed canary thresholds from recent daily soak reports
 	$(PY) scripts/soak_acceptance.py canary --project-root . --prom-url http://localhost:9091 --output-dir outputs/soak_reports --window-days 10 --min-trading-days 5 --min-first-quote-pass-ratio 1.0 --max-reconnect-failure-ratio 0.2 --max-watchdog-callback-reregister 120 --allow-warn-exit-zero
 
+host-preflight: ## Read-only egress + nftables preflight ON the production host (required before and after a deploy; exit 0 ok / 1 fail / 2 could not check)
+	ssh theshow 'python3 -' < scripts/ops/host_preflight.py
+
 deploy-drift-snapshot: ## Create deployment drift baseline snapshot (outputs/deploy_guard/snapshots)
 	$(PY) scripts/deploy_drift_guard.py snapshot --project-root . --output-dir outputs/deploy_guard --label baseline
 
@@ -433,6 +586,9 @@ deploy-drift-check: ## Compare current deployment state against BASELINE snapsho
 		exit 2; \
 	fi
 	$(PY) scripts/deploy_drift_guard.py check --project-root . --output-dir outputs/deploy_guard --baseline "$(BASELINE)"
+
+deploy-host-drift-check: ## Read-only: compare THESHOW with COMMIT (default origin/main) over ssh; JSON on stdout, exit 1 drift, 2 unknown
+	$(PY) scripts/deploy_drift_guard.py host-check --project-root . --output-dir outputs/deploy_guard --commit "$(or $(COMMIT),origin/main)"
 
 deploy-pre-sync-template: ## Generate pre-sync artifact bundle (snapshot + backup + rollback template)
 	@if [ -z "$(CHANGE_ID)" ]; then \
@@ -455,32 +611,6 @@ release-channel-promote: ## Apply stable promotion record when release gate pass
 	fi
 	$(PY) scripts/release_channel_guard.py promote --project-root . --output-dir outputs/deploy_guard --soak-dir outputs/soak_reports --change-id "$(CHANGE_ID)" --min-trading-days 5 --max-report-age-hours 72 --actor "$${ACTOR:-ops}" --apply
 
-release-converge-scan: ## Generate deep inventory snapshot only (ls/tree/git/du) for release convergence
-	$(PY) scripts/release_converge.py --project-root . --output-dir outputs/release_converge --tree-depth "$${TREE_DEPTH:-3}" --skip-clean --skip-gate
-
-release-converge-clean: ## Deep clean caches/artifacts then run release gates (roadmap + targeted tests/lint)
-	$(PY) scripts/release_converge.py --project-root . --output-dir outputs/release_converge --tree-depth "$${TREE_DEPTH:-3}"
-
-release-converge: release-converge-clean ## Alias: converge repository to release-ready state
-
-release-converge-mvp: ## Aggressive MVP release convergence (full gate + minimal research sample + tracked report slimming). DRY RUN unless CONFIRM=yes; deleting a non-empty .wal/ or data/ also needs ALLOW_DELETE_WAL=1 / ALLOW_DELETE_DATA=1
-	@echo "release-converge-mvp: $(if $(filter yes,$(CONFIRM)),DELETING (CONFIRM=yes),DRY RUN - nothing is deleted; add CONFIRM=yes to run it for real)"
-	$(PY) scripts/release_converge.py --project-root . --output-dir outputs/release_converge --tree-depth "$${TREE_DEPTH:-3}" --cleanup-profile mvp_release --gate-profile full --tracked-slimming-profile root_reports_minimal --seed-minimal-sample $(if $(filter yes,$(CONFIRM)),,--dry-run) $(if $(filter 1,$(ALLOW_DELETE_WAL)),--allow-delete-wal,) $(if $(filter 1,$(ALLOW_DELETE_DATA)),--allow-delete-data,)
-
-release-first-ops-gate: ## First operational release gate (no cleanup; fail-closed)
-	@if [ -z "$(CHANGE_ID)" ]; then \
-		echo "Usage: HFT_ALPHA_AUDIT_ENABLED=1 make release-first-ops-gate CHANGE_ID=CHG-YYYYMMDD-XX [MONTH=YYYY-MM]"; \
-		exit 2; \
-	fi
-	$(PY) scripts/release_first_ops_gate.py --project-root . --output-dir outputs/release_first_ops --change-id "$(CHANGE_ID)" --month "$${MONTH:-$(shell date +%Y-%m)}" --tree-depth "$${TREE_DEPTH:-2}"
-
-release-first-ops-promote: release-first-ops-gate ## Promote stable only after first operational release gate passes
-	@if [ -z "$(CHANGE_ID)" ]; then \
-		echo "Usage: HFT_ALPHA_AUDIT_ENABLED=1 make release-first-ops-promote CHANGE_ID=CHG-YYYYMMDD-XX [ACTOR=ops]"; \
-		exit 2; \
-	fi
-	$(PY) scripts/release_channel_guard.py promote --project-root . --output-dir outputs/deploy_guard --soak-dir outputs/soak_reports --change-id "$(CHANGE_ID)" --min-trading-days 5 --max-report-age-hours 72 --actor "$${ACTOR:-ops}" --apply
-
 canary-snapshot: ## Capture pre-deploy canary baseline metrics from Prometheus
 	$(PY) scripts/code_canary_gate.py snapshot --output outputs/deploy_guard/canary/baseline.json
 
@@ -493,13 +623,6 @@ canary-auto: ## One-shot canary gate: snapshot + wait 5min + evaluate
 
 reliability-monthly-pack: ## Generate monthly reliability review pack (soak/backlog/drift/disk/drill/query-guard/feature-canary/callback-latency)
 	$(PY) scripts/reliability_review_pack.py --project-root . --soak-dir outputs/soak_reports --deploy-dir outputs/deploy_guard --query-guard-dir outputs/query_guard --feature-canary-dir outputs/feature_canary --callback-latency-dir outputs/callback_latency --output-dir outputs/reliability/monthly --month "$${MONTH:-$(shell date +%Y-%m)}" --disk-path . --disk-path .wal --min-query-guard-runs "$${QUERY_GUARD_MIN_RUNS:-1}" --min-query-guard-suite-runs "$${QUERY_GUARD_MIN_SUITE_RUNS:-1}" --min-feature-canary-runs "$${FEATURE_CANARY_MIN_RUNS:-1}" --min-callback-latency-runs "$${CALLBACK_LATENCY_MIN_RUNS:-1}" $(if $(filter 1,$(RUN_DRILL)),--run-drill-suite,) --allow-warn-exit-zero
-
-roadmap-delivery-check: ## Validate TODO/ROADMAP governance (skills/RACI/agent roles/KPI) and emit execution board
-	$(PY) scripts/roadmap_delivery_executor.py --project-root . --todo docs/TODO.md --roadmap ROADMAP.md --benchmark benchmark.json --paper-index research/knowledge/paper_index.json --output-dir outputs/roadmap_execution --allow-warn-exit-zero
-	$(PY) scripts/roadmap_delivery_guard.py --todo docs/TODO.md --roadmap ROADMAP.md --execution-dir outputs/roadmap_execution --max-artifact-age-hours "$${MAX_ARTIFACT_AGE_HOURS:-168}" --output-dir outputs/roadmap_delivery $(if $(filter 1,$(ALLOW_WARN)),--allow-warn-exit-zero,)
-
-roadmap-delivery-execute: ## Materialize WS-A/B/C/F/G/H deliverables (burn-in/baseline/quality/review + hotpath + source catalog)
-	$(PY) scripts/roadmap_delivery_executor.py --project-root . --todo docs/TODO.md --roadmap ROADMAP.md --benchmark benchmark.json --pyspy-triage outputs/research_maintenance/pyspy_triage.json --perf-snapshot outputs/perf_gate_latency_snapshot.clean.json --stage-probe outputs/latency_stage_probe_custom_nonorder.json --paper-index research/knowledge/paper_index.json --runs-root research/experiments/runs --promotions-root research/experiments/promotions --output-dir outputs/roadmap_execution $(if $(filter 1,$(ALLOW_WARN)),--allow-warn-exit-zero,)
 
 ch-query-guard-check: ## Guard-check ClickHouse SQL (read-only + full-scan policy)
 	@if [ -z "$(QUERY)" ] && [ -z "$(QUERY_FILE)" ]; then \
@@ -535,8 +658,8 @@ ch-query-guard-suite: ## Run baseline guarded ClickHouse query suite for periodi
 		--user "$${CH_USER:-default}" \
 		--timeout-s "$${CH_QUERY_TIMEOUT_S:-60}"
 
-env-vars-guard: ## Verify runbook HFT_* vars are documented in env-vars reference
-	$(PY) scripts/env_var_reference_guard.py --project-root . --output-dir outputs/env_var_guard
+env-vars-guard: ## Verify runbook HFT_* vars are documented in env-vars reference; also REPORTS code<->reference drift (STRICT_DIRECTIONS=1 fails on it)
+	$(PY) scripts/env_var_reference_guard.py --project-root . --output-dir outputs/env_var_guard $(if $(filter 1,$(STRICT_DIRECTIONS)),--strict-directions,)
 
 docs-contract-check: ## Report doc claims the code/config do not back (hft commands, make targets, metrics, paths); STRICT=1 fails on any
 	$(PY) scripts/docs_contract_check.py --root . --output-dir outputs/docs_contract $(if $(filter 1,$(STRICT)),--strict,)
@@ -554,12 +677,15 @@ incident-timeline: ## Render incident timeline artifact from decision trace JSON
 	fi
 	PYTHONPATH=src $(PY) scripts/render_incident_timeline.py "$(TRACE_FILE)" $(if $(TRACE_ID),--trace-id "$(TRACE_ID)",) --format "$${FORMAT:-md}" --out "$${OUT:-outputs/incidents/timeline.$${FORMAT:-md}}"
 
-.PHONY: dead-config-scan dead-metrics-scan
+.PHONY: dead-config-scan dead-metrics-scan critical-metrics-check
 dead-config-scan: ## Report config keys nothing reads, config files nothing loads, Prometheus rule files that never run; STRICT=1 fails on any
 	$(PY) scripts/dead_config_scan.py --root . --output-dir outputs/dead_scan $(if $(filter 1,$(STRICT)),--strict,)
 
 dead-metrics-scan: ## Report registry metrics nothing updates and the alerts that depend on them; STRICT=1 fails on any but the informational dynamic-only rows
 	$(PY) scripts/dead_metrics_scan.py --root . --output-dir outputs/dead_scan $(if $(filter 1,$(STRICT)),--strict,)
+
+critical-metrics-check: ## Check config/monitoring/critical_metrics.yaml: each critical metric has a producer, is exposed on a scraped endpoint, is consumed and (DRIVE=1) is written by its driver test; STRICT=1 fails on any violation
+	$(PY) scripts/critical_metrics_check.py --root . --output-dir outputs/dead_scan $(if $(filter 1,$(STRICT)),--strict,) $(if $(filter 1,$(DRIVE)),--drive,)
 
 history-repair: ## Repair fragmented historical parquet exports and resample to complete OHLCV
 	@if [ -z "$(INPUTS)" ] || [ -z "$(OUT)" ]; then \

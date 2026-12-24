@@ -1,0 +1,493 @@
+# promtool unit tests for WAL, recorder, host, log-store, strategy and autonomy alerts of rules.yaml that had no case which
+# makes them fire. Each alert has a case that fires and a near miss that stays quiet: a value on the threshold, a condition
+# shorter than for:, a rise that left the window, or the market-hours gate closed.
+#
+# Run:  make alert-rules-test
+
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    name: "RecorderDeadLetterQueueNonEmpty fires once its condition has held for 30m"
+    input_series:
+      - series: 'wal_file_count_tiered{tier="dlq"}'
+        values: "2+0x31"
+      - series: 'wal_file_count_tiered{tier="hot"}'
+        values: "5+0x31"
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: RecorderDeadLetterQueueNonEmpty
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: RecorderDeadLetterQueueNonEmpty
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              tier: "dlq"
+            exp_annotations:
+              description: "2 dead-letter file(s) have been sitting in .wal/dlq/ for\n30m. DLQ files are never replayed automatically; they stay until an\noperator replays them. This fires for as long as the backlog exists,\nunlike the increase()-based alert above which only catches the moment\nof failure.\n"
+              summary: "Dead-letter queue has unreplayed batches"
+
+  - interval: 1m
+    name: "RecorderDeadLetterQueueNonEmpty stays quiet when the dlq tier is empty"
+    input_series:
+      - series: 'wal_file_count_tiered{tier="dlq"}'
+        values: "0+0x34"
+      - series: 'wal_file_count_tiered{tier="hot"}'
+        values: "5+0x34"
+    alert_rule_test:
+      - eval_time: 33m
+        alertname: RecorderDeadLetterQueueNonEmpty
+        exp_alerts: []
+
+  - interval: 1m
+    name: "HostDiskSpaceWarn fires once its condition has held for 5m"
+    input_series:
+      - series: 'node_filesystem_avail_bytes{instance="host:9100",device="/dev/sda1",mountpoint="/"}'
+        values: "15+0x6"
+      - series: 'node_filesystem_size_bytes{instance="host:9100",device="/dev/sda1",mountpoint="/"}'
+        values: "100+0x6"
+      - series: 'node_filesystem_avail_bytes{instance="host:9100",device="/dev/sda2",mountpoint="/boot"}'
+        values: "5+0x6"
+      - series: 'node_filesystem_size_bytes{instance="host:9100",device="/dev/sda2",mountpoint="/boot"}'
+        values: "100+0x6"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: HostDiskSpaceWarn
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: HostDiskSpaceWarn
+        exp_alerts:
+          - exp_labels:
+              device: "/dev/sda1"
+              instance: "host:9100"
+              mountpoint: "/"
+              severity: "warning"
+            exp_annotations:
+              description: "Host host:9100 root partition approaching capacity (< 20% free)."
+              summary: "Root filesystem < 20% free"
+
+  - interval: 1m
+    name: "HostDiskSpaceWarn stays quiet at exactly 20 percent free and ignores other mounts"
+    input_series:
+      - series: 'node_filesystem_avail_bytes{instance="host:9100",device="/dev/sda1",mountpoint="/"}'
+        values: "20+0x9"
+      - series: 'node_filesystem_size_bytes{instance="host:9100",device="/dev/sda1",mountpoint="/"}'
+        values: "100+0x9"
+      - series: 'node_filesystem_avail_bytes{instance="host:9100",device="/dev/sda2",mountpoint="/boot"}'
+        values: "5+0x9"
+      - series: 'node_filesystem_size_bytes{instance="host:9100",device="/dev/sda2",mountpoint="/boot"}'
+        values: "100+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: HostDiskSpaceWarn
+        exp_alerts: []
+
+  - interval: 1m
+    name: "WALReplayLagHigh fires once its condition has held for 2m"
+    input_series:
+      - series: 'wal_replay_lag_seconds'
+        values: "660+0x3"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WALReplayLagHigh
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WALReplayLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Oldest pending WAL file age > 600s."
+              summary: "WAL replay lag high"
+
+  - interval: 1m
+    name: "WALReplayLagHigh stays quiet at exactly 600"
+    input_series:
+      - series: 'wal_replay_lag_seconds'
+        values: "600+0x6"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: WALReplayLagHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "WALBacklogFilesHigh fires once its condition has held for 2m"
+    input_series:
+      - series: 'wal_backlog_files'
+        values: "220+0x3"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WALBacklogFilesHigh
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WALBacklogFilesHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Pending WAL files exceed 200."
+              summary: "WAL backlog file count high"
+
+  - interval: 1m
+    name: "WALBacklogFilesHigh stays quiet at exactly 200"
+    input_series:
+      - series: 'wal_backlog_files'
+        values: "200+0x6"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: WALBacklogFilesHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "WALDrainETAHigh fires once its condition has held for 2m"
+    input_series:
+      - series: 'wal_drain_eta_seconds'
+        values: "990+0x3"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WALDrainETAHigh
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WALDrainETAHigh
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "Estimated WAL drain ETA exceeds 15 minutes."
+              summary: "WAL drain ETA high"
+
+  - interval: 1m
+    name: "WALDrainETAHigh stays quiet at exactly 900"
+    input_series:
+      - series: 'wal_drain_eta_seconds'
+        values: "900+0x6"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: WALDrainETAHigh
+        exp_alerts: []
+
+  - interval: 1m
+    name: "PortfolioRealizedGivebackInfo fires once its condition has held for 5m"
+    input_series:
+      - series: 'portfolio_drawdown_pct'
+        values: "0.12+0x6"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PortfolioRealizedGivebackInfo
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PortfolioRealizedGivebackInfo
+        exp_alerts:
+          - exp_labels:
+              severity: "info"
+            exp_annotations:
+              description: "Gross realized PnL fell more than 10% below its intraday high-water mark. Not the risk gate: fees and unrealized are excluded; the daily-loss limit judges the day's net change."
+              summary: "Realized gross PnL gave back > 10% of its intraday peak"
+
+  - interval: 1m
+    name: "PortfolioRealizedGivebackInfo stays quiet at exactly 0.10"
+    input_series:
+      - series: 'portfolio_drawdown_pct'
+        values: "0.1+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: PortfolioRealizedGivebackInfo
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrphanedFillDetected fires on a single orphaned fill and resolves once it leaves the 5m window"
+    input_series:
+      - series: 'orphaned_fill_total'
+        values: "0 1+0x9"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: OrphanedFillDetected
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: OrphanedFillDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              runbook_url: "docs/runbooks/OrphanedFillDetected.md"
+              summary: "Orphaned fills detected"
+      - eval_time: 4m
+        alertname: OrphanedFillDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              runbook_url: "docs/runbooks/OrphanedFillDetected.md"
+              summary: "Orphaned fills detected"
+      - eval_time: 5m
+        alertname: OrphanedFillDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrphanedFillDetected stays quiet while the counter does not move"
+    input_series:
+      - series: 'orphaned_fill_total'
+        values: "4+0x9"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: OrphanedFillDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrphanedFillDetected stays quiet when the engine restarts and the counter drops back to zero"
+    input_series:
+      - series: 'orphaned_fill_total'
+        values: "4 4 4 0+0x6"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: OrphanedFillDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrphanedFillDetected fires on the first orphan after an engine restart"
+    input_series:
+      - series: 'orphaned_fill_total'
+        values: "4 4 0 1+0x6"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: OrphanedFillDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              runbook_url: "docs/runbooks/OrphanedFillDetected.md"
+              summary: "Orphaned fills detected"
+
+  - interval: 1m
+    name: "LokiDown fires once its condition has held for 2m"
+    input_series:
+      - series: 'up{job="loki",instance="loki:3100"}'
+        values: "0+0x3"
+      - series: 'up{job="node",instance="node:9100"}'
+        values: "1+0x3"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LokiDown
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: LokiDown
+        exp_alerts:
+          - exp_labels:
+              instance: "loki:3100"
+              job: "loki"
+              severity: "warning"
+            exp_annotations:
+              description: "Loki has been unreachable for >2 minutes. Log search unavailable."
+              summary: "Loki log aggregation is down"
+
+  - interval: 1m
+    name: "LokiDown stays quiet while loki is up and another job is down"
+    input_series:
+      - series: 'up{job="loki",instance="loki:3100"}'
+        values: "1+0x6"
+      - series: 'up{job="node",instance="node:9100"}'
+        values: "0+0x6"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LokiDown
+        exp_alerts: []
+
+  - interval: 1m
+    name: "AlphaSignalSilent fires when a strategy that signalled before has been silent for 5m"
+    input_series:
+      - series: 'alpha_signal_events_total{strategy="r47"}'
+        values: "7+0x3"
+      - series: 'alpha_last_signal_ts{strategy="r47"}'
+        values: "1781000000+0x3"
+      - series: 'market_trading_hours_active'
+        values: "1+0x3"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AlphaSignalSilent
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: AlphaSignalSilent
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              strategy: "r47"
+            exp_annotations:
+              description: "No intent or flat alpha decisions were observed for >5 minutes after the strategy had previously emitted an intent. Alpha pipeline may be stalled."
+              summary: "No alpha decisions for >5 minutes"
+
+  - interval: 1m
+    name: "AlphaSignalSilent stays quiet while signals keep arriving"
+    input_series:
+      - series: 'alpha_signal_events_total{strategy="r47"}'
+        values: "0+1x6"
+      - series: 'alpha_last_signal_ts{strategy="r47"}'
+        values: "1781000000+0x6"
+      - series: 'market_trading_hours_active'
+        values: "1+0x6"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AlphaSignalSilent
+        exp_alerts: []
+
+  - interval: 1m
+    name: "AlphaSignalSilent stays quiet before the strategy ever signalled"
+    input_series:
+      - series: 'alpha_signal_events_total{strategy="r47"}'
+        values: "7+0x6"
+      - series: 'alpha_last_signal_ts{strategy="r47"}'
+        values: "0+0x6"
+      - series: 'market_trading_hours_active'
+        values: "1+0x6"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AlphaSignalSilent
+        exp_alerts: []
+
+  - interval: 1m
+    name: "AlphaSignalSilent stays quiet outside trading hours"
+    input_series:
+      - series: 'alpha_signal_events_total{strategy="r47"}'
+        values: "7+0x6"
+      - series: 'alpha_last_signal_ts{strategy="r47"}'
+        values: "1781000000+0x6"
+      - series: 'market_trading_hours_active'
+        values: "0+0x6"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AlphaSignalSilent
+        exp_alerts: []
+
+  - interval: 1m
+    name: "StrategyHoldsPositionButEmitsNoIntents fires when a position older than 30m sees no intent for 15m"
+    input_series:
+      - series: 'position_age_seconds{strategy="r47",symbol="TMFL6"}'
+        values: "2000+0x17"
+      - series: 'strategy_intents_total{strategy="r47"}'
+        values: "5+0x17"
+      - series: 'market_trading_hours_active'
+        values: "1+0x17"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: StrategyHoldsPositionButEmitsNoIntents
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: StrategyHoldsPositionButEmitsNoIntents
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              strategy: "r47"
+              symbol: "TMFL6"
+            exp_annotations:
+              description: "An open position older than 30 minutes while the strategy produced zero order intents for 30 minutes. A strategy that wants out of a position keeps quoting, so silence means it cannot: wedged pending counters (r47 `_pending_sell` held by dropped orders), a latched reduce-only gate, or a quarantine. Check `r47_stats` pending_sell and `strategy_pending_qty`; a restart clears frozen pending. Backtested over the 14 days to 2026-10-03 against host Prometheus: the 2026-09-29 episode (continuous, in every open session after) plus 3 runs on 2026-09-21 that were not individually investigated."
+              runbook_url: "docs/runbooks/alpha-development-workflow.md"
+              summary: "r47 holds TMFL6 but has emitted no intent for 30m of open session"
+
+  - interval: 1m
+    name: "StrategyHoldsPositionButEmitsNoIntents stays quiet at a position age of exactly 1800s"
+    input_series:
+      - series: 'position_age_seconds{strategy="r47",symbol="TMFL6"}'
+        values: "1800+0x21"
+      - series: 'strategy_intents_total{strategy="r47"}'
+        values: "5+0x21"
+      - series: 'market_trading_hours_active'
+        values: "1+0x21"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: StrategyHoldsPositionButEmitsNoIntents
+        exp_alerts: []
+
+  - interval: 1m
+    name: "StrategyHoldsPositionButEmitsNoIntents stays quiet while intents keep arriving"
+    input_series:
+      - series: 'position_age_seconds{strategy="r47",symbol="TMFL6"}'
+        values: "2000+0x21"
+      - series: 'strategy_intents_total{strategy="r47"}'
+        values: "0+1x21"
+      - series: 'market_trading_hours_active'
+        values: "1+0x21"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: StrategyHoldsPositionButEmitsNoIntents
+        exp_alerts: []
+
+  - interval: 1m
+    name: "StrategyHoldsPositionButEmitsNoIntents stays quiet outside trading hours"
+    input_series:
+      - series: 'position_age_seconds{strategy="r47",symbol="TMFL6"}'
+        values: "2000+0x21"
+      - series: 'strategy_intents_total{strategy="r47"}'
+        values: "5+0x21"
+      - series: 'market_trading_hours_active'
+        values: "0+0x21"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: StrategyHoldsPositionButEmitsNoIntents
+        exp_alerts: []
+
+  - interval: 1m
+    name: "AutonomyStateTransition fires when the counter rises and is quiet once the rise left the 5m window"
+    input_series:
+      - series: 'autonomy_transitions_total'
+        values: "0 1+0x9"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: AutonomyStateTransition
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "The autonomy control-plane changed state. Check current mode."
+              summary: "Autonomy state transition detected"
+      - eval_time: 8m
+        alertname: AutonomyStateTransition
+        exp_alerts: []
+
+  - interval: 1m
+    name: "WALReplayErrorsDetected fires when the counter rises and is quiet once the rise left the 60m window"
+    input_series:
+      - series: 'wal_replay_errors_total'
+        values: "0 3+0x64"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WALReplayErrorsDetected
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              description: "3 WAL replay error(s) in the last hour."
+              summary: "WAL replay errors detected"
+      - eval_time: 63m
+        alertname: WALReplayErrorsDetected
+        exp_alerts: []
+
+  - interval: 1m
+    name: "SSDWearLevelLow fires once its condition has held for 0m"
+    input_series:
+      - series: 'smartmon_wear_leveling{device="sda"}'
+        values: "15+0x1"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: SSDWearLevelLow
+        exp_alerts:
+          - exp_labels:
+              device: "sda"
+              severity: "warning"
+            exp_annotations:
+              description: "Device sda wear level at 15%. Plan disk replacement."
+              summary: "SSD wear level below 20%"
+
+  - interval: 1m
+    name: "SSDWearLevelLow stays quiet at exactly 20 and at 0"
+    input_series:
+      - series: 'smartmon_wear_leveling{device="sda"}'
+        values: "20+0x4"
+      - series: 'smartmon_wear_leveling{device="sdb"}'
+        values: "0+0x4"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SSDWearLevelLow
+        exp_alerts: []

@@ -39,19 +39,43 @@ _METRICS_PATCH = "hft_platform.risk.engine.MetricsRegistry"
 _LATENCY_PATCH = "hft_platform.risk.engine.LatencyRecorder"
 
 
-def _make_risk_engine(config_path: str, intent_queue=None, order_queue=None, storm_guard=None):
-    """Construct a RiskEngine with Rust disabled."""
+def _flat_position_store() -> Any:
+    """Build the flat PositionStore that bootstrap hands the RiskEngine as its position provider."""
+    from hft_platform.execution.positions import PositionStore
+
+    with patch("hft_platform.execution.positions.MetricsRegistry") as registry:
+        registry.get.return_value = None
+        store = PositionStore()
+    store.metrics = None
+    return store
+
+
+def _make_risk_engine(
+    config_path: str,
+    intent_queue=None,
+    order_queue=None,
+    storm_guard=None,
+    position_provider=None,
+):
+    """Construct a RiskEngine wired to a position provider, as bootstrap does.
+
+    The engine fails closed (POSITION_UNAVAILABLE) when it has no provider, so
+    a fixture that wants an approval must supply one.
+    """
     from hft_platform.risk.engine import RiskEngine
 
     if intent_queue is None:
         intent_queue = asyncio.Queue(maxsize=64)
     if order_queue is None:
         order_queue = asyncio.Queue(maxsize=64)
+    if position_provider is None:
+        position_provider = _flat_position_store()
     return RiskEngine(
         config_path=config_path,
         intent_queue=intent_queue,
         order_queue=order_queue,
         storm_guard=storm_guard,
+        position_provider=position_provider,
     )
 
 

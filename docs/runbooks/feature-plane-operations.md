@@ -132,7 +132,7 @@ docker compose logs hft-engine | rg "feature_set_version|FEATURE_SET_VERSION"
 
 **原因**: Feed Gap → Feature Engine 無法取得完整 LOB 快照。
 
-**處置**: 優先處理 Feed Gap（`docs/runbooks.md` Section 1），特徵缺口為衍生症狀。
+**處置**: 優先處理 Feed Gap（`docs/runbooks/quick-reference.md` Section 1），特徵缺口為衍生症狀。
 
 ---
 
@@ -154,4 +154,4 @@ docker compose logs hft-engine | rg "feature_set_version|FEATURE_SET_VERSION"
 - 環境變數：`docs/operations/env-vars-reference.md` Section 8
 - Dashboard：`config/monitoring/dashboards/feature_plane_slo.json`
 - Alerts：`config/monitoring/alerts/rules.yaml`（Feature Plane canary/parity SLO）
-- TODO 追蹤：`docs/TODO.md` Section 1（Feature Plane Unification）
+- 未完成項目：`ROADMAP.md`

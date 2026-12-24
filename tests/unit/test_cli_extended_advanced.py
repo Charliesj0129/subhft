@@ -426,8 +426,9 @@ def test_cmd_alpha_experiments_list(monkeypatch, capsys, tmp_path):
         def __init__(self, base_dir):
             assert base_dir == "research/experiments"
 
-        def list_runs(self, alpha_id=None):
+        def list_runs(self, alpha_id=None, *, include_reruns=False):
             assert alpha_id == "ofi_mc"
+            assert include_reruns is True
             return [_Run()]
 
     monkeypatch.setitem(

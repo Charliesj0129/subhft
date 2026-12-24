@@ -32,13 +32,13 @@ The gate tables in sections 6 and 7 are copied from
  Gate D (promotion eligibility) -> Gate E (paper trade, shadow sessions)
       |
       v
- Gate F: NOT_APPLICABLE while Rust is paused (profile not_applicable_gates)
+ Gate F: NOT_APPLICABLE (profile not_applicable_gates)
       |
       v
  canary -> shadow (replay-parity obligation, ADR-003) -> live registry (FROZEN)
 ```
 
-There is no Rust stage. Rust is paused (2026-10-10): no alpha is ported, and
+There is no Rust stage (Rust was removed 2026-11-23).
 `vm_ul6_strict_v2` reports Gate F as NOT_APPLICABLE with reason `rust_paused`.
 Performance work happens in Python/numba.
 
@@ -73,7 +73,7 @@ Each word means one thing and is written by one place.
 | `NEW` ... `SHORTLISTED` | candidate status | `research/candidate_loop/schema.py` | the loop's own ranking (`REJECTED`, `WATCHLIST`, `SHORTLISTED`); `PROMOTED` in old rows reads as `SHORTLISTED` |
 | `governed` / `exploratory` | run mode | `src/hft_platform/alpha/evidence.py` | only governed runs reach the ledger and count as evidence |
 
-Verdict rules v1 (`VERDICT_RULES_VERSION = "v1"`), over blocking checks only:
+Verdict rules v2 (`VERDICT_RULES_VERSION = "v2"`, ADR-007), over blocking checks only:
 
 ```
 any ERROR, or NOT_APPLICABLE the profile does not defer -> INVALID
@@ -84,9 +84,13 @@ FAIL underpowered, or INSUFFICIENT_SAMPLE without n    -> INCONCLUSIVE
 otherwise                                              -> PASS
 ```
 
-A FAIL is powered when the check says so; otherwise it counts as powered only when
-`min_sample_size` passed. Gate D runs only after a Gate C PASS, so its FAILs are
-powered. Never relax a pre-registered floor or gate to change a verdict.
+A FAIL is powered only when `min_sample_size` passed and the check's own evidence
+test, when it has one (`src/hft_platform/alpha/_sub_gates/power.py`), agrees: an
+estimate gate needs its one-sided 99.5% bound to fail the threshold; a robustness
+gate (drawdown, dominance, concentration, monthly spread, inventory, parity) blocks
+a PASS but never kills on its own and shows as `<check>:not_robust`. A check with no
+evidence test relies on `min_sample_size` alone. Gate D runs only after a Gate C
+PASS, so its FAILs are powered. Never relax a pre-registered floor or gate to change a verdict.
 
 ---
 
@@ -240,7 +244,6 @@ python -m research status [--alpha ID] [--json]
 - A maker `instrument: <ROOT>_frontmonth` runs on one series rolled across contract
   months (ADR-004) under `config/research/protocols/front_month_roll_v1.yaml`.
 - Engine bias and calibration: `docs/runbooks/backtest-engine-selection.md`.
-- `research/tools/legacy/` is archived; never use it for official results.
 
 ### Statistics (one module)
 
@@ -284,7 +287,7 @@ Each Gate C run is written once by `ExperimentTracker.log_run` to
 `vm_ul6_strict_v2` keeps `vm_ul6_strict`'s thresholds and `blocking_sub_gates`
 unchanged (`tests/unit/alpha/test_research_v2_profile.py`) and only repairs
 references: the measured Shioaji P95 latency id, no maker rebate, Gate F not
-applicable while Rust is paused, and `replay_parity` deferred to Shadow exit.
+applicable, and `replay_parity` deferred to Shadow exit.
 
 <!-- handbook:subgates:begin -->
 | Sub-gate | Module | Applies to | Under `vm_ul6_strict_v2` |
@@ -515,11 +518,11 @@ research/
 ├── combinatorial/   expression search and operators (generator)
 ├── data/            datasets (raw/, interim/, processed/, models/); not in git
 ├── data_pipeline/   governed ClickHouse reader and exports
-├── experiments/     frozen legacy evidence (append only)
-├── knowledge/       notes, summaries, paper index
+├── experiments/     run tracker; run output stays local
+├── knowledge/       notes and paper index
 ├── registry/        schemas, alpha CLI bodies, legacy evidence reader
-├── tools/           core tools; tools/legacy/ is archived
-├── archive/         retired alphas and implementations
+├── tools/           core tools
+├── archive/         manifests of killed alphas (their code is in git history)
 └── reports/         factory audit and index outputs
 ```
 
@@ -560,6 +563,3 @@ Triage output is exploratory and never promotable.
 - Runbooks: `docs/runbooks/replay-parity-gate.md`, `docs/runbooks/backtest-engine-selection.md`,
   `docs/runbooks/research-feature-promotion.md`, `docs/runbooks/forced_promotion.md`,
   `docs/runbooks/loop_v1_migration_l7.md`.
-- Skills: `.agent/skills/hft-alpha-research/`, `.agent/skills/validation-gate/`,
-  `.agent/skills/hft-backtest/`.
-- Tree rules: `research/AGENTS.md`.

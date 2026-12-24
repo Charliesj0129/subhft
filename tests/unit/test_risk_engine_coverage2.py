@@ -4,8 +4,6 @@ Covers:
 - greeks_provider import: __init__ greeks_validator init with ImportError (lines 218-223)
 - position_provider: positions dict filters symbol mismatch (line 236)
 - _init_fast_gate with env enabled (lines 258-298)
-- _init_rust_validator: price_scale_provider codec path (lines 313, 321-327)
-- _init_rust_validator: per-strategy config population (lines 334-336)
 - reload_config: storm_guard.reload_thresholds path (line 367)
 - on_config_reload: validator cache clear for dict caches (lines 387-396)
 - run() loop: TTL expiry with rejection_sink full (lines 434-435)
@@ -77,7 +75,7 @@ strategies:
 def engine(risk_config):
     q_in = asyncio.Queue()
     q_out = asyncio.Queue()
-    return RiskEngine(risk_config, q_in, q_out)
+    return RiskEngine(risk_config, q_in, q_out, position_provider=lambda *_: 0)
 
 
 def _make_intent(**kwargs):
@@ -121,14 +119,14 @@ def test_init_greeks_provider_import_error(risk_config):
 
 
 def test_position_provider_positions_dict_net_qty_none(risk_config):
-    """Position provider with net_qty=None returns 0."""
+    """Position provider with net_qty=None is unavailable."""
     pos = SimpleNamespace(symbol="2330", strategy_id="s1", net_qty=None)
     provider = SimpleNamespace(positions={"key1": pos})
     q_in = asyncio.Queue()
     q_out = asyncio.Queue()
     eng = RiskEngine(risk_config, q_in, q_out, position_provider=provider)
-    result = eng._current_strategy_symbol_net_position("2330", "s1")
-    assert result == 0
+    with pytest.raises(TypeError):
+        eng._current_strategy_symbol_net_position("2330", "s1")
 
 
 def test_position_provider_positions_dict_filters_symbol(risk_config):
@@ -187,9 +185,6 @@ strategies: {}
     engine.config_path = str(new_cfg)
     engine.reload_config()
     assert engine.config["global_defaults"]["max_price_cap"] == 9999.0
-
-
-# ── _load_rust_risk_validator lazy init ──────────────────────────────────
 
 
 # ── evaluate_typed_frame ─────────────────────────────────────────────────
@@ -394,7 +389,7 @@ async def test_run_order_queue_full_consecutive_triggers_halt(risk_config):
     q_out = asyncio.Queue(maxsize=1)
     q_out.put_nowait("filler")
 
-    eng = RiskEngine(risk_config, q_in, q_out)
+    eng = RiskEngine(risk_config, q_in, q_out, position_provider=lambda *_: 0)
     eng._rejection_sink = asyncio.Queue(maxsize=1000)
     eng._dlq_drain_interval = 999
     eng._oq_full_halt_threshold = 2

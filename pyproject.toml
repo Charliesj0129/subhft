@@ -3,6 +3,7 @@ name = "hft-platform"
 version = "0.1.0"
 description = "High Frequency Trading Platform"
 requires-python = ">=3.12"
+license = "Apache-2.0"
 dependencies = [
     "numpy>=2.2,<3",
     "pandas>=2.3,<4",
@@ -59,7 +60,7 @@ research = [
 
 [project.optional-dependencies]
 shioaji-broker = ["shioaji[speed]==1.7.11"]  # Shioaji (SinoPac) broker SDK
-fubon = ["fubon-neo>=2.2.7"]  # Fubon broker SDK (not on PyPI; install from Fubon's index)
+fubon = ["fubon-neo==2.5.0"]  # Fubon broker SDK (on PyPI since 2.3.1)
 monitor = ["rich>=13.0"]  # Signal monitor TUI (rich.live + rich.table)
 bot = ["python-telegram-bot[job-queue]>=21.0"]  # Telegram Bot interactive service
 
@@ -133,12 +134,10 @@ exclude = [
     "scripts/**",
     "examples",
     "examples/**",
-    "config/agent_system",
-    "config/agent_system/**",
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W", "C901", "B"] # pycodestyle, pyflakes, isort, mccabe, bugbear
+select = ["E", "F", "I", "W", "C901", "B", "T20", "ASYNC", "PGH"] # + print, blocking calls in async, blanket noqa/type-ignore
 ignore = []
 
 [tool.ruff.lint.mccabe]
@@ -148,14 +147,18 @@ max-complexity = 15
 known-first-party = ["hft_platform", "research"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["E501", "E402", "F841", "E701", "E731", "E712", "E741", "F821", "B", "C901"]
+"tests/**/*.py" = ["E501", "E402", "F841", "E701", "E731", "E712", "E741", "F821", "B", "C901", "T20", "ASYNC"]
 "tests/unit/research/registry/test_audit_cli_backfill_specs.py" = ["I001"]
 "tests/unit/research/registry/test_audit_cli_init.py" = ["I001"]
 "tests/unit/research/registry/test_audit_cli_verify_spec.py" = ["I001"]
 "scripts/**/*.py" = ["E501", "E402"]
 "src/hft_platform/feed_adapter/shioaji_client.py" = ["E501"]
+# CLI entry points write to stdout by design; everywhere else logs through structlog.
+"src/hft_platform/cli/**" = ["T20"]
+"agent_bench/**" = ["T20"]  # CLI tool: stdout is its report
+"src/hft_platform/alpha/latency_audit.py" = ["T20"]
 "src/hft_platform/observability/metrics.py" = ["F401"]
-"src/hft_platform/config/wizard.py" = ["E501"]
+"src/hft_platform/config/wizard.py" = ["E501", "T20"]
 "src/hft_platform/backtest/reporting.py" = ["E501"]
 # C901 existing violations (max-complexity=15) — tracked for future cleanup
 "src/hft_platform/alpha/_gate_a.py" = ["C901"]
@@ -227,6 +230,7 @@ files = [
     "src/hft_platform/feed_adapter/lob_engine.py",
     "src/hft_platform/risk",
     "src/hft_platform/observability/metrics.py",
+    "src/hft_platform/observability/metric_write.py",
     "src/hft_platform/config/loader.py",
     "src/hft_platform/alpha",
     "src/hft_platform/gateway",
@@ -258,7 +262,3 @@ conflicts = [
     [{ extra = "shioaji-broker" }, { extra = "fubon" }],
 ]
 
-# fubon-neo is not on PyPI (distributed via Fubon's private index).
-# Override it to an empty constraint so the lockfile resolver succeeds.
-# Users install fubon-neo manually: pip install fubon-neo>=2.2.7
-override-dependencies = ["fubon-neo>=0.0.0; python_version == '0'"]

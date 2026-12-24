@@ -47,5 +47,4 @@
 <!-- What happens when this code fails? -->
 <!-- Describe fallback behavior, error propagation, and recovery. -->
 - [ ] Graceful degradation defined
-- [ ] No `unwrap()` in Rust code reachable from Python
 - [ ] Risk limits enforced

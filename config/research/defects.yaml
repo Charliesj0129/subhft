@@ -31,8 +31,8 @@ defects:
       correlation family, emitting a permanent long signal whose Sharpe
       measures market drift rather than skill.
     components: [mining.search]
-    fix_commit: 6ce84168ebe38f4d968beb7806c344b329ac2b9b
-    fixed_in: "6ce84168"
+    fix_commit: 6c048f19edb6ab0dd7688cbcda04cb6789674b33
+    fixed_in: "6c048f19"
 
   - id: mining-reset-leak
     summary: >-
@@ -40,7 +40,7 @@ defects:
       across contract and session resets, reading samples from the previous
       segment.
     components: [mining.search]
-    fix_commit: d535a5fcd15af7482882ad049510a2931555e0ee
+    fix_commit: 3e0ca97f1896f1ede35c48a6cdbdd09fd0c9f5d3
     fixed_in: "#416"
 
   - id: duplicate-tick-delivery
@@ -48,7 +48,7 @@ defects:
       Ticks delivered more than once by the feed were kept in exported
       datasets, inflating volume and trade counts.
     components: [dataset]
-    fix_commit: 644202765deb79ebeb72012937868fe35cfd4ec3
+    fix_commit: adc4814f1bca544d69561f07a1e760af3056d516
     fixed_in: "#559"
     requires: [dataset_dedup]
 
@@ -58,7 +58,7 @@ defects:
       the taker runner shared one converted hftbt.npz across different inputs
       in a directory.
     components: [gate_c.taker]
-    fix_commit: 84846423d0f9173b5595b77d88dfbf5c7f8a1d54
+    fix_commit: 691a62ab4042d6266cf2c227ee60f534f08dded8
     fixed_in: "#651"
 
   - id: default-pass-and-false-kill
@@ -67,7 +67,7 @@ defects:
       recorded as kills, and Gate D always failed on a scorecard field that did
       not exist, writing a kill.
     components: [verdict]
-    fix_commit: 1624d0cfcb2a12734f8a681e10037c8150cdcde8
+    fix_commit: d0c587043e2640e7b576029e462ca67989d370dc
     fixed_in: "#652"
 
   - id: taker-row-vs-day
@@ -75,7 +75,7 @@ defects:
       Taker day-axis sub-gates read the per-tick equity curve as a daily
       series, so their day counts and Sharpe were per row, not per day.
     components: [gate_c.taker]
-    fix_commit: 1624d0cfcb2a12734f8a681e10037c8150cdcde8
+    fix_commit: d0c587043e2640e7b576029e462ca67989d370dc
     fixed_in: "#652"
 
   - id: maker-latency-instant-rtt
@@ -83,7 +83,7 @@ defects:
       A maker latency profile that was missing or matched only by prefix ran
       at instant round-trip time instead of failing.
     components: [gate_c.maker]
-    fix_commit: 4fc176b485640d9649078d4bea69d1235237e5ce
+    fix_commit: 8c6fb38fd2da2de6bb4945a235fb9a79575376d6
     fixed_in: "#654 (supersedes #560)"
 
   - id: taker-latency-unresolved
@@ -91,7 +91,7 @@ defects:
       Taker Gate C never resolved its latency_profile_id, so an unknown id did
       not invalidate the run.
     components: [gate_c.taker]
-    fix_commit: 8f9148a8cd1800856b279ec29f012e746400e07e
+    fix_commit: 0f8b7e9e927b32f74c52600b0000890b1613b51e
     fixed_in: "#656"
 
   - id: maker-report-constants
@@ -110,3 +110,14 @@ defects:
     components: [mining.gp]
     fix_commit: null
     fixed_in: "#552 (open)"
+
+  - id: maker-core-drawdown-running-peak
+    summary: >-
+      MakerEngine reported max_drawdown as each fall over the running peak of
+      cumulative PnL at that moment, floored at 1e-9, so a run that lost before
+      it was ever ahead reported the loss times 1e9 and the blocking Gate C
+      core check gate_c.max_drawdown failed whatever the run earned later
+      (ADR-010). Fixed on branch fix/maker-core-drawdown; open until merged.
+    components: [gate_c.maker]
+    fix_commit: null
+    fixed_in: "ADR-010 (branch fix/maker-core-drawdown, not merged)"

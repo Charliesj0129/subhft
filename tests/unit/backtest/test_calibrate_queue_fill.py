@@ -267,3 +267,37 @@ def test_calibration_drops_cells_below_min_attempts(tmp_path) -> None:
     # Sentinel: ensure MIN_ATTEMPTS_PER_CELL is what the test expects (guards
     # against silent constant drift breaking the dropped/calibrated split).
     assert MIN_ATTEMPTS_PER_CELL == 30
+
+
+def _random_market(seed: int, hours: tuple[int, ...], steps: int) -> np.ndarray:
+    """Generated quotes and trades: a one-tick random walk with changing depth. Not market data."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for hour in hours:
+        ts = (1_772_582_400 + hour * 3600) * 1_000_000_000
+        mid = 20_000.0
+        for step in range(steps):
+            if step % 10 == 0:  # a fresh book, so new best quotes keep opening
+                rows.append((_DEPTH_CLEAR_EVENT, ts, ts, 0.0, 0.0, 0, 0, 0.0))
+            ts += int(rng.integers(1, _LOOKAHEAD_NS // 2))
+            mid += float(rng.integers(-1, 2))
+            half = float(rng.integers(1, 3))
+            for side, px in ((_BUY_EVENT, mid - half), (_SELL_EVENT, mid + half)):
+                rows.append((_DEPTH_EVENT | side, ts, ts, px, float(rng.integers(1, 9)), 0, 0, 0.0))
+            px = mid + float(rng.integers(-2, 3))
+            rows.append((_TRADE_EVENT, ts + 1, ts + 1, px, float(rng.integers(1, 6)), 0, 0, 0.0))
+    return np.array(rows, dtype=_EVENT_DTYPE)
+
+
+def test_calibration_table_is_pinned_on_generated_market(tmp_path) -> None:
+    source = _FakeChSource({"d1": _random_market(7, (9, 10), 2000), "d2": _random_market(8, (10, 11), 2000)})
+    result = calibrate(symbol="TMFD6", dates=["d1", "d2"], out_path=tmp_path / "q.parquet", ch_source=source)
+    cells = {(hour, bucket): round(q, 6) for (_, hour, bucket), q in result.table._data.items()}
+    assert cells == {
+        (9, "deep"): 0.655582,
+        (9, "shallow"): 0.658915,
+        (10, "deep"): 0.630105,
+        (10, "shallow"): 0.605617,
+        (11, "deep"): 0.619512,
+        (11, "shallow"): 0.623786,
+    }

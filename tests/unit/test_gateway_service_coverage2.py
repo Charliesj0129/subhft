@@ -8,7 +8,7 @@ Covers:
 - _inc_dedup_hit_metric: sampling skip, metrics=None, exception (lines 831-840)
 - _leader_lease_loop: tick exception sets leader_is_active=False (lines 847-850)
 - _leader_lease_tick: lease.tick exception (lines 860-862)
-- _emit_trace: sampler.emit exception (line 812)
+- _emit_trace: sampler.emit_always exception (line 812)
 - _metrics_or_refresh: owner_id mismatch triggers refresh (line 821-823)
 - Exposure check typed path (line 392, 412)
 - run() lease task non-cancel exception during cleanup (lines 236-238)
@@ -35,9 +35,9 @@ from hft_platform.contracts.strategy import (
     Side,
     StormGuardState,
 )
-from hft_platform.gateway.channel import IntentEnvelope, LocalIntentChannel
+from hft_platform.gateway.channel import IntentEnvelope, LocalIntentChannel, TypedIntentEnvelope
 from hft_platform.gateway.dedup import IdempotencyStore
-from hft_platform.gateway.exposure import ExposureLimitError, ExposureStore
+from hft_platform.gateway.exposure import ExposureKey, ExposureLimitError, ExposureStore
 from hft_platform.gateway.policy import GatewayPolicy
 from hft_platform.gateway.service import GatewayService, _bool_env, _int_env, _obs_policy
 
@@ -133,6 +133,88 @@ def _build_service(
     )
     svc._metrics_enabled = metrics_enabled
     return svc, api_q
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["risk_exception", "standby", "command_exception"])
+async def test_typed_exposure_reservation_released_when_dispatch_aborted(failure):
+    exposure = ExposureStore()
+    svc, _ = _build_service(exposure_store=exposure)
+    intent = _make_intent(key="tracked-order")
+    frame = (
+        "typed_intent_v1",
+        1,
+        "s1",
+        "TSE:2330",
+        int(IntentType.NEW),
+        int(Side.BUY),
+        1_000_000,
+        1,
+        int(TIF.LIMIT),
+        "",
+        0,
+        0,
+        "",
+        "",
+        "tracked-order",
+        0,
+        0,
+        "LMT",
+    )
+    svc._risk_engine.typed_frame_view.return_value = intent
+    if failure == "risk_exception":
+        svc._risk_engine.evaluate_typed_frame.side_effect = RuntimeError("risk failed")
+        with pytest.raises(RuntimeError, match="risk failed"):
+            await svc._process_envelope(TypedIntentEnvelope(frame, 0, "token"))
+    elif failure == "standby":
+        svc._risk_engine.evaluate_typed_frame.return_value = RiskDecision(True, intent, "OK")
+        svc._is_dispatch_leader = lambda: False
+        await svc._process_envelope(TypedIntentEnvelope(frame, 0, "token"))
+    else:
+        svc._risk_engine.evaluate_typed_frame.return_value = RiskDecision(True, intent, "OK")
+        svc._risk_engine.create_command_from_typed_frame.side_effect = RuntimeError("command failed")
+        with pytest.raises(RuntimeError, match="command failed"):
+            await svc._process_envelope(TypedIntentEnvelope(frame, 0, "token"))
+    assert exposure.global_notional == 0
+    assert exposure.release_by_order("tracked-order") == 0
+
+
+@pytest.mark.asyncio
+async def test_typed_amend_restores_original_reservation_when_risk_raises():
+    exposure = ExposureStore()
+    key = ExposureKey("default", "s1", "TSE:2330")
+    assert exposure.check_and_update_typed(
+        key, intent_type=IntentType.NEW, price=1_000_000, qty=1, order_key="original"
+    ) == (True, "OK")
+    svc, _ = _build_service(exposure_store=exposure)
+    intent = _make_intent(key="amend", intent_type=IntentType.AMEND, price=2_000_000)
+    intent.target_order_id = "original"
+    frame = (
+        "typed_intent_v1",
+        1,
+        "s1",
+        "TSE:2330",
+        int(IntentType.AMEND),
+        int(Side.BUY),
+        2_000_000,
+        1,
+        int(TIF.LIMIT),
+        "original",
+        0,
+        0,
+        "",
+        "",
+        "amend",
+        0,
+        0,
+        "LMT",
+    )
+    svc._risk_engine.typed_frame_view.return_value = intent
+    svc._risk_engine.evaluate_typed_frame.side_effect = RuntimeError("risk failed")
+    with pytest.raises(RuntimeError, match="risk failed"):
+        await svc._process_envelope(TypedIntentEnvelope(frame, 0, "token"))
+    assert exposure.global_notional == 1_000_000
+    assert exposure.release_by_order("original") == 1_000_000
 
 
 # ── Module-level helpers ──────────────────────────────────────────────────
@@ -392,13 +474,13 @@ def test_refresh_metrics_registry_sets_none_when_get_returns_none(monkeypatch):
 
 
 def test_emit_trace_exception_suppressed():
-    """_emit_trace suppresses sampler.emit exception."""
+    """_emit_trace suppresses sampler.emit_always exception."""
     svc, _ = _build_service()
     sampler = MagicMock()
-    sampler.emit.side_effect = RuntimeError("trace error")
+    sampler.emit_always.side_effect = RuntimeError("trace error")
     svc._trace_sampler = sampler
     svc._emit_trace("test_stage", "trace_123", {"key": "val"})
-    sampler.emit.assert_called_once()
+    sampler.emit_always.assert_called_once()
 
 
 def test_emit_trace_none_sampler_skips():
@@ -518,6 +600,7 @@ async def test_exposure_limit_error_rejects_intent():
     ch = LocalIntentChannel(maxsize=64, ttl_ms=0)
     rejection_sink = asyncio.Queue(maxsize=64)
     exposure = MagicMock(spec=ExposureStore)
+    exposure.has_order.return_value = False
     exposure.check_and_update.side_effect = ExposureLimitError("too many symbols")
     exposure.global_notional = 0
 
@@ -549,6 +632,7 @@ async def test_exposure_check_rejection_commits_dedup():
     """Exposure check failure commits dedup as rejected."""
     ch = LocalIntentChannel(maxsize=64, ttl_ms=0)
     exposure = MagicMock(spec=ExposureStore)
+    exposure.has_order.return_value = False
     exposure.check_and_update.return_value = (False, "NOTIONAL_EXCEEDED")
     exposure.global_notional = 0
 

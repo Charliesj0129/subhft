@@ -4,6 +4,7 @@ Governing agent documents (AGENTS.md and nested AGENTS.md, CLAUDE.md, .agent
 rules and skills) have repeatedly drifted from the tree they describe, and every
 instance was caught by hand. This gate makes the drift classes machine-checkable:
 
+  Root documents — AGENTS.md contains shared rules and CLAUDE.md imports it first.
   A. path-refs   — every repo path referenced in backticks inside a governing
                    doc (including skill references/*.md) exists on disk.
   B. skills      — every `.agent/skills/<name>/SKILL.md` is natively
@@ -13,6 +14,8 @@ instance was caught by hand. This gate makes the drift classes machine-checkable
                    above 300 characters, error above 1024); and the
                    `.claude/skills` and `.agents/skills` links resolve to
                    `.agent/skills`.
+  Feature map    — docs/feature-map.md gets check A, and each `path.py::Name` on it
+                   must still be defined in that file.
   C. memory-table — the routing table in `.agent/memory/README.md` and the
                    actual `.agent/memory/*.md` files match bidirectionally.
 
@@ -34,6 +37,8 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+FEATURE_MAP = "docs/feature-map.md"
+METRICS_FILE = "src/hft_platform/observability/metrics.py"
 KNOWN_DRIFT_FILE = Path(".agent/agent-docs-known-drift.txt")
 
 # A backtick token is treated as a repo path claim only when it is plainly
@@ -81,9 +86,10 @@ def governing_docs(root: Path) -> list[Path]:
     skills = root / ".agent/skills"
     docs.extend(sorted(skills.glob("*/SKILL.md")))
     docs.extend(sorted(skills.glob("*/references/*.md")))
-    readme = root / ".agent/memory/README.md"
-    if readme.is_file():
-        docs.append(readme)
+    docs.extend(sorted((root / "docs/agent-harness/candidate-skills").glob("*/SKILL.md")))
+    for page in (".agent/memory/README.md", FEATURE_MAP):
+        if (root / page).is_file():
+            docs.append(root / page)
     return docs
 
 
@@ -115,6 +121,26 @@ def check_path_refs(root: Path, drift: set[str], errors: list[str], seen: set[st
                 seen.add(key)
                 continue
             errors.append(f"path-refs: {rel_doc}: `{token}` does not exist")
+
+
+def check_feature_map(root: Path, errors: list[str]) -> None:
+    """Every `path.py::Name` on the map is still defined there; a bare `::name` follows the file before it in its cell."""
+    page = root / FEATURE_MAP
+    if not page.is_file():
+        return
+    for cell in re.split(r"[|\n]", page.read_text(encoding="utf-8")):
+        source = METRICS_FILE
+        for token in _BACKTICK_TOKEN.findall(cell):
+            path, mark, name = token.partition("::")
+            if path.endswith(".py"):
+                source = path
+            if not mark or not name or not (root / source).is_file():
+                continue
+            text = (root / source).read_text(encoding="utf-8")
+            defined = r"\bself\.%s\s*[:=]" if source == METRICS_FILE else r"\b(?:def|class)\s+%s\b"
+            for part in name.split("."):
+                if not re.search(defined % re.escape(part), text):
+                    errors.append(f"feature-map: `{part}` is not defined in {source}: update {FEATURE_MAP}")
 
 
 def _split_frontmatter(text: str) -> tuple[str | None, str]:
@@ -185,7 +211,10 @@ def _lint_skill_dir(skill_dir: Path, report: Callable[[str, str], None], warning
 def check_skills(root: Path, drift: set[str], errors: list[str], warnings: list[str], seen: set[str]) -> None:
     skills = root / ".agent/skills"
     if not skills.is_dir():
-        errors.append("skills: .agent/skills is missing")
+        # No project skills is a valid state; a link left pointing at nothing is not.
+        for link in _SKILL_LINKS:
+            if (root / link).is_symlink():
+                errors.append(f"skills: `{link}` links to a missing .agent/skills")
         return
 
     def report(name: str, message: str) -> None:
@@ -210,7 +239,9 @@ def check_memory_table(root: Path, drift: set[str], errors: list[str], seen: set
     memory = root / ".agent/memory"
     readme = memory / "README.md"
     if not readme.is_file():
-        errors.append("memory-table: .agent/memory/README.md is missing")
+        # No memory notes at all is valid; notes without the routing table are not.
+        if any(memory.glob("*.md")):
+            errors.append("memory-table: .agent/memory/README.md is missing")
         return
     listed: set[str] = set()
     for line in readme.read_text(encoding="utf-8").splitlines():
@@ -230,6 +261,34 @@ def check_memory_table(root: Path, drift: set[str], errors: list[str], seen: set
             seen.add(key)
             continue
         errors.append(f"memory-table: README routing table lists `{name}` which does not exist")
+
+
+#: Context budget for always-loaded agent text (bytes). The 2026-12-09 ablation
+#: (docs/agent-harness/ablation-2026-12-09.md) found no measurable gain from
+#: 14.7 KB of root rules plus 30 skills over the minimal root file. Raising a
+#: budget or adding a skill needs a new ablation that clears the pre-registered
+#: rule, not a larger number here.
+TEXT_BUDGET = {"AGENTS.md": 2500, "CLAUDE.md": 300}
+
+
+def check_project_docs(root: Path, errors: list[str]) -> None:
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        path = root / name
+        if not path.is_file():
+            errors.append(f"missing required document {name}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        if not text.strip():
+            errors.append(f"{name} is empty")
+        elif name == "CLAUDE.md" and text.splitlines()[0].rstrip() != "@AGENTS.md":
+            errors.append("CLAUDE.md must import @AGENTS.md on the first line")
+
+
+def check_text_budget(root: Path, errors: list[str]) -> None:
+    for name, limit in TEXT_BUDGET.items():
+        path = root / name
+        if path.is_file() and path.stat().st_size > limit:
+            errors.append(f"budget: {name} is {path.stat().st_size} bytes (budget {limit}); see the ablation record")
 
 
 def load_known_drift(root: Path) -> set[str]:
@@ -260,21 +319,24 @@ def main(argv: list[str] | None = None) -> int:
     errors: list[str] = []
     warnings: list[str] = []
     check_path_refs(root, drift, errors, seen)
+    check_feature_map(root, errors)
     check_skills(root, drift, errors, warnings, seen)
     check_memory_table(root, drift, errors, seen)
+    check_project_docs(root, errors)
+    check_text_budget(root, errors)
 
     for line in errors:
-        print(f"ERROR {line}")
+        sys.stdout.write(f"ERROR {line}\n")
     for line in warnings:
-        print(f"WARN {line}")
+        sys.stdout.write(f"WARN {line}\n")
     stale = sorted(drift - seen)
     for entry in stale:
-        print(f"WARN stale known-drift entry (fixed or gone — remove it): {entry}")
+        sys.stdout.write(f"WARN stale known-drift entry (fixed or gone — remove it): {entry}\n")
 
     tolerated = len(seen)
-    print(
+    sys.stdout.write(
         f"agent-docs-check: {len(errors)} error(s), {tolerated} tolerated known-drift, "
-        f"{len(stale)} stale baseline entr(ies)"
+        f"{len(stale)} stale baseline entr(ies)\n"
     )
     return 1 if errors else 0
 

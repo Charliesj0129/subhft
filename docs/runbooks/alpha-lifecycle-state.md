@@ -2,7 +2,7 @@
 
 > Stage 6 of the research-workflow deep consolidation (2026-05-28).
 > Declares the single source of truth for "is alpha X alive, killed, or
-> archived", and names the six derived stores that must agree.
+> archived", and names the derived stores that must agree.
 
 ## Source of truth
 
@@ -15,22 +15,21 @@ either a derived cache, an audit-trail append-only log, or a snapshot.
               └────────────────┬────────────────────────┘
                                │  refresh / drift checks
         ┌──────────────────────┼──────────────────────┐
-        ▼            ▼         ▼           ▼          ▼
-  filesystem    kill_ledger  cluster   paper_index  AlphaRegistry
-   placement    (jsonl + CH) assignments reverse     (in-memory,
-   under         (audit-trail) snapshot  links       rebuilt at
+        ▼            ▼         ▼                      ▼
+  filesystem    kill_ledger  cluster                AlphaRegistry
+   placement    (jsonl + CH) assignments             (in-memory,
+   under         (audit-trail) snapshot              rebuilt at
    alphas/ vs    — append-only)                       process start)
    archive/
 ```
 
 | Store | Path / location | Role | Refresh mechanism |
 |---|---|---|---|
-| Filesystem placement | `research/alphas/<id>/` vs `research/archive/alphas_<date>/<id>/` | Authoritative "is this alive" answer (paired with manifest status). | Operator `git mv` after a kill; lifecycle audit flags drift. |
+| Filesystem placement | `research/alphas/<id>/` vs `research/archive/alphas_<date>/<id>/` | Authoritative "is this alive" answer (paired with manifest status). | Operator moves the manifest and deletes the rest after a kill (see Post-kill workflow); lifecycle audit flags drift. |
 | Manifest `status:` field | `<id>/manifest.yaml` | Authoritative lifecycle state. | Operator edit when status changes; advisory log line on kill. |
 | Kill ledger (jsonl) | `research/alphas/_kill_ledger.jsonl` | Offline append-only audit trail of every kill. | `hft_platform.alpha.kill_ledger.append_kill()`. |
 | Kill ledger (ClickHouse) | `audit.alpha_kill_ledger` | Durable queryable mirror of the jsonl. | Same `append_kill()` writes both. |
 | Cluster assignments | `research/alphas/_cluster_assignments.json` | Snapshot of last clustering run. | `hft alpha cluster --write-artifact`. |
-| Paper-index reverse links | `research/knowledge/paper_index.json::alphas[]` | Editorial cross-reference from each paper to alphas that cite it. | Operator edit; lifecycle audit warns on orphans. |
 | `AlphaRegistry` | in-memory (`research/registry/alpha_registry.py`) | Process-local registry rebuilt from filesystem at startup. | Recreated each process; no persistent state. |
 
 ## Status values
@@ -64,7 +63,6 @@ every derived store. It surfaces:
 | ERROR | `manifest_parse_error` | YAML can't be parsed. |
 | WARN  | `ledger_orphan` | kill-ledger row references an alpha_id with no manifest anywhere. |
 | WARN  | `cluster_orphan_refs` | cluster snapshot references unknown alphas (snapshot is stale). |
-| WARN  | `paper_index_orphan_refs` | paper-index reverse link points at a missing alpha. |
 
 Exit codes: `0` = no errors (warnings OK), `1` = at least one error, `2` = fatal IO error.
 
@@ -74,8 +72,10 @@ When `kill_ledger.append_kill()` succeeds it emits a structured log line
 (`alpha_kill_recorded`) with the **operator commands to run**:
 
 ```
-git mv research/alphas/<id> research/archive/alphas_<YYYY-MM-DD>/<id>
-# edit research/archive/alphas_<YYYY-MM-DD>/<id>/manifest.yaml → status: KILLED
+mkdir -p research/archive/alphas_<YYYY-MM-DD>/<id>
+git mv research/alphas/<id>/manifest.yaml research/archive/alphas_<YYYY-MM-DD>/<id>/
+# edit that manifest.yaml → status: KILLED, then drop the rest (git history keeps it)
+git rm -r research/alphas/<id>
 make research-audit-lifecycle    # must return 0 errors
 ```
 
@@ -90,7 +90,6 @@ catches operators who skip the move.
 
 * `research/alphas/`,
 * `research/archive/`,
-* `research/knowledge/paper_index.json`,
 * `research/alphas/_cluster_assignments.json`,
 * `research/alphas/_kill_ledger.jsonl`.
 

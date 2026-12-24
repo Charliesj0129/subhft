@@ -240,30 +240,6 @@ def test_dedup_lru_promoted_key_survives_eviction():
     assert k0_result is not None
 
 
-def test_dedup_uses_persisted_window_with_legacy_acceleration_flag(monkeypatch, tmp_path):
-    import sys
-    from types import ModuleType
-    from unittest.mock import Mock
-
-    stale_extension = ModuleType("hft_platform.rust_core")
-    stale_extension.RustDedupStore = Mock()
-    monkeypatch.setitem(sys.modules, stale_extension.__name__, stale_extension)
-    monkeypatch.setenv("HFT_DEDUP_RUST", "1")
-
-    persist_path = str(tmp_path / "gateway.jsonl")
-    store = IdempotencyStore(persist_path=persist_path, persist_enabled=True)
-    assert store.check_or_reserve_typed("order-1") is None
-    store.commit_typed("order-1", False, "HALT", 42)
-    store.persist()
-
-    recovered = IdempotencyStore(persist_path=persist_path, persist_enabled=True)
-    recovered.load()
-    record = recovered.check_or_reserve_typed("order-1")
-    assert record is not None
-    assert (record.approved, record.reason_code, record.cmd_id) == (False, "HALT", 42)
-    stale_extension.RustDedupStore.assert_not_called()
-
-
 def test_typed_reservation_survives_restart_with_unknown_broker_outcome(tmp_path):
     path = str(tmp_path / "dedup.jsonl")
     store = IdempotencyStore(persist_enabled=True, persist_path=path)
@@ -277,8 +253,8 @@ def test_typed_reservation_survives_restart_with_unknown_broker_outcome(tmp_path
     assert duplicate.approved is None
 
 
-def test_dedup_load_enforces_window_size():
-    """load() must evict oldest entries when file has more records than window_size."""
+def test_dedup_load_preserves_records_above_window_size():
+    """A smaller window retains loaded records until a new key needs capacity."""
     with tempfile.TemporaryDirectory() as tmpdir:
         path = os.path.join(tmpdir, "dedup.jsonl")
         # Write 5 records
@@ -290,23 +266,15 @@ def test_dedup_load_enforces_window_size():
                     json.dumps({"key": f"k{i}", "approved": True, "reason_code": "OK", "cmd_id": i}).encode() + b"\n"
                 )
 
-        # Load into a store with window_size=3 — should evict oldest 2
         store = IdempotencyStore(window_size=3, persist_enabled=True, persist_path=path)
         store.load()
+        assert store.size() == 5
+        for i in range(5):
+            rec = store.check_or_reserve_protected(f"k{i}")
+            assert rec is not None and rec.approved is True
+        assert store.check_or_reserve_protected("new") is None
         assert store.size() == 3
-        # Oldest entries (k0, k1) should have been evicted
-        assert store.check_or_reserve("k0") is None  # evicted → new miss
-        assert store.check_or_reserve("k1") is None  # evicted → new miss
-        # Newest entries (k2, k3, k4) should survive — but k0/k1 misses added them,
-        # so check k2 before those insertions happen. We already called check on k0/k1
-        # which added them as new reservations; check k4 which was never touched.
-        # Re-create to verify without the side-effect of the checks above.
-        store2 = IdempotencyStore(window_size=3, persist_enabled=True, persist_path=path)
-        store2.load()
-        assert store2.size() == 3
-        rec = store2.check_or_reserve("k4")
-        assert rec is not None  # k4 survived (newest)
-        assert rec.approved is True
+        assert list(store._records) == ["k3", "k4", "new"]
 
 
 def test_dedup_persist_uses_snapshot_not_live_records():
@@ -363,3 +331,14 @@ def test_dedup_persist_cleans_up_temp_file_on_write_error():
 
         # File should not exist since rename never happened
         assert not os.path.exists(path)
+
+
+def test_protected_committed_hit_refreshes_lru_eviction():
+    store = IdempotencyStore(window_size=2, persist_enabled=False)
+    for key in ("A", "B"):
+        assert store.check_or_reserve_protected(key) is None
+        store.commit(key, False, "rejected", 0)
+    assert store.check_or_reserve_protected("A").approved is False
+    assert store.check_or_reserve_protected("C") is None
+    assert store.check_or_reserve_protected("A").approved is False
+    assert "B" not in store._records

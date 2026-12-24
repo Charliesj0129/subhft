@@ -14,6 +14,13 @@ for candidate in (SRC, ROOT):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from tests import fast_yaml, named_files, numba_cache_switch
+
+fast_yaml.install()
+numba_cache_switch.install()
+pytest_configure = named_files.pytest_configure
+pytest_ignore_collect = named_files.pytest_ignore_collect
+
 # ---------------------------------------------------------------------------
 # WU-T01: Shared factory functions and fixtures
 # ---------------------------------------------------------------------------
@@ -341,6 +348,12 @@ def _disarm_loop_stall_watchdog(monkeypatch):
     threshold and an injected ``on_stall``, so they never read this env var.
     """
     monkeypatch.setenv("HFT_LOOP_STALL_KILL_S", "0")
+
+
+@pytest.fixture(autouse=True)
+def _disarm_critical_fault_detector(monkeypatch):
+    """A test that mocks ``stop_async`` would leave the detector thread of ``HFTSystem.run()`` polling forever."""
+    monkeypatch.setenv("HFT_FAULT_DETECT_ENABLED", "0")
 
 
 @pytest.fixture(autouse=True)

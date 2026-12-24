@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import random
 import threading
 import time
 from collections.abc import Sequence
@@ -34,6 +35,11 @@ if TYPE_CHECKING:
 
 # Month number → TAIFEX month letter (A=Jan .. L=Dec)
 _MONTH_LETTERS = "ABCDEFGHIJKL"
+
+CONTRACT_REFRESH_POLL_S = 60.0
+CONTRACT_REFRESH_RETRY_BASE_S = 300.0
+CONTRACT_REFRESH_RETRY_MAX_S = 3600.0
+CONTRACT_REFRESH_RETRY_JITTER = 0.1
 
 #: Bounded label values for ``contract_update_events_total``. The SDK declares
 #: ``ContractAction`` = FORCE|CHECK and ``ContractUpdateSecurityType`` =
@@ -274,15 +280,25 @@ def _symbols_require_derivative_contracts(symbols: list[dict[str, Any]]) -> bool
 
 
 def _read_contract_status(api: Any) -> str:
-    """Return ``api.Contracts.status`` as text, or ``"missing"`` when absent.
+    """Return ``api.Contracts.status`` as text, ``"missing"`` when absent, or ``"unavailable:<ExcType>"``.
 
     Reported when the refresh re-reads the SDK's contract store, so the log says
     which load it is serialising rather than implying a broker round-trip.
+
+    This is a log field, so it must never be the reason a refresh fails. On a
+    logged-out shioaji 1.7.x facade, ``api.Contracts`` is not absent -- reading it
+    *raises* ``shioaji.AuthError("Not authenticated")``, and a ``getattr`` default
+    only absorbs ``AttributeError``. On THESHOW 2026-12-13 that exception left
+    ``refresh_contracts_and_symbols`` between taking the refresh lock and the
+    ``try`` that releases it, and ended the refresh thread.
     """
-    contracts = getattr(api, "Contracts", None)
-    if contracts is None:
-        return "missing"
-    return str(getattr(contracts, "status", None))
+    try:
+        contracts = getattr(api, "Contracts", None)
+        if contracts is None:
+            return "missing"
+        return str(getattr(contracts, "status", None))
+    except Exception as exc:
+        return f"unavailable:{type(exc).__name__}"
 
 
 class StaleInstrumentError(Exception):
@@ -580,14 +596,54 @@ def _without_reference(row: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in row.items() if k != "reference"}
 
 
+class _LockHold:
+    """A lock taken once and released at most once, from as many places as need to.
+
+    ``refresh_contracts_and_symbols`` releases the refresh lock early on purpose (before the status file is
+    written, so the file does not report the lock busy) and its outer finally releases it on every other
+    exit. Releasing a plain ``threading.Lock`` twice raises, or, worse, releases the next holder's hold.
+    """
+
+    __slots__ = ("_held", "_lock")
+
+    def __init__(self, lock: Any) -> None:
+        self._lock = lock
+        self._held = False
+
+    def acquire(self) -> bool:
+        """Try to take the lock without blocking; the hold then owns the release."""
+        self._held = bool(self._lock.acquire(blocking=False))
+        return self._held
+
+    def release(self) -> None:
+        if self._held:
+            self._held = False
+            self._lock.release()
+
+
+PASS_OK = "ok"
+PASS_FAILED = "failed"
+PASS_IDLE = "idle"
+
+
+def _counts_after_pass(outcome: str, failures: int, idle: int) -> tuple[int, int]:
+    """(consecutive failed passes, consecutive passes that did nothing) once a pass ended with outcome."""
+    if outcome == PASS_FAILED:
+        return failures + 1, 0
+    if outcome == PASS_IDLE:
+        return failures, idle + 1
+    return 0, 0
+
+
 class ContractsRuntime:
     """Contracts cache/preflight/refresh runtime."""
 
-    __slots__ = ("_client", "_unsupported_warned")
+    __slots__ = ("_client", "_unsupported_warned", "_resubscribed_diff_version")
 
     def __init__(self, client: "ShioajiClient") -> None:
         self._client = client
         self._unsupported_warned = False
+        self._resubscribed_diff_version: int | None = None
 
     def _get_contract(
         self,
@@ -949,9 +1005,16 @@ class ContractsRuntime:
         }
 
     def refresh_contracts_and_symbols(self) -> None:
+        """Run one refresh pass unless another holds the refresh lock; the lock is released on every exit.
+
+        Nothing may sit between hold.acquire() and the try that releases it. A pass that raised anywhere
+        after taking the lock used to leave it held for good (the release lived in a finally much further
+        down), and every later pass then logged contract_refresh_skipped_locked forever (THESHOW 2026-12-13).
+        """
         if not self._client.api:
             return
-        if not self._client._contract_refresh_lock.acquire(blocking=False):
+        hold = _LockHold(self._client._contract_refresh_lock)
+        if not hold.acquire():
             logger.info("contract_refresh_skipped_locked")
             self.write_refresh_status(result="skipped_locked")
             try:
@@ -961,7 +1024,18 @@ class ContractsRuntime:
                 logger.debug("operation_fallback", error=str(exc))
                 pass
             return
+        try:
+            self._refresh_holding_lock(hold)
+        finally:
+            hold.release()
 
+    def _refresh_holding_lock(self, hold: _LockHold) -> None:
+        """One refresh pass. The caller holds the refresh lock through hold and releases it on any exit.
+
+        The pass still releases early, through the same hold, at the points where the status file must not
+        report the lock busy (the integrity failures, and just before the final status write); releasing
+        twice is a no-op.
+        """
         # Pool mode: ``config_path`` points at a QuoteConnectionPool shard, which
         # is also the only mode where the rebuild is safely shareable — see
         # ``_reuse_shared_rebuild``. Computed up front because the reuse decision
@@ -985,7 +1059,7 @@ class ContractsRuntime:
                     # Hand the slot on before the per-facade tail: siblings still
                     # queued behind it must not wait for our resubscribe.
                     _release_rebuild_slot()
-                    self._reuse_shared_rebuild(shared)
+                    self._reuse_shared_rebuild(shared, hold)
                     return
             else:
                 # A wedged owner must not wedge the whole pool. Rebuild alone —
@@ -1130,7 +1204,7 @@ class ContractsRuntime:
                     if rebuild_slot_held:
                         _release_rebuild_slot()
                         rebuild_slot_held = False
-                    self._client._contract_refresh_lock.release()
+                    hold.release()
                 return
 
             _t_write = time.monotonic()
@@ -1165,7 +1239,7 @@ class ContractsRuntime:
                     if rebuild_slot_held:
                         _release_rebuild_slot()
                         rebuild_slot_held = False
-                    self._client._contract_refresh_lock.release()
+                    hold.release()
                 return
             _ms_cache_write = (time.monotonic() - _t_write) * 1000.0
             # ``contract_cache_last_success_ts`` is deliberately NOT advanced
@@ -1353,28 +1427,45 @@ class ContractsRuntime:
             except Exception as exc:
                 logger.debug("operation_fallback", error=str(exc))
                 pass
-            policy = self._client._contract_refresh_resubscribe_policy
-            should_resub = policy == "all"
-            if policy == "diff":
-                diff = self._client._contract_refresh_last_diff or {}
-                should_resub = _diff_should_resubscribe(diff)
-            if should_resub and self._client.logged_in:
-                try:
-                    logger.info(
-                        "contract_refresh_resubscribe",
-                        policy=policy,
-                        relevant_count=(self._client._contract_refresh_last_diff or {}).get("relevant_count"),
-                    )
-                    self._client._resubscribe_all()
-                except Exception as exc:
-                    logger.warning("contract_refresh_resubscribe_failed", error=str(exc))
-            self._client._contract_refresh_lock.release()
+            self._resubscribe_after_refresh()
+            hold.release()
             if rebuild_error is not None:
                 self.write_refresh_status(result="error", error=rebuild_error)
             else:
                 self.write_refresh_status(result="ok")
 
-    def _reuse_shared_rebuild(self, shared: _SharedRebuild) -> None:
+    def _resubscribe_after_refresh(self, **log_fields: Any) -> None:
+        """Resubscribe when the policy asks for it; under policy diff a given diff is applied once.
+
+        A pass that fails before it builds a new diff (the cache write raised) still reaches here with the
+        diff of an earlier pass in ``_contract_refresh_last_diff``. Each retry would unsubscribe and
+        resubscribe the same symbols again, so the version of the last diff applied is remembered and a
+        diff with that version is skipped. A resubscribe that raised leaves the diff unapplied.
+        """
+        policy = self._client._contract_refresh_resubscribe_policy
+        diff = self._client._contract_refresh_last_diff or {}
+        should_resub = policy == "all"
+        version = diff.get("version")
+        if policy == "diff":
+            should_resub = _diff_should_resubscribe(diff)
+            if should_resub and version is not None and version == self._resubscribed_diff_version:
+                logger.info("contract_refresh_resubscribe_already_applied", version=version, **log_fields)
+                return
+        if should_resub and self._client.logged_in:
+            try:
+                logger.info(
+                    "contract_refresh_resubscribe",
+                    policy=policy,
+                    relevant_count=diff.get("relevant_count"),
+                    **log_fields,
+                )
+                self._client._resubscribe_all()
+                if policy == "diff":
+                    self._resubscribed_diff_version = version
+            except Exception as exc:
+                logger.warning("contract_refresh_resubscribe_failed", error=str(exc))
+
+    def _reuse_shared_rebuild(self, shared: _SharedRebuild, hold: _LockHold) -> None:
         """Complete this facade's refresh cycle from a sibling facade's rebuild.
 
         Skips the three expensive steps — reading the 13 MB contract cache,
@@ -1390,7 +1481,8 @@ class ContractsRuntime:
         ``write_symbols_yaml``, which needs the full contract list — so those
         keep the original path untouched.
 
-        Caller holds ``_contract_refresh_lock``; this method releases it.
+        Caller holds ``_contract_refresh_lock`` through ``hold``; this method releases it early (before the
+        status write) and the caller releases it on any other exit.
         """
         try:
             self._client._contract_refresh_version += 1
@@ -1439,22 +1531,8 @@ class ContractsRuntime:
                     self._client.metrics.contract_refresh_total.labels(result="ok_shared").inc()
             except Exception as exc:
                 logger.debug("operation_fallback", error=str(exc))
-            policy = self._client._contract_refresh_resubscribe_policy
-            should_resub = policy == "all"
-            if policy == "diff":
-                should_resub = _diff_should_resubscribe(self._client._contract_refresh_last_diff or {})
-            if should_resub and self._client.logged_in:
-                try:
-                    logger.info(
-                        "contract_refresh_resubscribe",
-                        policy=policy,
-                        relevant_count=(self._client._contract_refresh_last_diff or {}).get("relevant_count"),
-                        shared="reused",
-                    )
-                    self._client._resubscribe_all()
-                except Exception as exc:
-                    logger.warning("contract_refresh_resubscribe_failed", error=str(exc))
-            self._client._contract_refresh_lock.release()
+            self._resubscribe_after_refresh(shared="reused")
+            hold.release()
             self.write_refresh_status(result="ok_shared")
 
     def preflight_contracts(self) -> None:
@@ -1595,6 +1673,7 @@ class ContractsRuntime:
             self._set_contract_callback_registered(False)
             return False
         setter = getattr(api, "set_contract_event_callback", None)
+        self._set_contract_callback_supported(setter is not None)
         if setter is None:
             if not self._unsupported_warned:
                 self._unsupported_warned = True
@@ -1615,6 +1694,22 @@ class ContractsRuntime:
         self._set_contract_callback_registered(True)
         return True
 
+    def _set_contract_callback_supported(self, supported: bool) -> None:
+        """Publish whether this facade's SDK has the push hook at all.
+
+        Without it every facade reads ``contract_event_callback_registered == 0`` forever, and the
+        alert on that gauge cannot tell "registration failed" (fixable) from "the SDK has no hook"
+        (not fixable by a restart). The rule uses this gauge to stay quiet in the second case.
+        """
+        try:
+            metrics = getattr(self._client, "metrics", None)
+            gauge = getattr(metrics, "contract_event_callback_supported", None) if metrics else None
+            if gauge is not None:
+                conn_id = str(getattr(self._client, "conn_id", "-"))
+                gauge.labels(conn_id=conn_id).set(1 if supported else 0)
+        except Exception as exc:
+            logger.debug("operation_fallback", error=str(exc))
+
     def _set_contract_callback_registered(self, registered: bool) -> None:
         """Publish whether the push callback is live.
 
@@ -1633,6 +1728,97 @@ class ContractsRuntime:
         except Exception as exc:
             logger.debug("operation_fallback", error=str(exc))
 
+    def _record_refresh_loop_failure(self, trigger: str, exc: Exception) -> None:
+        """Make one failed refresh pass visible, without ever raising out of the loop.
+
+        ``refresh_contracts_and_symbols`` reports its own rebuild errors; this covers
+        what escapes it. Each step is guarded separately: if the status write or the
+        metric raised from inside the loop's handler, it would end the thread -- the
+        very failure this exists to prevent.
+        """
+        try:
+            logger.exception(
+                "contract_refresh_loop_iteration_failed",
+                conn_id=str(getattr(self._client, "conn_id", "-")),
+                trigger=trigger,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+        except Exception as log_exc:
+            logger.debug("operation_fallback", error=str(log_exc))
+        try:
+            self.write_refresh_status(result="error", error=f"{type(exc).__name__}: {exc}")
+        except Exception as status_exc:
+            logger.debug("operation_fallback", error=str(status_exc))
+        try:
+            metrics = getattr(self._client, "metrics", None)
+            if metrics and hasattr(metrics, "contract_refresh_total"):
+                metrics.contract_refresh_total.labels(result="error").inc()
+        except Exception as metric_exc:
+            logger.debug("operation_fallback", error=str(metric_exc))
+        self._count_refresh_failure(trigger)
+
+    def _count_refresh_failure(self, trigger: str) -> None:
+        """Count one failed pass under what started it; never raises."""
+        try:
+            metrics = getattr(self._client, "metrics", None)
+            if metrics and hasattr(metrics, "contract_refresh_failures_total"):
+                metrics.contract_refresh_failures_total.labels(trigger=trigger).inc()
+        except Exception as exc:
+            logger.debug("operation_fallback", error=str(exc))
+
+    def _set_consecutive_failures(self, failures: int) -> None:
+        """Export how many passes in a row failed on this facade; never raises.
+
+        ContractRefreshRetriesFailing reads it per conn_id. A counter summed over the pooled facades let four
+        of them reach the threshold together and let one facade's success hide another that kept failing.
+        """
+        try:
+            metrics = getattr(self._client, "metrics", None)
+            if metrics and hasattr(metrics, "contract_refresh_consecutive_failures"):
+                conn_id = str(getattr(self._client, "conn_id", "-"))
+                metrics.contract_refresh_consecutive_failures.labels(conn_id=conn_id).set(failures)
+        except Exception as exc:
+            logger.debug("operation_fallback", error=str(exc))
+
+    def _run_refresh_pass(self, trigger: str) -> str:
+        """Run one pass; PASS_FAILED, PASS_OK, or PASS_IDLE when it did nothing (a raise propagates).
+
+        refresh_contracts_and_symbols reports its own rebuild errors through the status file and returns
+        normally, so the loop reads that status to tell a failed pass from a good one. A pass that wrote no
+        new status (no api) or only skipped_locked (the lock was held) rebuilt nothing: it is neither a
+        success nor a failure, and any status that is not ok, ok_shared or error counts the same.
+        """
+        before = (self._client._contract_refresh_last_status or {}).get("updated_at_ns")
+        self.refresh_contracts_and_symbols()
+        status = self._client._contract_refresh_last_status or {}
+        if status.get("updated_at_ns") == before:
+            return PASS_IDLE
+        result = status.get("result")
+        if result == "error":
+            self._count_refresh_failure(trigger)
+            return PASS_FAILED
+        if result in ("ok", "ok_shared"):
+            return PASS_OK
+        return PASS_IDLE
+
+    def _refresh_delay_s(self, consecutive_failures: int) -> float:
+        """Seconds until the next pass: the refresh interval after a good pass, a bounded backoff after a bad one.
+
+        Retry k waits base * 2**(k-1) seconds, never more than the retry maximum or the refresh interval,
+        spread by +-10%: 5, 10, 20, 40, then every 60 minutes until a pass succeeds. A pass only reads the
+        SDK's in-memory contracts, serialised through the process-wide login slot (acquire_login_slot, 2 s
+        stagger): it never logs in and never calls fetch_contracts, so retrying cannot add to the broker's
+        login or contract-fetch load (docs/runbooks/shioaji-contract-refresh-operations.md).
+        """
+        interval_s = client_float(self._client, "_contract_refresh_s", 86400.0)
+        if consecutive_failures <= 0:
+            return interval_s
+        base_s = client_float(self._client, "_contract_refresh_retry_base_s", CONTRACT_REFRESH_RETRY_BASE_S)
+        cap_s = client_float(self._client, "_contract_refresh_retry_max_s", CONTRACT_REFRESH_RETRY_MAX_S)
+        delay_s = min(base_s * 2.0 ** min(consecutive_failures - 1, 16), cap_s, interval_s)
+        return delay_s * (1.0 + CONTRACT_REFRESH_RETRY_JITTER * (2.0 * random.random() - 1.0))
+
     def start_contract_refresh_thread(self) -> None:
         if self._client._contract_refresh_running:
             return
@@ -1644,20 +1830,57 @@ class ContractsRuntime:
         self.write_refresh_status(result="thread_started")
 
         def _refresh_loop() -> None:
-            if self.is_contract_cache_stale():
-                logger.info("Contract cache stale at startup; triggering immediate refresh")
-                self.refresh_contracts_and_symbols()
-            next_refresh = time.monotonic() + self._client._contract_refresh_s
-            while self._client._contract_refresh_running:
-                time.sleep(60.0)
-                if not self._client._contract_refresh_running:
-                    break
-                if time.monotonic() >= next_refresh:
-                    logger.info("Scheduled contract refresh starting")
-                    self.refresh_contracts_and_symbols()
-                    next_refresh = time.monotonic() + self._client._contract_refresh_s
-            self._client._contract_refresh_running = False
-            self._client._set_thread_alive_metric("contract_refresh", False)
+            """Poll for the next scheduled refresh; one bad pass must not end this thread.
+
+            If the thread does end, the running flag and the liveness gauge must say so. Nothing restarts it:
+            ``start_contract_refresh_thread`` returns early while the flag is set. On THESHOW 2026-12-13 a
+            logged-out ``api.Contracts`` read raised ``shioaji.AuthError`` out of the first scheduled pass; the
+            thread died ("Exception in thread shioaji-contract-refresh") and the flag and gauge stayed True,
+            a dead thread reporting alive. The handlers are inside the loop on purpose: HFT-T001
+            (scripts/check_discipline.py) rejects a thread-target loop with no broad try/except in it.
+
+            A failing pass (it raised, or reported result=error) is retried after a bounded backoff, not after
+            a whole refresh interval: 5, 10, 20, 40 and then every 60 minutes until one succeeds
+            (``_refresh_delay_s``). Every failed pass is counted in contract_refresh_failures_total and the run of
+            failed passes is exported per facade as contract_refresh_consecutive_failures. A pass
+            that did nothing (no api, refresh lock held) is neither: it leaves the failure count alone and is
+            retried on the same bounded backoff, so a facade that was not ready is not left a whole interval
+            without a refresh. Retrying one only reads memory, so it adds no login and no contract fetch.
+            """
+            try:
+                failures = 0
+                idle = 0
+                self._set_consecutive_failures(0)
+                try:
+                    if self.is_contract_cache_stale():
+                        logger.info("Contract cache stale at startup; triggering immediate refresh")
+                        failures, idle = _counts_after_pass(self._run_refresh_pass("startup"), failures, idle)
+                except Exception as exc:
+                    self._record_refresh_loop_failure("startup", exc)
+                    failures, idle = failures + 1, 0
+                self._set_consecutive_failures(failures)
+                next_refresh = time.monotonic() + self._refresh_delay_s(max(failures, idle))
+                while self._client._contract_refresh_running:
+                    time.sleep(CONTRACT_REFRESH_POLL_S)
+                    trigger = "retry" if failures or idle else "scheduled"
+                    try:
+                        if not self._client._contract_refresh_running:
+                            break
+                        if time.monotonic() >= next_refresh:
+                            logger.info(
+                                "Scheduled contract refresh starting", trigger=trigger, failures=failures, idle=idle
+                            )
+                            failures, idle = _counts_after_pass(self._run_refresh_pass(trigger), failures, idle)
+                            self._set_consecutive_failures(failures)
+                            next_refresh = time.monotonic() + self._refresh_delay_s(max(failures, idle))
+                    except Exception as exc:
+                        self._record_refresh_loop_failure(trigger, exc)
+                        failures, idle = failures + 1, 0
+                        self._set_consecutive_failures(failures)
+                        next_refresh = time.monotonic() + self._refresh_delay_s(max(failures, idle))
+            finally:
+                self._client._contract_refresh_running = False
+                self._client._set_thread_alive_metric("contract_refresh", False)
 
         self._client._contract_refresh_thread = threading.Thread(
             target=_refresh_loop,

@@ -9,7 +9,7 @@
 ```
 Base YAML (config/base/main.yaml)
   → Env YAML (config/env/{mode}/main.yaml)
-    → config/settings.py
+    → optional local settings.py overrides
       → 環境變數 (HFT_*, CLICKHOUSE_*, REDIS_*, ...)
         → CLI 參數 (--mode, --symbols, ...)
 ```
@@ -33,6 +33,9 @@ Base YAML (config/base/main.yaml)
 | `HFT_KILL_LEDGER_ENABLED` | `1` | `1` 時 `promote_alpha()` 會在 Gate-C 拋例外或 Gate-D 拒絕時寫入 `audit.alpha_kill_ledger`；設 `0` 可關閉自動寫入（除錯 / operator dry-run） |
 | `HFT_ALPHA_KILL_LEDGER_PATH` | `research/alphas/_kill_ledger.jsonl` | 覆寫離線 kill-ledger jsonl sink 路徑（測試用；生產環境不應設定） |
 | `HFT_BUS_BATCH_SIZE` | `0` | >1 時使用 batch consumer，減少事件迴圈喚醒次數 |
+| `HFT_BUS_RELEASE_CONSUMED` | `1` | `1` = `RingBufferBus` 每 `HFT_BUS_RELEASE_EVERY` 次 publish，把所有已註冊 consumer 都讀過的 ring slot 設為 `None`，讓 refcount 立即釋放事件（否則 65,536 格 ring 會把已消費事件留在 GC 老世代，拉長 gen2 暫停）。釋放以 consumer 名稱的 pin 為準：沒有任何 pin 時不釋放；consumer 的 generator 關閉（崩潰）後 pin 仍保留，重啟的同名 consumer 不會漏掉事件（死掉的 consumer 與舊行為一樣讓 ring 保留事件），永久退場的 consumer 需呼叫 `bus.forget_consumer(name)` 才會移除 pin；尚未啟動的 consumer 可先呼叫 `bus.reserve_consumer(name, start_seq)` 預留 pin（已有 pin 時不移動它、回傳 `False`；釋放關閉時為 no-op）——`HFT_MD_RECORD_DIRECT=0` 時系統會在 market data 開始發布前為 `recorder_bridge` 預留 `-1`，否則它在 await 之後才加入，會被 strategy runner 推進的釋放超車而遺失啟動事件；預留後從未啟動的 consumer 會像舊 ring 一樣擋住釋放，需 `forget_consumer`。`0` / `false` / `no` / `off` = 完全關閉（維持舊行為：ring 保留最近 `size` 筆）。`start_cursor` 落在已釋放範圍的 consumer：同名 consumer 自己的 pin 已涵蓋被釋放的範圍（崩潰重啟）時，靜默從 `released_upto` 續讀（記錄 `bus_consumer_rejoined_after_release`，不發 `GapEvent`、不計 overflow）；從未出現過的名稱（遲到加入）會收到 `GapEvent` 並只計入 gap 指標（不計 overflow / HALT）。ring 被覆寫造成的 overflow 計法不變；公開唯讀屬性 `bus.released_upto` 為已釋放的最高 seq（`-1` = 尚未釋放） |
+| `HFT_BUS_RELEASE_EVERY` | `256` | 釋放已消費 slot 的間隔（以 publish 次數計，下限 1）；僅在 `HFT_BUS_RELEASE_CONSUMED` 開啟時有效。釋放在該次 publish 的 wakeup（`_notify`）之後才執行，不會延遲觸發它的事件 |
+| `HFT_BUS_RELEASE_MAX_SLOTS` | `2 × HFT_BUS_RELEASE_EVERY`（預設 `512`） | 單次釋放最多清除的 slot 數（下限 2）。consumer 一次追上 k 筆 backlog 時，不會在單次 publish 內同步釋放 k 筆（k = 60,000 約 13 ms），而是每次最多清除此數量，剩餘部分在下一次 publish 繼續（`released_upto` 只推進到實際已清除處），backlog 清完後恢復每 `HFT_BUS_RELEASE_EVERY` 次一次的節奏；backlog 最多 `size` 筆，單筆 publish 時最多 `ceil(size / (max_slots - 1))` 次 publish 內排空（批次 publish 一次檢查一次，每批最多清除此數量）。單次釋放耗時約與此值成正比（512 實測約 100-200 µs，最差單次 0.46 ms）；僅在 `HFT_BUS_RELEASE_CONSUMED` 開啟時有效 |
 | `HFT_BROKER` | `shioaji` | Broker 後端選擇：`shioaji` / `fubon` |
 | `HFT_SDK_STDOUT` | `devnull` | `python -m hft_platform.main` 與 `hft run`（含 `python -m hft_platform run`，即 Dockerfile CMD）啟動時把 fd 1 指向 `/dev/null`（`hft run --mode replay` 不經此路徑）。Shioaji 原生核心會把 session 事件（內含登入身分證字號）直接印到 stdout，繞過 structlog 的遮蔽；engine 自己的 log 走 stderr。`inherit` = 保留 stdout（只在本機除錯用）；其他值一律當 `devnull` |
 | `SYMBOLS_CONFIG` | `config/symbols.yaml` | 交易標的設定檔路徑 |
@@ -48,8 +51,27 @@ Base YAML (config/base/main.yaml)
 | `HFT_TASK_RESTART_BACKOFF_MAX_S` | `30.0` | 重啟等待上限（秒） | 不建議超過 60s |
 | `HFT_SUPERVISOR_QUEUE_LOG_EVERY_S` | `30.0` | queue 深度日誌記錄頻率 | 除錯時縮短至 5s |
 | `HFT_MTM_INCOMPLETE_REPEAT_TICKS` | `3600` | mark-to-market 無法定價時，重覆提醒之間的 supervisor tick 數（1 Hz，故預設為每小時一次）；進入、標的變動、恢復三個邊緣一律立即記錄 | `0` = 只記錄邊緣，不重覆提醒 |
+| `HFT_GC_DISABLE_TRADING` | `0` | `1` = 啟動服務後停用自動 GC，改由 supervisor 明確回收；離開 run 時重新啟用 | 保持預設可使用 Python 自動 GC；手動模式仍保留完整 gen2 回收 |
+| `HFT_GC_GEN0_PERIODIC` | `1` | 手動 GC 模式下啟用年輕代回收；`0` 不會停用 gen2 回收 | 關閉會累積更多年輕物件，增加完整回收成本 |
+| `HFT_GC_GEN0_INTERVAL_TICKS` | `1` | 年輕代回收間隔，最小 1 個 supervisor tick | 舊預設 10 會批次掃描更多物件；每 tick 回收可降低年輕代停頓 |
+| `HFT_GC_GEN2_INTERVAL_TICKS` | `3600` | 完整回收間隔，最小 60 個 supervisor tick；同 tick 到期時只執行 gen2 | 保留 24/7 舊循環參照回收；完整掃描仍可能造成長停頓 |
 
-**Runbook 參考**: [Section 9 — Supervisor restart](../runbooks.md#9-service-task-crash-supervisor-restart)
+GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆鐘期限。
+每次明確回收的耗時記錄於 `pipeline_latency_ns{stage="gc_gen0"}` 或
+`pipeline_latency_ns{stage="gc_gen2"}`，標籤在 supervisor 進入迴圈前建立；
+每次另記錄 `gc_gen0_periodic` / `gc_gen2_periodic` 日誌（一般為 debug，
+超過 5 ms 或回收超過 100 個物件為 info）。GC 在事件迴圈同步執行並持有 GIL，
+因此 executor 無法消除停頓。沒有使用 `gc.freeze()`：它會凍結所有已追蹤物件，
+包含仍會變動的啟動期圖形，讓之後失去根參照的凍結循環無法被 gen2 回收；
+週期性解凍會恢復完整掃描成本，再凍結則可能納入更多執行期循環。
+
+`scripts/latency/gc_schedule_bench.py` 可在獨立程序比較一小時模擬政策。
+每 tick gen0 的效益限於年輕代停頓；完整 gen2 的最長停頓仍須依實際 heap 驗證，
+不能由較低的年輕代 p99 推論。gen1 掃描會把存活物件晉升至 gen2，不能取代完整回收。
+若實測顯示大量舊循環累積，可用既有 `HFT_GC_GEN2_INTERVAL_TICKS=60` 縮短回收間隔；
+這會從每小時約 1 次完整停頓增加至約 60 次，不能保證降低由存活圖形主導的停頓。
+
+**Runbook 參考**: [quick-reference](../runbooks/quick-reference.md)
 
 ---
 
@@ -70,7 +92,7 @@ Base YAML (config/base/main.yaml)
 | `HFT_FEED_SESSION_STALE_TAKEOVER_TTL_S` | `0` | >0 時，TTL 低於此值的 stale lease 可被清除並接管 | 0 = 停用（安全預設） |
 | `HFT_IMAGE` | `hft-platform:latest` | docker-compose 使用的 hft-engine image tag（`docker-compose.yml:13`） | 部署特定版本時設為 image:tag；rollback 時 `unset` 回 latest |
 
-**Runbook 參考**: [Section 12 — Redis Session Lease 衝突](../runbooks.md#12-redis-session-lease-衝突)
+**Runbook 參考**: [quick-reference](../runbooks/quick-reference.md)
 
 ---
 
@@ -88,7 +110,7 @@ Base YAML (config/base/main.yaml)
 
 **告警**: `queue_depth[raw]` 持續 >90% 容量 → 消費者落後，考慮增大或優化消費者。
 
-**Runbook 參考**: [Section 6 — Queue Depth 爆增](../runbooks.md#6-queue-depth-爆增--event-loop-lag)
+**Runbook 參考**: [quick-reference](../runbooks/quick-reference.md)
 
 ---
 
@@ -123,7 +145,7 @@ Base YAML (config/base/main.yaml)
 | `HFT_CH_MAX_CONCURRENT_INSERTS` | `6` | 同時進行 insert 的上限 | CH 不穩時先降至 1-2 |
 | `HFT_CH_INSERT_CHUNK_ROWS` | `0` | >0 時啟用 chunked insert（每批 row 數） | 大批次回補時可設 256/512 |
 
-**Runbook 參考**: [Section 4 — ClickHouse MEMORY_LIMIT_EXCEEDED](../runbooks.md#4-clickhouse-memory_limit_exceeded), [ch-mv-pressure-tuning](../runbooks/ch-mv-pressure-tuning.md)
+**Runbook 參考**: [ch-mv-pressure-tuning](../runbooks/ch-mv-pressure-tuning.md)
 
 ### 6.4 WAL Loader 運作
 
@@ -151,7 +173,7 @@ Base YAML (config/base/main.yaml)
 | `HFT_CORRUPT_RETENTION_DAYS` | `30` | 損壞檔案保留天數 | — |
 | `HFT_TS_MAX_FUTURE_S` | `5` | 時間戳未來偏移容許（秒）；超過則拒絕 | — |
 
-**Runbook 參考**: [Section 5 — WAL 堆積](../runbooks.md#5-recorderwal-堆積), [Section 13 — WAL 磁碟滿](../runbooks.md#13-wal-磁碟滿diskpressurelevel--3)
+**Runbook 參考**: [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md)
 
 ### 6.6 WAL 磁碟壓力保護
 
@@ -169,7 +191,15 @@ Base YAML (config/base/main.yaml)
 > （`recorder/disk_monitor.py`）使用，是唯一會真的**丟行情資料**的那組。調錯那組
 > 不會有任何效果，而且問題會照舊發生。
 
-**Runbook 參考**: [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md), [Section 13 — WAL 磁碟滿](../runbooks.md#13-wal-磁碟滿diskpressurelevel--3)
+**Runbook 參考**: [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md)
+
+### 6.7 ClickHouse system log 容量取樣
+
+| 變數 | 預設值 | 用途 | 調整建議 |
+|---|---|---|---|
+| `HFT_CH_PARTS_SAMPLE_INTERVAL_S` | `300` | 兩次 `system.parts` 取樣的最短間隔（秒）。取樣由 ClickHouse heartbeat 執行緒（`clickhouse-heartbeat`）在 `SELECT 1` 成功後執行，把 `system.trace_log` / `text_log` / `part_log` / `query_log` 的 active parts 磁碟位元組寫入 `clickhouse_table_parts_bytes{database,table}`（沒有 row 的表記 0），供 `ClickHouseSystemLogSizeCritical` 使用。取樣失敗只記一筆 warning 並保留上次的值，不影響連線健康判斷、不觸發重連 | `0` = 每次 heartbeat 都取樣；調大可減少 `system.parts` 查詢（查詢期間持有 heartbeat 鎖，會與 insert 互斥） |
+
+**Runbook 參考**: [disk-crisis-sop](../runbooks/disk-crisis-sop.md)
 
 ---
 
@@ -184,6 +214,7 @@ Base YAML (config/base/main.yaml)
 | `HFT_QUOTE_VERSION_STRICT` | `0` | 禁止 watchdog 自動降版（同 Section 2） | — |
 | `HFT_API_MAX_INFLIGHT` | `16` | 下單 API 同時 in-flight 上限 | API 延遲升高時下調 |
 | `HFT_API_QUEUE_MAX` | `1024` | 下單 API 佇列上限 | 佇列爆滿時排查風控/下單耗時 |
+| `HFT_CONTRACT_REFRESH_S` | `86400` | 合約定期刷新的週期（秒）：每個 facade 每隔這麼久重新讀取一次合約；失敗的 pass 改走 5、10、20、40 分鐘的退避重試，不必等滿一個週期。`hft ops contracts-status` 也以它作為合約狀態檔的過期門檻（未設時用 `--stale-after-s`） | 一般不需調整；見 [shioaji-contract-refresh-operations](../runbooks/shioaji-contract-refresh-operations.md) |
 | `HFT_CONTRACT_REFRESH_RESUBSCRIBE_POLICY` | `diff` | contract refresh 後重訂閱策略：`none`/`diff`/`all` | 預設 `diff` 確保 rollover 日自動轉訂新月合約；遇 broker 回傳異常合約清單（runbook Mode 2）時臨時改 `none` |
 | `HFT_QUOTE_CONNECTIONS` | `1` | Quote 連線池的 facade 數量；符號宇宙依此切分成各自的 shard | 生產（THESHOW）為 `4`。每個 facade 有自己的 session-refresh 執行緒與 watchdog，所以此值同時決定下列 §7.1 各旋鈕要序列化幾個登入 |
 | `HFT_FACADE_RECONNECT_PRE_OPEN_LEAD_S` | `900` | facade 重連的開盤前提前量（秒）。已登出的 facade 在「盤中，或 `lead` 秒後即開盤」時才允許復原（`QuoteConnectionPool.reconnect_allowed`）；預設值對應 08:45 開盤前的 08:30 | 行事曆無法回答時一律放行（fail-open）。換月日的合約換月（universe roll）也在這個窗口前後被採用，見 [SymbolsYamlRegeneration](../runbooks/SymbolsYamlRegeneration.md) |
@@ -204,7 +235,7 @@ Base YAML (config/base/main.yaml)
 
 **Runbook 參考**: [feed-reconnect](../runbooks/feed-reconnect.md)
 
-**Runbook 參考**: [Section 1 — Feed Gap](../runbooks.md#1-feed-gap--無行情), [Section 2 — Shioaji API latency](../runbooks.md#2-shioaji-api-latency-激增), [Section 14 — Quote Schema 不符](../runbooks.md#14-quote-schema-不符version-mismatch), [shioaji-contract-refresh-operations](../runbooks/shioaji-contract-refresh-operations.md)
+**Runbook 參考**: [feed-reconnect](../runbooks/feed-reconnect.md), [quick-reference](../runbooks/quick-reference.md), [shioaji-contract-refresh-operations](../runbooks/shioaji-contract-refresh-operations.md)
 
 ---
 
@@ -213,6 +244,8 @@ Base YAML (config/base/main.yaml)
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
 | `HFT_GATEWAY_ENABLED` | `0` | `1` = 啟用 CE-M2 Order/Risk Gateway（多節點路由） | 單節點部署保持 `0` |
+| `HFT_PENDING_LEDGER` | `off` | 共用 pending-exposure admission（`risk/admission.py` 的 `SharedAdmission`），gateway on/off 兩條路徑用同一物件。`off` = 不建立 admission，組裝與先前完全相同；`enforce` = 每筆 NEW 在進入 `order_queue` 或 `OrderAdapter.execute` 前原子保留 pending 數量（反向在途單不互抵、HALT 時只允許不跨過 0 的減倉、DLQ 重送時排除自身保留量重新驗證），並停用 gateway `ExposureStore` 的依年齡釋放（`HFT_EXPOSURE_ORDER_TTL_S` 失效）。帳號於每次 admission 由 `get_default_account_id()` 取得，空值即拒單；其他值在開機時拒絕啟動 | 僅開機讀取。`enforce` 會在送出 NEW 前等待預留紀錄落盤，異常時拒絕新增委託。成交套用與終態證據決定釋放時機。重啟仍需對帳，詳見[預留帳本](../modules/pending-exposure-ledger.md) |
+| `HFT_TRADING_ACCOUNTS` | 空值 | 逗號分隔的交易帳號清單（與 settings `trading_accounts` 合併）。`HFT_PENDING_LEDGER=enforce` 時超過一個不同帳號即拒絕啟動 | 單帳號部署可不設 |
 | `HFT_GATEWAY_HA_ENABLED` | `0` | `1` = 啟用 active/standby leader lease gating | 單節點維持 `0` |
 | `HFT_GATEWAY_LEADER_LEASE_PATH` | `.state/gateway_leader.lock` | Gateway leader lease 檔案路徑 | 主備需共享同一路徑 |
 | `HFT_GATEWAY_LEADER_LEASE_REFRESH_S` | `0.5` | Leader lease heartbeat 週期（秒） | 小於 0.5 可加速切換但增加 I/O |
@@ -265,6 +298,9 @@ Shadow deployment note:
 | `HFT_PLATFORM_AUTO_RECOVERY_COOLDOWN_S` | `60` | 所有觸發條件清除後等待秒數，確認穩定才恢復 | 過短可能造成 flapping |
 | `HFT_RECORDER_DATA_LOSS_BOOT_GRACE_S` | `60` | 開機後此秒數內暫不 latch `recorder_data_loss`（2026-06-18 boot-latch 事故：開機瞬態 DATA_LOSS 誤觸永久 reduce-only/HALT） | `0` = 停用（回到立即 latch）；真實 data loss 超過窗口仍會 latch |
 | `HFT_MANUAL_LATCH_DIR` | `.state/manual_latches` | 需人工解除的 latch（`daily_loss`、`reconciliation_mismatch`）各存成一個 JSON 檔，另有 `audit.jsonl`；見 `docs/runbooks/halt-recovery.md` | 必須指向重啟後仍保留的路徑，否則 latch 會隨容器消失 |
+| `HFT_AUTO_RECOVERY_ENABLED` | `1` | 未設定或 `1` = 啟用 HALT/order outcome 的自動恢復協調器（`execution/auto_recovery.py`，`HFT_ORDER_MODE=disabled` 時不啟動）；`0`/`false`/`no`/`off` = 回到舊的人工 latch | 見 `docs/runbooks/halt-recovery.md` |
+| `HFT_AUTO_RECOVERY_QUIESCENCE_MS` | `2000` | 自動恢復前要求的靜默窗口（ms），最小 `100`；格式錯或過小會記 `auto_recovery_config_invalid` 並用預設值 | 應高於實測 submit-ack P99（約 700 ms） |
+| `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS` | `60000` | 自動恢復重試的最大退避（ms），最小 `1000` | 見 `docs/runbooks/halt-recovery.md` |
 | `HFT_PLATFORM_REDUCE_ONLY_FEED_GAP_S` | `600` | Active-symbol-aware feed-gap 觸發 `feed_reconnect_unhealthy` 的秒數門檻；2026-04 由 120s 提升為 600s，配合 800 標的訂閱宇宙與 illiquid 期權容忍度 | 視訂閱集流動性調整；過低易在 night session 誤觸發 |
 | `HFT_PLATFORM_REDUCE_ONLY_FEED_GAP_ROOTS` | `TXF,MXF,TMF` | 只有這些商品根（各月份）的 latched 期貨會計入上面那個 feed gap。2026-10-30 EXFK6 在行情正常時靜默 600 s，觸發全平台 reduce-only；EXF 在 10/05–10/30 有 9 次單獨盤中靜默 ≥ 300 s，而 TXF/MXF/TMF 的長空窗都是同時發生（真斷線） | 逗號分隔、不分大小寫；空白或空字串 = 預設值（不會變成「全部」）。策略交易其他商品根時要把它加進來 |
 
@@ -281,6 +317,7 @@ Shadow deployment note:
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
 | `HFT_EXPOSURE_MAX_SYMBOLS` | `10000` | ExposureStore 最大標的數（記憶體基數上限） | 標的少時可縮小至 1000 |
+| `HFT_EXPOSURE_MAX_ORDERS` | `10000` | ExposureStore 具名訂單預留數上限 | 滿載時拒絕新增具名預留；未知訂單不依 TTL 釋放 |
 | `HFT_RECORDER_MODE` | `direct` | `wal_first` = WAL-only 寫入路徑（CE-M3） | 生產環境建議 `wal_first` |
 | `HFT_TS_TZ` | `Asia/Taipei` | 時區假設（無時區時間戳解析） | 跨區部署務必顯式設定 |
 | `HFT_RECONNECT_TZ` | `Asia/Taipei` | reconnect 時段判斷時區 | 與 `HFT_TS_TZ` 保持一致 |
@@ -302,12 +339,18 @@ Shadow deployment note:
 | `HFT_STORMGUARD_ORDER_RTT_STORM_WINDOW_S` | `60` | 上述幾筆須落在幾秒內 | 配合 count |
 | `HFT_STORMGUARD_ORDER_RTT_STORM_DWELL_S` | `300` | 最後一筆慢單後要安靜幾秒 STORM 才結束 | 越長擺盪越少、停報價越久 |
 | `HFT_RECON_LATCH_RELEASE_AFTER_CLEAN` | `2` | 連續幾次乾淨對帳自動解除 `reconciliation_mismatch` latch | 至少 1 |
-| `HFT_DIAG_TRACE_ENABLED` | `0` | `1` = 啟用事件決策 trace 採樣 | 僅事故期間啟用 |
-| `HFT_DIAG_TRACE_SAMPLE_EVERY` | `100` | 每 N 事件採樣一筆決策 trace | 流量大時可提高 |
-| `HFT_ALPHA_AUDIT_ENABLED` | `0` | `1` = 啟用 Alpha 審計模式（release gate 必須設置） | `release-first-ops-gate` 前必須設為 `1` |
+| `HFT_DIAG_TRACE_ENABLED` | `0` | `1` = 啟用背景決策 trace，關鍵事件不取樣 | 僅事故期間啟用 |
+| `HFT_DIAG_TRACE_SAMPLE_EVERY` | `100` | 每 N 筆非關鍵事件記錄一筆 | 流量大時可提高 |
+| `HFT_DIAG_TRACE_BUFFER_CAPACITY` | `8192` | 背景決策 trace 緩衝筆數，下限 1，無法解析的值使用預設值 | 滿載時丟棄新事件，累計於 `trace_buffer_dropped_total` |
+| `HFT_DIAG_TRACE_CRITICAL_CAPACITY` | `65536` | 關鍵 trace 專用佇列筆數，下限 1，無法解析的值使用預設值 | 滿載時丟棄新事件，累計於 `trace_critical_records_lost_total` |
+| `HFT_FAULT_DETECT_ENABLED` | `1` | 程序內關鍵故障偵測（`observability/fault_detector.py`），只觀測、記錄與告警 | `0` = 停用 |
+| `HFT_FAULT_CHECK_INTERVAL_MS` | `20` | 偵測間隔（毫秒，1 至 60000） | 越大負擔越小、偵測越慢 |
+| `HFT_FAULT_LOOP_STALL_MS` | `50` | event loop 多久沒有回應算停頓（毫秒，1 至 60000） | 加上偵測間隔須低於 100 ms |
+| `HFT_FAULT_EVIDENCE_DIR` | `outputs/fault_detections` | 每次偵測到故障就在這裡的當日 `YYYYMMDD.jsonl` 加一行，重啟後仍留著；單檔 10 MB 為上限 | 空字串、`0` 或 `off` = 不寫檔 |
+| `HFT_ALPHA_AUDIT_ENABLED` | `0` | `1` = 啟用 Alpha 審計模式：gate 與 promotion 稽核列寫入 ClickHouse `audit.*` | `0` = 不寫 |
 | `HFT_FRONT_MONTH_WATCH_S` | `60` | 近月一致性檢查間隔（秒）：行情是否訂到交易所規則的近月、各策略是否在近月；輸出 `front_month_*` gauge（`ops/front_month_watch.py`） | `0` = 停用（`FrontMonthWatchStalled` 會告警） |
 
-**Runbook 參考**: [Section 8 — 時間偏移](../runbooks.md#8-時間偏移--未來時間資料), [incident-diagnostics](../runbooks/incident-diagnostics.md)
+**Runbook 參考**: [quick-reference](../runbooks/quick-reference.md), [incident-diagnostics](../runbooks/incident-diagnostics.md)
 
 ---
 
@@ -364,6 +407,12 @@ Shadow deployment note:
 
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
+| `HFT_AUTO_RECOVERY_ENABLED` | `1` | 啟動時由復原協調器維持 HALT，待委託和部位核對完成才解除啟動限制 | `0`、`false`、`no` 或 `off` 改走人工解除流程，見[重啟復原](../runbooks/halt-recovery.md) |
+| `HFT_AUTO_RECOVERY_QUIESCENCE_MS` | `2000` | 兩次一致且無未結委託的快照至少須相隔的毫秒數 | 下限 100 ms |
+| `HFT_AUTO_RECOVERY_POLL_MS` | `1000` | 復原期間查詢快照的間隔（毫秒） | 下限 10 ms，上限為快照靜止窗口 |
+| `HFT_AUTO_RECOVERY_MAX_WAIT_MS` | `30000` | 單次復原等待快照穩定的時限（毫秒） | 至少 1000 ms，且不得小於快照靜止窗口的兩倍 |
+| `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS` | `60000` | 復原失敗後的重試間隔上限（毫秒） | 從 1000 ms 起逐次加倍，設定下限 1000 ms |
+| `HFT_AUTO_RECOVERY_QUERY_TIMEOUT_MS` | `25000` | 復原時單次查詢的逾時上限（毫秒）；需大於 Shioaji `list_open_orders` 最慢情況（兩個帳戶各 10 s） | 下限 1000 ms |
 | `HFT_STARTUP_RECON_ENABLED` | `1` | `1` = 啟動時與 broker 對帳，差異超過閾值則拒啟 | 維持 `1`；停用僅限 sim |
 | `HFT_STARTUP_RECON_QTY_THRESHOLD` | `10` | 股票部位差異容忍上限（股） | 高頻策略可調低 |
 | `HFT_STARTUP_RECON_FUTURES_QTY_THRESHOLD` | `2` | 期貨部位差異容忍上限（口） | 1 口策略可調至 `1` |
@@ -449,10 +498,10 @@ Slice B 引入 Maker 策略 backtest 的殘餘部位 MtM、佇列校準、成本
 
 | 症狀 | 優先檢查 | Runbook |
 |---|---|---|
-| Feed 停滯 | `HFT_QUOTE_NO_DATA_S`, `HFT_QUOTE_VERSION` | [Section 1](../runbooks.md#1-feed-gap--無行情) |
-| Redis 衝突 | `HFT_FEED_SESSION_OWNER_TTL_S`, `HFT_RUNTIME_INSTANCE_ID` | [Section 12](../runbooks.md#12-redis-session-lease-衝突) |
-| WAL 磁碟滿 | `HFT_ARCHIVE_RETENTION_DAYS`, `HFT_WAL_SIZE_CRITICAL_MB` | [Section 13](../runbooks.md#13-wal-磁碟滿diskpressurelevel--3) |
-| CH INSERT 失敗 | `HFT_INSERT_MAX_RETRIES`, `HFT_INSERT_BASE_DELAY_S` | [Section 4](../runbooks.md#4-clickhouse-memory_limit_exceeded) |
-| Queue 爆滿 | `HFT_RAW_QUEUE_SIZE`, `HFT_RECORDER_QUEUE_SIZE` | [Section 6](../runbooks.md#6-queue-depth-爆增--event-loop-lag) |
-| Supervisor 重啟風暴 | `HFT_TASK_RESTART_BACKOFF_MAX_S` | [Section 9](../runbooks.md#9-service-task-crash-supervisor-restart) |
-| Quote schema 不符 | `HFT_QUOTE_VERSION`, `HFT_QUOTE_VERSION_STRICT` | [Section 14](../runbooks.md#14-quote-schema-不符version-mismatch) |
+| Feed 停滯 | `HFT_QUOTE_NO_DATA_S`, `HFT_QUOTE_VERSION` | [feed-reconnect](../runbooks/feed-reconnect.md) |
+| Redis 衝突 | `HFT_FEED_SESSION_OWNER_TTL_S`, `HFT_RUNTIME_INSTANCE_ID` | [quick-reference](../runbooks/quick-reference.md) |
+| WAL 磁碟滿 | `HFT_ARCHIVE_RETENTION_DAYS`, `HFT_WAL_SIZE_CRITICAL_MB` | [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md) |
+| CH INSERT 失敗 | `HFT_INSERT_MAX_RETRIES`, `HFT_INSERT_BASE_DELAY_S` | [ch-mv-pressure-tuning](../runbooks/ch-mv-pressure-tuning.md) |
+| Queue 爆滿 | `HFT_RAW_QUEUE_SIZE`, `HFT_RECORDER_QUEUE_SIZE` | [quick-reference](../runbooks/quick-reference.md) |
+| Supervisor 重啟風暴 | `HFT_TASK_RESTART_BACKOFF_MAX_S` | [quick-reference](../runbooks/quick-reference.md) |
+| Quote schema 不符 | `HFT_QUOTE_VERSION`, `HFT_QUOTE_VERSION_STRICT` | [quick-reference](../runbooks/quick-reference.md) |

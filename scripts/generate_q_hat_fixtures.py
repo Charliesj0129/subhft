@@ -1,26 +1,25 @@
 """Generate q_hat parquet fixtures for TMFD6 / TXFD6 / TXO (Slice B Task 7).
 
 Pulls 5+ trading days per symbol from ClickHouse, persists each day's events
-as a small parquet under ``tests/fixtures/q_hat_calibration/`` (committed for
-Task 8 reproducibility), and runs the Slice B Task 6 calibration harness
+as a small parquet under ``research/data/q_hat_calibration/`` (git-ignored: it is
+exchange tick data and must not be published), and runs the Slice B Task 6 calibration harness
 against an in-memory ``LocalReplayChSource`` to produce the per-symbol
 ``q_hat`` parquets under ``research/backtest/q_hat_data/``.
 
-Why both fixture sets?
+Why two outputs?
 ----------------------
 - ``research/backtest/q_hat_data/<symbol>_q_hat.parquet`` is the artefact that
   Task 8 wires into ``QueueDepletionFill``. Production replay uses these.
-- ``tests/fixtures/q_hat_calibration/<symbol>_<date>_replay_actual.parquet``
-  contains the raw event arrays the calibration was *derived from*. Committing
-  these lets the Task 8 integration test re-derive the q_hat tables
-  deterministically from committed fixtures alone (no live CK required).
+- ``research/data/q_hat_calibration/<symbol>_<date>_replay_actual.parquet``
+  contains the raw event arrays the calibration was *derived from*. With it,
+  ``make q-hat-check`` re-derives the committed tables without a live CK.
 
-Down-sampling of fixtures
--------------------------
-The committed per-day fixtures keep only the four columns the calibration
+Down-sampling of the raw days
+-----------------------------
+The per-day files keep only the four columns the calibration
 harness reads (``ev``, ``exch_ts``, ``px``, ``qty``). Calibration only depends
-on these; dropping ``local_ts`` / ``order_id`` / ``ival`` / ``fval`` keeps the
-total fixture footprint inside the 50 MB plan budget.
+on these; dropping ``local_ts`` / ``order_id`` / ``ival`` / ``fval`` keeps
+them small.
 
 Invocation
 ----------
@@ -30,10 +29,11 @@ Invocation
 Determinism
 -----------
 The same input fixtures + same harness produce identical outputs. The harness
-is deterministic and contains no randomness, so re-runs against the committed
-fixtures regenerate the same q_hat parquets bit-for-bit (pyarrow ordering
+is deterministic and contains no randomness, so re-runs against the same raw days
+regenerate the same q_hat parquets bit-for-bit (pyarrow ordering
 aside).
 """
+
 from __future__ import annotations
 
 import os
@@ -96,7 +96,7 @@ SYMBOL_DATES: dict[str, list[str]] = {
 
 # Where to write outputs.
 Q_HAT_DIR = _REPO_ROOT / "research" / "backtest" / "q_hat_data"
-FIXTURE_DIR = _REPO_ROOT / "tests" / "fixtures" / "q_hat_calibration"
+FIXTURE_DIR = _REPO_ROOT / "research" / "data" / "q_hat_calibration"
 
 # Calibration columns. The harness only reads these four fields off each row.
 _CALIB_DTYPE = np.dtype(
@@ -113,7 +113,7 @@ def _project_calibration_columns(events: np.ndarray) -> np.ndarray:
     """Return a structured array containing only the calibration columns.
 
     ``calibrate_queue_fill._ingest_day`` reads exactly these fields per row;
-    keeping only them shrinks the committed fixture by ~50%.
+    keeping only them shrinks the file by ~50%.
     """
     out = np.empty(len(events), dtype=_CALIB_DTYPE)
     out["ev"] = events["ev"]
@@ -127,7 +127,7 @@ def _write_fixture_parquet(out_path: Path, events: np.ndarray) -> None:
     """Persist a calibration-column structured array as a small parquet.
 
     Uses ``zstd`` level 9 for ~30% smaller files than snappy on these arrays
-    (probed locally on 2026-05-05). Parquet is the project-standard committed
+    (probed locally on 2026-05-05). Parquet is the project-standard
     fixture format (see ``tests/fixtures/maker_engine_pre_mtm_baseline/``).
     """
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -160,13 +160,13 @@ def _read_fixture_parquet(in_path: Path) -> np.ndarray:
 
 
 class LocalReplayChSource:
-    """``ChDataSourceLike`` adapter over the committed per-day fixtures.
+    """``ChDataSourceLike`` adapter over the local per-day files.
 
     Implements ``load_day(symbol, date) -> np.ndarray`` (Protocol from
     ``research/backtest/calibrate_queue_fill.py``) by reading the parquet
     written by ``_write_fixture_parquet``. This is the source the harness
     uses inside the generator — so the calibration is reproducible from the
-    committed fixtures alone, no live CK access required.
+    local files alone, no live CK access required.
     """
 
     def __init__(self, fixture_dir: Path) -> None:
@@ -201,8 +201,7 @@ def _ck_source_from_env() -> ChDataSource:
     """Build a ChDataSource using the platform's standard env-var conventions.
 
     Honours ``CLICKHOUSE_PASSWORD``; falls back to localhost defaults for the
-    other connection params (Task 1 / scripts/a1_day_decomposition.py
-    precedent).
+    other connection params.
     """
     return ChDataSource(
         ch_host=os.environ.get("CLICKHOUSE_HOST", "localhost"),
@@ -229,13 +228,11 @@ def step1_extract_fixtures(symbols_dates: dict[str, list[str]]) -> None:
             calib_events = _project_calibration_columns(events)
             _write_fixture_parquet(fx_path, calib_events)
             size_mb = fx_path.stat().st_size / 1e6
-            print(
-                f"  rows={len(events):,} -> {fx_path.relative_to(_REPO_ROOT)} ({size_mb:.2f} MB)"
-            )
+            print(f"  rows={len(events):,} -> {fx_path.relative_to(_REPO_ROOT)} ({size_mb:.2f} MB)")
 
 
 def step2_run_calibration(symbols_dates: dict[str, list[str]]) -> None:
-    """Run the harness against the committed fixtures and write q_hat parquets."""
+    """Run the harness against the local raw days and write q_hat parquets."""
     src = LocalReplayChSource(FIXTURE_DIR)
     print()
     print("=== Calibration summary ===")
@@ -246,7 +243,7 @@ def step2_run_calibration(symbols_dates: dict[str, list[str]]) -> None:
 
 
 def step3_report_total_size() -> None:
-    """Print the total committed-fixture footprint so the commit body is auditable."""
+    """Print the size of the raw days and the tables."""
     total = 0
     counts = {"q_hat": 0, "fixtures": 0}
     for p in Q_HAT_DIR.glob("*.parquet"):
@@ -257,7 +254,7 @@ def step3_report_total_size() -> None:
         counts["fixtures"] += 1
     print()
     print(
-        f"=== Total committed fixture footprint: {total / 1e6:.2f} MB "
+        f"=== Total footprint: {total / 1e6:.2f} MB "
         f"({counts['q_hat']} q_hat parquets + {counts['fixtures']} per-day fixtures) ==="
     )
 

@@ -116,8 +116,10 @@ def test_first_read_is_not_reused(tmp_path: Path) -> None:
         "holdout_key": "k1",
         "prior_reads": 0,
         "prior_reads_any_alpha": 0,
+        "prior_reruns": 0,
         "prior_run_ids": [],
         "reused": False,
+        "repeat_of_recorded_read": None,
     }
 
 

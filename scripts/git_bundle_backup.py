@@ -3,8 +3,7 @@
 Why: pushing is a per-operation human approval, so new local commits sit on a
 single disk between approved pushes. A dated `git bundle` written to a second
 location outside the repository covers that window without touching any
-remote. Institutionalization point #11
-(docs/superpowers/specs/2026-07-10-agent-system-institutionalization-design.md).
+remote. Institutionalization point #11.
 
 Fail-closed rules (refuse rather than guess):
   - the destination is REQUIRED and must already exist — never silently created;
@@ -16,7 +15,7 @@ Fail-closed rules (refuse rather than guess):
 A bundle contains full repository history. Choose destinations accordingly:
 a disk Charlie controls, never a shared/synced/public location. The first
 real run requires Charlie's one-time destination approval — record each run
-(date + destination + bundle name) in `.agent/memory/current-risks.md`.
+(date + destination + bundle name) in the operations log.
 """
 
 from __future__ import annotations
@@ -104,7 +103,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(f"OK: created and verified {bundle} (all refs, covers HEAD)")
-    print("Record this run (date + destination + bundle name) in .agent/memory/current-risks.md")
+    print("Record this run (date + destination + bundle name) in the operations log.")
     return 0
 
 

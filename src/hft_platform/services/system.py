@@ -28,7 +28,10 @@ from hft_platform.ops.evidence import get_shared_autonomy_evidence_writer
 from hft_platform.ops.flatten_gate import FlattenGate, FlattenStatus
 from hft_platform.ops.manual_rearm import ManualRearmGate
 from hft_platform.ops.platform_degrade import get_shared_platform_degrade_controller
+from hft_platform.order.broker_worker import DEFAULT_CLOSE_TIMEOUT_NS
 from hft_platform.risk import daily_loss_state, kill_switch, manual_latches
+from hft_platform.risk.admission import MODE_ENFORCE, SharedAdmission, pending_ledger_mode
+from hft_platform.risk.admission_journal import AdmissionJournal
 from hft_platform.risk.expiry import DEFAULT_EXPIRY_CUTOFF_MINUTE
 from hft_platform.risk.loss_exit import TRIGGER_KILL_SWITCH, LossExitController, OpenPosition, is_platform_exit
 from hft_platform.risk.storm_guard import StormGuardState
@@ -40,6 +43,18 @@ from hft_platform.utils import jsonfast
 from hft_platform.utils.logging import configure_logging
 
 logger = get_logger("system")
+
+_BROKER_POOL_CLOSE_TIMEOUT_NS = DEFAULT_CLOSE_TIMEOUT_NS
+"""How long shutdown lets the broker call pool finish the calls it admitted (in the SDK or queued behind one)
+before it rejects the unstarted rest with an outcome; the same bound the pool's own default carries."""
+
+_BROKER_POOL_SETTLE_TIMEOUT_S = 5.0
+"""How long shutdown waits for the adapter's detached safety dispatches (the CANCEL and FORCE_FLAT commands
+`drain_and_cancel` hands to background tasks) to reach the pool before the pool stops taking calls."""
+
+# Where the recorder bridge starts reading the bus: before the first event, to capture all of them. The bus is
+# told the same position at startup (reserve_consumer) so the consumed-slot release cannot pass it first.
+_RECORDER_BRIDGE_START_CURSOR = -1
 
 
 def _payload_field(payload: Any, key: str) -> Any:
@@ -111,6 +126,44 @@ _STATE_NOT_SUPPLIED: Any = object()
 DEFAULT_MTM_INCOMPLETE_REPEAT_TICKS = 3600
 
 
+def _admission_journal(system: "HFTSystem") -> AdmissionJournal | None:
+    owner = getattr(system.risk_engine, "admission", None)
+    participants: tuple[object, ...] = (system.order_adapter, system.exec_service)
+    if system.gateway_service is not None:
+        participants += (system.gateway_service,)
+    if not isinstance(owner, SharedAdmission):
+        if pending_ledger_mode() == MODE_ENFORCE or any(
+            isinstance(getattr(service, "_admission", None), SharedAdmission) for service in participants
+        ):
+            raise RuntimeError("pending admission missing risk owner")
+        return None
+    journal = owner.durable_journal
+    if journal is None or any(getattr(service, "_admission", None) is not owner for service in participants):
+        raise RuntimeError("pending admission requires one journalled owner across risk, gateway, order and execution")
+    return journal
+
+
+async def _boot_order_token_epoch(order_adapter: Any) -> bool:
+    """Persist the broker order-token epoch before the order path starts.
+
+    The adapter increments and fsyncs the epoch once; every token of this process is built
+    on it, so a token cannot repeat one an earlier process sent. When the epoch cannot be
+    persisted the adapter refuses NEW and FORCE_FLAT orders and keeps CANCEL and AMEND
+    open; this logs that state once at startup. A restart retries.
+    """
+    boot = getattr(order_adapter, "boot_order_token_epoch", None)
+    if not callable(boot):
+        return True
+    ready = await asyncio.to_thread(boot)
+    if ready is False:
+        logger.critical(
+            "order_token_epoch_unavailable",
+            detail="order tokens are refused until a restart persists a new epoch",
+        )
+        return False
+    return True
+
+
 def _mtm_repeat_ticks_from_env() -> int:
     """Read ``HFT_MTM_INCOMPLETE_REPEAT_TICKS``; ``<= 0`` means edges only.
 
@@ -130,6 +183,115 @@ def _mtm_repeat_ticks_from_env() -> int:
         )
         return DEFAULT_MTM_INCOMPLETE_REPEAT_TICKS
     return max(0, value)
+
+
+def _reduced_on_the_same_side(initial: int, remaining: int) -> bool:
+    """A partial flatten: smaller and still on the same side. A position that crossed over was not flattened."""
+    return abs(remaining) < abs(initial) and (remaining > 0) == (initial > 0)
+
+
+def _start_fault_detector(system: Any) -> None:
+    """Start the observe-only critical fault detector; a failure here never stops the engine."""
+    system._fault_detector = None
+    try:
+        from hft_platform.observability.fault_detector import build_fault_detector
+
+        detector = build_fault_detector(system, asyncio.get_running_loop())
+        if detector is not None:
+            detector.start()
+            system._fault_detector = detector
+    except Exception as exc:
+        logger.error("critical_fault_detector_unavailable", error_type=type(exc).__name__, error=str(exc))
+
+
+def _stop_fault_detector(system: Any) -> None:
+    detector = getattr(system, "_fault_detector", None)
+    if detector is not None:
+        detector.stop()
+
+
+def _bind_hotpath_recovery(system: Any) -> None:
+    """Couple an enforcing hot path to automatic recovery; a shadow hot path is a pure observer and is never bound."""
+    from hft_platform.hotpath.assembly import MODE_ENFORCE
+
+    hotpath = getattr(system, "hotpath_assembly", None)
+    if hotpath is None or getattr(hotpath, "mode", None) != MODE_ENFORCE:
+        return
+    system.auto_recovery._hotpath = hotpath
+    hotpath.bind_recovery(system.auto_recovery)
+
+
+def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
+    """Boot into HALT under the boot-recovery hold when automatic restart recovery is on.
+
+    Runs before the order session logs in and before any order service
+    starts, so nothing can dispatch a NEW order ahead of the hold. Sets
+    ``startup_verifier.broker_is_truth`` so a checkpoint/broker quantity
+    mismatch is restored at the broker quantity instead of latching the
+    kill switch, and marks the store unverified: no checkpoint is written
+    until the coordinator arms. ``HFT_AUTO_RECOVERY_ENABLED=0`` restores the
+    legacy latch-and-operator path.
+    """
+    from hft_platform.execution.auto_recovery import (
+        AutoRecoveryConfig,
+        AutoRecoveryCoordinator,
+        auto_recovery_enabled,
+    )
+
+    if not auto_recovery_enabled():
+        logger.warning("auto_recovery_disabled_legacy_recovery_latch_in_force")
+        return False
+    if getattr(system, "storm_guard", None) is None:
+        logger.critical("auto_recovery_unavailable_without_storm_guard")
+        return False
+    system._auto_recovery_pending = True
+    verifier = getattr(system, "startup_verifier", None)
+    if verifier is not None:
+        verifier.broker_is_truth = True
+    runner = getattr(system, "strategy_runner", None)
+    raw_exec_queue = getattr(system, "raw_exec_queue", None)
+    system.auto_recovery = AutoRecoveryCoordinator(
+        client=system.order_client,
+        position_store=system.position_store,
+        storm_guard=system.storm_guard,
+        order_mode=order_mode,
+        account_id=str(getattr(system.registry, "account_id", "") or getattr(system.registry, "broker_id", "") or ""),
+        config=AutoRecoveryConfig.from_env(),
+        exec_backlog=(raw_exec_queue.qsize if raw_exec_queue is not None else None),
+        strategies=(lambda: list(getattr(runner, "strategies", None) or [])),
+        on_armed=lambda: _on_auto_recovery_armed(system),
+    )
+    _bind_hotpath_recovery(system)
+    system.auto_recovery.engage()
+    binder = getattr(getattr(system, "order_adapter", None), "set_restart_recovery", None)
+    if callable(binder):
+        binder(system.auto_recovery)
+    return True
+
+
+def _start_auto_recovery(system: Any) -> None:
+    """Run the coordinator beside the order path; it retries until it arms.
+
+    Started after exec_router so fills for orders found at restart are
+    applied (and recorded) before the store is compared with the broker.
+    The coordinator never raises out of ``run``: every failure keeps HALT
+    and is retried with backoff.
+    """
+    coordinator = system.auto_recovery
+    if coordinator is None:
+        return
+    logger.info("checkpoint_writer_deferred_until_auto_recovery_arms")
+    system._start_service("auto_recovery", coordinator.run())
+
+
+def _on_auto_recovery_armed(system: Any) -> None:
+    """The store now matches the broker: persist it from here on."""
+    system._auto_recovery_pending = False
+    if system._recovery_halted:
+        return
+    if os.getenv("HFT_CHECKPOINT_ENABLED", "1") == "1" and system.checkpoint_writer and system.running:
+        if "checkpoint_writer" not in system.tasks:
+            system._start_service("checkpoint_writer", system.checkpoint_writer.run())
 
 
 class HFTSystem:
@@ -570,7 +732,7 @@ class HFTSystem:
             remaining.setdefault(sym, net.get(sym, 0))
         if (remaining or unacked) and timebase.now_ns() < self._operator_flatten_deadline_ns:
             return
-        partial = sorted(sym for sym, qty in remaining.items() if abs(qty) < abs(initial[sym]))
+        partial = sorted(sym for sym, qty in remaining.items() if _reduced_on_the_same_side(initial[sym], qty))
         failed = sorted(sym for sym in remaining if sym not in partial)
         request_id = self._operator_flatten_request_id
         if unacked:
@@ -789,6 +951,7 @@ class HFTSystem:
         # container restart policy recovers a spinning/hung loop). Constructed
         # and started in run(); referenced by stop_async() for clean teardown.
         self._loop_watchdog: LoopStallWatchdog | None = None
+        self._fault_detector: Any = None
         self._recorder_seen_tick = False
         self._recorder_seen_bidask = False
         self._md_record_direct = os.getenv("HFT_MD_RECORD_DIRECT", "1").lower() not in {"0", "false", "no", "off"}
@@ -797,6 +960,7 @@ class HFTSystem:
 
         self.bootstrapper = SystemBootstrapper(self.settings)
         self.registry = self.bootstrapper.build()
+        self.hotpath_assembly: Any = getattr(self.bootstrapper, "hotpath_assembly", None)
         self.order_mode = resolve_order_mode()
 
         self.bus = self.registry.bus
@@ -898,6 +1062,8 @@ class HFTSystem:
         # Everything that writes the checkpoint reads it: on that path the store
         # is empty by construction, so any write replaces the evidence with zeros.
         self._recovery_halted: bool = False
+        self._auto_recovery_pending: bool = False
+        self.auto_recovery: Any = None
         self._drift_burst_symbol = ""
         self._mtm_calculator = None
         # See the class-level declarations; only the configured interval needs
@@ -1049,6 +1215,7 @@ class HFTSystem:
             manual_rearm_required=False,
         )
 
+        journal: AdmissionJournal | None = None
         try:
             # Keep liveness observable while broker login or recovery blocks.
             self._start_service("health_server", self.health_server.run())
@@ -1058,6 +1225,8 @@ class HFTSystem:
                 order_mode = resolve_order_mode()
                 self.order_mode = order_mode
             orders_enabled = order_mode != "disabled"
+            MetricsRegistry.get().order_path_enabled.set(1 if orders_enabled else 0)
+            auto_recovery_on = orders_enabled and _engage_auto_recovery(self, order_mode)
 
             # Login order_client (separate Shioaji session for execution).
             # md_client logs in via MarketDataService._connect_sequence(), but
@@ -1117,6 +1286,11 @@ class HFTSystem:
             # Save bus cursor BEFORE MarketDataService starts publishing events.
             # StrategyRunner will replay from this cursor to avoid missing startup-window events.
             pre_md_cursor = self.bus.cursor
+            # recorder_bridge joins the bus later, after awaits, and reads from the start of the ring. Pin the
+            # ring for it before md can publish: otherwise the strategy runner's consumption moves the consumed-
+            # slot release past the bridge, which would then join behind it and lose the startup events.
+            if not (self._md_record_direct and self._fill_record_direct and self._order_record_direct):
+                self.bus.reserve_consumer("recorder_bridge", _RECORDER_BRIDGE_START_CURSOR)
             self._start_service("md", self.md_service.run())
             # C3: Position recovery MUST complete before exec_router so that
             # exec_router does not apply startup-window fills on top of a
@@ -1126,15 +1300,23 @@ class HFTSystem:
             # only after the canonical baseline is loaded.
             if orders_enabled and os.getenv("HFT_STARTUP_RECON_ENABLED", "1") == "1" and self.startup_verifier:
                 self._bind_checkpoint_identity()
+                self.position_store._recovery_broker_alias = self.registry.broker_id or ""
                 try:
                     recovery = await self.startup_verifier.recover(
                         account_id=self.registry.account_id or self.registry.broker_id,
                     )
-                    if recovery.halted:
+                    if recovery.halted and not auto_recovery_on:
                         self._on_startup_recovery_halt(
                             reason=f"startup_position_recovery:{recovery.source}",
                             source=recovery.source,
                             mismatches=recovery.mismatches,
+                        )
+                    elif recovery.halted:
+                        logger.warning(
+                            "startup_recovery_unresolved_deferred_to_auto_recovery",
+                            source=recovery.source,
+                            mismatches=recovery.mismatches,
+                            consequence="boot HALT held until the store is seeded from broker truth",
                         )
                     logger.info(
                         "Position recovery complete",
@@ -1143,12 +1325,19 @@ class HFTSystem:
                         corrected=recovery.auto_corrected,
                     )
                 except Exception as exc:
-                    self._on_startup_recovery_halt(
-                        reason="startup_position_recovery_failed",
-                        source="exception",
-                        mismatches=[],
-                        error=str(exc),
-                    )
+                    if auto_recovery_on:
+                        logger.error(
+                            "startup_recovery_failed_deferred_to_auto_recovery",
+                            error=str(exc),
+                            consequence="boot HALT held until the store is seeded from broker truth",
+                        )
+                    else:
+                        self._on_startup_recovery_halt(
+                            reason="startup_position_recovery_failed",
+                            source="exception",
+                            mismatches=[],
+                            error=str(exc),
+                        )
 
             if (
                 orders_enabled
@@ -1169,6 +1358,10 @@ class HFTSystem:
                     logger.warning("Startup fill reconciliation failed", error=str(exc))
 
             if orders_enabled:
+                journal = _admission_journal(self)
+                if journal is not None:
+                    await journal.start()
+                await _boot_order_token_epoch(self.order_adapter)
                 self._start_service("exec_router", self.exec_service.run())
                 # CE-M2: start GatewayService when enabled; otherwise start RiskEngine standalone
                 if self.gateway_service is not None:
@@ -1194,7 +1387,11 @@ class HFTSystem:
                         "checkpoint_writer_suppressed_after_recovery_halt",
                         consequence="the checkpoint is preserved exactly as recovery found it",
                     )
-                elif os.getenv("HFT_CHECKPOINT_ENABLED", "1") == "1" and self.checkpoint_writer:
+                elif (
+                    os.getenv("HFT_CHECKPOINT_ENABLED", "1") == "1"
+                    and self.checkpoint_writer
+                    and not self._auto_recovery_pending
+                ):
                     self._start_service("checkpoint_writer", self.checkpoint_writer.run())
 
                 self._start_service("recon", self.recon_service.run())
@@ -1206,8 +1403,14 @@ class HFTSystem:
                     and self.strategy_runner._rejection_queue is not None
                 ):
                     self._start_service("rejection_consumer", self.strategy_runner._run_rejection_consumer())
+                if auto_recovery_on:
+                    _start_auto_recovery(self)
             else:
                 logger.info("quote_only_service_plane_active", services=["health_server", "recorder", "md"])
+
+            _hotpath = getattr(self, "hotpath_assembly", None)
+            if _hotpath is not None:
+                _hotpath.start()
 
             # Start AuditWriter flush tasks (singleton, lazy-created by RiskEngine/StormGuard)
             try:
@@ -1299,6 +1502,7 @@ class HFTSystem:
             # it is a measurement, and a measurement dying must never HALT the
             # platform. It is cancelled with the rest of self.tasks on shutdown.
             self._start_service("loop_probe", self._probe_event_loop_lag())
+            _start_fault_detector(self)
 
             # Start Monitor/Supervisor Loop
             await self._supervise()
@@ -1311,7 +1515,11 @@ class HFTSystem:
                 logger.info("GC re-enabled after trading session")
             # Use stop_async() for ordered shutdown: bridge → recorder drain → tasks.
             # The sync stop() skips the recorder drain path, risking data loss.
-            await self.stop_async()
+            try:
+                await self.stop_async()
+            finally:
+                if journal is not None:
+                    await asyncio.to_thread(journal.close)
 
     def _bind_checkpoint_identity(self) -> bool:
         """Name the logged-in account in the checkpoint identity, before recovery reads it.
@@ -1472,6 +1680,8 @@ class HFTSystem:
         """
         if self._recovery_halted or self._halt_checkpoint_written:
             return
+        if getattr(self, "_auto_recovery_pending", False):
+            return
         if self.checkpoint_writer is None:
             return
         self._halt_checkpoint_written = True
@@ -1492,6 +1702,12 @@ class HFTSystem:
             logger.critical(
                 "final_checkpoint_skipped_after_recovery_halt",
                 consequence="checkpoint left exactly as recovery found it",
+            )
+            return
+        if getattr(self, "_auto_recovery_pending", False):
+            logger.warning(
+                "final_checkpoint_skipped_before_auto_recovery_armed",
+                consequence="the store was never confirmed against the broker; the checkpoint is left as found",
             )
             return
         if self.checkpoint_writer is None:
@@ -1535,6 +1751,68 @@ class HFTSystem:
                 logger.info("Broker client closed", client=client_name)
             except Exception as exc:
                 logger.warning("Broker logout failed", client=client_name, error=str(exc))
+
+    def _close_order_broker_pool(self) -> None:
+        """Close the order adapter's broker call pool; blocks up to ``_BROKER_POOL_CLOSE_TIMEOUT_NS``.
+
+        Runs after order intake has stopped and before any broker session is logged out, so that a call the
+        pool admitted is not cut off by the logout and a call it never started is answered (``BrokerPoolClosed``
+        reaches its waiter) instead of dropped. A failure here is logged and never blocks the logout: an
+        unclosed pool only costs daemon worker threads, an unclosed session costs a broker login slot.
+        Call it off the event loop (``asyncio.to_thread``): the rejected calls are delivered through
+        ``loop.call_soon_threadsafe``, which needs the loop free to run them.
+        """
+        close = getattr(getattr(self, "order_adapter", None), "close_broker_pool", None)
+        if close is None:
+            return
+        try:
+            report = close(_BROKER_POOL_CLOSE_TIMEOUT_NS)
+        except Exception as exc:
+            logger.critical("broker_pool_close_failed", error=str(exc))
+            return
+        if report.still_running:
+            logger.critical(
+                "broker_pool_closed_with_calls_still_running",
+                rejected=report.rejected,
+                still_running=report.still_running,
+            )
+        else:
+            logger.info("broker_pool_closed", rejected=report.rejected)
+
+    def _stop_hotpath_sync(self) -> None:
+        """Stop the hot path in order: command consumer, kernel, journal close. Blocking; never raises.
+
+        Runs before the order broker pool closes and before any broker logout, so no hot-path thread can
+        outlive the broker session. A thread that does not stop is logged critical.
+        """
+        assembly = getattr(self, "hotpath_assembly", None)
+        if assembly is None:
+            return
+        try:
+            assembly.stop()
+        except Exception as exc:
+            logger.critical("hotpath_stop_failed", error=str(exc))
+
+    async def _stop_hotpath(self) -> None:
+        """Async wrapper of _stop_hotpath_sync: the thread joins run off the event loop."""
+        if getattr(self, "hotpath_assembly", None) is None:
+            return
+        await asyncio.to_thread(self._stop_hotpath_sync)
+
+    async def _settle_and_close_order_broker_pool(self) -> None:
+        """Let queued safety dispatches reach the broker pool, then close it off the loop.
+
+        ``drain_and_cancel`` starts the CANCEL and FORCE_FLAT commands it finds as background tasks and returns
+        without awaiting them; closing the pool before they submit would refuse the very cancels shutdown
+        wants attempted. They are awaited (bounded, not cancelled) first.
+        """
+        tasks = getattr(getattr(self, "order_adapter", None), "_background_tasks", None) or ()
+        pending = [task for task in tuple(tasks) if not task.done()]
+        if pending:
+            _done, still_pending = await asyncio.wait(pending, timeout=_BROKER_POOL_SETTLE_TIMEOUT_S)
+            if still_pending:
+                logger.warning("broker_safety_dispatch_unsettled_at_shutdown", count=len(still_pending))
+        await asyncio.to_thread(self._close_order_broker_pool)
 
     def _on_sighup(self) -> None:
         """Handle SIGHUP: reload risk config."""
@@ -1868,10 +2146,11 @@ class HFTSystem:
             from hft_platform.execution.fill_dlq import get_orphaned_fill_dlq
 
             dlq = get_orphaned_fill_dlq()
-            dlq_count = dlq.count
-            dlq.drain()
-            results["fill_dlq"] = f"drained {dlq_count} entries"
-            logger.info("graceful_reset: fill DLQ drained", count=dlq_count)
+            drained = dlq.drain()
+            held = dlq.pending_reconciliation_count
+            results["fill_dlq"] = f"drained {len(drained)} entries"
+            results["fill_dlq_held"] = f"{held} held for reconciliation"
+            logger.info("graceful_reset: fill DLQ drained", count=len(drained), held=held)
         except Exception as exc:
             results["fill_dlq"] = f"error: {exc}"
 
@@ -2361,16 +2640,22 @@ class HFTSystem:
                 ),
             )
 
-        # Periodic gen-0 GC: collect short-lived cyclic refs even when full GC is disabled.
-        # Gen-0 is typically <1ms and safe to run at supervisor frequency.
-        _gc_gen0_interval = max(1, int(os.getenv("HFT_GC_GEN0_INTERVAL_TICKS", "10")))
+        # Drain young objects every tick: batching ten seconds of allocations
+        # creates a larger indivisible pause. Explicit overrides stay supported.
+        _gc_gen0_interval = max(1, int(os.getenv("HFT_GC_GEN0_INTERVAL_TICKS", "1")))
         _gc_gen0_tick = 0
-        _gc_gen0_enabled = os.getenv("HFT_GC_DISABLE_TRADING", "0").strip().lower() in {
+        _gc_enabled = os.getenv("HFT_GC_DISABLE_TRADING", "0").strip().lower() in {
             "1",
             "true",
             "yes",
             "on",
-        } and os.getenv("HFT_GC_GEN0_PERIODIC", "1").strip().lower() not in {"0", "false", "no", "off"}
+        }
+        _gc_gen0_enabled = _gc_enabled and os.getenv("HFT_GC_GEN0_PERIODIC", "1").strip().lower() not in {
+            "0",
+            "false",
+            "no",
+            "off",
+        }
         # Periodic gen-2 GC: reclaim long-lived cyclic refs (structlog, asyncio internals).
         #
         # The default used to be 300 ticks (~5 min), justified by "typically
@@ -2383,13 +2668,19 @@ class HFTSystem:
         # excursions above 50 ms per hour — so this is the largest identified
         # contributor to the tail, roughly two thirds of it, not all of it.
         #
-        # ``gc.collect()`` holds the GIL, so this cannot be moved to an executor;
-        # frequency is the only lever that does not change what gets reclaimed.
-        # Hourly still yields 24 collections a day, which is ample for the
-        # gen-1/gen-2 accumulation this exists to bound under ``gc.disable()``.
+        # ``gc.collect()`` holds the GIL, so an executor cannot remove the stall.
+        # Retain full old-generation reclamation even if young GC is switched
+        # off. Do not freeze the mutable startup graph: orphaned frozen cycles
+        # would survive these hourly collections forever. Re-freezing runtime
+        # survivors would progressively hide more cycles; unfreezing restores
+        # the full-heap pause. Gen1 cannot replace a full collection either.
         _gc_gen2_interval = max(60, int(os.getenv("HFT_GC_GEN2_INTERVAL_TICKS", "3600")))
         _gc_gen2_tick = 0
-        _gc_gen2_enabled = _gc_gen0_enabled  # same gate as gen-0
+        _gc_histograms = (
+            {generation: metrics.pipeline_latency_ns.labels(stage=f"gc_gen{generation}") for generation in (0, 2)}
+            if _gc_enabled
+            else {}
+        )  # Bind children at zero before the loop; no series is created by a collection.
 
         while self.running:
             await asyncio.sleep(interval_s)  # 1Hz Tick
@@ -2872,28 +3163,31 @@ class HFTSystem:
                 self._halt_checkpoint_written = False
                 self._halt_episode_start_mono = None
 
-            # Periodic gen-0 GC: reclaim cyclic refs from framework objects
-            # (structlog, Prometheus, asyncio internals) without full GC pause.
+            # At most one collection per tick: gen2 already includes gen0/1.
+            # Never stack a young scan immediately before a full scan.
+            _gc_generation = -1
+            if _gc_enabled:
+                _gc_gen2_tick += 1
+                if _gc_gen2_tick >= _gc_gen2_interval:
+                    _gc_gen2_tick = 0
+                    _gc_generation = 2
             if _gc_gen0_enabled:
                 _gc_gen0_tick += 1
                 if _gc_gen0_tick >= _gc_gen0_interval:
                     _gc_gen0_tick = 0
-                    gc.collect(0)
-            # Periodic gen-2 GC: reclaim long-lived cyclic refs that gen-0 cannot reach.
-            # Without this, 24/7 operation with gc.disable() leaks gen-1/gen-2 objects.
-            if _gc_gen2_enabled:
-                _gc_gen2_tick += 1
-                if _gc_gen2_tick >= _gc_gen2_interval:
-                    _gc_gen2_tick = 0
-                    _gc2_start = loop.time()
-                    _gc2_collected = gc.collect(2)
-                    _gc2_ms = (loop.time() - _gc2_start) * 1000.0
-                    if _gc2_ms > 5.0 or _gc2_collected > 100:
-                        logger.info(
-                            "gc_gen2_periodic",
-                            collected=_gc2_collected,
-                            duration_ms=round(_gc2_ms, 2),
-                        )
+                    if _gc_generation != 2:
+                        _gc_generation = 0
+            if _gc_generation >= 0:
+                _gc_start_ns = time.perf_counter_ns()
+                _gc_collected = gc.collect(_gc_generation)
+                _gc_duration_ns = time.perf_counter_ns() - _gc_start_ns
+                _gc_histograms[_gc_generation].observe(_gc_duration_ns)
+                _gc_log = logger.info if _gc_duration_ns > 5_000_000 or _gc_collected > 100 else logger.debug
+                _gc_log(
+                    f"gc_gen{_gc_generation}_periodic",
+                    collected=_gc_collected,
+                    duration_ms=round(_gc_duration_ns / 1_000_000, 3),
+                )
 
             # Last statement of the tick body: how long this loop's own work
             # took. Everything above ran between ``now_tick`` and here, so the
@@ -2973,6 +3267,7 @@ class HFTSystem:
     async def stop_async(self):
         """Async stop with proper task cleanup."""
         self.running = False
+        _stop_fault_detector(self)
         # Stop the stall watchdog first so an intentional, possibly slow
         # shutdown drain below is never mistaken for a loop stall and killed.
         _watchdog = getattr(self, "_loop_watchdog", None)
@@ -2982,6 +3277,9 @@ class HFTSystem:
         self.exec_service.running = False
         self.risk_engine.running = False
         self.recon_service.running = False
+        _recovery = getattr(self, "auto_recovery", None)
+        if _recovery is not None:
+            _recovery.stop()
 
         # Drain RingBufferBus before stopping StrategyRunner consumer so that
         # events already published but not yet processed are not lost.
@@ -3044,7 +3342,7 @@ class HFTSystem:
             # the final synchronous write is not contending with it for the
             # persist lock while the loop is on its way down.
             await self.exec_service.flush_fill_dedup()
-            self.exec_service.persist_fill_dedup()
+            await asyncio.to_thread(self.exec_service.persist_fill_dedup)
         except Exception as exc:
             logger.warning("fill_dedup_persist_failed_shutdown", error=str(exc))
 
@@ -3059,6 +3357,8 @@ class HFTSystem:
         except Exception as exc:
             logger.warning("fill_dlq_persist_failed_shutdown", error=str(exc))
 
+        await self._stop_hotpath()
+
         # H1: Drain in-flight orders and checkpoint positions before shutdown
         try:
             await asyncio.wait_for(self.order_adapter.drain_and_cancel(), timeout=10.0)
@@ -3066,6 +3366,11 @@ class HFTSystem:
             logger.warning("Order drain timeout during shutdown")
         except Exception as exc:
             logger.warning("Order drain failed during shutdown", error=str(exc))
+
+        try:
+            await self._settle_and_close_order_broker_pool()
+        except Exception as exc:
+            logger.warning("broker_pool_close_failed_shutdown", error=str(exc))
 
         # Persist order_id_map for restart-safe strategy resolution
         try:
@@ -3167,11 +3472,16 @@ class HFTSystem:
             reason="system_stop",
             manual_rearm_required=False,
         )
+        from hft_platform.diagnostics.trace import stop_trace_sampler
+
+        if not await stop_trace_sampler():
+            logger.error("decision_trace_shutdown_incomplete")
         logger.info("System stopped and tasks cleaned up")
 
     def stop(self):
         """Synchronous stop (schedules async cleanup if loop is running)."""
         self.running = False
+        _stop_fault_detector(self)
         _watchdog = getattr(self, "_loop_watchdog", None)
         if _watchdog is not None:
             _watchdog.stop()
@@ -3208,6 +3518,8 @@ class HFTSystem:
             # Flush recorder data before teardown to prevent silent data loss
             # (INFRA-015). Use a temporary event loop for async drain.
             self._sync_drain_recorder()
+            self._stop_hotpath_sync()
+            self._close_order_broker_pool()
             for cn in ("md_client", "order_client"):
                 self._close_broker_client(cn)
             self._teardown_bootstrap()
@@ -3475,12 +3787,14 @@ class HFTSystem:
                 reason="all_direct_recording_enabled",
             )
             return
-        # Start from -1 to capture first event
+        # Start from the beginning to capture the first event
         batch_size = int(os.getenv("HFT_BUS_BATCH_SIZE", "0") or "0")
         consumer = (
-            self.bus.consume_batch(batch_size, start_cursor=-1, consumer_name="recorder_bridge")
+            self.bus.consume_batch(
+                batch_size, start_cursor=_RECORDER_BRIDGE_START_CURSOR, consumer_name="recorder_bridge"
+            )
             if batch_size > 1
-            else self.bus.consume(start_cursor=-1, consumer_name="recorder_bridge")
+            else self.bus.consume(start_cursor=_RECORDER_BRIDGE_START_CURSOR, consumer_name="recorder_bridge")
         )
         from hft_platform.contracts.execution import FillEvent, OrderEvent
         from hft_platform.events import BidAskEvent, TickEvent

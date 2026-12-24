@@ -1,0 +1,45 @@
+{
+  "config": {
+    "days": [
+      "mon",
+      "tue",
+      "wed",
+      "thu",
+      "fri"
+    ],
+    "hours": "08:30-13:35",
+    "hours_2": "14:55-05:05",
+    "timezone": "Asia/Taipei"
+  },
+  "instants": [
+    {
+      "local": "2026-09-18T23:00:00",
+      "label": "Fri 23:00"
+    },
+    {
+      "local": "2026-09-19T00:00:00",
+      "label": "Sat 00:00"
+    },
+    {
+      "local": "2026-09-19T02:30:00",
+      "label": "Sat 02:30"
+    },
+    {
+      "local": "2026-09-19T04:59:00",
+      "label": "Sat 04:59"
+    },
+    {
+      "local": "2026-09-19T05:30:00",
+      "label": "Sat 05:30"
+    },
+    {
+      "local": "2026-09-16T02:30:00",
+      "label": "Wed 02:30"
+    }
+  ],
+  "night_tail_instants": [
+    "Sat 00:00",
+    "Sat 02:30",
+    "Sat 04:59"
+  ]
+}

@@ -108,8 +108,6 @@ class MonitorLivePublisher:
         self._last_heartbeat = 0.0
         self._published = 0
         self._serialize_errors = 0
-        # Per-symbol throttle (0 = off). The dict is created once; it holds one
-        # int per subscribed symbol, like ``_latest_keys`` / ``_ring_keys``.
         self._skipped = 0
         self._min_interval_ns = max(0, int(min_interval_ms)) * 1_000_000
         self._clock_ns = clock_ns
@@ -171,7 +169,6 @@ class MonitorLivePublisher:
         symbol = str(payload.get("symbol", ""))
         if not symbol:
             return
-        # Per-symbol throttle: decided before any copy or serialization.
         interval_ns = self._min_interval_ns
         now_ns = 0
         if interval_ns:

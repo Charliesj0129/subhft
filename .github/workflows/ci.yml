@@ -34,6 +34,13 @@ permissions:
   contents: read
   pull-requests: read
 
+# GitHub's default for a step with no shell is `bash -e {0}`, which has no pipefail: in
+# `a | b` a failing `a` is invisible. scripts/check_workflow_pipefail.py (make
+# workflow-pipefail-check) rejects any run step that pipes without pipefail.
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+
 env:
   PYTHONPATH: src
   PYTHON_VERSION: "3.12"
@@ -112,7 +119,7 @@ jobs:
 
       - name: Detect worktree artifacts
         run: |
-          if find .claude/worktrees/ -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1 | grep -q .; then
+          if [ -n "$(find .claude/worktrees/ -mindepth 1 -maxdepth 1 -type d 2>/dev/null)" ]; then
             echo "::error::Worktree directories found in .claude/worktrees/ — clean up before merge"
             exit 1
           fi
@@ -138,56 +145,19 @@ jobs:
       - name: Guard env vars reference coverage
         run: make env-vars-guard
 
+      - name: Agent harness gate (agent docs, hooks, gate registry)
+        run: make harness-check
+
       - name: Docs contract report (report mode, never fails the build)
         run: make docs-contract-check
         continue-on-error: true
-
-      - name: Enforce TODO/ROADMAP delivery governance
-        run: make roadmap-delivery-check
 
       - name: Dead config and dead metrics reports (report mode, never fails the build)
         run: make dead-config-scan dead-metrics-scan
         continue-on-error: true
 
-      - name: Upload roadmap delivery artifact
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: roadmap-delivery-report
-          path: |
-            outputs/roadmap_delivery/latest.json
-            outputs/roadmap_delivery/latest.md
-          if-no-files-found: warn
-
-      - name: Roadmap delivery summary
-        if: always()
-        run: |
-          echo "## 🗺️ Roadmap Delivery Guard" >> $GITHUB_STEP_SUMMARY
-          python - <<'PY' >> $GITHUB_STEP_SUMMARY || true
-          import json
-          from pathlib import Path
-
-          summary = Path("outputs/roadmap_delivery/latest.json")
-          if not summary.exists():
-              print("- report: not found")
-              raise SystemExit(0)
-
-          payload = json.loads(summary.read_text(encoding="utf-8"))
-          result = payload.get("result", {}) if isinstance(payload.get("result"), dict) else {}
-          checks = result.get("checks", []) if isinstance(result.get("checks"), list) else []
-          failed = [c for c in checks if isinstance(c, dict) and str(c.get("status")) == "fail"]
-
-          print(f"- overall: `{result.get('overall', 'unknown')}`")
-          print(f"- recommendation: `{result.get('recommendation', 'unknown')}`")
-          print(f"- checks: total={len(checks)}, failed={len(failed)}")
-          for row in failed[:10]:
-              print(f"  - `{row.get('id')}`: {row.get('message')}")
-          if len(failed) > 10:
-              print(f"  - ... and {len(failed) - 10} more failures")
-          PY
-
   # ============================================================================
-  # Stage 2a: Type Check
+  # Stage 2b: Type Check
   # ============================================================================
   typecheck:
     name: 🔬 Type Check
@@ -256,6 +226,26 @@ jobs:
           echo "OK: no forced-promotion references in config/live/."
 
   # ============================================================================
+  # Stage 2d: Prometheus alert rules (promtool)
+  # ============================================================================
+  # `make test` only reads these YAML files; it never evaluates PromQL. promtool does, in the image
+  # docker-compose.yml runs (see PROMTOOL_IMAGE in the Makefile). A repeated key in rules_test.yaml sat unnoticed
+  # for weeks because nothing ran the file.
+  alert-rules:
+    name: 🚨 Alert Rules (promtool)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: promtool check rules and test rules
+        run: make alert-rules-test
+
+  # ============================================================================
   # ============================================================================
   # Stage 3: Unit Tests + Coverage Gates
   # ============================================================================
@@ -294,15 +284,11 @@ jobs:
       - name: Repo Gate — no generated artifacts left behind
         if: always()
         run: |
-          ARTIFACTS=""
-          for f in coverage.json coverage_*.json; do
-            [ -f "$f" ] && ARTIFACTS="$ARTIFACTS $f"
-          done
-          if [ -d "tests/benchmark/baselines" ] && [ "$(ls -A tests/benchmark/baselines 2>/dev/null)" ]; then
-            ARTIFACTS="$ARTIFACTS tests/benchmark/baselines/"
-          fi
-          BASELINES=$(find tests/ -name "*.baseline.json" 2>/dev/null | head -5 || true)
-          [ -n "$BASELINES" ] && ARTIFACTS="$ARTIFACTS $BASELINES"
+          # Only untracked files that git does NOT ignore: gitignored outputs
+          # (e.g. tests/benchmark/baselines/, written by test runs) are expected.
+          ARTIFACTS=$(git ls-files --others --exclude-standard \
+            | grep -E '^(coverage(_[^/]*)?\.json|tests/benchmark/baselines/.+|tests/.*\.baseline\.json)$' \
+            | tr '\n' ' ' || true)
           if [ -n "$ARTIFACTS" ]; then
             echo "::error::Repo Gate: generated artifacts left in working tree:$ARTIFACTS"
             echo "Add these patterns to .gitignore or clean up after test runs."
@@ -316,6 +302,37 @@ jobs:
           name: coverage-report
           path: coverage.xml
 
+  critical-tests-shard:
+    name: ⚡ Critical Tests (shard ${{ matrix.shard }}/5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    env:
+      CRITICAL_SHARD: ${{ matrix.shard }}/5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python-uv
+
+      - name: Critical unit tests, no coverage, zero tests fail
+        run: make test-critical
+
+  critical-tests:
+    name: ⚡ Critical Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    needs: critical-tests-shard
+    if: ${{ always() }}
+    steps:
+      - name: Every critical shard passed
+        env:
+          SHARDS_RESULT: ${{ needs.critical-tests-shard.result }}
+        run: test "$SHARDS_RESULT" = "success"
+
   # ============================================================================
   # Stage 4: Benchmark (Darwin Gate)
   # ============================================================================
@@ -328,14 +345,33 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+
+      - name: Check benchmark scope
+        id: benchmark-scope
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          # Keep the expensive checks enabled even if the detector itself fails.
+          printf 'run=true\n' >> "$GITHUB_OUTPUT"
+          if ! scripts/ci/benchmark_scope.sh; then
+            printf 'run=true\n' >> "$GITHUB_OUTPUT"
+            echo 'RUN: Benchmark scope detection failed; running conservatively.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - uses: ./.github/actions/setup-python-uv
+        if: steps.benchmark-scope.outputs.run == 'true'
       - name: Run lightweight perf regression gate (strategy/risk/gateway/research/feed/recorder)
+        if: steps.benchmark-scope.outputs.run == 'true'
         run: make perf-gate-default
 
       - name: Run benchmarks
+        if: steps.benchmark-scope.outputs.run == 'true'
         run: make benchmark-ci
 
       - name: Load benchmark baseline
+        if: steps.benchmark-scope.outputs.run == 'true'
         # The rolling baseline lives on the ci-benchmark-baseline branch so the
         # bot's updates stay out of main's history. Until that branch exists the
         # committed tests/benchmark/.benchmark_baseline.json is the seed.
@@ -349,12 +385,12 @@ jobs:
           fi
 
       - name: Darwin Gate - Regression Check
-        if: always() && hashFiles('benchmark.json') != ''
+        if: always() && steps.benchmark-scope.outputs.run == 'true' && hashFiles('benchmark.json') != ''
         run: make benchmark-darwin-gate
 
       - name: Upload benchmark results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        if: always()
+        if: always() && steps.benchmark-scope.outputs.run == 'true'
         with:
           name: benchmark-results
           path: benchmark.json
@@ -362,19 +398,19 @@ jobs:
           if-no-files-found: ignore
 
       - name: Benchmark Summary
-        if: always()
+        if: always() && steps.benchmark-scope.outputs.run == 'true'
         run: |
           echo "## ⚡ Benchmark Results" >> $GITHUB_STEP_SUMMARY
           if [ -f benchmark.json ]; then
             echo '```json' >> $GITHUB_STEP_SUMMARY
-            cat benchmark.json | head -100 >> $GITHUB_STEP_SUMMARY
+            head -n 100 benchmark.json >> $GITHUB_STEP_SUMMARY
             echo '```' >> $GITHUB_STEP_SUMMARY
           else
             echo "No benchmark results found." >> $GITHUB_STEP_SUMMARY
           fi
 
       - name: Update benchmark baseline
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: steps.benchmark-scope.outputs.run == 'true' && github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: |
           if [ -f benchmark.json ]; then
             # Keep exactly one orphan commit on ci-benchmark-baseline: the branch
@@ -677,17 +713,23 @@ jobs:
       - name: Run pip-audit
         run: make security-audit
 
+      # Every scanner runs even when an earlier one failed: a red pip-audit used to
+      # skip bandit, which let B608 findings land on main unseen. The job still fails
+      # if any scanner fails.
       - name: Code security scan (bandit)
+        if: ${{ !cancelled() }}
         # Fail-closed at -ll (medium+). B608 SQL-string findings carry
         # `# nosec B608` annotations after upstream input validation.
-        run: uv run bandit -r src/hft_platform/ -c pyproject.toml -ll -q
+        run: make bandit
 
       - name: Secret scanning (gitleaks)
+        if: ${{ !cancelled() }}
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7  # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: License compliance check
+        if: ${{ !cancelled() }}
         run: uv run pip-licenses --format=markdown --fail-on="GPL-2.0-only;GPL-2.0-or-later;GPL-3.0-only;GPL-3.0-or-later"
 
       - name: Security Summary
@@ -699,6 +741,29 @@ jobs:
             cat audit-output.txt >> $GITHUB_STEP_SUMMARY
             echo '```' >> $GITHUB_STEP_SUMMARY
           fi
+
+  # ============================================================================
+  # Stage 6b: Ratchet baselines (PRs only)
+  # ============================================================================
+  # Each ratchet gate compares the tree with its baseline file, so editing the baseline up passes it. This job
+  # compares every baseline in scripts/ratchet_baselines.toml with the PR's base branch and fails if any entry
+  # rises. It needs the base branch's history: a shallow clone cannot resolve origin/<base> and the check exits 2.
+  ratchet-baselines:
+    name: Ratchet Baselines (no raised entry)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # origin/<base> must resolve; a shallow clone fails the check closed
+      - uses: ./.github/actions/setup-python-uv
+
+      - name: No ratchet baseline entry rises against the PR base
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+        run: make ratchet-baselines-check BASE_REF="$BASE_REF"
 
   # ============================================================================
   # Stage 7: PR Review Gate (PRs only)
@@ -726,7 +791,7 @@ jobs:
             PR_BODY="$(gh pr view "$PR_NUMBER" --json body --jq '.body')"
             MISSING=0
             for section in "Allocation Audit" "Latency Budget" "Threading Model" "Data Layout" "Failure Mode"; do
-              if printf '%s\n' "$PR_BODY" | grep -q "### $section"; then
+              if grep -q "### $section" <<<"$PR_BODY"; then
                 echo "  [OK] $section"
               else
                 echo "  [MISSING] $section"

@@ -161,6 +161,106 @@ disk and survive a restart by design. Any restart that is still needed follows
 `.agent/rules/41-deployment.md` (stop, wait 60 s, start; never
 `docker compose restart`).
 
+### Restart: automatic recovery, no operator step
+
+With `HFT_AUTO_RECOVERY_ENABLED` unset or `1` (the default), every boot with
+the order path enabled recovers on its own
+(`src/hft_platform/execution/auto_recovery.py`, wired in
+`src/hft_platform/services/system.py`):
+
+1. Before the order session logs in, StormGuard enters HALT under the
+   boot-recovery hold (`engage_boot_recovery_halt`, reason
+   `BOOT_RECOVERY: restart`). NEW is blocked; cancels and reduce-only orders
+   pass.
+2. `StartupPositionVerifier.recover()` loads the checkpoint as before, but a
+   checkpoint/broker quantity mismatch is restored at the broker quantity
+   (`action: broker_truth`) instead of latching the kill switch. Its
+   remaining refusals (account attribution, settlement unproven, broker
+   unavailable) no longer latch either: the coordinator resolves them.
+3. After exec_router starts, the coordinator lists the broker's working orders
+   (`list_open_orders`), cancels each exactly once, then polls open orders and
+   positions until two identical snapshots with no working order are at least
+   `HFT_AUTO_RECOVERY_QUIESCENCE_MS` (default 2000 ms, above the measured
+   submit-ack P99 of about 700 ms) apart.
+4. It seeds `PositionStore` from the broker positions: an agreeing symbol is
+   untouched; a disagreeing one is reloaded at the broker quantity, owned by the
+   single strategy that held it or else by `MANUAL`, with the `-1`
+   unknown-basis sentinel unless the lot kept its side and did not grow.
+5. One more snapshot one window later must equal the last, the raw exec queue
+   must be empty, no fill may have been applied meanwhile, and the store must
+   equal the broker. Then strategies exposing `seed_local_pos` receive their
+   own quantity, the hold is released, HALT de-escalates through the normal
+   StormGuard cooldown (any other hold still blocks it), and the periodic
+   checkpoint writer starts. No checkpoint is written before this point.
+
+Any failed check keeps HALT and retries with exponential backoff (1 s doubling
+to `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS`, default 60000 ms). Watch:
+
+| Metric | Meaning |
+|---|---|
+| `auto_recovery_state` | 0 not run, 1 recovering, 2 armed, 3 retrying after a failure |
+| `auto_recovery_boot_hold` | 1 while the boot hold blocks new orders |
+| `auto_recovery_consecutive_failures` | failed attempts since the last success |
+| `auto_recovery_attempts_total{result}` | `armed`, `mock_in_live`, `open_orders_unsupported`, `broker_query_failed`, `not_quiescent`, `exec_backlog`, `fill_during_seed`, `verify_mismatch`, `strategy_seed_failed`, `internal_error` |
+| `auto_recovery_cancels_total` | cancels issued for working orders found at restart |
+
+Two results never clear by retrying alone: `mock_in_live` (no SDK session
+under `HFT_ORDER_MODE=live`, where an empty order list proves nothing) and
+`open_orders_unsupported` (the client class defines no `list_open_orders`;
+both Fubon clients define one, see below). Under `HFT_ORDER_MODE=sim` the broker account
+cannot confirm paper positions, so the store is not overwritten from it; the
+order checks still apply. `HFT_AUTO_RECOVERY_ENABLED=0` restores the legacy
+latch-and-operator path below; rollback is a restart with that flag.
+
+#### Fubon open-order listing
+
+The Fubon clients list working orders with `sdk.futopt.get_order_results`, queried once per
+market (`Future`, `FutureNight`, `Option`, `OptionNight`). The answer holds every order of the
+day, so each row is mapped by status in `feed_adapter/fubon/open_orders.py` and only orders
+not proven closed are returned (with the broker order number, sequence number and `user_def`
+token; cancel hands the SDK the row the listing carried):
+
+| Status | State | Returned |
+|---|---|---|
+| 0, 4, 10 | open | yes |
+| 30 cancelled, 40 cancelled after a partial fill, 50 filled, 90 failed | closed, only with the fill evidence the status implies (40 and 50 need `filled_lot` > 0, 90 needs it 0 or absent) | no |
+| anything else, a missing or non-integer status, or a closed status without its evidence | unknown | yes |
+
+Fail closed: an error envelope, `None` or a non-list from any one market, no SDK session or no
+account raises, so the attempt ends `broker_query_failed` and recovery retries. An unknown order is
+cancelled once and then keeps the book non-quiescent (`not_quiescent`), so the engine stays in HALT.
+Prices are scaled int x10000, quantities int lots, and the exchange time is `date` plus
+`last_time` read as Taipei time.
+
+Only statuses 10 and 30 appear in the SDK's own examples; 0, 4, 40, 50 and 90 are unconfirmed.
+Before trusting rearm on Fubon, run `scripts/roadmap/fubon_open_orders_probe.py` on the TEST
+environment (read-only: login, `get_order_results`, logout; it refuses live mode and any host but
+`neoapitest.fbs.com.tw`) with at least one order in each state, and compare the printed `state`
+with what the broker shows. A wrong code keeps HALT; the case to catch is a working order whose
+code the table lists as closed.
+
+#### Fubon positions
+
+The recovery position check reads each broker position's `code` and `quantity`. The Fubon account
+gateway (`feed_adapter/fubon/account_gateway.py`) reads `query_single_position` and folds its SDK
+`Position` rows into one record per trading symbol:
+
+| SDK row | Record |
+|---|---|
+| `symbol` (product code, for example `FITX`) plus `expiry_date` (and `strike_price`, `call_put` for options) | `code`, the trading symbol from `sdk.futopt.convert_symbol` (`TXFL6`) |
+| `buy_sell` (`Buy` or `Sell`) and `orig_lots` | `quantity`, signed int lots (long +, short -), summed over the symbol's rows |
+| `price` (cost) | `price`, scaled int x10000, volume-weighted over the net side; 0 when flat or a row has none |
+
+A long and a short row of one symbol net to one record; an empty list is a flat book. Fail closed:
+an unknown direction, a non-integer or negative `orig_lots`, a `tradable_lot` above `orig_lots`, an unreadable
+price, a symbol that `convert_symbol` cannot map (or a two-leg spread row), an error envelope or no
+SDK session all make `get_positions()` return `None`, so the attempt ends `broker_query_failed` and recovery
+retries. A Fubon account that holds a position now reaches rearm with the broker positions as truth.
+
+Unconfirmed against a live response: `orig_lots` is read as the lots held (`tradable_lot` shrinks while a closing
+order rests, and recovery cancels working orders before it reads positions), and `convert_symbol` is the only
+product-to-contract mapping; a product it rejects keeps HALT.
+
 Since 2026-10-24 only the kill switch and the data-loss re-arm need a person.
 The two latches end on their own:
 

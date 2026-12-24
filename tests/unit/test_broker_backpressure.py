@@ -166,7 +166,7 @@ def test_each_answer_reports_the_silence_it_ended() -> None:
 
 
 def test_a_call_queued_behind_a_stuck_one_counts_once_that_one_is_answered() -> None:
-    # Review of f54e334c7: B, sent after the stuck A, was ignored once A was
+    # Review of a4bbd1547: B, sent after the stuck A, was ignored once A was
     # answered (it was sent before A's answer arrived), so a stall on B was
     # invisible and new orders queued behind it.
     clock = _Clock()
@@ -397,17 +397,18 @@ def test_a_risk_config_without_stormguard_keys_changes_nothing(tmp_path) -> None
 
 
 def test_a_bad_risk_config_value_changes_no_threshold_and_keeps_env(tmp_path, monkeypatch) -> None:
-    # Review of f54e334c7: a bad key aborted reload_thresholds after earlier
+    # Review of a4bbd1547: a bad key aborted reload_thresholds after earlier
     # keys were set and before env was re-applied, so YAML beat env.
     monkeypatch.setenv("HFT_STORMGUARD_LATENCY_STORM_US", "123456")
     guard = StormGuard()
     before = guard.thresholds.latency_storm_us
 
-    _risk_engine(
-        tmp_path,
-        "global_defaults:\n  latency_storm_us: 999\n  order_rtt_storm_us: '2.5s'\n",
-        guard,
-    )
+    with pytest.raises(ValueError):
+        _risk_engine(
+            tmp_path,
+            "global_defaults:\n  latency_storm_us: 999\n  order_rtt_storm_us: '2.5s'\n",
+            guard,
+        )
 
     assert before == 123_456
     assert guard.thresholds.latency_storm_us == 123_456

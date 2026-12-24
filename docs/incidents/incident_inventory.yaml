@@ -1,0 +1,2069 @@
+schema_version: 1
+as_of: '2026-12-18'
+purpose: >-
+  Machine-readable inventory of historical incidents for roadmap target "historical incident automatic reconstruction
+  rate" (metrics-spec-t3 section 01, 100 percent). Read and replayed by scripts/roadmap/incident_replay.py.
+population_sources:
+- source: docs/incidents/*.md
+  scanned: all five reports; the deploy-validation runbook is a second source of the 2026-04-21 record
+- source: docs/incidents/2026-04-17-wal-fill-loss-audit.md
+  scanned: its trigger is a dated production discrepancy
+- source: docs/runbooks/*.md
+  scanned: >-
+    every file searched for a dated incident reference: ch-mv-pressure-tuning appendix A and SymbolsYamlRegeneration
+    cite one each
+- source: git history since 2026-06-01
+  scanned: >-
+    fix commits whose message names THESHOW, production or live and carries a date or a measured value; those with
+    a record below are cited in it, the rest are in unreviewed_fix_commits
+- source: private operator notes (not in this repository, never cited by file name)
+  scanned: >-
+    every note whose description reports a dated production event or defect; notes that are procedures, preferences,
+    research findings or open questions are not incidents
+counting_rules:
+- >-
+  The denominator is every record in incidents. Nothing is removed because its evidence is gone, its code was removed
+  or it was not attempted; such records are not_reconstructed with a reason.
+- >-
+  unreviewed_fix_commits are mined fix commits that no record cites. They are not yet judged to be incidents; rate_including_unreviewed
+  adds them to the denominator as the conservative bound.
+- >-
+  A record with status replay is reconstructed only when, on the source tree of the fix commit parent, the scenario
+  reproduces ground_truth.incident (chain steps in order and end state) and, on the fix commit tree and on the current
+  tree, ground_truth.fixed holds (incident steps absent, end state equal).
+- >-
+  ground_truth is written from the incident record (basis names it) before the scenario output is read; scenarios
+  report observations and never read ground truth.
+- >-
+  evidence.inputs: retained = inputs come from the record; minimised = reduced from the record without changing
+  the mechanism; inferred = an input was chosen so that the recorded outcome is reachable. Replays with inferred
+  inputs are reported as reproduced_with_inferred_inputs and are not counted as reconstructed.
+- Fixtures contain no account identifiers, credentials, hostnames or bulk market data.
+incidents:
+- id: INC-20260303-clickhouse-mv-memory-limit
+  date: '2026-03-03'
+  kind: production_incident
+  title: ClickHouse MV memory pressure and wal-loader env regression
+  trigger: >-
+    Burst inserts into hft.market_data while hft.ohlcv_1m_mv aggregated; at 21:35 a deploy dropped the shared ClickHouse
+    env keys from the wal-loader service.
+  causal_chain:
+  - ohlcv_1m_mv aggregation hits the memory cap on burst inserts
+  - INSERT INTO hft.market_data fails with Code 241 (MEMORY_LIMIT_EXCEEDED)
+  - >-
+    the 21:35 compose override leaves wal-loader on the default :9000 client path, so replay cannot connect
+  expected_end_state: >-
+    Frequent engine ClickHouse insert failures, WAL backlog of 302 files / 9.985 MB, recovered by a compose fix
+    and WAL-first mode.
+  evidence:
+    sources:
+    - kind: runbook
+      ref: docs/runbooks/ch-mv-pressure-tuning.md#appendix-a-incident-record-2026-03-03
+    retained: partial
+    note: >-
+      The runbook keeps the symptom, root causes and baseline numbers; the ClickHouse server state, memory limit
+      and the compose file as deployed that night are not retained, so no input exists to replay.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_production_state
+- id: INC-20260416-fill-discrepancy-wal-audit
+  date: '2026-04-16'
+  kind: production_incident
+  title: End-of-day fill discrepancy between ClickHouse and the broker
+  trigger: >-
+    At end of day 2026-04-16 ClickHouse fills netted to a different position than the broker held.
+  causal_chain:
+  - 'hypothesis: recorder queue full and WAL fallback failing drop fills'
+  - >-
+    audit of router.py recording paths found failure modes that lose a fill without incrementing the loss counter
+  expected_end_state: 'Audit only: no confirmed lost fill; silent-loss modes listed, hardening recommended.'
+  evidence:
+    sources:
+    - kind: doc
+      ref: docs/incidents/2026-04-17-wal-fill-loss-audit.md
+    retained: partial
+    note: >-
+      The audit reads the code paths but does not record which fills were missing; the day's ClickHouse and broker
+      state is not in the repository.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_production_state
+- id: INC-20260421-r47-live-backtest-divergence
+  date: '2026-04-21'
+  kind: production_incident
+  title: R47 live loss against a profitable backtest of the same day
+  trigger: >-
+    R47 could not cancel stale quotes when a gate (spread 5 pts against a 3 pt median) failed, Shioaji round trip
+    was about 792 ms, and only one order id per side was tracked.
+  causal_chain:
+  - gate fails and the strategy short-circuits its own cancel path
+  - orders rest 7 to 78 seconds at stale prices during a +180 pt open rally
+  - orders are adversely selected one at a time
+  expected_end_state: A net loss on 48 fills (24 trips, flat at close) against a profitable same-day backtest.
+  evidence:
+    sources:
+    - kind: doc
+      ref: docs/incidents/2026-04-21-r47-backtest-live-divergence.md
+    - kind: doc
+      ref: docs/incidents/2026-04-21-deploy-validation.md
+    - kind: commit
+      ref: 10dc8dc4b
+      note: fix(r47) stale-quote reconciler, cooldown, inflight tracking
+    retained: partial
+    note: >-
+      The report and the fix commit are retained. The order lifetimes come from ClickHouse hft.orders rows of that
+      day and a measured broker round trip; neither is in the repository.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_broker_or_venue
+- id: INC-20260424-r47-backtest-credibility-audit
+  date: '2026-04-24'
+  kind: audit
+  title: R47 backtest credibility audit
+  trigger: After the 04-21 divergence, decide whether R47 backtests remain evidence for live deployment.
+  causal_chain:
+  - backtest assumed instantaneous placement and cancel
+  - measured live latency profile is about five times higher
+  expected_end_state: >-
+    The profitable same-day backtest figure is invalidated as deployment evidence; execution parity not trustable; the strategy is not
+    declared dead.
+  evidence:
+    sources:
+    - kind: doc
+      ref: docs/incidents/2026-04-24-r47-backtest-credibility-audit.md
+    retained: partial
+    note: >-
+      A research audit, not an operational event: there is no production causal chain to feed through platform code.
+  reconstruction:
+    status: not_reconstructed
+    reason: no_code_path
+- id: INC-20260424-r47-revalidation-data-inventory
+  date: '2026-04-24'
+  kind: audit
+  title: R47 revalidation data inventory
+  trigger: A shared-context claim of 58 remote days for TMFD6, TXFD6 and TMFE6 was wrong.
+  causal_chain:
+  - remote hft.market_data holds the recent live archive and local ClickHouse the historical one
+  - the two windows are almost disjoint
+  expected_end_state: At most 31 usable days for D6 contracts and 25 for TMFE6, below the 60 day survivor floor.
+  evidence:
+    sources:
+    - kind: doc
+      ref: docs/incidents/2026-04-24-r47-revalidation-data-inventory.md
+    retained: partial
+    note: A data-availability audit with no platform behaviour to reconstruct.
+  reconstruction:
+    status: not_reconstructed
+    reason: no_code_path
+- id: INC-20260427-tmfe6-missing-from-symbols-price-cap
+  date: '2026-04-27'
+  kind: production_incident
+  title: Futures price rejected by a stock price cap after a roll
+  trigger: TMFE6 was absent from symbols.yaml after a roll.
+  causal_chain:
+  - product_type resolved to the empty string
+  - the order price cap fell back to the global 5,000 stock cap
+  - a real futures price of about 404 million scaled units was rejected
+  expected_end_state: Real futures orders rejected by the price-cap validator.
+  evidence:
+    sources:
+    - kind: config_comment
+      ref: config/env/prod/strategy_limits.yaml (max_price_cap comment)
+    retained: partial
+    note: >-
+      Only a configuration comment survives; the order and metadata state of that day are not retained, and the
+      commit that fixed it is not identified here (a later change keyed caps on product roots).
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+- id: INC-20260523-pool-shard-promoted-to-full-universe
+  date: '2026-05-23'
+  kind: production_incident
+  title: Hourly contract refresh rewrote a quote-pool shard as the full universe
+  trigger: In quote-pool mode the hourly refresh rewrote the per-connection shard file used as the config path.
+  causal_chain:
+  - the refresh rewrote symbols_group_<id>.yaml for group 0
+  - group 0's shard became the full 478-symbol universe
+  - the pool partition was corrupted
+  expected_end_state: Pool partition corrupted; fixed by disabling the in-process YAML rewrite in pool mode.
+  evidence:
+    sources:
+    - kind: runbook
+      ref: docs/runbooks/SymbolsYamlRegeneration.md
+    retained: partial
+    note: >-
+      The runbook gives the mechanism; the cited .agent/library note and the shard files are not in this tree.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+- id: INC-20260615-451-spin-hang
+  date: '2026-06-15'
+  kind: production_incident
+  title: Event loop hung in a Shioaji 451 login spin
+  trigger: Repeated broker logins hit the 451 session limit and the engine loop spun.
+  causal_chain:
+  - login retried against a 451 response
+  - abandoned SDK guard threads accumulated
+  - the event loop stalled
+  expected_end_state: Engine hung until self-recovery was added; production order mode was set to sim afterwards.
+  evidence:
+    sources:
+    - kind: commit
+      ref: cb3d5bd23
+      note: fix(engine) self-recover from event-loop stall
+    - kind: commit
+      ref: 747eb2b27
+      note: bound abandoned SDK guard threads
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    note: >-
+      Fix commits survive; the broker responses and the account session state are not retained and require the venue.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_broker_or_venue
+    candidate_fix_commit: cb3d5bd23
+- id: INC-20260621-451-reconnect-storm
+  date: '2026-06-21'
+  kind: production_incident
+  title: Shioaji reconnect storm with 451 responses
+  trigger: Auto-restart raced the session refresh and reconnect against the broker's 451 login limit.
+  causal_chain:
+  - reconnect and refresh logins race
+  - 451 responses escalate
+  - data loss during the storm
+  expected_end_state: Five durable fixes were later made in the repository.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: 'no'
+    note: >-
+      Only a narrative note remains; no fix commit is named in it and the broker behaviour cannot be replayed offline.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_broker_or_venue
+- id: INC-20260725-quote-facade-stranded
+  date: '2026-07-25'
+  kind: production_incident
+  title: One failed session refresh stranded a quote facade
+  trigger: A failed session refresh killed the facade's refresh thread.
+  causal_chain:
+  - refresh thread exits on the failure
+  - 74 symbols fall silent for 24 hours
+  - no alert fires
+  expected_end_state: Silent quote loss until the 07-26 fix.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 1897e57db
+      note: stop a failed session refresh from stranding a quote facade
+    retained: partial
+    note: Fix commit retained; the facade state and symbol list are not.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 1897e57db
+- id: INC-20260729-sdk-reentry-already-borrowed
+  date: '2026-07-29'
+  kind: production_incident
+  title: Daily 08:30 Already borrowed cascade
+  trigger: A timed-out SDK worker was abandoned inside the shioaji 1.5.x Rust core and then re-entered.
+  causal_chain:
+  - worker times out and is abandoned inside the SDK
+  - a later call re-enters the same object
+  - Already borrowed errors cascade
+  expected_end_state: Daily cascade at 08:30 until the guard was changed.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: 'no'
+    note: Depends on shioaji 1.5.x Rust internals that are no longer installed in the environment.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_broker_or_venue
+- id: INC-20260802-0500-close-relogin-storm
+  date: '2026-08-02'
+  kind: production_incident
+  title: Relogin storm at the 05:00 night close
+  trigger: >-
+    The facade health check was gated on the environment reconnect window (ends 05:05) instead of the market calendar
+    (closes 05:00).
+  causal_chain:
+  - health check keeps running after the market closes
+  - facades relogin against a shut market
+  expected_end_state: Relogin storm each night close; fixed in PR 388.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    note: >-
+      The private operator note names PR 388 as the fix; the merge commit was not located in this history pass, and the recorded
+      session logs are not retained.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+- id: INC-20260807-pre-open-reconnect-storm
+  date: '2026-08-07'
+  kind: production_incident
+  title: Twice-daily pre-open reconnect storm
+  trigger: Feed-gap reconnects were gated on a pre-open lead instead of the session.
+  causal_chain:
+  - feed gap during the pre-open lead triggers a reconnect
+  - reconnects hit a market that has not opened
+  expected_end_state: Reconnect storm twice a day; fixed by PR 397.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 21c9efb55
+      note: gate feed-gap reconnects on the session, not the pre-open lead
+    retained: partial
+    note: Fix commit retained; the observed storm data is not.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 21c9efb55
+- id: INC-20260808-two-months-unable-to-trade
+  date: '2026-08-08'
+  kind: production_incident
+  title: Platform could not place an order for two months
+  trigger: Post-connect hooks ran only when the alias map changed size.
+  causal_chain:
+  - alias map size stayed constant across rolls
+  - post-connect hooks never re-ran
+  - strategy bindings stayed stale
+  expected_end_state: No orders for two months; fixed by running the hooks on connect.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 2634aee72
+      note: run post-connect hooks on connect, not only on an alias-map change
+    retained: partial
+    note: Fix commit retained; the two months of state are not.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 2634aee72
+- id: INC-20260810-order-event-dict-not-serializable
+  date: '2026-08-10'
+  kind: production_incident
+  title: Order and fill recording dropped every broker callback
+  trigger: OrderEventDict was not JSON serializable on the recording path.
+  causal_chain:
+  - broker callback produces an OrderEventDict
+  - the recorder cannot serialize it
+  - the record is dropped
+  expected_end_state: No order or fill rows recorded after order flow was restored on 2026-08-10.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    note: The fix commit was not identified in this pass; no recorded callback payloads are retained.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+- id: INC-20260810-price-cap-fell-through-for-tmfh6
+  date: '2026-08-10'
+  kind: near_miss
+  title: Live front month matched no per-symbol price cap
+  trigger: The caps were keyed on six expired month codes and TMFH6 matched none.
+  causal_chain:
+  - TMFH6 falls through to the 50,000 futures cap
+  - TAIEX at 45,033 leaves about 11 percent of headroom
+  expected_end_state: About 11 percent from rejecting every R47 order; fixed by keying caps on product roots.
+  evidence:
+    sources:
+    - kind: config_comment
+      ref: config/env/prod/strategy_limits.yaml (max_price_cap_root comment)
+    - kind: commit
+      ref: e4e33abca
+      note: key price caps on product roots
+    retained: partial
+    note: Fix commit retained; a near miss with no production failure recorded.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: e4e33abca
+- id: INC-20260820-facade-outage-in-boundary-noise
+  date: '2026-08-20'
+  kind: production_incident
+  title: Real outage at 16:59 hidden among daily session-boundary degradations
+  trigger: Daily facade_degraded bursts at the two TAIFEX session boundaries masked a real anomaly.
+  causal_chain:
+  - boundary bursts are routine
+  - a real outage appears inside the noise
+  expected_end_state: The 2026-08-20 16:59 outage was a real anomaly; its cause is not recorded.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: 'no'
+    note: The note records that an outage happened but not its cause or inputs.
+  reconstruction:
+    status: not_reconstructed
+    reason: evidence_gone
+- id: INC-20260821-daily-loss-limits-10x-too-tight
+  date: '2026-08-21'
+  kind: production_incident
+  title: Daily loss limits enforced ten times too tight
+  trigger: The limit conversion divided by point value although positions already multiplied PnL by it.
+  causal_chain:
+  - threshold converted with price_scale // point_value
+  - PnL already carried point_value
+  - the divisor is applied twice
+  expected_end_state: A hard limit halted at about a tenth of its NTD amount and a soft limit fired at a tenth of its amount.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 35d84a88e
+      note: enforce daily loss limits in NTD and latch HALT instead of oscillating
+    retained: partial
+    note: Fix commit and measured thresholds retained; replayable as arithmetic but not attempted yet.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 35d84a88e
+- id: INC-20260821-dlq-rows-deleted-after-7-days
+  date: '2026-08-21'
+  kind: production_incident
+  title: DLQ rows deleted instead of archived
+  trigger: HFT_DLQ_ARCHIVE_PATH was unset on the host.
+  causal_chain:
+  - retention pass has no archive path
+  - it calls os.remove on aged DLQ files
+  - rows are lost after 7 days
+  expected_end_state: DLQ rows deleted after 7 days; a compose default was added on 2026-08-22.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    note: >-
+      The mechanism is in code; which rows were deleted on the host is not retained and the running state is unverified.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_production_state
+- id: INC-20260821-fills-table-rebuild-reverted-migrations
+  date: '2026-08-21'
+  kind: production_incident
+  title: hft.fills held zero rows after a table rebuild
+  trigger: A CREATE and RENAME migration rebuilt hft.fills from an old column list.
+  causal_chain:
+  - rebuild silently reverts three later ALTERs
+  - schema_migrations still lists them as applied
+  - inserts into the old column set fail
+  expected_end_state: hft.fills held 0 rows from 2026-04-25 until the fix.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 3a2f9ef5d
+      note: restore the hft.fills columns a table rebuild silently dropped
+    retained: partial
+    note: Fix commit retained; replay would need the migration history applied to a scratch ClickHouse.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 3a2f9ef5d
+- id: INC-20260821-stormguard-halt-oscillation
+  date: '2026-08-21'
+  kind: production_incident
+  title: Daily-loss HALT flapped and exhausted the restart budget
+  trigger: StormGuard.update recomputed state without seeing the latched loss flag.
+  causal_chain:
+  - HALT falls back to NORMAL on its own inputs
+  - the latched loss re-halts about every 65 seconds
+  - 12 cycles exhaust the order service restart budget of 10
+  expected_end_state: False crash-loop HALT.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 35d84a88e
+      note: latch HALT instead of oscillating
+    retained: partial
+    note: Fix commit retained; replay not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 35d84a88e
+- id: INC-20260823-unbound-family-read-as-wildcard
+  date: '2026-08-23'
+  kind: production_incident
+  title: An unbound contract family read as a wildcard and R47 quoted an option at -20000
+  trigger: >-
+    The 2026-08-23 strategies.yaml deploy removed the expired seed symbol, leaving contract_families to bind the
+    front month.
+  causal_chain:
+  - the strategy declared a family and its symbol set was empty until the first rebind
+  - BaseStrategy.handle_event treated the empty set as every symbol
+  - an option book reached the single-instrument maker
+  - its widening terms in whole TXF points drove the bid negative
+  expected_end_state: R47_MAKER_TMF quoted TXO40900U6 at price -20000 for 2.4 seconds until the family bound to
+    TMFI6.
+  evidence:
+    sources:
+    - kind: commit
+      ref: aee53daa1
+      note: fix(strategy) an unresolved contract family is not a wildcard
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    inputs: inferred
+    note: >-
+      Retained: the symbol, the quote price and the family declaration. Not retained: the option book that was on
+      the bus. best_bid, best_ask and imbalance were chosen so the quote arithmetic of the maker yields exactly
+      the recorded price, so the input is inferred from the output and the replay is not counted in the headline
+      rate.
+  reconstruction:
+    status: replay
+    scenario: unbound_family_wildcard_quote
+    fixture: 2026-08-23-unbound-family-read-as-wildcard
+    fix_commit: aee53daa1
+  ground_truth:
+    basis: >-
+      Commit aee53daa1 message: R47_MAKER_TMF received an option book and quoted TXO40900U6 at price=-20000 while
+      its family was unbound.
+    incident:
+      chain:
+      - unbound_family_passes_foreign_symbol_to_maker
+      - non_positive_quote_reaches_intent_factory
+      end_state:
+        quoted_symbols:
+        - TXO40900U6
+        buy_quote_price_scaled: -20000
+    fixed:
+      absent_steps:
+      - unbound_family_passes_foreign_symbol_to_maker
+      - non_positive_quote_reaches_intent_factory
+      end_state:
+        quoted_symbols: []
+        buy_quote_price_scaled: null
+- id: INC-20260824-main-ci-red-five-nights
+  date: '2026-08-24'
+  kind: deploy_defect
+  title: Scheduled CI on main failed every night for five nights
+  trigger: Two chronic causes nobody was watching; one made the suite pass only on trading days.
+  causal_chain:
+  - nightly run fails
+  - nobody is notified
+  - the same failures repeat from 08-24 to 08-29
+  expected_end_state: Every scheduled main run failed until fixed.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: 'no'
+    note: A CI process incident with no platform behaviour to replay.
+  reconstruction:
+    status: not_reconstructed
+    reason: no_code_path
+- id: INC-20260824-telegram-alert-burst-false-alerts
+  date: '2026-08-24'
+  kind: production_incident
+  title: Telegram burst in which half the alerts were structurally false
+  trigger: Alert rules fired only at session boundaries or at boot.
+  causal_chain:
+  - rules compared series that reset at boundaries
+  - eight alerts fired together
+  - four of them could only ever fire at boundaries or boot
+  expected_end_state: Four false alerts removed or rewritten.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 45a13dd83
+      note: stop three alerts that only ever fired at boundaries
+    retained: partial
+    note: Rule files are retained; the Prometheus series of that day are not.
+  reconstruction:
+    status: not_reconstructed
+    reason: evidence_gone
+    candidate_fix_commit: 45a13dd83
+- id: INC-20260826-daily-loss-stop-never-clears
+  date: '2026-08-26'
+  kind: production_incident
+  title: The daily-loss stop could never clear and held 27 hours of HALT
+  trigger: At 14:24:35Z the hard limit tripped on a realized loss past the limit.
+  causal_chain:
+  - the hard limit latched on realized loss
+  - the only reset routine was reachable only through callers that the HALT blocked
+  - the supervisor mark-to-market tick reached the reset behind the latch check
+  - the stop held across the 21:00Z daily boundary
+  expected_end_state: 27 hours of HALT with the gateway down; no daily reset logged in 30 hours.
+  evidence:
+    sources:
+    - kind: commit
+      ref: 082d18344
+      note: fix(risk) the daily-loss stop could never clear, then could clear without evidence
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    inputs: minimised
+    note: >-
+      Retained: the trip time and the boundary. The amounts are neutral: the limits are the public source defaults for
+      the soft and hard stops and the realized loss is a round figure past the hard limit, so the recorded loss and the
+      production limits are not kept here. The mark-to-market feed is modelled as a flat complete valuation each tick because the
+      book and prices of that day are not retained. The fixed side releases only on a complete valuation, as the
+      fix requires.
+  reconstruction:
+    status: replay
+    scenario: daily_loss_stop_never_clears
+    fixture: 2026-08-26-daily-loss-stop-never-clears
+    fix_commit: 082d18344
+  ground_truth:
+    basis: >-
+      Commit 082d18344 message: hard limit fired on a realized loss past the limit at 2026-08-26 14:24:35Z, then 27
+      hours of HALT, daily reset logged 0 times across the 21:00Z boundary. The fixture amounts are neutral.
+    incident:
+      chain:
+      - hard_limit_latched_on_realized_loss
+      - stop_survives_the_daily_roll_with_working_mark_to_market
+      end_state:
+        stop_latched_by_realized_loss: true
+        stop_held_at_every_tick_after_the_roll: true
+    fixed:
+      absent_steps:
+      - stop_survives_the_daily_roll_with_working_mark_to_market
+      end_state:
+        stop_latched_by_realized_loss: true
+        stop_held_at_every_tick_after_the_roll: false
+- id: INC-20260826-rust-tick-normalizer-truncation
+  date: '2026-08-26'
+  kind: production_incident
+  title: Rust tick normalizer truncated scaled prices while the book rounded
+  trigger: Two conversions of the same price disagreed.
+  causal_chain:
+  - normalizer truncates
+  - book rounds
+  - prices disagree by a tick fraction
+  expected_end_state: Inconsistent scaled prices between tick and book paths.
+  evidence:
+    sources:
+    - kind: commit
+      ref: 5de8c6101
+      note: fix(rust) the tick normalizer truncated scaled prices while the book rounded
+    retained: 'no'
+    note: >-
+      The Rust core was removed from main on 2026-11-23; the code that failed no longer exists in this tree.
+  reconstruction:
+    status: not_reconstructed
+    reason: code_removed
+    candidate_fix_commit: 5de8c6101
+- id: INC-20260828-restart-turned-realized-pnl-into-drawdown
+  date: '2026-08-28'
+  kind: production_incident
+  title: A restart plus one opening fill reported a 100 percent drawdown
+  trigger: >-
+    Recovery restored the peak and the total from the checkpoint but not every position or the evicted-PnL bank.
+  causal_chain:
+  - restart restores peak equity and realized total
+  - an opening fill recomputes the total from positions only
+  - the realized profit drops out of the total while the peak keeps it
+  expected_end_state: get_drawdown_pct() equals 1.0 on a store that never lost money; StormGuard reads it.
+  evidence:
+    sources:
+    - kind: commit
+      ref: b0175e7ef
+      note: a restart must not turn realized PnL into drawdown
+    retained: partial
+    note: >-
+      The fix commit states the exact measured outcome; replay through PositionStore recovery was not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: b0175e7ef
+- id: INC-20260831-order-session-dead-pending-slots-held
+  date: '2026-08-31'
+  kind: production_incident
+  title: Dispatch failures that never reached the broker left R47 pending slots at 1/1 for ten days
+  trigger: At 00:45:01Z place_order failed with 401 Token is expired and with SessionNotEstablished.
+  causal_chain:
+  - the expired token error is non-transient and is not retried (attempts=1)
+  - the session error is transient and retried until exhausted (attempts=3)
+  - neither branch registers a phantom order
+  - the caller drops the order and emits no feedback
+  - pending buy and sell stay at 1/1
+  - no further order attempts follow
+  expected_end_state: >-
+    Pending counters 1/1, can_buy and can_sell both false, zero order attempts for 45 minutes and then until a human
+    re-armed the strategy ten days later.
+  evidence:
+    sources:
+    - kind: commit
+      ref: e64bcacc3
+      note: fix(order) release the strategy pending slot when dispatch never reached the broker
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    inputs: minimised
+    note: >-
+      Retained: the log excerpt in the fix commit message (error names, is_transient flags, attempt counts) and
+      max_pos 1 in config/live/strategies.yaml. Not retained: the SDK message and class of the session error, whose
+      current text is not classified transient by the pre-fix tree; the fixture uses a ConnectionError carrying
+      the recorded name, which preserves the recorded is_transient=true classification.
+  reconstruction:
+    status: replay
+    scenario: pending_slot_dispatch_never_reached
+    fixture: 2026-08-31-order-session-dead-pending-slots-held
+    fix_commit: e64bcacc3
+  ground_truth:
+    basis: >-
+      Commit e64bcacc3 message: the 00:45:01Z log lines (TokenError attempts=1; SessionNotEstablished retry 1, retry
+      2, attempts=3 exhausted), R47 _pending_buy/_pending_sell stayed 1/1, zero further order attempts.
+    incident:
+      chain:
+      - token_error_not_retried
+      - session_error_retried_until_exhausted
+      - failed_dispatch_answered_without_feedback
+      - both_pending_slots_held
+      - no_further_order_attempts
+      end_state:
+        pending_buy: 1
+        pending_sell: 1
+        requoted_after_failure: false
+    fixed:
+      absent_steps:
+      - failed_dispatch_answered_without_feedback
+      - both_pending_slots_held
+      - no_further_order_attempts
+      end_state:
+        pending_buy: 0
+        pending_sell: 0
+        requoted_after_failure: true
+- id: INC-20260902-reconciliation-deleted-platform-position
+  date: '2026-09-02'
+  kind: production_incident
+  title: Reconciliation auto-resolved the platform own live position as an external phantom 19 times
+  trigger: Reconciliation ran against a paper venue with the order client as its symbol source.
+  causal_chain:
+  - the symbol universe degraded to the configured continuous aliases that no tradable code matches
+  - paper routing made every platform position read broker quantity zero
+  - the non-platform auto-resolve cleared the strategy position
+  - the discrepancy gauge was set after resolution and read zero
+  - the cycle reported success
+  expected_end_state: R47_MAKER_TMF TMFI6 position cleared, reconciliation_discrepancy_count 0, result success.
+  evidence:
+    sources:
+    - kind: commit
+      ref: 9cff550ea
+      note: fix(execution) stop reconciliation deleting the platform own positions
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    inputs: minimised
+    note: >-
+      Retained: the three conditions and outcomes in the fix commit message. The fixture runs one cycle instead
+      of 19, debounce 1, and builds the service with the order mode and quote-side symbol source that the fixed
+      bootstrap passes when the constructor accepts them; the bootstrap wiring itself is not exercised.
+  reconstruction:
+    status: replay
+    scenario: reconciliation_deletes_platform_position
+    fixture: 2026-09-02-reconciliation-deleted-platform-position
+    fix_commit: 9cff550ea
+  ground_truth:
+    basis: >-
+      Commit 9cff550ea message: cleared TMFI6 position, reported reconciliation_discrepancy_count 0 and result success;
+      after the fix the position survives and the cycle under sim routing is not_comparable.
+    incident:
+      chain:
+      - own_position_auto_resolved_as_phantom
+      - discrepancy_gauge_reported_zero_for_deleted_position
+      - cycle_reported_success
+      end_state:
+        position_survived: false
+        sync_results:
+        - success
+    fixed:
+      absent_steps:
+      - own_position_auto_resolved_as_phantom
+      - discrepancy_gauge_reported_zero_for_deleted_position
+      - cycle_reported_success
+      end_state:
+        position_survived: true
+        sync_results:
+        - not_comparable
+- id: INC-20260904-boot-halt-restart-into-trading
+  date: '2026-09-04'
+  kind: production_incident
+  title: A startup position mismatch halt restarted into trading
+  trigger: The startup position-mismatch gate logged critical and returned from start().
+  causal_chain:
+  - start() returns, process exits 0
+  - Docker restarts it
+  - boot 2 finds the checkpoint empty and trades with the mismatch discarded
+  expected_end_state: Trading resumed with a mismatched position discarded.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: b819ebe95
+      note: make a startup position-recovery halt survive the restart
+    retained: partial
+    note: Fix commit retained; replay not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: b819ebe95
+- id: INC-20260904-order-attribution-unknown
+  date: '2026-09-04'
+  kind: production_incident
+  title: Orders recorded with strategy_id UNKNOWN
+  trigger: >-
+    The order topic nests action and symbol under contract and order, but the reader took them from the payload
+    root as the deal topic does.
+  causal_chain:
+  - order callback arrives nested
+  - _on_exec reads action None
+  - attribution branches are skipped silently
+  expected_end_state: >-
+    All 5 orders after the earlier fix were UNKNOWN with empty client_order_id; 83 of 83 attributed after the fix.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 2add00a7c
+      note: read order-topic action and symbol from where the broker nests them
+    retained: partial
+    note: >-
+      The nested and flat payload shapes are in the commit message; replay needs the system execution handler and
+      was not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 2add00a7c
+- id: INC-20260904-position-over-cap-could-not-unwind
+  date: '2026-09-04'
+  kind: production_incident
+  title: A position over its cap could not be unwound
+  trigger: PositionLimitValidator was left out of the reduce-only bypass.
+  causal_chain:
+  - position over the cap
+  - reducing intents rejected by the cap validator
+  - position stays over the cap
+  expected_end_state: TMFI6 sat several lots over a cap of 1 while 842 covering intents were rejected.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 1f82b5661
+      note: let a position over its cap be unwound
+    retained: partial
+    note: Fix commit and counts retained; replay not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 1f82b5661
+- id: INC-20260907-pending-slot-freeze-breaker-open
+  date: '2026-09-07'
+  kind: production_incident
+  title: Breaker-open rejections never returned the maker its pending slot and R47 stopped quoting for 2h10m
+  trigger: >-
+    At the day-session open the paper venue answered SessionNotEstablished; five dispatch failures opened the circuit
+    breaker.
+  causal_chain:
+  - five dispatch failures each released the pending slot
+  - the circuit breaker opened at its threshold of 5
+  - later intents were refused before dispatch and written to the DLQ with no RiskFeedback
+  - strategy_pending_qty for SELL stayed pinned
+  - strategy_intents_total froze
+  expected_end_state: Pending SELL quantity pinned at 2 and no further quotes for 2h10m of an open session.
+  evidence:
+    sources:
+    - kind: commit
+      ref: b73bd3cd5
+      note: fix(order) release the pending slot when a guard rejects before dispatch
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    inputs: inferred
+    note: >-
+      Retained: the timeline and counter value in the fix commit message, and the strategy parameters in config/live/strategies.yaml
+      at the parent commit (max_pos 1, spread threshold 5). Not retained: the position when the freeze began. A
+      recorded pending SELL of 2 with max_pos 1 is reachable only from a +1 position, so the fixture carries +1;
+      this input is inferred, therefore the replay is reported but not counted in the headline rate. The session
+      error text is the SDK message quoted in a later code comment.
+  reconstruction:
+    status: replay
+    scenario: pending_slot_breaker_open
+    fixture: 2026-09-07-pending-slot-freeze-breaker-open
+    fix_commit: b73bd3cd5
+  ground_truth:
+    basis: >-
+      Commit b73bd3cd5 message: five dispatch failures released correctly, breaker opened at threshold 5, then strategy_pending_qty{side=SELL}
+      = 2 pinned and intents froze.
+    incident:
+      chain:
+      - session_errors_release_slots_until_breaker_opens
+      - breaker_open_rejection_without_release
+      - pending_sell_pinned_at_cap
+      - maker_stops_quoting
+      end_state:
+        breaker_open: true
+        pending_sell_qty: 2
+    fixed:
+      absent_steps:
+      - breaker_open_rejection_without_release
+      - pending_sell_pinned_at_cap
+      - maker_stops_quoting
+      end_state:
+        breaker_open: true
+        pending_sell_qty: 0
+- id: INC-20260908-exported-drawdown-gauge-diverged
+  date: '2026-09-08'
+  kind: production_incident
+  title: Exported drawdown gauge showed 0 while StormGuard gated on about -111 bps
+  trigger: The gauge was only written by a fill.
+  causal_chain:
+  - StormGuard reads the risk-path drawdown
+  - the exported gauge updates on fills only
+  - alerts and dashboards read a different number
+  expected_end_state: portfolio_drawdown_pct 0.0 while the gate saw about -111 bps.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 764fd415c
+      note: publish the drawdown the risk path reads
+    retained: partial
+    note: Fix commit retained; replay not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 764fd415c
+- id: INC-20260908-order-session-45h-outage
+  date: '2026-09-08'
+  kind: production_incident
+  title: The order session stayed down for 45 hours
+  trigger: The order facade logs in once at startup with no watchdog or relogin.
+  causal_chain:
+  - order session drops
+  - nothing re-authenticates it
+  - orders fail until restart
+  expected_end_state: A 45 hour order outage until relogin on session errors was added.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 4b5079163
+      note: re-authenticate the order session instead of leaving it dead
+    - kind: commit
+      ref: 2921f5dec
+      note: retry a broker session that has not come up yet
+    retained: partial
+    note: >-
+      Fix commits retained; the 45 hour duration is quoted from a code comment, not from retained telemetry.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 4b5079163
+- id: INC-20260908-quote-pool-degraded-at-every-close
+  date: '2026-09-08'
+  kind: production_incident
+  title: quote_pool_degraded fired CRITICAL at every market close
+  trigger: A feed-silence detector had no session gate.
+  causal_chain:
+  - market closes
+  - feed goes silent as expected
+  - detector reads silence as an outage
+  expected_end_state: CRITICAL fired at all 20 TAIFEX closes over 7 days.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: a82807f11
+      note: stop reading a market close as a quote-pool outage
+    retained: partial
+    note: Fix commit retained; replay not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: a82807f11
+- id: INC-20260908-quote-watchdog-ended-by-one-exception
+  date: '2026-09-08'
+  kind: production_incident
+  title: One transient SDK error ended stall detection
+  trigger: The quote watchdog try block wrapped its whole while loop.
+  causal_chain:
+  - SDK raises once
+  - the loop exits
+  - stall detection is gone for the process lifetime
+  expected_end_state: No stall detection until restart.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 118d2a180
+      note: stop one bad iteration from ending the quote watchdog
+    retained: partial
+    note: Fix commit retained; replay not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 118d2a180
+- id: INC-20260908-reconnect-timeout-below-inner-budget
+  date: '2026-09-08'
+  kind: production_incident
+  title: Reconnect reported false failures daily
+  trigger: HFT_MD_RECONNECT_TIMEOUT_S was 30 seconds around a reconnect whose inner stages budget 195 seconds.
+  causal_chain:
+  - wrapper timeout fires first
+  - a healthy reconnect is reported as failed
+  expected_end_state: False reconnect failures every day.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: fbfc9e054
+      note: raise the reconnect backstop above the broker budgets
+    retained: partial
+    note: Fix commit retained; replay not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: fbfc9e054
+- id: INC-20260908-sdk-session-down-callback-unregistered
+  date: '2026-09-08'
+  kind: production_incident
+  title: A broker transport failure produced no platform error event
+  trigger: set_session_down_callback was never registered.
+  causal_chain:
+  - transport failure
+  - 57 SDK stderr lines
+  - no platform error event
+  expected_end_state: Zero platform error events for a visible broker outage.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: b1e9c889e
+      note: register the SDK session-down callback so broker outages are visible
+    retained: partial
+    note: Fix commit retained; replay not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: b1e9c889e
+- id: INC-20260908-storm-pinned-by-frozen-drawdown
+  date: '2026-09-08'
+  kind: production_incident
+  title: STORM pinned 8.5 hours by a drawdown it prevented from falling
+  trigger: >-
+    The drawdown peak watermark never reset at the trading-date rollover and a flat strategy could send no reducing
+    intent.
+  causal_chain:
+  - drawdown crosses the STORM threshold
+  - flat strategy has no permitted intent
+  - no fills so realized PnL and the drawdown stay frozen
+  expected_end_state: >-
+    portfolio_drawdown_pct held one value for 8 h 29 min across 2,346 STORMGUARD_STORM_BLOCKED rejections.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 856609e7f
+      note: re-base the peak-equity watermark at the trading-date rollover
+    - kind: commit
+      ref: 4f05b00c2
+      note: release a flat strategy from a drawdown-driven STORM
+    retained: partial
+    note: The fix commit states exact counts; replay through PositionStore and StormGuard was not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 856609e7f
+- id: INC-20260911-peak-drawdown-double-counted-fill
+  date: '2026-09-11'
+  kind: production_incident
+  title: >-
+    A closing fill was counted in both halves of the daily PnL total and halted a rising book for 20 hours
+  trigger: >-
+    At 00:45:41Z a closing fill booked a realized gain while the mark of the closed position was still in the
+    unrealized half.
+  causal_chain:
+  - the validator sampled the fill plus the stale mark as the total between the fill and the next mark-to-market tick
+  - the peak latched at that sum although the book never exceeded the realized gain
+  - the mark reset to zero and the total fell back to the realized gain
+  - the fall read as a retracement and tripped the peak-drawdown stop
+  expected_end_state: >-
+    Peak-drawdown HALT with the reported drawdown equal to the stale mark and above 40 percent of the latched peak, on
+    a book that had only risen; the stop lasted 20 hours.
+  evidence:
+    sources:
+    - kind: commit
+      ref: f72c3834d
+      note: fix(risk) stop the peak-drawdown gate counting a closing fill PnL twice
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    inputs: minimised
+    note: >-
+      Retained: the order of the marks and the fill and the 40 percent rule. The amounts are neutral values with the
+      same relations (the peak that includes the stale mark is above the minimum peak, the realized gain alone is below
+      it) and the hard and soft limits are the public source defaults, so the recorded values are not kept here. The peak-drawdown rule was removed on 2026-10-23, so the current tree is clean for a
+      second reason; the replay therefore also runs on the fix commit itself.
+  reconstruction:
+    status: replay
+    scenario: peak_drawdown_double_count
+    fixture: 2026-09-11-peak-drawdown-double-counted-fill
+    fix_commit: f72c3834d
+  ground_truth:
+    basis: >-
+      Commit f72c3834d message: a positive mark, a closing fill booked while that mark was still counted, a total
+      sampled as their sum, a later total equal to the fill alone, a drawdown equal to the stale mark, a limit of 0.40
+      of the sampled sum, and a peak that the book never reached. The fixture amounts are neutral: mark 400, fill 450,
+      sampled sum 850, limit 0.40*850 = 340.
+    incident:
+      chain:
+      - peak_latched_above_true_book
+      - halt_on_retracement_that_never_happened
+      end_state:
+        halted: true
+        reason_kind: PEAK_DRAWDOWN
+        reported_drawdown_ntd: 400
+        reported_limit_ntd: 340
+        true_total_ntd: 450
+    fixed:
+      absent_steps:
+      - peak_latched_above_true_book
+      - halt_on_retracement_that_never_happened
+      end_state:
+        halted: false
+        reason_kind: OK
+        reported_drawdown_ntd: null
+        reported_limit_ntd: null
+        true_total_ntd: 450
+- id: INC-20260914-dlq-alert-names-wrong-subsystem
+  date: '2026-09-14'
+  kind: production_incident
+  title: DLQ alert reported the order DLQ as a ClickHouse failure
+  trigger: RecorderDeadLetterQueueGrowing matched dlq_size_total with no source selector.
+  causal_chain:
+  - order DLQ grows
+  - alert matches every source
+  - page names the recorder
+  expected_end_state: 1,240 minutes of pages over 6 days were all the order DLQ.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 5b9871723
+      note: make the DLQ alert name the subsystem that actually failed
+    retained: partial
+    note: Fix commit retained; needs promtool, which is not available locally.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 5b9871723
+- id: INC-20260914-order-rtt-breaker-stale-calibration
+  date: '2026-09-14'
+  kind: recurring_condition
+  title: Order round-trip breaker thresholds were below the live P99
+  trigger: Thresholds of 500 and 1000 ms came from a 2026-04-24 probe with P99 185 ms.
+  causal_chain:
+  - live P99 reached 947 ms
+  - breaker fires on the healthy body of the distribution
+  - R47 spends about 8 percent of the time reduce-only
+  expected_end_state: Breaker defaults widened to 1500 and 2500 ms; host value unverified.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: 'no'
+    note: The latency distribution is production telemetry that is not retained.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_production_state
+- id: INC-20260915-loop-stall-kill-no-stack
+  date: '2026-09-15'
+  kind: production_incident
+  title: Event-loop watchdog killed the engine and recorded no stack
+  trigger: A 66 second loop stall.
+  causal_chain:
+  - loop stalls on an unknown blocking call
+  - watchdog exits with code 70
+  - no stack is captured
+  expected_end_state: Engine killed; the blocking call is unknown.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: 'no'
+    note: The cause was never identified and the stall inputs are not retained.
+  reconstruction:
+    status: not_reconstructed
+    reason: evidence_gone
+- id: INC-20260918-night-session-tail-outside-reconnect-window
+  date: '2026-09-18'
+  kind: production_incident
+  title: The Friday night session after-midnight tail was outside the feed reconnect window
+  trigger: Every Friday night the feed watchdog evaluated the reconnect window on the Saturday wall-clock day.
+  causal_chain:
+  - the Saturday small hours belong to the Friday night session
+  - two guards read the wall-clock day and returned before the hours check
+  - the window reported closed during a live session
+  expected_end_state: >-
+    Five hours each Friday night in which the watchdog could neither reconnect nor resubscribe; a dead facade stayed
+    dead until Monday 08:30.
+  evidence:
+    sources:
+    - kind: commit
+      ref: 4315ce74d
+      note: fix(feed) the night session after-midnight tail is not a new trading day
+    retained: 'yes'
+    inputs: retained
+    note: >-
+      Retained: the table of six instants and their recorded answers and the production day and hour configuration,
+      both in the fix commit message and test. The scenario asks the real reconnect mixin; no calendar data beyond
+      that is needed.
+  reconstruction:
+    status: replay
+    scenario: reconnect_window_night_tail
+    fixture: 2026-09-18-night-session-tail-outside-reconnect-window
+    fix_commit: 4315ce74d
+  ground_truth:
+    basis: >-
+      Commit 4315ce74d message table: Fri 23:00 True; Sat 00:00, 02:30, 04:59 False; Sat 05:30 False; Wed 02:30
+      True. Fixed answers are the assertions of tests/unit/test_reconnect_window_night_tail.py.
+    incident:
+      chain:
+      - live_night_session_tail_outside_reconnect_window
+      end_state:
+        within_window:
+          Fri 23:00: true
+          Sat 00:00: false
+          Sat 02:30: false
+          Sat 04:59: false
+          Sat 05:30: false
+          Wed 02:30: true
+    fixed:
+      absent_steps:
+      - live_night_session_tail_outside_reconnect_window
+      end_state:
+        within_window:
+          Fri 23:00: true
+          Sat 00:00: true
+          Sat 02:30: true
+          Sat 04:59: true
+          Sat 05:30: false
+          Wed 02:30: true
+- id: INC-20260919-r47-stopped-at-contract-expiry
+  date: '2026-09-19'
+  kind: production_incident
+  title: R47 stopped trading for three days at the September expiry
+  trigger: The contract-family resolver was populated only at connect.
+  causal_chain:
+  - contract settles
+  - strategy symbols stay on the expired month
+  - no quotes for the new front month
+  expected_end_state: Three or more days without trading.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 398fdcc78
+      note: keep strategies on the front month when a contract settles, not only at connect
+    retained: partial
+    note: Fix commit retained; replay not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 398fdcc78
+- id: INC-20260929-r47-phantom-pending-sell-frozen
+  date: '2026-09-29'
+  kind: production_incident
+  title: R47 stuck with a phantom pending sell after a HALT
+  trigger: A HALT left pending_sell at 2 while the position was 1.
+  causal_chain:
+  - HALT during open orders
+  - pending sell is never released
+  - can_sell stays false
+  expected_end_state: R47 stuck since 2026-09-29 05:36Z; only a restart recovers it.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: 'no'
+    note: The host state that produced it is not retained and the note records the issue as open.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_production_state
+- id: INC-20261005-timed-out-place-order-accepted
+  date: '2026-10-05'
+  kind: production_incident
+  title: Timed-out place_order calls were accepted by the broker anyway
+  trigger: The 3 second wrapper timeout returned while the SDK thread kept running.
+  causal_chain:
+  - place_order times out
+  - the broker accepts it
+  - the late Trade is dropped
+  - an UNKNOWN submitted row remains
+  expected_end_state: All 204 timed-out calls produced UNKNOWN SUBMITTED rows 3.0 to 134.8 seconds later.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 9d244b265
+      note: take over a timed-out order the broker accepted
+    retained: partial
+    note: Fix commits retained; the broker answers are venue behaviour.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_broker_or_venue
+    candidate_fix_commit: 9d244b265
+- id: INC-20261015-carried-long-relatches-daily-stop
+  date: '2026-10-15'
+  kind: production_incident
+  title: A carried long re-latched the daily stop after every reset
+  trigger: One carried TMFJ6 long was valued at the reset.
+  causal_chain:
+  - 05:00 reset releases the stop
+  - the same millisecond's unrealized update re-latches it
+  - a restart restores the position and does not clear it
+  expected_end_state: THESHOW HALT from 10/15-16 held by the carried position.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 2fd7daba3
+      note: let risk, MtM and the exit see lots carried across a restart
+    retained: partial
+    note: Fix commit retained; replay not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 2fd7daba3
+- id: INC-20261021-backup-timeout-disk-full
+  date: '2026-10-21'
+  kind: production_incident
+  title: ClickHouse backup outgrew its HTTP timeout and the disk filled
+  trigger: The backup exceeded the 300 second HTTP timeout and the error escaped the daily runner.
+  causal_chain:
+  - OperationalError escapes run_daily
+  - retention never runs
+  - disk fills
+  expected_end_state: THESHOW disk full on 2026-10-21.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 8733bd6d1
+      note: a backup that outlives the client no longer disables retention
+    retained: partial
+    note: Fix commit retained; the host disk state is not.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 8733bd6d1
+- id: INC-20261021-platform-reduce-only-survived-restart
+  date: '2026-10-21'
+  kind: production_incident
+  title: Platform sat in reduce-only for 25 hours after the disk filled
+  trigger: Disk full raised recorder_data_loss and the platform latch survived restarts.
+  causal_chain:
+  - recorder_data_loss latches PLATFORM_REDUCE_ONLY
+  - the latch survives a restart
+  - only rearm-platform clears it
+  expected_end_state: PLATFORM_REDUCE_ONLY from 10/21 06:38Z to 10/22 08:09Z.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    note: Mechanism is in code; the host state is not retained.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+- id: INC-20261022-peak-drawdown-halted-winning-day
+  date: '2026-10-22'
+  kind: production_incident
+  title: The peak-drawdown rule halted R47 with the day still up
+  trigger: A retracement inside a winning day was read as a stop.
+  causal_chain:
+  - day peaks
+  - retracement exceeds 40 percent of the peak
+  - HALT with the day still profitable
+  expected_end_state: HALT at 16:03Z; the rule was removed on 2026-10-23.
+  evidence:
+    sources:
+    - kind: config_comment
+      ref: src/hft_platform/risk/validators.py (DailyLossLimitValidator docstring)
+    - kind: commit
+      ref: 6ef06c3ec
+      note: judge the daily limit on the days change and give the stops an exit
+    retained: partial
+    note: Docstring and fix commit retained; the day's PnL series is not.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 6ef06c3ec
+- id: INC-20261024-theshow-power-outage
+  date: '2026-10-24'
+  kind: production_incident
+  title: Host lost power for two days
+  trigger: Power lost from 10/24 14:11 CST to 10/26.
+  causal_chain:
+  - host loses power
+  - clickhouse, prometheus and alertmanager have restart policy no
+  - they stay down after power returns
+  expected_end_state: Three services down until restarted; compose restart policies added later.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: d9afe68ce
+      note: restart clickhouse, prometheus and alertmanager after a host reboot
+    retained: 'no'
+    note: A host power event with no platform code path.
+  reconstruction:
+    status: not_reconstructed
+    reason: no_code_path
+    candidate_fix_commit: d9afe68ce
+- id: INC-20261027-shioaji-179-contractgroup-keyerror
+  date: '2026-10-27'
+  kind: deploy_defect
+  title: shioaji 1.7.9 contract objects broke contract refresh
+  trigger: ContractGroup.__getattr__ raises KeyError and FuturesInfo has no category.
+  causal_chain:
+  - hasattr on a ContractGroup raises
+  - root parsing from category fails
+  - contract cache cannot be built
+  expected_end_state: Production on 1.7.9 since 2026-10-28 21:15Z needed fixes 676 and 677.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 38efe2e0a
+      note: treat a 1.7 ContractGroup KeyError as a lookup miss
+    retained: 'no'
+    note: Needs real shioaji 1.7.9 objects; the environment has 1.7.11.
+  reconstruction:
+    status: not_reconstructed
+    reason: evidence_gone
+    candidate_fix_commit: 38efe2e0a
+- id: INC-20261028-alerts-after-1028-deploy
+  date: '2026-10-28'
+  kind: deploy_defect
+  title: Alert storm after the 10/28 deploy
+  trigger: Deploy of 731b18f0 with shioaji 1.7.9.
+  causal_chain:
+  - deploy
+  - several alerts fire
+  - root causes found per alert
+  expected_end_state: Each alert traced to a cause with a local fix commit.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: d83ce149f
+      note: root-cause the THESHOW alerts after the 10/28 deploy
+    retained: partial
+    note: Fix commit retained; alert series are production telemetry.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_production_state
+    candidate_fix_commit: d83ce149f
+- id: INC-20261029-paper-server-rtt-tail
+  date: '2026-10-29'
+  kind: recurring_condition
+  title: Paper server answered in 3 to 30 seconds
+  trigger: SinoPac paper server latency tail.
+  causal_chain:
+  - place_order takes 3 to 30 seconds
+  - 3 second timeout and RTT breaker fire
+  - DLQ alerts and STORM
+  expected_end_state: STORM for 23 percent of the 11/02 session.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: 'no'
+    note: Venue latency that cannot be replayed offline.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_broker_or_venue
+- id: INC-20261101-contract-cache-roots-and-dates
+  date: '2026-11-01'
+  kind: deploy_defect
+  title: shioaji 1.7.9 contract rows lacked root and had date objects
+  trigger: delivery_date was a datetime.date and rows had no category or root.
+  causal_chain:
+  - json.dump of the contract cache fails on dates
+  - a date-only fix drops every future
+  expected_end_state: Cache written with roots and slash dates by 89ace5ceb.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 89ace5ceb
+      note: write the 1.7.9 contract cache with roots and slash dates
+    retained: 'no'
+    note: Needs real shioaji 1.7.9 contract leaves.
+  reconstruction:
+    status: not_reconstructed
+    reason: evidence_gone
+    candidate_fix_commit: 89ace5ceb
+- id: INC-20261101-l1-frozen-from-stale-rust-state
+  date: '2026-11-01'
+  kind: production_incident
+  title: L1 book frozen at the boot snapshot
+  trigger: get_l1_scaled preferred BookState._rust_state which only apply_update feeds.
+  causal_chain:
+  - live BidAsk uses apply_update_with_stats
+  - _rust_state is never updated
+  - L1 stays at the boot snapshot
+  expected_end_state: The loss exit could never price a HALT exit.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: e76059b8a
+      note: read L1 and stats tuples from the Python book fields
+    retained: 'no'
+    note: The Rust book state was removed on 2026-11-23.
+  reconstruction:
+    status: not_reconstructed
+    reason: code_removed
+    candidate_fix_commit: e76059b8a
+- id: INC-20261105-delisted-root-freezes-contract-cache
+  date: '2026-11-05'
+  kind: production_incident
+  title: One delisted stock-future root froze the contract cache for 44 rewrites
+  trigger: At 08:03 the QBF stock-future root left the broker listing.
+  causal_chain:
+  - the cache guard read a root that still trades is missing as a partial download
+  - it refused the rewrite
+  - it refused 44 rewrites in a row
+  - new strikes and weeklies never reached the cache
+  expected_end_state: Cache stayed at version 2393 with no new strikes or weeklies for every other contract.
+  evidence:
+    sources:
+    - kind: commit
+      ref: 3a273b105
+      note: fix(contracts) a delisted stock-future root no longer freezes the contract cache
+    retained: partial
+    inputs: minimised
+    note: >-
+      Retained: the root, the cache version, the 44 refusals and the date in the fix commit message. The fixture
+      uses twenty synthetic stock-future roots for the roughly 250 real ones and one new index contract; the contracts
+      file of that day is not retained.
+  reconstruction:
+    status: replay
+    scenario: contract_cache_delisted_root
+    fixture: 2026-11-05-delisted-root-freezes-contract-cache
+    fix_commit: 3a273b105
+  ground_truth:
+    basis: >-
+      Commit 3a273b105 message: the guard refused 44 rewrites in a row after QBF left the listing at 08:03; the
+      cache stayed at version 2393 with no new strikes or weeklies.
+    incident:
+      chain:
+      - listing_without_delisted_root_refused
+      - cache_version_frozen
+      - new_contracts_never_reach_cache
+      end_state:
+        refused_rewrites: 44
+        cache_version_advanced: false
+        new_contract_in_cache: false
+    fixed:
+      absent_steps:
+      - listing_without_delisted_root_refused
+      - cache_version_frozen
+      - new_contracts_never_reach_cache
+      end_state:
+        refused_rewrites: 0
+        cache_version_advanced: true
+        new_contract_in_cache: true
+- id: INC-20261109-slo-alerts-never-fire
+  date: '2026-11-09'
+  kind: production_incident
+  title: Both SLO alerts could never fire
+  trigger: Only rules.yaml was loaded on the host.
+  causal_chain:
+  - SLO alerts read absent slo:* series
+  - they never fire
+  expected_end_state: SLO alerting was dead; enabling the main rule file would have made one alert noisy.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 15f15d979
+      note: load every rule file in Prometheus and gate the SLO alerts
+    retained: partial
+    note: Fix commit retained; host Prometheus configuration is not.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_production_state
+    candidate_fix_commit: 15f15d979
+- id: INC-20261109-symbol-metadata-reload-race
+  date: '2026-11-09'
+  kind: production_incident
+  title: Roll worker reload poisoned the symbol metadata cache and every R47 order was rejected
+  trigger: >-
+    The in-session universe repair ran SymbolMetadata.apply_runtime_overlay on the roll worker thread while the
+    event loop looked up TMFK6.
+  causal_chain:
+  - _load emptied meta and the caches before parsing symbols.yaml
+  - a loop-thread product_type("TMFK6") in that window cached the empty string
+  - the adapter passed product_type=None
+  - OrderGateway built sj.Order(StockPriceType.LMT) for a futures contract
+  - >-
+    shioaji rejected every R47 order with FuturesPriceType must be FuturesPriceType enum or string until restart
+  expected_end_state: >-
+    Metadata for TMFK6 stays empty after the reload finishes and every order fails the SDK price type check; ClickHouse
+    market_data.exchange is empty for 41 symbols over the same window.
+  evidence:
+    sources:
+    - kind: commit
+      ref: 37f77d8af
+      note: fix(metadata) a roll worker-thread reload no longer poisons loop-thread lookups
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    inputs: minimised
+    note: >-
+      Retained: fix commit message with the mid-reload read and the SDK error text, the reload-race tests, symbols.yaml
+      shape. Gone: the production symbols.yaml and the ClickHouse rows. The fixture keeps two symbols and holds
+      the YAML parse open so the loop-thread read lands inside the reload deterministically; the real shioaji SDK
+      is used without login.
+  reconstruction:
+    status: replay
+    scenario: symbol_metadata_reload_race
+    fixture: 2026-11-09-symbol-metadata-reload-race
+    fix_commit: 37f77d8af
+  ground_truth:
+    basis: >-
+      Commit 37f77d8af message: mid-reload read of (empty, empty, 10000), cache poisoned until restart, SDK error
+      FuturesPriceType must be FuturesPriceType enum or string. Fixed values are the assertions of tests/unit/test_symbol_metadata_reload_race.py
+      added by that commit.
+    incident:
+      chain:
+      - roll_worker_reload_in_progress
+      - loop_lookup_returned_empty_mid_reload
+      - empty_product_type_cached_past_reload
+      - sdk_rejected_order_price_type
+      end_state:
+        read_during_reload:
+        - ''
+        - ''
+        - 10000
+        product_type_after_reload: ''
+        sdk_price_type_rejection: true
+    fixed:
+      absent_steps:
+      - loop_lookup_returned_empty_mid_reload
+      - empty_product_type_cached_past_reload
+      - sdk_rejected_order_price_type
+      end_state:
+        read_during_reload:
+        - future
+        - FUT
+        - 2
+        product_type_after_reload: future
+        sdk_price_type_rejection: false
+- id: INC-20261124-loop-stall-step-at-rust-removal-deploy
+  date: '2026-11-24'
+  kind: recurring_condition
+  title: Loop overshoots rose five-fold at the Rust-removal deploy
+  trigger: The 11-24 15:00Z deploy removed Rust and changed 78 source files.
+  causal_chain:
+  - deploy
+  - loop probe overshoots over 25 ms rise about 5x
+  - gen2 GC grows from 117 to 225 ms
+  expected_end_state: Root cause not proven.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    retained: 'no'
+    note: Production telemetry and an unproven cause.
+  reconstruction:
+    status: not_reconstructed
+    reason: needs_production_state
+- id: INC-20261205-wal-replay-crash-duplicates-rows
+  date: '2026-12-05'
+  kind: near_miss
+  title: WAL replay stored rows twice when the loader died between the ClickHouse insert and the dedup marker
+  trigger: A loader restart after a crash between the insert and the _wal_dedup marker write.
+  causal_chain:
+  - the sink accepted the rows
+  - the process died before the marker was written
+  - a restarted loader replayed the same WAL file
+  - the insert carried no deduplication token so the rows were stored again
+  expected_end_state: Each order row exists twice and the WAL file is archived.
+  evidence:
+    sources:
+    - kind: commit
+      ref: e3be4ab7a
+      note: fix(recorder) make WAL and DLQ replay idempotent across crashes
+    - kind: doc
+      ref: docs/roadmap/p0/unit-09.md
+    retained: partial
+    inputs: minimised
+    note: >-
+      A hazard established by roadmap unit 09 with crash injection and a clickhouse-local measurement; no production
+      occurrence is recorded, so the date is that of the fix. Retained: the fix, its tests and the measured sink
+      semantics. The sink is an in-memory double of ClickHouse that keeps rows, markers and insert tokens across
+      loader restarts; the fixture holds two order rows.
+  reconstruction:
+    status: replay
+    scenario: wal_replay_crash_duplicates
+    fixture: 2026-12-05-wal-replay-crash-duplicates-rows
+    fix_commit: e3be4ab7a
+  ground_truth:
+    basis: >-
+      Commit e3be4ab7a message and docs/roadmap/p0/unit-09.md: without an insert token a crash between insert and
+      marker stores rows twice on replay; with it the rows are stored once.
+    incident:
+      chain:
+      - rows_accepted_before_crash
+      - crash_before_dedup_marker
+      - restart_replays_same_file
+      - rows_stored_twice
+      end_state:
+        rows_stored: 4
+        distinct_orders: 2
+        duplicated_order_ids:
+        - one
+        - two
+        wal_file_archived: true
+    fixed:
+      absent_steps:
+      - rows_stored_twice
+      end_state:
+        rows_stored: 2
+        distinct_orders: 2
+        duplicated_order_ids: []
+        wal_file_archived: true
+- id: INC-20261213-container-egress-lost-nftables-flush
+  date: '2026-12-13'
+  kind: production_incident
+  title: Containers lost network egress for 32 hours
+  trigger: >-
+    A personal-runtime installer ran systemctl enable --now nftables whose stock config flushed the ruleset.
+  causal_chain:
+  - nftables flush wipes Docker NAT
+  - every container loses egress
+  - feed dead and Telegram alerts fail
+  expected_end_state: Feed dead for 32 hours; recovered by restoring NAT.
+  evidence:
+    sources:
+    - kind: doc
+      ref: docs/incidents/2026-12-13-docker-egress-lost-nftables-flush.md
+    - kind: private_note
+      ref: private operator note
+    retained: partial
+    note: >-
+      The report keeps the mechanism, the timeline and the detection guard that followed; the host firewall state and
+      the 32 hours of container events are not retained, and the event has no platform code path to replay.
+  reconstruction:
+    status: not_reconstructed
+    reason: no_code_path
+- id: INC-20261217-hotpath-lockstep-cancel-quantity-zero
+  date: '2026-12-17'
+  kind: production_incident
+  title: Hot-path shadow disagreed with Python on SIM cancels
+  trigger: A SIM cancel carried order_quantity=0 and the kernel pending count stuck.
+  causal_chain:
+  - SIM cancel reports no usable quantity
+  - kernel pending is not released
+  - shadow decisions diverge from Python R47
+  expected_end_state: Lockstep decision mismatch while sim and shadow ran.
+  evidence:
+    sources:
+    - kind: private_note
+      ref: private operator note
+    - kind: commit
+      ref: 27df2e6cc
+      note: mirror Python R47 in shadow when a cancel reports no usable quantity
+    retained: partial
+    note: Fix commit retained; replay not attempted.
+  reconstruction:
+    status: not_reconstructed
+    reason: not_attempted
+    candidate_fix_commit: 27df2e6cc
+unreviewed_fix_commits:
+- commit: ae64dcb6d
+  date: '2026-11-26'
+  subject: 'fix(monitoring): one promtail docker job per service, filtered by the Docker API (#748)'
+- commit: cc13460ed
+  date: '2026-11-24'
+  subject: >-
+    fix(execution): bring fill-identity and stale-order verification running in production onto main (#747)
+- commit: 62efe6c57
+  date: '2026-11-24'
+  subject: 'fix(alerts): bring telegram alert-noise branch running in production onto main (#745)'
+- commit: 1e0f1629e
+  date: '2026-11-17'
+  subject: 'fix(monitor): the SHM index was keyed on a dict repr, and the hash refused to compute (#518)'
+- commit: ba0afa535
+  date: '2026-11-11'
+  subject: 'fix(order): a phantom fill claims only a same-side phantom record'
+- commit: 7261b502b
+  date: '2026-11-09'
+  subject: 'fix(alerts): order SLO alert reads a 30m ratio with a 5-reject floor'
+- commit: 52472499e
+  date: '2026-10-23'
+  subject: 'fix(security): keep shioaji session-event prints out of engine logs'
+- commit: b2fb5d7dd
+  date: '2026-11-05'
+  subject: 'fix(order): search the broker before a TTL-expired phantom gives its slot back'
+- commit: b8f602ddf
+  date: '2026-11-03'
+  subject: 'fix(feed): let settled weekly roots leave the cache; drop settled last-good codes'
+- commit: 5b85b691e
+  date: '2026-11-03'
+  subject: 'fix(contracts): do not hold weekly futures roots to the monthly rule'
+- commit: a4bbd1547
+  date: '2026-11-02'
+  subject: 'fix(risk): hold new orders while the broker is silent, not for 300 s after slow answers'
+- commit: c529c74bd
+  date: '2026-10-28'
+  subject: 'fix(shioaji): strip the month suffix for roots, which may contain digits'
+- commit: 3ae1604f3
+  date: '2026-10-27'
+  subject: 'fix(shioaji): stop re-logging in when fetch_contracts races the 1.7 login load (#675)'
+- commit: 2c4c22ae0
+  date: '2026-10-23'
+  subject: 'fix(risk): configured limits are the enforced ones; every stop leaves a record (B5)'
+- commit: 5589cde90
+  date: '2026-10-23'
+  subject: 'fix(risk): one loss definition; StormGuard grades health only (B4a)'
+- commit: '174892174'
+  date: '2026-10-23'
+  subject: 'fix(risk): make the four manual-release stops survive a restart'
+- commit: f2b92fb29
+  date: '2026-10-22'
+  subject: 'fix(md): yield to the event loop during queued tick bursts'
+- commit: a079179f6
+  date: '2026-10-22'
+  subject: 'fix(monitoring): alert when any scrape target is down, not only the engine and loki'
+- commit: 26b8c9bfe
+  date: '2026-10-11'
+  subject: 'fix(risk): StormGuard drawdown gate measures an absolute NTD give-back'
+- commit: 5412c13cd
+  date: '2026-10-10'
+  subject: 'fix(order): claim fills of TTL-expired phantoms; defer cancels covered by a pending phantom bind'
+- commit: 1a9e809fc
+  date: '2026-10-05'
+  subject: 'fix(execution): a second terminal status for an ended order releases nothing'
+- commit: d6d822eb7
+  date: '2026-10-05'
+  subject: 'fix(order): never drop a cancel for lateness and do not repeat a timed-out cancel blind'
+- commit: '204176297'
+  date: '2026-09-20'
+  subject: 'fix(feed): a stock has no delivery date, and that is not a warning (#517)'
+- commit: 43f3f1073
+  date: '2026-09-20'
+  subject: 'fix(ops): an unpriceable book is a condition, not 86,400 log lines a day (#516)'
+- commit: e83545479
+  date: '2026-09-20'
+  subject: 'fix(order): a guard that refuses an intent is not a dead letter (#514)'
+- commit: 44b08270b
+  date: '2026-09-20'
+  subject: 'fix(order): warm the broker order session before a session opens'
+- commit: f6501bb5d
+  date: '2026-09-20'
+  subject: 'fix(feed): roll the subscription universe when a contract settles'
+- commit: 969cb085e
+  date: '2026-09-13'
+  subject: 'fix(config): make the prod risk config state the limit that actually binds'
+- commit: 8ddffe670
+  date: '2026-09-12'
+  subject: 'fix(alerts): stop ContractCacheStale firing before a refresh is due'
+- commit: dd614f9f4
+  date: '2026-09-10'
+  subject: 'fix(alerts): alert on whether the strategy is running, not on what it decides (#504)'
+- commit: 28864149e
+  date: '2026-09-10'
+  subject: 'fix(execution): stop counting a recovered fill as an orphaned one (#503)'
+- commit: c87667ea8
+  date: '2026-09-09'
+  subject: 'fix(obs): make the broker order path measurable above its own risk threshold (#500)'
+- commit: 942e2c3f9
+  date: '2026-09-09'
+  subject: 'fix(obs): stop a single HALT from writing an error a minute for its whole length (#498)'
+- commit: 6f7cc2feb
+  date: '2026-09-09'
+  subject: 'fix(obs): give the stuck-position alert the numbers it needs to price the position (#497)'
+- commit: 34b105da9
+  date: '2026-09-08'
+  subject: 'fix(obs): bound the reject-reason metric label instead of labelling by message (#493)'
+- commit: e27dbdfb2
+  date: '2026-09-08'
+  subject: 'fix(feed): stop reporting a deliberate login deferral as an exhausted ladder (#488)'
+- commit: 0b9a51744
+  date: '2026-09-07'
+  subject: 'fix(execution): stop startup recovery halting on a paper-routed position (#481)'
+- commit: a850370d7
+  date: '2026-09-01'
+  subject: 'fix(ops): make reconciliation drift a level-triggered reduce-only reason'
+- commit: b9c90683a
+  date: '2026-09-01'
+  subject: 'fix(ops): re-latch live reasons before the manual re-arm yields'
+- commit: 49dfcd29c
+  date: '2026-08-28'
+  subject: 'fix(ops): the adopting start must register the token it adopted'
+- commit: 18ad0c551
+  date: '2026-08-27'
+  subject: 'fix(ops): make the locked prod compose loadable, current, and location-independent (#461)'
+- commit: d81d71095
+  date: '2026-08-25'
+  subject: 'fix(ops): a restart must not release a strategy quarantine'
+- commit: 341de021d
+  date: '2026-08-24'
+  subject: 'fix(ops): make the strategy re-arm reach the live governor (#457)'
+- commit: 3a0613014
+  date: '2026-08-24'
+  subject: 'fix(bot): correct the report schedule''s day numbering and stop paging on closed markets (#458)'
+- commit: 832a485cf
+  date: '2026-08-22'
+  subject: 'fix(risk): connect both StormGuard latency inputs to the signal they name'
+- commit: ecee85727
+  date: '2026-08-21'
+  subject: 'fix(observability): scrape only the metrics the WAL loader owns'
+- commit: 99d097632
+  date: '2026-08-21'
+  subject: 'fix(execution): count the orders the platform cannot attribute'
+- commit: 30d68d464
+  date: '2026-08-21'
+  subject: 'fix(observability): make the WAL loader''s dead-letter metrics reachable'
+- commit: e6c6a8571
+  date: '2026-08-21'
+  subject: 'fix(feed): stop logging an expected closed-session feed gap as a warning'
+- commit: '668282476'
+  date: '2026-08-21'
+  subject: 'fix(config): drop the expired TMFE6 seed from the family-bound live strategy'
+- commit: c04aaf272
+  date: '2026-08-21'
+  subject: 'fix(feed): make skew magnitude and resubscribe outcome observable'
+- commit: 6c216a4b1
+  date: '2026-08-20'
+  subject: 'fix(order,broker): stop two silent blind spots in the order path'
+- commit: 527f3607b
+  date: '2026-08-20'
+  subject: 'fix(feed_adapter): ask the broker for contract fields that exist'
+- commit: 87246e96c
+  date: '2026-08-19'
+  subject: 'fix(config): measure contract expiry on the exchange clock, not UTC'
+- commit: 84602ee8e
+  date: '2026-08-13'
+  subject: 'fix(risk): split StormGuard''s latency breaker into loop lag and order RTT'
+- commit: 023188e31
+  date: '2026-08-13'
+  subject: 'fix(execution): stop repeating an unchanged portfolio every five seconds'
+- commit: 79febebdb
+  date: '2026-08-13'
+  subject: 'fix(observability): report the source tree the process is actually running'
+- commit: 3ec4418cd
+  date: '2026-08-13'
+  subject: 'fix(recorder): decode the typed-intent fast-path frame before writing order_intents'
+- commit: d9b70f399
+  date: '2026-08-13'
+  subject: 'fix(order): release the strategy pending slot when a dispatched order never acks'
+- commit: ab79a2e83
+  date: '2026-08-12'
+  subject: 'fix: emit the strategy diagnostic on blocked paths and expose pending qty'
+- commit: c34b46de2
+  date: '2026-08-12'
+  subject: 'fix: convert shioaji 1.5.x Rust payloads to plain dicts at the adapter boundary'
+- commit: 8ce0d46d5
+  date: '2026-08-11'
+  subject: 'fix: report the feed-gap threshold that was actually applied'
+- commit: 9afc2d7d8
+  date: '2026-08-10'
+  subject: 'fix(session): make track membership survive a contract roll'
+- commit: 8e9e7f78e
+  date: '2026-08-08'
+  subject: 'fix: make rebuild-symbols-yaml actually invoke the symbols builder'
+- commit: 0d7eebfbc
+  date: '2026-08-08'
+  subject: 'fix(feed): measure binding liveness after the rebind, and give the pool a contract lookup'
+- commit: 1aeff0f2b
+  date: '2026-08-02'
+  subject: 'fix(shioaji): stop the preventive session refresh running mid-futures-session'
+- commit: 0109e35a3
+  date: '2026-08-02'
+  subject: 'fix(shioaji): stop polling a contract fetch that cannot succeed'
+- commit: 7478b543d
+  date: '2026-07-31'
+  subject: 'fix(feed): stop the night-session close manufacturing a relogin storm'
+- commit: 355a4c32b
+  date: '2026-07-31'
+  subject: 'fix(monitoring): make the contract-freshness alerts match measured behaviour'
+- commit: 10e457475
+  date: '2026-07-30'
+  subject: 'fix: stop a broker network blip cascading into exhausted login ladders'
+- commit: eef18681a
+  date: '2026-07-29'
+  subject: 'fix: stop four "healthy" signals from masking real feed failures'
+- commit: 433e1dea2
+  date: '2026-07-27'
+  subject: 'fix(md): stop the weekly Monday-morning reconnect storm into a closed market'
+- commit: 638f8b0c9
+  date: '2026-07-26'
+  subject: 'fix(shioaji): close the rest of the stranded-facade blast radius'
+- commit: db66fd63c
+  date: '2026-07-26'
+  subject: 'fix(shioaji): close the remaining 451 reconnect-storm gaps — serialize, scrub, alert'
+- commit: a0efdbf0b
+  date: '2026-07-25'
+  subject: 'fix(shioaji): stagger cross-facade session refresh so re-logins stop hitting 451'
+- commit: d049ce034
+  date: '2026-07-25'
+  subject: 'fix(recorder): stop WAL manifest inflating disk pressure into a false HALT'
+- commit: fe123560f
+  date: '2026-07-20'
+  subject: 'fix(ops): backup verify no longer fails on cross-container permission gaps'
+- commit: 499753a43
+  date: '2026-07-19'
+  subject: 'fix(shioaji): 1.5.6 account properties raise AuthError pre-login — restore None semantics'
+- commit: 0feb7892a
+  date: '2026-07-15'
+  subject: 'fix(shioaji): reconcile quote-only deploy gaps (G1/G2/G3)'
+- commit: 2bf9ffcba
+  date: '2026-07-08'
+  subject: >-
+    fix(ops): durable session-race fixes — boot grace for recorder_data_loss, 451 login backoff, transition reason
+    labels
+- commit: cdf698087
+  date: '2026-06-05'
+  subject: 'fix(autonomy): stop self-perpetuating phantom reduce-only latch (#360)'
+- commit: a965c0971
+  date: '2026-05-26'
+  subject: 'fix(reports): resolve continuous alias by latest trading day, not 14d cumulative'

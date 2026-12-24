@@ -1,0 +1,13 @@
+# Critical vulnerabilities a compose image is allowed to carry, one [[allow]] table each. Empty means none.
+#
+# Contract (enforced by scripts/scan_images.py, run by .github/workflows/image-scan.yml):
+#   * image is the exact image: reference from docker-compose.yml, id the exact vulnerability id Trivy reports.
+#   * reason (at least 20 characters) says why the finding cannot be fixed or does not apply, so a reviewer can check it.
+#   * expires is a TOML date at most 90 days away; an expired entry fails the scan and covers nothing.
+#   * an entry whose image no longer has that Critical fails as stale: the list only shrinks.
+#
+# [[allow]]
+# image = "vendor/example:1.2.3"
+# id = "CVE-2099-00000"
+# reason = "Debian will_not_fix; the vulnerable library is not loaded by this image."
+# expires = 2027-01-31

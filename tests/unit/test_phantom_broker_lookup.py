@@ -20,6 +20,7 @@ import pytest
 
 from hft_platform.contracts.strategy import IntentType, OrderIntent, Side
 from hft_platform.order.adapter import OrderAdapter, _PhantomEntry
+from tests.metrics_registry import reset_metrics
 
 KEY = "s1:42"
 TOKEN = "00002A"
@@ -232,7 +233,7 @@ async def test_client_without_order_listing_keeps_unconditional_ttl_release(tmp_
 def test_registry_creates_each_broker_lookup_outcome_at_zero() -> None:
     from hft_platform.observability.metrics import BROKER_LOOKUP_PHANTOM_OUTCOMES, MetricsRegistry
 
-    MetricsRegistry._instance = None
+    reset_metrics()
     try:
         counter = MetricsRegistry.get().phantom_bound_total
         samples = {
@@ -242,7 +243,7 @@ def test_registry_creates_each_broker_lookup_outcome_at_zero() -> None:
             if s.name.endswith("_total")
         }
     finally:
-        MetricsRegistry._instance = None
+        reset_metrics()
 
     assert {o: samples.get(o) for o in BROKER_LOOKUP_PHANTOM_OUTCOMES} == dict.fromkeys(
         BROKER_LOOKUP_PHANTOM_OUTCOMES, 0.0
@@ -271,3 +272,11 @@ async def test_broker_lookup_crash_is_logged_and_keeps_the_slot(tmp_config):
 
     assert _released_feedbacks(sink) == []
     assert KEY in adapter._phantom_records
+
+
+def test_phantom_lookup_waits_longer_than_a_full_shioaji_listing(tmp_config: str, monkeypatch) -> None:
+    """2026-12-21: the simulation server answered list_open_orders in about 15.5 s (two accounts, up to
+    10 s each) and a 15 s lookup gave up on every answer."""
+    monkeypatch.delenv("HFT_PHANTOM_LOOKUP_TIMEOUT_S", raising=False)
+    adapter = OrderAdapter(config_path=tmp_config, order_queue=asyncio.Queue(maxsize=8), broker_client=_ListingClient())
+    assert adapter._phantom_lookup_timeout_s > 2 * 10.0

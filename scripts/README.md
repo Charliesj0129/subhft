@@ -1,41 +1,38 @@
 # scripts/
 
-Ops, CI-gate and one-off tooling. Most entries are wired into the `Makefile`
+Ops and CI-gate tooling. Entries are wired into the `Makefile`
 (`make -n <target>` shows the exact invocation), CI workflows, git hooks or
 `docs/runbooks/`. **Paths in this directory are referenced from those places;
 rename or move a script only together with every reference**
 (`git grep -F scripts/<name>`).
 
+A one-off or migration script is deleted once it has run; git history keeps it
+(`docs/outputs_and_artifacts.md`).
+
 Python code that belongs to the platform runtime lives in `src/hft_platform/`,
 not here. Research tooling lives in `research/`.
 
-## Quality and governance gates (CI / pre-commit)
+## Quality and governance gates
 
-| Script | Purpose |
-|---|---|
-| `check_discipline.py` | HFT discipline enforcement (AST gates). Protected: do not edit casually |
-| `arch_conformance_gate.py` | Architecture conformance gate |
-| `check_agent_docs.py` | Agent-docs consistency gate |
-| `check_coverage_domains.py` | Domain-weighted coverage gate |
-| `check_test_assertions.py`, `check_test_collection.py`, `check_test_naming.py`, `check_test_quality_patterns.py` | Test hygiene gates |
-| `benchmark_gate.py` | Benchmark regression checker |
-| `env_var_reference_guard.py` | Keeps `docs/operations/env-vars-reference.md` covering runbook `HFT_*` variables |
-| `check_git_preconditions.sh` | Agent-workflow git safety pre-checks |
-| `git_bundle_backup.py` | Local git-bundle backup (fail-closed) |
-| `hooks/` | Claude Code task hooks |
+[`gates.toml`](gates.toml) is the register: each gate, the make target that runs it and where it is enforced. The
+`check_*.py`, `*_guard.py`, `dead_*_scan.py` and `*_ratchet` files, with their `*.toml`, `*.json` and `*.yaml`
+baselines, belong to it. Each script's docstring says what it checks.
+`check_discipline.py` is protected: do not edit it casually.
+
+`workspace_gc.py` retires merged worktrees and `git_bundle_backup.py` backs them up first.
 
 ## Release, deploy and canary
 
 | Script | Purpose |
 |---|---|
-| `release_readiness.py`, `release_converge.py`, `release_channel_guard.py`, `release_first_ops_gate.py` | Release readiness, convergence and canary-to-stable gating |
+| `release_channel_guard.py` | Canary-to-stable gating |
 | `auto_release_orchestrator.py` | Canary release orchestrator, evaluates promotion readiness on merge |
 | `code_canary_gate.py`, `feature_canary_guard.py`, `callback_latency_guard.py` | Post-deploy metric comparison and Prometheus-based guards |
 | `deploy_drift_guard.py` | Deployment drift checker and pre-sync artifact helper |
 | `rollback_drill.py` | Verifies the rollback procedure works |
 | `soak_acceptance.py` | Daily, weekly and canary soak acceptance reports |
-| `roadmap_delivery_executor.py`, `roadmap_delivery_guard.py` | TODO/ROADMAP delivery execution and guard |
 | `ops/generate_locked_compose.py` | Generates the locked production compose file |
+| `ops/host_preflight.py` | Read-only host preflight (container egress + nftables flush hazard), run on the host via `make host-preflight` |
 
 ## Daily / periodic operations
 
@@ -57,22 +54,18 @@ not here. Research tooling lives in `research/`.
 | `wal_dlq_ops.py`, `wal-replay-drill.sh` | WAL DLQ status/replay and the replay drill |
 | `backfill_historical_ticks.py`, `sync_market_data_archive.py`, `refresh_options_symbols.py`, `repair_history_resample.py` | Data backfill, archive sync, symbol refresh, history repair |
 | `research_data_rotate.sh`, `experiment_gc.py` | Research data tier rotation and experiment artifact GC |
-| `migrations/` | One-off SQL migrations (schema source of truth is `src/hft_platform/migrations/clickhouse/`) |
 | `render_incident_timeline.py`, `run-chaos-drill.sh`, `reconnect-burn-in-report.sh` | Incident timeline rendering, chaos drill, reconnect burn-in report |
 
-## Research one-offs
+## Test fixture generators
 
-`a1_day_decomposition.py`, `compare_r47_latency.py`, `sweep_r47_spread.py`,
-`generate_q_hat_fixtures.py`, `generate_slice_d_signal_corpus.py`,
-`migrate_alpha_manifests.py`. These produced specific research results or test
-fixtures and are kept for reproducibility. Do not run them against production.
+`generate_q_hat_fixtures.py` and `generate_slice_d_signal_corpus.py` rebuild fixtures the test suite reads.
 
 ## Sub-packages
 
 | Directory | Purpose |
 |---|---|
 | `shioaji_api_diff/` | SDK surface capture/diff/classify tooling behind `make shioaji-diff`, `shioaji-watch`, `shioaji-surface-regen` |
-| `shioaji_153_harness/` | Shioaji SDK harness (venv bootstrap, phased sim soak) |
 | `latency/` | Latency probes and hot-path profiling |
-| `agent_routines/` | Runner for scheduled agent routines |
+| `roadmap/` | P0 evidence probes cited by `docs/roadmap/p0/` |
+| `ci/`, `py314t/` | Helpers for CI benchmark scope and the free-threaded image |
 | `ops/` | Production-host maintenance and audit helpers |

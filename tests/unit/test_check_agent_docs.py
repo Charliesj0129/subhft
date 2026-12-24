@@ -21,7 +21,8 @@ def _make_repo(tmp_path: Path) -> Path:
     (tmp_path / ".agent/skills/demo-skill").mkdir(parents=True)
     (tmp_path / ".agent/memory").mkdir()
     (tmp_path / "docs").mkdir()
-    (tmp_path / "CLAUDE.md").write_text("Read `docs/guide.md` first.\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text("# Project rules\n", encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text("@AGENTS.md\nRead `docs/guide.md` first.\n", encoding="utf-8")
     (tmp_path / "docs/guide.md").write_text("guide\n", encoding="utf-8")
     _write_skill(tmp_path, "demo-skill")
     (tmp_path / ".claude").mkdir()
@@ -45,7 +46,7 @@ def test_consistent_repo_passes(tmp_path: Path) -> None:
 
 def test_missing_referenced_path_fails_gate(tmp_path: Path, capsys) -> None:
     root = _make_repo(tmp_path)
-    (root / "CLAUDE.md").write_text("See `docs/gone.md` for details.\n", encoding="utf-8")
+    (root / "AGENTS.md").write_text("See `docs/gone.md` for details.\n", encoding="utf-8")
 
     assert _run(root) == 1
     assert "`docs/gone.md` does not exist" in capsys.readouterr().out
@@ -53,14 +54,14 @@ def test_missing_referenced_path_fails_gate(tmp_path: Path, capsys) -> None:
 
 def test_accepts_existing_path_referenced_with_line_number_suffix(tmp_path: Path) -> None:
     root = _make_repo(tmp_path)
-    (root / "CLAUDE.md").write_text("Fixed at `docs/guide.md:7` earlier.\n", encoding="utf-8")
+    (root / "AGENTS.md").write_text("Fixed at `docs/guide.md:7` earlier.\n", encoding="utf-8")
 
     assert _run(root) == 0
 
 
 def test_globs_placeholders_and_code_tokens_are_not_path_claims(tmp_path: Path) -> None:
     root = _make_repo(tmp_path)
-    (root / "CLAUDE.md").write_text(
+    (root / "AGENTS.md").write_text(
         "Never mutate `research/experiments/**`; config in `config/<broker>.yaml`;\n"
         "avoid `datetime.now()`; flow is `OrderIntent -> RiskDecision`.\n",
         encoding="utf-8",
@@ -151,7 +152,7 @@ def test_readme_listing_missing_memory_file_fails(tmp_path: Path, capsys) -> Non
 
 def test_known_drift_baseline_tolerates_finding(tmp_path: Path, capsys) -> None:
     root = _make_repo(tmp_path)
-    (root / "CLAUDE.md").write_text("See `docs/gone.md`.\n", encoding="utf-8")
+    (root / "AGENTS.md").write_text("See `docs/gone.md`.\n", encoding="utf-8")
     (root / ".agent/agent-docs-known-drift.txt").write_text("# tolerated\npath docs/gone.md\n", encoding="utf-8")
 
     assert _run(root) == 0
@@ -168,3 +169,38 @@ def test_stale_baseline_entry_warns_but_passes(tmp_path: Path, capsys) -> None:
     out = capsys.readouterr().out
     assert "stale known-drift entry" in out
     assert "path docs/long-since-fixed.md" in out
+
+
+def _with_map(root: Path, cell: str) -> Path:
+    (root / "src/hft_platform/observability").mkdir(parents=True)
+    (root / "src/hft_platform/observability/metrics.py").write_text("self.fills_total = 1\n", encoding="utf-8")
+    (root / "src/engine.py").write_text("class Engine:\n    def run(self): ...\n", encoding="utf-8")
+    (root / "docs/feature-map.md").write_text(f"| Risk | {cell} |\n", encoding="utf-8")
+    return root
+
+
+def test_feature_map_accepts_names_that_exist(tmp_path: Path) -> None:
+    root = _with_map(_make_repo(tmp_path), "`src/engine.py::Engine.run` | `::fills_total`")
+
+    assert _run(root) == 0
+
+
+def test_feature_map_reports_a_renamed_method(tmp_path: Path, capsys) -> None:
+    root = _with_map(_make_repo(tmp_path), "`src/engine.py::Engine.start`")
+
+    assert _run(root) == 1
+    assert "`start` is not defined in src/engine.py" in capsys.readouterr().out
+
+
+def test_feature_map_reports_a_metric_that_is_gone(tmp_path: Path, capsys) -> None:
+    root = _with_map(_make_repo(tmp_path), "`::orders_total`")
+
+    assert _run(root) == 1
+    assert "`orders_total` is not defined" in capsys.readouterr().out
+
+
+def test_feature_map_reports_a_file_that_moved(tmp_path: Path, capsys) -> None:
+    root = _with_map(_make_repo(tmp_path), "`src/moved.py::Engine`")
+
+    assert _run(root) == 1
+    assert "`src/moved.py` does not exist" in capsys.readouterr().out

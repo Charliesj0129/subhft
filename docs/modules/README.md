@@ -1,12 +1,13 @@
 # Module Documentation Index
 
-> Per-module deep-dive documentation for `src/hft_platform/` (32 packages).
-> For consolidated overview, see [MODULES_REFERENCE.md](../MODULES_REFERENCE.md).
+> Per-module deep-dive documentation for `src/hft_platform/` (33 packages).
+> For the end-to-end data flow, see [pipeline-chains.md](../architecture/pipeline-chains.md).
 
 ## Hot-Path Modules (Latency-Critical)
 
 | Module | Doc | Responsibility |
 |--------|-----|----------------|
+| `hotpath/` | [hotpath.md](hotpath.md) | Compiled tick-to-command kernel and packed rings |
 | `feed_adapter/` | [feed_adapter.md](feed_adapter.md) | Multi-broker ingestion, normalization, LOB |
 | `feature/` | [feature.md](feature.md) | 27 LOB-derived features (v3), burst detection |
 | `engine/` | [engine.md](engine.md) | RingBufferBus event routing (Disruptor pattern) |
@@ -61,8 +62,7 @@
 | `tca/` | [tca.md](tca.md) | Transaction cost analysis |
 | `options/` | [options.md](options.md) | Greeks, Black-Scholes, IV surface |
 | `analytics/` | [analytics.md](analytics.md) | ClickHouse analytical queries |
-| `data_quality/` | [data_quality.md](data_quality.md) | Data profiling |
+| `research/data_pipeline/quality.py` | [data_quality.md](data_quality.md) | Source data quality audit |
 | `diagnostics/` | [diagnostics.md](diagnostics.md) | Event replay, decision trace |
 | `testing/` | [testing.md](testing.md) | Load generator, fault injection |
 | `utils/` | [utils.md](utils.md) | Logging, serialization |
-| `scripts/` | [scripts.md](scripts.md) | Operational scripts |

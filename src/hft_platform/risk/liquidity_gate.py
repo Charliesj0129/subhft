@@ -5,18 +5,9 @@ from __future__ import annotations
 
 from structlog import get_logger
 
+from hft_platform.observability.metrics import MetricsRegistry
+
 logger = get_logger("risk.liquidity_gate")
-
-try:
-    from prometheus_client import Counter
-
-    GATE_CHECKS: Counter | None = Counter(
-        "hft_liquidity_gate_checks_total",
-        "Total liquidity gate checks",
-        ["result"],
-    )
-except ImportError:
-    GATE_CHECKS = None
 
 
 class LiquidityGate:
@@ -40,8 +31,8 @@ class LiquidityGate:
 
         if spread_pts > self._max_spread_pts:
             self._total_rejected += 1
-            if GATE_CHECKS is not None:
-                GATE_CHECKS.labels(result="rejected").inc()
+            if (metrics := MetricsRegistry.get()) is not None:
+                metrics.liquidity_gate_checks_total.labels(result="rejected").inc()
             logger.info(
                 "liquidity_gate_rejected",
                 spread_pts=round(spread_pts, 2),
@@ -49,6 +40,6 @@ class LiquidityGate:
             )
             return False
 
-        if GATE_CHECKS is not None:
-            GATE_CHECKS.labels(result="passed").inc()
+        if (metrics := MetricsRegistry.get()) is not None:
+            metrics.liquidity_gate_checks_total.labels(result="passed").inc()
         return True

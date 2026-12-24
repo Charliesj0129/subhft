@@ -68,7 +68,7 @@ class PlatformDegradeController:
         self.reduce_only_active = False
         self.last_transition: AutonomyTransition | None = None
         self._reference_positions: dict[str, int] = {}
-        self._reference_close_reservations: dict[str, int] = {}
+        self._reference_local_base: dict[str, int] = {}
         self._active_reasons: set[str] = set()
         # Rate-limit repeated "reason_added" log (break RSS→log feedback loop)
         self._reason_last_log_ns: dict[str, int] = {}
@@ -228,7 +228,7 @@ class PlatformDegradeController:
         self.reduce_only_active = False
         self.last_transition = transition
         self._reference_positions = {}
-        self._reference_close_reservations = {}
+        self._reference_local_base = {}
         self._active_reasons.clear()
         self._reason_last_log_ns.clear()
         self._sync_metrics()
@@ -449,6 +449,7 @@ class PlatformDegradeController:
         return True
 
     def allow_intent(self, *, intent_type: IntentType | int | str, opens_risk: bool) -> bool:
+        """While reduce-only, an intent type this gate cannot classify is refused: it fails closed."""
         if self._shadow_mode:
             return True
         normalized_intent = self._normalize_intent_type(intent_type)
@@ -458,42 +459,52 @@ class PlatformDegradeController:
             return True
         if normalized_intent == IntentType.NEW:
             return not opens_risk
-        return True
+        return False
 
-    def update_reference_positions(self, *, local_map: dict[str, int], broker_map: dict[str, int]) -> None:
+    def update_reference_positions(
+        self,
+        *,
+        local_map: dict[str, int],
+        broker_map: dict[str, int],
+        local_before: dict[str, int] | None = None,
+    ) -> None:
+        """Replace the reference book with a new sample.
+
+        ``local_before`` is the platform's net per symbol read before the broker was
+        asked, so a fill that lands during the sample counts as one after it. Without
+        it ``local_map`` is the base.
+        """
         reference_positions: dict[str, int] = {}
         for symbol in set(local_map) | set(broker_map):
             broker_qty = int(broker_map.get(symbol, 0))
             local_qty = int(local_map.get(symbol, 0))
             reference_positions[symbol] = broker_qty if broker_qty != 0 else local_qty
         self._reference_positions = reference_positions
-        # Preserve existing close reservations for symbols still present.
-        # Only clear reservations for symbols no longer in reference positions.
-        old_reservations = self._reference_close_reservations
-        self._reference_close_reservations = {
-            sym: qty for sym, qty in old_reservations.items() if sym in reference_positions
-        }
+        self._reference_local_base = dict(local_map if local_before is None else local_before)
 
     def reference_net_qty(self, symbol: str) -> int | None:
         if symbol not in self._reference_positions:
             return None
         return self._reference_positions[symbol]
 
-    def reference_available_net_qty(self, symbol: str) -> int | None:
+    def reference_net_qty_after_fills(self, symbol: str, local_net: int) -> int | None:
+        """The reference position less what has filled since it was sampled; None when unknown.
+
+        The sample is up to one reconciliation interval old, and a close that filled
+        meanwhile would otherwise still look closable. ``local_net`` is the platform's
+        net now; what it moved from its net at the sample is what filled since.
+
+        Fills only shrink the reference toward flat: they never flip it or raise it
+        above the sample, because a race with the sample could invent a position that
+        way. A position opened since shows in the platform's own book.
+        """
         reference_qty = self.reference_net_qty(symbol)
         if reference_qty is None:
             return None
-        reserved_qty = int(self._reference_close_reservations.get(symbol, 0))
+        moved = int(local_net) - self._reference_local_base.get(symbol, 0)
         if reference_qty > 0:
-            return max(0, reference_qty - reserved_qty)
-        if reference_qty < 0:
-            return min(0, reference_qty + reserved_qty)
-        return 0
-
-    def reserve_reference_close(self, *, symbol: str, qty: int) -> None:
-        if qty <= 0 or symbol not in self._reference_positions:
-            return
-        self._reference_close_reservations[symbol] = self._reference_close_reservations.get(symbol, 0) + int(qty)
+            return min(reference_qty, max(0, reference_qty + moved))
+        return max(reference_qty, min(0, reference_qty + moved))
 
     @staticmethod
     def _normalize_intent_type(intent_type: IntentType | int | str) -> IntentType | None:

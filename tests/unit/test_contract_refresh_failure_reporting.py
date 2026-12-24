@@ -31,6 +31,7 @@ import yaml
 
 from hft_platform.feed_adapter.shioaji._infra import reset_login_slot_for_tests
 from hft_platform.feed_adapter.shioaji.contracts_runtime import ContractsRuntime
+from tests.metrics_registry import reset_metrics
 
 
 @pytest.fixture(autouse=True)
@@ -344,7 +345,7 @@ def test_contract_refresh_reports_error_when_the_rebuild_raises(tmp_path: Path):
 def test_registry_creates_the_alerted_contract_refresh_results_at_zero() -> None:
     from hft_platform.observability.metrics import MetricsRegistry
 
-    MetricsRegistry._instance = None
+    reset_metrics()
     try:
         counter = MetricsRegistry.get().contract_refresh_total
         samples = {
@@ -354,6 +355,41 @@ def test_registry_creates_the_alerted_contract_refresh_results_at_zero() -> None
             if s.name.endswith("_total")
         }
     finally:
-        MetricsRegistry._instance = None
+        reset_metrics()
 
     assert {r: samples.get(r) for r in ("ok", "error")} == {"ok": 0.0, "error": 0.0}
+
+
+def test_registry_creates_every_contract_refresh_failure_trigger_at_zero() -> None:
+    from hft_platform.observability.metrics import MetricsRegistry
+
+    reset_metrics()
+    try:
+        counter = MetricsRegistry.get().contract_refresh_failures_total
+        samples = {
+            s.labels["trigger"]: s.value
+            for metric in counter.collect()
+            for s in metric.samples
+            if s.name.endswith("_total")
+        }
+    finally:
+        reset_metrics()
+
+    assert samples == {"startup": 0.0, "scheduled": 0.0, "retry": 0.0}
+
+
+def test_registry_labels_the_consecutive_failure_gauge_by_facade() -> None:
+    from hft_platform.observability.metrics import MetricsRegistry
+
+    reset_metrics()
+    try:
+        gauge = MetricsRegistry.get().contract_refresh_consecutive_failures
+        gauge.labels(conn_id="0").set(2)
+        gauge.labels(conn_id="1").set(0)
+        samples = {s.labels["conn_id"]: s.value for metric in gauge.collect() for s in metric.samples}
+        names = {s.name for metric in gauge.collect() for s in metric.samples}
+    finally:
+        reset_metrics()
+
+    assert samples == {"0": 2.0, "1": 0.0}
+    assert names == {"contract_refresh_consecutive_failures"}

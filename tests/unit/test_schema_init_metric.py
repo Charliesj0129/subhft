@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+from tests.metrics_registry import new_metrics
+
 # ---------------------------------------------------------------------------
 # MetricsRegistry attribute
 # ---------------------------------------------------------------------------
@@ -20,9 +22,7 @@ class TestMetricsRegistryAttribute:
         """MetricsRegistry must expose recorder_schema_init_failed as a Gauge."""
         from prometheus_client import Gauge
 
-        from hft_platform.observability.metrics import MetricsRegistry
-
-        registry = MetricsRegistry()
+        registry = new_metrics()
         assert hasattr(registry, "recorder_schema_init_failed"), (
             "MetricsRegistry missing recorder_schema_init_failed attribute"
         )

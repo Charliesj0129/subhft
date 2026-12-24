@@ -1,0 +1,114 @@
+{
+  "days": 20000,
+  "families": {
+    "edge_lottery": {
+      "failing_gate_counts": {
+        "outlier_trade_removal": 20,
+        "winning_day_pct": 20
+      },
+      "label": "sub_bar",
+      "pass_count": 0,
+      "verdict_counts": {
+        "KILL": 20
+      }
+    },
+    "edge_marginal_sr6": {
+      "failing_gate_counts": {
+        "monthly_distribution": 1
+      },
+      "label": "boundary",
+      "pass_count": 19,
+      "verdict_counts": {
+        "INCONCLUSIVE": 1,
+        "PASS": 19
+      }
+    },
+    "edge_small_sr8": {
+      "failing_gate_counts": {
+        "edge_per_round_trip": 20
+      },
+      "label": "sub_bar",
+      "pass_count": 0,
+      "verdict_counts": {
+        "KILL": 20
+      }
+    },
+    "edge_sr10_fat": {
+      "failing_gate_counts": {
+        "monthly_distribution": 5
+      },
+      "label": "boundary",
+      "pass_count": 15,
+      "verdict_counts": {
+        "INCONCLUSIVE": 5,
+        "PASS": 15
+      }
+    },
+    "edge_sr3": {
+      "failing_gate_counts": {
+        "monthly_distribution": 20,
+        "winning_day_pct": 20
+      },
+      "label": "sub_bar",
+      "pass_count": 0,
+      "verdict_counts": {
+        "KILL": 20
+      }
+    },
+    "edge_sr5": {
+      "failing_gate_counts": {},
+      "label": "meets_bar",
+      "pass_count": 20,
+      "verdict_counts": {
+        "PASS": 20
+      }
+    },
+    "edge_sr6_overdisp": {
+      "failing_gate_counts": {
+        "monthly_distribution": 1
+      },
+      "label": "boundary",
+      "pass_count": 19,
+      "verdict_counts": {
+        "INCONCLUSIVE": 1,
+        "PASS": 19
+      }
+    },
+    "edge_sr6_vol": {
+      "failing_gate_counts": {
+        "monthly_distribution": 10
+      },
+      "label": "boundary",
+      "pass_count": 10,
+      "verdict_counts": {
+        "INCONCLUSIVE": 10,
+        "PASS": 10
+      }
+    },
+    "edge_sr8_crash": {
+      "failing_gate_counts": {
+        "monthly_distribution": 20
+      },
+      "label": "sub_bar",
+      "pass_count": 0,
+      "verdict_counts": {
+        "INCONCLUSIVE": 20
+      }
+    },
+    "edge_sr8_regime": {
+      "failing_gate_counts": {},
+      "label": "meets_bar",
+      "pass_count": 20,
+      "verdict_counts": {
+        "PASS": 20
+      }
+    }
+  },
+  "judge_git_commit": "4397ea2a86a4021c7ca75c20e035214f4a959420",
+  "judge_git_dirty": false,
+  "k": 20,
+  "profile_sha256": "324ed9a39655c5587365231aa119a20ffd948a202e0f76d3dedb80a31649e881",
+  "spec_id": "judge_oc_v2",
+  "spec_sha256": "73fe25328656251fcf956ccb6df4cd3c2a7f5295634dfd7e1bdd2cd8d11328ed",
+  "verdict_rules_version": "v2"
+}

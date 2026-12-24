@@ -47,7 +47,7 @@ def _make_fill(
 
 
 def _make_position_store():
-    """Create a PositionStore with Rust and metrics disabled."""
+    """Create a PositionStore with metrics disabled."""
     with patch("hft_platform.execution.positions.MetricsRegistry") as mock_mr:
         mock_mr.get.return_value = None
         from hft_platform.execution.positions import PositionStore

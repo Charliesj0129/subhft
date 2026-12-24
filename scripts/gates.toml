@@ -1,0 +1,184 @@
+# Gate registry: every check/guard/gate script, its make target, and whether CI runs it.
+#
+# Contract (enforced by tests/unit/test_gate_registry_contract.py):
+#   * `--help` exits 0; an unknown flag exits 2 (argparse).
+#   * Exit 0 = pass, 1 = findings, 2 = usage or environment error.
+#   * `make <target>` runs the script; ci = true means .github/workflows/ci.yml
+#     runs `make <target>` (or `make <via>`, a target that has it as a prerequisite). ci = false needs a reason a reviewer can check.
+#   * warn_only = true marks a ci = true gate that cannot fail the build: its script can only exit 0, says "report mode"
+#     or "non-blocking", or its CI step runs with continue-on-error. It needs a reason a reviewer can check (what
+#     finding count keeps it advisory). The contract test rejects any other ci = true gate that looks unable to fail.
+#   * tests = ["tests/unit/test_x.py", ...] lists the files that prove the gate rejects and accepts. `make harness-check`
+#     runs the union of every gate's tests plus the core list in scripts/harness_tests.py, so a gate's tests are added here
+#     and never to the Makefile recipe. A gate with via = "harness-check" must list at least one.
+#   * A new scripts/check_*.py, *_guard.py, *_gate.py or *_scan.py fails the test
+#     until it is registered here.
+
+[gate.agent-docs-check]
+script = "scripts/check_agent_docs.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/test_check_agent_docs_absent_text.py"]
+
+[gate.workflow-pipefail-check]
+script = "scripts/check_workflow_pipefail.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/test_check_workflow_pipefail.py"]
+
+[gate.p0-completion-check]
+script = "scripts/check_p0_evidence.py"
+ci = false
+reason = "Milestone acceptance requires external production and broker evidence. CI checks the inventory and both completion outcomes."
+
+[gate.hotpath-profile-check]
+script = "scripts/check_hotpath_profiles.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/hotpath/test_hotpath_profile_guard.py"]
+
+[gate.p0-evidence-check]
+script = "scripts/check_p0_evidence.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/test_p0_evidence.py"]
+
+[gate.arch-gate]
+script = "scripts/arch_conformance_gate.py"
+ci = true
+
+[gate.coverage-domain]
+script = "scripts/check_coverage_domains.py"
+ci = true
+
+[gate.discipline]
+script = "scripts/check_discipline.py"
+ci = true
+tests = ["tests/unit/test_discipline_messages.py"]
+
+[gate.discipline-hft]
+script = "scripts/check_discipline.py"
+ci = true
+
+[gate.float-gate]
+script = "scripts/check_float_in_financial_paths.py"
+ci = true
+
+[gate.test-assertion-check]
+script = "scripts/check_test_assertions.py"
+ci = true
+
+[gate.test-collection-check]
+script = "scripts/check_test_collection.py"
+ci = true
+
+[gate.test-name-check]
+script = "scripts/check_test_naming.py"
+ci = true
+
+[gate.test-quality-pattern-check]
+script = "scripts/check_test_quality_patterns.py"
+ci = true
+
+[gate.dead-config-scan]
+script = "scripts/dead_config_scan.py"
+ci = true
+warn_only = true
+reason = "report mode without STRICT=1 and the CI step has continue-on-error; STRICT=1 fails on 17 findings on main (c6eefa64e: 3 dead_config_key, 14 unreferenced_config_file)"
+
+[gate.dead-metrics-scan]
+script = "scripts/dead_metrics_scan.py"
+ci = true
+warn_only = true
+reason = "report mode without STRICT=1 and the CI step has continue-on-error; STRICT=1 fails on 8 findings on main (c6eefa64e: 7 unreferenced_metric, 1 alert_on_unreferenced_metric)"
+
+[gate.docs-contract-check]
+script = "scripts/docs_contract_check.py"
+ci = true
+warn_only = true
+reason = "report mode without STRICT=1 and the CI step has continue-on-error; STRICT=1 fails on 79 findings on main (c6eefa64e: 9 cli_command, 23 metric, 46 path, 1 runbook_url)"
+
+[gate.env-vars-guard]
+script = "scripts/env_var_reference_guard.py"
+ci = true
+
+[gate.research-check]
+script = "scripts/research_check.py"
+ci = true
+
+[gate.benchmark-darwin-gate]
+script = "scripts/benchmark_gate.py"
+ci = true
+
+[gate.suppressions-check]
+script = "scripts/check_suppressions.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/test_suppressions_and_commit_msg.py"]
+
+[gate.comment-ratchet-check]
+script = "scripts/check_comment_ratchet.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/test_comment_ratchet.py", "tests/unit/test_comment_feedback_hook.py"]
+
+[gate.ratchet-baselines-check]
+script = "scripts/check_ratchet_baselines.py"
+ci = true
+tests = ["tests/unit/test_ratchet_baselines.py"]
+
+[gate.commit-msg-check]
+script = "scripts/check_commit_msg.py"
+ci = false
+reason = "runs on every commit at the pre-commit commit-msg stage; CI sees squash-merge titles only"
+
+[gate.harness-check]
+script = "scripts/check_agent_docs.py"
+ci = true
+
+[gate.critical-tests-check]
+script = "scripts/critical_tests.py"
+ci = true
+via = "test-critical"
+tests = ["tests/unit/test_critical_tests.py"]
+
+[gate.ci-parity-check]
+script = "scripts/check_ci_local_parity.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/test_ci_local_parity.py"]
+
+[gate.callback-latency-report]
+script = "scripts/callback_latency_guard.py"
+ci = false
+reason = "reads a live Prometheus; operator report"
+
+[gate.feature-canary-report]
+script = "scripts/feature_canary_guard.py"
+ci = false
+reason = "reads a live Prometheus; operator report"
+
+[gate.ch-query-guard-check]
+script = "scripts/ch_query_guard.py"
+ci = false
+reason = "checks operator-supplied SQL before it runs against ClickHouse"
+
+[gate.canary-evaluate]
+script = "scripts/code_canary_gate.py"
+ci = false
+reason = "release operation on a running deployment"
+
+[gate.deploy-drift-check]
+script = "scripts/deploy_drift_guard.py"
+ci = false
+reason = "compares a deployment host against a snapshot"
+
+[gate.release-channel-gate]
+script = "scripts/release_channel_guard.py"
+ci = false
+reason = "release operation on a running deployment"
+
+[gate.broad-except-audit]
+script = "scripts/audit_broad_except.py"
+ci = false
+reason = "report-only inventory (docs/architecture/hot-path-broad-except-inventory.md); HFT-D001/D003 gate the same code"

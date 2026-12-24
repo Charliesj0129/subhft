@@ -22,11 +22,11 @@ MarketDataService → recorder_queue (bounded, drop on full)
 
 | File | Key Exports | Purpose |
 |------|-------------|---------|
-| `service.py` | `RecorderService` | Main recording loop |
+| `worker.py` | `RecorderService` | Main recording loop |
 | `batcher.py` | `Batcher` | Columnar double-buffer batching |
 | `writer.py` | `DataWriter` | ClickHouse insert with retry |
 | `wal.py` | `WALWriter`, `WALReader` | Write-ahead log for durability |
-| `wal_loader.py` | `WALLoaderService` | WAL replay with dedup |
+| `loader.py` | `WALLoaderService` | WAL replay with dedup |
 | `disk_monitor.py` | `DiskPressureMonitor` | Disk usage monitoring |
 | `shard_claim.py` | `ShardClaimManager` | Multi-instance shard coordination |
 | + 15 more | — | Record mapping, schema, utilities |
@@ -63,7 +63,7 @@ if batcher.check_flush():
 ```
 
 - Double-buffer: write to buffer A while flushing buffer B
-- Columnar format: `RustColumnarBuffer` for efficient ClickHouse insert
+- Columnar format: Python `ColumnarBuffer` (`recorder/batcher.py`) for ClickHouse insert; the Rust `RustColumnarBuffer` was removed on 2026-11-23
 - Flush triggers: count threshold OR time interval
 
 ## WAL (Write-Ahead Log)
@@ -103,3 +103,7 @@ await loader.replay()  # Dedup-aware replay
 - Recording MUST NEVER block the hot path (use `put_nowait()` with drop policy)
 - ClickHouse failure must not drop data silently (WAL fallback mandatory)
 - WAL replay must be idempotent-safe or dedup-aware
+
+## Integration safety rationale
+
+WAL publication uses an exclusive link so a filename collision cannot overwrite existing data. A buffer owned by the WAL for retry must not also be emitted by an emergency path. Cancellation of an asyncio future does not stop the executor thread: the actual write outcome determines ownership of the detached batch. A published file remains owned by the loader even if later cleanup or directory synchronization fails, and must not be published again.
