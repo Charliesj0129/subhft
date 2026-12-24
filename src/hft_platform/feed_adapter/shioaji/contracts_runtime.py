@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import random
 import threading
 import time
@@ -373,6 +374,14 @@ def _cache_date_text(value: Any) -> Any:
     return value
 
 
+def _futures_tick_size(c: Any) -> float | None:
+    """Minimum price step of a future: ``FuturesInfo.tick`` in the SDK, ``None`` when unusable."""
+    value = contract_member(c, "tick")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value > 0 else None
+
+
 def _normalize_contract_row(c: Any, exchange: str, kind: str) -> dict[str, Any]:
     """Flatten one SDK contract into a contract-cache row.
 
@@ -382,6 +391,10 @@ def _normalize_contract_row(c: Any, exchange: str, kind: str) -> dict[str, Any]:
     to ``derive_root`` in ``ContractIndex``, which reads ``TMFK6`` as ``TMFK``
     and ``TX141400K6`` as ``TX``, so ``TMF@front`` would match nothing and the
     universe roll would refuse the whole rebuild.
+
+    ``tick_size`` is taken for futures only. A stock contract has no tick field,
+    and an option's step depends on its premium, so one number would be wrong
+    for part of its price range. The SDK has no price scale: that is ours.
     """
     right = getattr(c, "option_right", None) or getattr(c, "right", None)
     if right is not None:
@@ -397,8 +410,7 @@ def _normalize_contract_row(c: Any, exchange: str, kind: str) -> dict[str, Any]:
         "exchange": exchange,
         "type": kind,
         "root": root,
-        "tick_size": getattr(c, "tick_size", None),
-        "price_scale": getattr(c, "price_scale", None),
+        "tick_size": _futures_tick_size(c) if kind == "future" else None,
         "delivery_date": _cache_date_text(getattr(c, "delivery_date", None)),
         "strike": getattr(c, "strike_price", None) or getattr(c, "strike", None),
         "right": right,
