@@ -42,10 +42,13 @@ def _name(node: ast.expr) -> str:
 def _mid(node: ast.expr) -> bool:
     if isinstance(node, ast.IfExp):
         return _mid(node.body) or _mid(node.orelse)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        pair = node.left
-        if isinstance(node.right, ast.Constant) and node.right.value == 2:
-            if isinstance(pair, ast.BinOp) and isinstance(pair.op, ast.Add):
+    if isinstance(node, ast.BinOp):
+        for pair, factor in ((node.left, node.right), (node.right, node.left)):
+            halved = isinstance(factor, ast.Constant) and (
+                (isinstance(node.op, ast.Mult) and factor.value == 0.5)
+                or (isinstance(node.op, ast.Div) and factor is node.right and factor.value == 2)
+            )
+            if halved and isinstance(pair, ast.BinOp) and isinstance(pair.op, ast.Add):
                 sides = {_name(part).removeprefix("best_") for part in (pair.left, pair.right)}
                 return sides == {"ask", "bid"}
     return _name(node) in MID
