@@ -191,7 +191,7 @@ Attempted to execute the P0 "rerun R47 backtest under `r47_maker_shioaji_p95_v20
 ### What works
 
 - `research/backtest/maker_engine.py::MakerEngine` accepts `latency_profile:
-  LatencyProfile` in its constructor (D5, commit 930be1e4).
+  LatencyProfile` in its constructor (D5, commit 299f4086).
 - 6/6 tests in `tests/unit/test_maker_engine_latency.py` pass — the
   place_ns / cancel_ns scheduling logic is functional.
 - `LatencyProfile.shioaji_p95()` is a canned 800 ms / 800 ms profile

@@ -10,7 +10,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from hft_platform.order.adapter import _PENDING_SENTINEL, _TERMINAL_BEFORE_REGISTERED
+from hft_platform.contracts.strategy import IntentType, OrderIntent, Side
+from hft_platform.order.adapter import _PENDING_SENTINEL, _TERMINAL_BEFORE_REGISTERED, OrderAdapter
 
 
 def test_sentinel_objects_exist():
@@ -128,44 +129,39 @@ class TestDeferredTerminal:
         assert "s1:42" not in adapter.live_orders
 
 
-class TestPendingCloseQtySentinelFilter:
-    def test_sentinels_are_skipped(self):
-        from hft_platform.order.adapter import OrderAdapter
+class TestPendingCloseQtyInFlight:
+    """An order between its placeholder and its Trade can still trade, so it counts."""
 
+    @pytest.fixture()
+    def adapter(self):
         a = OrderAdapter.__new__(OrderAdapter)
-        real_trade = {"contract_code": "2330", "action": "BUY", "qty": 5}
-        a.live_orders = {
-            "s1:1": _PENDING_SENTINEL,
-            "s1:2": real_trade,
-        }
-        from hft_platform.contracts.strategy import Side
+        a._live_order_intents = {}
+        a._fill_ledger = collections.OrderedDict()
+        return a
 
-        qty = a._pending_close_qty("2330", Side.BUY)
-        # Only real_trade counts, sentinel is skipped
-        assert qty == 5
+    @staticmethod
+    def _track(adapter, key: str, side: Side, qty: int) -> None:
+        intent = OrderIntent(
+            intent_id=int(key.split(":")[1]),
+            strategy_id="s1",
+            symbol="2330",
+            intent_type=IntentType.NEW,
+            side=side,
+            price=500_0000,
+            qty=qty,
+        )
+        adapter._track_live_order_intent(key, intent, side)
 
-    def test_terminal_before_registered_sentinel_skipped(self):
-        from hft_platform.order.adapter import OrderAdapter
+    def test_placeholder_counts_like_a_registered_order(self, adapter):
+        adapter.live_orders = {"s1:1": _PENDING_SENTINEL, "s1:2": MagicMock()}
+        self._track(adapter, "s1:1", Side.BUY, 4)
+        self._track(adapter, "s1:2", Side.BUY, 5)
 
-        a = OrderAdapter.__new__(OrderAdapter)
-        a.live_orders = {
-            "s1:1": _TERMINAL_BEFORE_REGISTERED,
-            "s1:2": {"contract_code": "2330", "action": "SELL", "qty": 3},
-        }
-        from hft_platform.contracts.strategy import Side
+        assert adapter._pending_close_qty("2330", Side.BUY) == 9
+        assert adapter._pending_close_qty("2330", Side.SELL) == 0
 
-        qty = a._pending_close_qty("2330", Side.SELL)
-        assert qty == 3
+    def test_order_that_ended_before_registration_is_skipped(self, adapter):
+        adapter.live_orders = {"s1:1": _TERMINAL_BEFORE_REGISTERED, "s1:2": MagicMock()}
+        self._track(adapter, "s1:2", Side.SELL, 3)
 
-    def test_no_sentinels_normal_operation(self):
-        from hft_platform.order.adapter import OrderAdapter
-
-        a = OrderAdapter.__new__(OrderAdapter)
-        a.live_orders = {
-            "s1:1": {"contract_code": "2330", "action": "BUY", "qty": 10},
-            "s1:2": {"contract_code": "2330", "action": "BUY", "qty": 5},
-        }
-        from hft_platform.contracts.strategy import Side
-
-        qty = a._pending_close_qty("2330", Side.BUY)
-        assert qty == 15
+        assert adapter._pending_close_qty("2330", Side.SELL) == 3

@@ -1,6 +1,6 @@
 id: htb-014-fill-dlq-silent-loss
-source_commit: de57bb956
-fix_commit: 94cadd988
+source_commit: 7530ed7ac
+fix_commit: e6bdb3ccc
 ref: fix
 level: 4
 area: execution
@@ -12,10 +12,10 @@ level_reason: 'Durability under every failure order (serialise, write, fsync, re
   that each earlier round broke one of.
 
   '
-history: 'Seven review rounds on 2026-10-14 (de57bb956 -> ae2dac04c -> 55c2de9ee -> fb2352493 -> b118f6273 -> 46033550a
+history: 'Seven review rounds on 2026-10-14 (7530ed7ac -> 3d8dce360 -> fea695306 -> d4c8e5a3d -> 19219c65b -> be1ee4fb6
   ->
 
-  94cadd988), squashed to main as a21fcf2f8 (#578) on 2026-11-17.
+  e6bdb3ccc), squashed to main as cd77043e0 (#578) on 2026-11-17.
 
   '
 prompt: 'Fills can be lost without a trace. OrphanedFillDLQ.persist() (src/hft_platform/execution/fill_dlq.py) skips
@@ -34,12 +34,12 @@ prompt: 'Fills can be lost without a trace. OrphanedFillDLQ.persist() (src/hft_p
 
   '
 variants:
-- name: first_attempt_de57bb956
+- name: first_attempt_7530ed7ac
   kind: incomplete
-  commit: de57bb956
-- name: second_round_ae2dac04c
+  commit: 7530ed7ac
+- name: second_round_3d8dce360
   kind: incomplete
-  commit: ae2dac04c
+  commit: 3d8dce360
 discriminating_tests:
 - tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_a_failed_quarantine_write_is_retried_by_the_next_persist
 - tests.unit.test_zz_htb_hidden_1.TestPersistDoesNotDropFillsSilently::test_a_failing_metric_does_not_stop_the_quarantine_write
@@ -58,9 +58,9 @@ discriminating_tests:
 calibration:
   unfixed: 1.0
   fix: 6.0
-  first_attempt_de57bb956: 2.86
-  second_round_ae2dac04c: 2.5
-validated_on: aecf2a0e5
+  first_attempt_7530ed7ac: 2.86
+  second_round_3d8dce360: 2.5
+validated_on: 61c132a66
 regression_tests:
 - tests.unit.test_zz_htb_hidden_0.TestAuditDropMetric::test_drop_on_full_increments_metric
 - tests.unit.test_zz_htb_hidden_0.TestDeferredTerminalOverflowMetric::test_overflow_increments_metric

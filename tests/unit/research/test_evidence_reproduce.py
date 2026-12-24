@@ -1166,7 +1166,7 @@ def test_cli_dispatches_each_evidence_command_to_its_own_handler(monkeypatch: py
     assert seen == ["cmd_evidence_init", "cmd_import_kills", "cmd_audit_stale"]
 
 
-# --- after the review of 260fee032: what a rerun may differ in, and what it must pin --------------------------------
+# --- after the review of 7a07edcf5: what a rerun may differ in, and what it must pin --------------------------------
 
 
 def test_input_identity_config_ignores_how_the_checkout_and_the_evidence_root_are_spelled(tmp_path: Path) -> None:

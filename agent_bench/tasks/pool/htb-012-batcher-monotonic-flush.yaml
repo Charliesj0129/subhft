@@ -1,5 +1,5 @@
 id: htb-012-batcher-monotonic-flush
-source_commit: b76465f6e
+source_commit: 23172b07d
 area: recorder
 knowledge:
 - monotonic-time
@@ -14,4 +14,4 @@ discriminating_tests:
 - tests.unit.test_zz_htb_hidden_0::test_batcher_check_flush
 - tests.unit.test_zz_htb_hidden_1.TestBatcher::test_a_backward_wall_clock_step_does_not_stall_the_flush
 - tests.unit.test_zz_htb_hidden_2::test_batcher_flush_on_interval
-validated_on: c7ad0ed6b
+validated_on: 1eed140ca

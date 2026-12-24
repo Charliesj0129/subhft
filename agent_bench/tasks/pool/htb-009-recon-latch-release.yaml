@@ -1,5 +1,5 @@
 id: htb-009-recon-latch-release
-source_commit: 61228a823
+source_commit: c4c9e2572
 area: execution
 knowledge:
 - money-path
@@ -20,4 +20,4 @@ discriminating_tests:
 - tests.unit.test_zz_htb_hidden_0::test_a_paper_order_mode_position_is_not_proof_and_keeps_the_latch
 - tests.unit.test_zz_htb_hidden_0::test_two_clean_syncs_release_the_latch_with_an_audit_line
 - tests.unit.test_zz_htb_hidden_0::test_verified_time_is_set_by_a_clean_sync_and_cleared_by_a_discrepancy
-validated_on: c7ad0ed6b
+validated_on: 1eed140ca

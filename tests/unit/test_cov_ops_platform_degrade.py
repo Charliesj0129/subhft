@@ -375,62 +375,34 @@ def test_reference_positions_prefer_the_broker_quantity_and_fall_back_to_local(m
     assert ctrl.reference_net_qty("missing") is None
 
 
-def test_close_reservations_survive_an_update_only_for_symbols_still_present(monkeypatch):
-    ctrl = controller(monkeypatch)
-    ctrl.update_reference_positions(local_map={}, broker_map={"A": 5, "B": 5})
-    ctrl.reserve_reference_close(symbol="A", qty=2)
-    ctrl.reserve_reference_close(symbol="B", qty=3)
-
-    ctrl.update_reference_positions(local_map={}, broker_map={"A": 5})
-
-    assert ctrl.reference_available_net_qty("A") == 3
-    assert ctrl.reference_available_net_qty("B") is None
-    assert ctrl._reference_close_reservations == {"A": 2}
-
-
 @pytest.mark.parametrize(
-    ("reference", "reserved", "expected"),
+    ("reference", "filled", "expected"),
     [
-        pytest.param(5, 2, 3, id="long-partly-reserved"),
-        pytest.param(5, 9, 0, id="long-over-reserved"),
-        pytest.param(-5, 2, -3, id="short-partly-reserved"),
-        pytest.param(-5, 9, 0, id="short-over-reserved"),
-        pytest.param(0, 3, 0, id="flat"),
+        pytest.param(5, -2, 3, id="long-partly-closed"),
+        pytest.param(5, -9, 0, id="long-over-closed"),
+        pytest.param(-5, 2, -3, id="short-partly-covered"),
+        pytest.param(-5, 9, 0, id="short-over-covered"),
+        pytest.param(0, -3, 0, id="flat"),
     ],
 )
-def test_available_quantity_subtracts_reserved_closes_and_never_flips_sign(monkeypatch, reference, reserved, expected):
+def test_fills_since_the_sample_shrink_the_reference_and_never_flip_it(monkeypatch, reference, filled, expected):
     ctrl = controller(monkeypatch)
-    ctrl.update_reference_positions(local_map={}, broker_map={"A": reference})
-    ctrl.reserve_reference_close(symbol="A", qty=reserved)
+    ctrl.update_reference_positions(local_map={"A": 7}, broker_map={"A": reference or 0})
+    ctrl._reference_positions["A"] = reference
 
-    assert ctrl.reference_available_net_qty("A") == expected
+    assert ctrl.reference_net_qty_after_fills("A", 7 + filled) == expected
 
 
-@pytest.mark.parametrize(
-    ("symbol", "qty"),
-    [
-        pytest.param("A", 0, id="zero"),
-        pytest.param("A", -3, id="negative"),
-        pytest.param("ghost", 3, id="unknown-symbol"),
-    ],
-)
-def test_reserve_reference_close_ignores_non_positive_or_unknown_requests(monkeypatch, symbol, qty):
+def test_a_new_sample_replaces_the_base_fills_are_measured_from(monkeypatch):
     ctrl = controller(monkeypatch)
-    ctrl.update_reference_positions(local_map={}, broker_map={"A": 5})
+    ctrl.update_reference_positions(local_map={"A": 5}, broker_map={"A": 5})
+    assert ctrl.reference_net_qty_after_fills("A", 3) == 3
 
-    ctrl.reserve_reference_close(symbol=symbol, qty=qty)
+    ctrl.update_reference_positions(local_map={"A": 3}, broker_map={"A": 3})
+    assert ctrl.reference_net_qty_after_fills("A", 3) == 3
 
-    assert ctrl._reference_close_reservations == {}
-
-
-def test_reserve_reference_close_accumulates(monkeypatch):
-    ctrl = controller(monkeypatch)
-    ctrl.update_reference_positions(local_map={}, broker_map={"A": 5})
-
-    ctrl.reserve_reference_close(symbol="A", qty=1)
-    ctrl.reserve_reference_close(symbol="A", qty=2)
-
-    assert ctrl._reference_close_reservations == {"A": 3}
+    ctrl.update_reference_positions(local_map={"A": 2}, broker_map={"A": 3}, local_before={"A": 3})
+    assert ctrl.reference_net_qty_after_fills("A", 2) == 2
 
 
 @pytest.fixture

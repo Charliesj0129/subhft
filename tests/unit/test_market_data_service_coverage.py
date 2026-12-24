@@ -627,7 +627,7 @@ def test_get_active_feed_gap_s_empty_symbol_dict_returns_zero():
 
 
 def test_partial_feed_failure_still_triggers_unhealthy():
-    """Regression for the masking bug introduced by commit b80b950c.
+    """Regression for the masking bug introduced by commit 877f6766.
 
     Scenario: TMFE6 (front-month future, normally 1000+ events/min) was
     actively trading and crossed the activity baseline. It then stops
@@ -709,7 +709,7 @@ def test_event_counter_reclaimed_after_latch():
     per-symbol counter must be removed so subsequent events do NOT
     allocate a fresh ``int`` object every tick.  Pre-fix behaviour
     incremented the counter forever and dominated GC pressure under the
-    800-symbol universe (commit ``2568912a``).
+    800-symbol universe (commit ``484b0bcf``).
     """
     svc, *_ = _make_service()
 
@@ -2427,7 +2427,7 @@ def test_enqueue_raw_sliding_window_storm():
 #
 # v1 (recency-window) was reverted because it silently dropped any latched
 # symbol whose silence exceeded the recency window — exactly the partial
-# outage masking pattern that b80b950c originally tried to address.
+# outage masking pattern that 877f6766 originally tried to address.
 #
 # v2 separates "expired contract" from "partial outage" via
 # ``client.subscribed_codes`` (set[str]).  ``contracts_runtime.refresh()``

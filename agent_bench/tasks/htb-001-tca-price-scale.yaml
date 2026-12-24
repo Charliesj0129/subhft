@@ -1,5 +1,5 @@
 id: htb-001-tca-price-scale
-source_commit: ad756ff3d
+source_commit: be4804ea8
 level: 1
 area: recorder
 level_reason: 'One mapper hunk; the work is spotting two scales in one row. No state, no concurrency.
@@ -23,7 +23,7 @@ calibration:
   unfixed: 1.0
   fix: 6.0
   incomplete_arrival_only: 1.0
-validated_on: aecf2a0e5
+validated_on: 61c132a66
 regression_tests:
 - tests.unit.test_zz_htb_hidden_0::test_fill_record_carries_the_trace_id_the_router_stamped
 - tests.unit.test_zz_htb_hidden_0::test_fill_record_trace_id_is_empty_when_the_router_did_not_stamp_one

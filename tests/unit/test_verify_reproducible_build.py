@@ -16,7 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "verify_reproducible_build.py"
 EPOCH = 1_797_497_424
-SHA = "7c986dc3cf47ffbe14563a93d393de3e66be60fc"
+SHA = "27df2e6ccc6e67db777ba565b264a9131e971580"
 
 
 def _load_module():

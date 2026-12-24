@@ -1,5 +1,5 @@
 id: htb-011-metadata-reload-race
-source_commit: fb95ddc40
+source_commit: 37f77d8af
 level: 5
 area: feed_adapter
 level_reason: 'Root cause crosses threads and layers: a roll worker reloads SymbolMetadata while the event loop
@@ -15,7 +15,7 @@ level_reason: 'Root cause crosses threads and layers: a roll worker reloads Symb
 history: '2026-11-09 THESHOW: every R47 order rejected until a manual restart; market_data.exchange empty for 41
   symbols.
 
-  Part of the roll/universe chain (0157e84c9, c031f9b8b, 126390abb, 185b49552, bc15f0feb, db91e7d84).
+  Part of the roll/universe chain (d6f7542cf, 06d51ac21, 5b85b691e, b8f602ddf, 3a273b105, 370155ea4).
 
   '
 prompt: 'Incident 2026-11-09: an in-session universe repair ran SymbolMetadata.apply_runtime_overlay on the roll
@@ -61,7 +61,7 @@ calibration:
   fix: 6.0
   metadata_only: 3.5
   gateway_only: 3.5
-validated_on: aecf2a0e5
+validated_on: 61c132a66
 regression_tests:
 - tests.unit.test_zz_htb_hidden_0::test_place_order_without_product_type_keeps_stock_path_for_stock_contract
 - tests.unit.test_zz_htb_hidden_2::test_failed_reload_still_publishes_overlay_and_empty_caches

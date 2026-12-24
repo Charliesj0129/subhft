@@ -99,7 +99,7 @@ It holds no approval for the known gaps below; those need an owner decision, not
 - `xargs` without `-r` hands `sha1sum` no files and reads stdin; every `xargs` here has `-r`.
 - A file listed by the hash pass but missing from the stat pass means it changed mid-read; that is exit 2.
 
-## Baseline measured 2026-12-17 (origin/main 7c986dc3c, host at that moment)
+## Baseline measured 2026-12-17 (origin/main 27df2e6cc, host at that moment)
 
 212 uncontrolled, 3 approved, exit 1. By kind: 117 `absent_on_host` (mostly `scripts/roadmap/**`, never deployed),
 29 `content_differs` (3 compose files, 20 scripts, 3 monitoring files, `config/live/hotpath.yaml`,

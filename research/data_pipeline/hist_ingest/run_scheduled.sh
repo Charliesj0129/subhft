@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
-# Scheduled historical futures ingest (cron, Asia/Taipei). One job per broker, each under its own flock so a slow run
-# never overlaps the next and at most one Shioaji session of this tool is open (broker cap: 5 per person_id).
-#   fubon-kbars    Fubon 1-min K, 60 req/min (tool uses 50), no daily volume cap: full history from 2017-06.
-#   shioaji-ticks  Shioaji ticks, 2 GB/day volume (resets 08:00 on trading days), 50 req/10 s, no day-session
-#                  queries: rotate products in rounds of ROUND_DAYS until the quota floor stops a round.
+# Scheduled historical ingest (cron, Asia/Taipei). One job per broker, each under its own flock so a slow run never
+# overlaps the next and at most one Shioaji session of this tool is open (broker cap: 5 per person_id).
+#   fubon-kbars    Fubon 1-min K, 60 req/min (tool uses 50), no traffic quota; same-day data from ~17:30, so run
+#                  after 18:00. First the free TAIFEX daily option list (recent months), then continuous 1!/2!
+#                  futures from 2017-06, then every TXO series that list shows traded (HIST_FUBON_OPTIONS_FROM=range
+#                  goes back to the strike-range guess), within HIST_FUBON_MAX_CALLS.
+#   shioaji-ticks  Shioaji ticks in a market-closed window only (weekday 05:10-07:50 / 13:50-14:50, weekend):
+#                  one session, options first, then the futures backlog, budgeted against limit_bytes with a reserve.
+# Suggested crontab (CRON_TZ=Asia/Taipei): 40 18 * * 1-5 fubon-kbars; 0 10 * * 6,0 fubon-kbars;
+#   20 5 * * 1-5 shioaji-ticks; 0 14 * * 1-5 shioaji-ticks; 0 6 * * 6 shioaji-ticks; 0 6 * * 0 shioaji-ticks
 set -euo pipefail
 JOB="${1:?usage: run_scheduled.sh fubon-kbars|shioaji-ticks}"
 WT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 ENV_FILE="${HIST_ENV_FILE:-/home/charlie/hft_platform/.env}"
 PY="$WT/.venv/bin/python"
 LOG_DIR="${HIST_LOG_DIR:-$HOME/hft_data/hist_ingest/logs}"
-ROUND_DAYS="${HIST_ROUND_DAYS:-20}"
-MAX_ROUNDS="${HIST_MAX_ROUNDS:-40}"
-MIN_REMAINING_MB="${HIST_MIN_REMAINING_MB:-500}"
+RESERVE_MB="${HIST_RESERVE_MB:-150}"
+RESERVE_FRACTION="${HIST_RESERVE_FRACTION:-0.3}"
+MAX_TICK_CALLS="${HIST_MAX_TICK_CALLS:-400}"
+FUBON_MAX_CALLS="${HIST_FUBON_MAX_CALLS:-2400}"
+FUBON_OPTIONS_FROM="${HIST_FUBON_OPTIONS_FROM:-listed}"
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/$JOB-$(date +%Y%m%d).log"
 exec 9>"$LOG_DIR/.$JOB.lock"
@@ -22,31 +29,30 @@ cd "$WT"
 docker ps --format '{{.Names}}' 2>/dev/null | grep -qx clickhouse || { docker start clickhouse >/dev/null 2>&1 || true; }
 "$PY" -m research.data_pipeline.hist_ingest.readiness --env-file "$ENV_FILE" >>"$LOG" 2>&1 || exit 1
 
-ingest() { "$PY" -m research.data_pipeline.hist_ingest "$@" --env-file "$ENV_FILE" 2>&1 | sed -E '/Response Code|Info:/d' | tee -a "$LOG"; }
+ingest() {
+  "$PY" -m research.data_pipeline.hist_ingest "$@" --env-file "$ENV_FILE" 2>&1 | sed -E '/Response Code|Info:/d' |
+    tee -a "$LOG"
+  return "${PIPESTATUS[0]}"
+}
 
 echo "$(date -Is) start $JOB" >>"$LOG"
 case "$JOB" in
   fubon-kbars)
-    ingest kbars --source fubon --products TXF,MXF --since 2017-06-01
-    ingest kbars --source fubon --products TMF --since 2024-07-29
+    ingest taifex-daily || echo "$(date -Is) taifex-daily failed, the option list may lag a day" >>"$LOG"
+    ingest fubon-plan --max-calls "$FUBON_MAX_CALLS" --options-from "$FUBON_OPTIONS_FROM"
     ;;
   shioaji-ticks)
-    for round in $(seq 1 "$MAX_ROUNDS"); do
-      progressed=0
-      for spec in TXF:2020-03-23 MXF:2020-03-23 TMF:2024-07-29; do
-        if out="$(ingest ticks --products "${spec%%:*}" --since "${spec#*:}" --max-tick-days "$ROUND_DAYS" \
-          --min-remaining-mb "$MIN_REMAINING_MB")"; then
-          :
-        else
-          status=$?
-          echo "$(date -Is) stop: ingest failed (exit $status)" >>"$LOG"
-          exit "$status"
-        fi
-        grep -q 'ingest_done.*PENDING_QUOTA=[1-9]' <<<"$out" && { echo "$(date -Is) stop: quota" >>"$LOG"; exit 0; }
-        grep -q 'calls=[1-9]' <<<"$out" && progressed=1
-      done
-      [ "$progressed" = 1 ] || break
-    done
+    if ingest ticks-plan --reserve-mb "$RESERVE_MB" --reserve-fraction "$RESERVE_FRACTION" \
+      --max-calls "$MAX_TICK_CALLS"; then
+      :
+    else
+      status=$?
+      case "$status" in
+        2) echo "$(date -Is) stop: market open or about to open" >>"$LOG"; exit 0 ;;
+        3) echo "$(date -Is) stop: too many Shioaji connections open" >>"$LOG"; exit 0 ;;
+        *) echo "$(date -Is) stop: ingest failed (exit $status)" >>"$LOG"; exit "$status" ;;
+      esac
+    fi
     ;;
   *) echo "unknown job $JOB" >&2; exit 2 ;;
 esac

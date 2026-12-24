@@ -1,6 +1,6 @@
 """One position truth: recovered lots, checkpoint identity, fill dedup order, fees.
 
-Each test pins a defect on origin/main ``b5e30cbd``:
+Each test pins a defect on origin/main ``a68c5d47``:
 
 * a fill for one strategy took another strategy's recovered lot (suffix match)
   or popped and dropped a recovered lot when its key already existed;

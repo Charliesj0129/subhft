@@ -8,6 +8,13 @@ import sys
 from pathlib import Path
 
 TEST_FUNCTION_NODE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef)
+REGISTRY_CLASS = "MetricsRegistry"
+REGISTRY_HELPER = Path("tests/metrics_registry.py")
+REGISTRY_BYPASS = (
+    "the test builds or swaps MetricsRegistry itself. Building one unregisters the collectors of the one before, so "
+    "putting the old one back leaves a registry nobody exports and a later test fails. Use new_metrics(), "
+    "reset_metrics() or stand_in_metrics(fake) from tests.metrics_registry"
+)
 
 
 def _is_collectable_test_function(node: ast.AST) -> bool:
@@ -121,6 +128,36 @@ def _collect_anonymous_event_waits(py_file: Path, tree: ast.Module) -> list[str]
     return violations
 
 
+def _is_metrics_registry(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Name) and node.id == REGISTRY_CLASS) or (
+        isinstance(node, ast.Attribute) and node.attr == REGISTRY_CLASS
+    )
+
+
+def _collect_metrics_registry_bypasses(py_file: Path, tree: ast.Module) -> list[str]:
+    """Flag every way to build or swap the metrics registry other than tests/metrics_registry.py."""
+    lines: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            swapped = any(
+                isinstance(target, ast.Attribute) and target.attr == "_instance" and _is_metrics_registry(target.value)
+                for target in targets
+            )
+        elif isinstance(node, ast.Call):
+            names = [arg.value for arg in node.args[:2] if isinstance(arg, ast.Constant) and isinstance(arg.value, str)]
+            swapped = (
+                _is_metrics_registry(node.func)
+                or any(name.endswith(f"{REGISTRY_CLASS}._instance") for name in names)
+                or (bool(node.args) and _is_metrics_registry(node.args[0]) and "_instance" in names)
+            )
+        else:
+            continue
+        if swapped:
+            lines.add(node.lineno)
+    return [f"  {py_file}:{line} {REGISTRY_BYPASS}" for line in sorted(lines)]
+
+
 def _collect_violations(py_file: Path, node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
     violations: list[str] = []
     for child in ast.walk(node):
@@ -153,6 +190,11 @@ def main() -> int:
         for node in _iter_collectable_test_nodes(tree):
             violations.extend(_collect_violations(py_file, node))
         violations.extend(_collect_anonymous_event_waits(py_file, tree))
+
+    for py_file in sorted(set(tests_dir.rglob("*.py")) - {REGISTRY_HELPER}):
+        text = py_file.read_text(encoding="utf-8")
+        if REGISTRY_CLASS in text:
+            violations.extend(_collect_metrics_registry_bypasses(py_file, ast.parse(text)))
 
     if violations:
         print("Weak test quality patterns found:")

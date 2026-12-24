@@ -28,6 +28,7 @@ from hft_platform.core import timebase
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.order.deadletter import DeadLetterQueue, RejectionReason
 from hft_platform.risk.storm_guard import StormGuardState
+from tests.metrics_registry import reset_metrics
 
 _STRATEGY = "R47_MAKER_TMF"
 
@@ -214,7 +215,7 @@ def _intent(intent_type: IntentType) -> OrderIntent:
     ("intent_type", "op"), [(IntentType.FORCE_FLAT, "place_order"), (IntentType.AMEND, "update_order")]
 )
 async def test_a_timed_out_flatten_or_amend_is_still_a_failure(tmp_config, intent_type, op):
-    # Review of dc21fd6da: only a NEW is booked again later (phantom, late
+    # Review of 1c46ad991: only a NEW is booked again later (phantom, late
     # reporter, TTL sweep); a FORCE_FLAT or AMEND timeout must count here.
     broker = _LateBroker({"order": {"ordno": "A1"}})
     adapter = _adapter(tmp_config, broker)
@@ -300,13 +301,11 @@ async def test_a_late_trade_records_its_real_duration_and_broker_stamp(tmp_confi
 
 @pytest.fixture()
 def _fresh_registry():
-    from hft_platform.observability.metrics import MetricsRegistry
-
-    MetricsRegistry._instance = None
+    reset_metrics()
     try:
         yield
     finally:
-        MetricsRegistry._instance = None
+        reset_metrics()
 
 
 def _real_dlq(tmp_path) -> DeadLetterQueue:
