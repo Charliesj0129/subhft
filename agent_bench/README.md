@@ -26,17 +26,17 @@ import time; they need an authored public-API probe before they can run.
 
 ## Protocol
 
-1. `validate [ids] --ref <ref> --workdir DIR --write` (calibration: the score must order both the unfixed score and every variant's score must be below the fix) — build base (fix reverted,
-   the commit's tests withheld), run withheld tests on base and on `ref`. A test
-   counts only if it fails on base, passes on the fix, and any missing name it
-   fails on appears in the prompt. `agent_bench/` and `docs/agent-harness/`
-   are stripped from every exported copy.
+1. Run `validate [ids] --ref <ref> --workdir DIR --write` to build the base with the fix
+   reverted and its tests withheld. The real fix must get all six hidden and regression
+   points. The base and every incomplete variant must score below it. A discriminating test
+   must fail on the base, pass on the fix and name only missing interfaces the prompt specifies.
+   Exported copies omit `agent_bench/`, its contract tests and `docs/agent-harness/`.
 2. Write a plan: `[{"id": "run-01", "task": "htb-…", "cond": "A", "ref": "<branch>"}]`.
    Each condition is a branch that differs only in agent-facing text.
    Pre-register conditions, tasks, repetitions and the pruning rule before running.
 3. `build plan.json --workdir DIR` — history-free single-commit copies, own venv.
-4. `run plan.json --workdir DIR --logs LOGS` — headless `claude -p` (pass the same full model ID for both conditions,
-   no Agent/Web tools, no MCP).
+4. Run `run plan.json --workdir DIR --logs LOGS --model MODEL_ID` with the same full model ID
+   for both conditions. The driver disables WebSearch, WebFetch and MCP.
 5. `score`, `audit` (text opened, skills invoked, paths outside the copy, cost),
    `judge-packet` (shuffled anonymous diffs for a blind judge), `summarize`.
 
