@@ -1,4 +1,4 @@
-"""``rows_sha256``: the content hash every governed window read carries (commit 260fee032).
+"""``rows_sha256``: the content hash every governed window read carries (commit 7a07edcf5).
 
 A run stamp that names a window but not the rows could not tell a rerun on unchanged data from a
 rerun on a table that changed underneath it. These tests pin what the digest is a function of

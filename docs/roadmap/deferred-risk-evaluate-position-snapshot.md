@@ -13,7 +13,7 @@ around lines 160-176), the reducing-order checks, and PositionLimit (`validators
 line 353): it takes the store's `_fill_lock` (non-blocking) and scans **every** position. Cost
 therefore grows with the number of open positions.
 
-## Measured (2026-12-15, origin/main 4b4e869b0, pinned CPU, --no-cov, 30k calls)
+## Measured (2026-12-15, origin/main bc1921109, pinned CPU, --no-cov, 30k calls)
 
 | Position source                 | median  | P99     |
 |---------------------------------|---------|---------|

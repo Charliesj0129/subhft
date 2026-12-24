@@ -288,7 +288,7 @@ class TestFeedGapS:
         """Partial feed failure on a previously-active symbol must trigger
         feed_reconnect_unhealthy.
 
-        Regression for the masking bug introduced by commit b80b950c
+        Regression for the masking bug introduced by commit 877f6766
         ('fix(ops): exclude inactive subscriptions from feed-gap reduce_only
         trigger').  In that fix, ``get_active_feed_gap_s`` silently drops any
         symbol whose gap exceeds an upper-bound threshold (default 300s) —

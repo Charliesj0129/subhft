@@ -30,7 +30,7 @@ level. Isolation is procedural: the builder and the set share one OS account.
   from the judge checkout, thresholds = that profile's own maker thresholds,
   no `core_checks`, no calibration profile.
 - How the public dev benchmark calls it: `research/registry/
-  capability_judge_oc.py` and `capability_worlds.py` at commit `00f8e5153`
+  capability_judge_oc.py` and `capability_worlds.py` at commit `2c7f052e4`
   (checkout `/home/charlie/hft_worktrees/research-capability-bench`). The
   payload shape `build_payload` produces there is the payload contract. Reuse
   `build_payload` from the judge checkout or re-implement it; do not change
@@ -38,7 +38,7 @@ level. Isolation is procedural: the builder and the set share one OS account.
 - The evaluator runs with the judge checkout's own interpreter
   (`<judge-root>/.venv/bin/python`) and asserts that
   `hft_platform.alpha.outcomes.__file__` lies under `<judge-root>/src`.
-- Baseline judge: commit `00f8e5153`, checkout
+- Baseline judge: commit `2c7f052e4`, checkout
   `/home/charlie/hft_worktrees/research-capability-bench` (kept at that
   commit).
 

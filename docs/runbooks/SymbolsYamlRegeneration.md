@@ -33,7 +33,7 @@ contract listings shift.
 
 ## Update 2026-09-20: the pool now rolls its own universe
 
-`QuoteConnectionPool.roll_universe` (commit `b33c632a`) rebuilds the universe
+`QuoteConnectionPool.roll_universe` (commit `f6501bb5`) rebuilds the universe
 from `symbols.list` plus the contract cache and adopts it without a restart.
 `run_universe_roll_clock` calls it every 600 s. It still never writes
 `config/symbols.yaml` (the 2026-05-23 guard stands): it rewrites the
@@ -42,7 +42,7 @@ per-connection shards and a runtime snapshot (`HFT_SYMBOLS_RUNTIME_SNAPSHOT`).
 Two consequences:
 
 - Whether this works on the host depends on the running code containing
-  `b33c632a`. Check that first (see the checklist). Hash both sides with the
+  `f6501bb5`. Check that first (see the checklist). Hash both sides with the
   same function (`sha1sum` of `git show main:<path>` against `sha1sum` on the
   host); `git hash-object` is not comparable with `sha1sum`.
 - The canonical `config/symbols.yaml` is not updated by the roll. Regenerate it
@@ -175,7 +175,7 @@ Not verified on a delivery day: this was read from the code and from the
 2026-09-16 TMFI6 case recorded in the comment in `_recover_dual`.
 
 If there is no `rolled` result by 08:30, or the running code predates
-`b33c632a`, fall back to Procedure below. Deploying is a per-batch decision for
+`f6501bb5`, fall back to Procedure below. Deploying is a per-batch decision for
 the operator.
 
 ## Procedure

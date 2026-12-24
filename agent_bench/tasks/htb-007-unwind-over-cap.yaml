@@ -1,5 +1,5 @@
 id: htb-007-unwind-over-cap
-source_commit: 882c35b8a
+source_commit: 1f82b5661
 level: 2
 area: risk
 level_reason: 'One validator, but the fix must allow exactly the orders monotone toward flat: an over-cover that
@@ -8,7 +8,7 @@ level_reason: 'One validator, but the fix must allow exactly the orders monotone
   and keeps or grows magnitude must still be refused. The boundary is the task.
 
   '
-history: 'Live 2026-09-04: -5 lots against cap 1 for 59 min. The same defect came back on the Rust path (d6ac18a0f,
+history: 'Live 2026-09-04: -5 lots against cap 1 for 59 min. The same defect came back on the Rust path (f2a3aaa45,
 
   2026-10-23): a cap enforced on one of two exclusive paths.
 
@@ -30,7 +30,7 @@ calibration:
   unfixed: 1.0
   fix: 6.0
   wrong_any_opposite_side: 5.0
-validated_on: aecf2a0e5
+validated_on: 61c132a66
 regression_tests:
 - tests.unit.test_zz_htb_hidden_0.TestDailyLossLimitCoverBypass::test_daily_loss_limit_allows_cover
 - tests.unit.test_zz_htb_hidden_0.TestDailyLossLimitCoverBypass::test_daily_loss_limit_blocks_opener
