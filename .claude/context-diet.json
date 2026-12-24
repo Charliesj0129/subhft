@@ -1,0 +1,41 @@
+{
+ "skillOverrides": {
+  "android-widget-builder": "user-invocable-only",
+  "iphone-widget-builder": "user-invocable-only",
+  "built-in-browser": "user-invocable-only",
+  "google-workspace": "user-invocable-only",
+  "chrome-browser": "user-invocable-only",
+  "computer-use": "user-invocable-only",
+  "docs": "user-invocable-only",
+  "docx": "user-invocable-only",
+  "pptx": "user-invocable-only",
+  "xlsx": "user-invocable-only",
+  "deep-research": "user-invocable-only",
+  "pdf": "user-invocable-only",
+  "morning": "user-invocable-only",
+  "skill-creator": "user-invocable-only",
+  "import-memory": "user-invocable-only",
+  "design:design-critique": "user-invocable-only",
+  "design:design-system": "user-invocable-only",
+  "design:research-synthesis": "user-invocable-only",
+  "design:accessibility-review": "user-invocable-only",
+  "design:ux-copy": "user-invocable-only",
+  "design:user-research": "user-invocable-only",
+  "design:design-handoff": "user-invocable-only",
+  "dataviz": "user-invocable-only",
+  "claude-approvals": "user-invocable-only",
+  "plugin-authoring": "user-invocable-only",
+  "keybindings-help": "user-invocable-only",
+  "eval-builder": "user-invocable-only",
+  "fewer-permission-prompts": "user-invocable-only",
+  "steward": "user-invocable-only",
+  "ship": "user-invocable-only",
+  "run": "user-invocable-only",
+  "find-skills": "user-invocable-only",
+  "grilling": "user-invocable-only"
+ },
+ "enabledPlugins": {
+  "design@synced": false
+ },
+ "disableClaudeAiConnectors": true
+}

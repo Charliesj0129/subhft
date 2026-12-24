@@ -85,12 +85,12 @@ builder designed. They are tuning choices of the builder and are not evidence.
 
 ## Measured results
 
-### Dev set `judge_oc_v2` (not independent), commit `039290bc9`, clean tree
+### Dev set `judge_oc_v2` (not independent), commit `cf083af8f`, clean tree
 Same judge (verdict rules v2), two procedures on the same projects. Scope: maker lane,
 sub-gates and `derive_verdict` only, synthetic round-trip results, no core checks.
-Output: `~/hft_research_data/capability/judge_oc_v2/039290bc9_confirmed_pass/`
+Output: `~/hft_research_data/capability/judge_oc_v2/cf083af8f_confirmed_pass/`
 (`summary.json` sha256 `91fe9a61...`). No INVALID in 145,186 judge calls; nothing decided at
-40 days. The baseline columns are identical to a separate baseline-only run at `3762bfb38`.
+40 days. The baseline columns are identical to a separate baseline-only run at `37151c112`.
 
 | Target (pre-registered) | Bound | sequential_looks | confirmed_pass |
 |---|---|---|---|
@@ -127,14 +127,14 @@ What is not met and why:
   longer the sample, here 20,000 days. T3 and T4 therefore rest on 1200 projects from two
   families.
 
-### Sealed set v2 (independent), judge commit `86f7e6186`, clean tree
+### Sealed set v2 (independent), judge commit `54fbe2cc6`, clean tree
 Authored by Codex (gpt-6.1-sol) under the sealed contract v2; the builder never read its
 `private/` directory or the authoring log. 18,000 projects: 12,000 honest, 3,000 selected,
 3,000 pathological. Scope as stated by the author: maker lane only, sub-gates and
 `derive_verdict` only, no engines, data, costs, fills or `run_gate_c` core checks; look-ahead
 and data defects are invisible; isolation is procedural under a shared OS account. The baseline
 was scored twice by the author with identical outcomes. The candidate was scored once by the
-builder (label `candidate_confirmed_pass_86f7e6186`, 1 of 3 labels used). No INVALID judge
+builder (label `candidate_confirmed_pass_54fbe2cc6`, 1 of 3 labels used). No INVALID judge
 call and no decision before day 60 in either column. Public results:
 `~/hft_research_sealed/judge_oc_v2/public/results/` (sealed repo commit `c51cd39`).
 
@@ -214,4 +214,4 @@ needs a label.
   evidence on exactly the window the protocol names, and carry the registration day over when
   a candidate is re-registered under a new id.
 - The taker lane, engines, data and costs are outside both benchmarks.
-- The fix commit `039290bc9` was not re-reviewed by an independent reviewer.
+- The fix commit `cf083af8f` was not re-reviewed by an independent reviewer.

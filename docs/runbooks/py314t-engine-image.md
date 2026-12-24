@@ -34,7 +34,7 @@ Build arguments:
 
 | Arg | Default | Meaning |
 | --- | --- | --- |
-| `PYTHON_314T_VERSION` | `3.14.10` | Exact free-threaded patch release fetched by uv |
+| `PYTHON_314T_VERSION` | `3.14.11` | Exact free-threaded patch release fetched by uv |
 | `REQUIRE_GH159449_FIX` | `0` | `1` fails the build when the interpreter is older than 3.14.11 |
 | `GIT_SHA`, `BUILD_TS` | `unknown` | Baked in as in the `Dockerfile` (startup banner, build-info metric) |
 
@@ -77,15 +77,14 @@ Runtime user is `hftuser` (uid/gid 1000, same as `Dockerfile`). `libfaketime`, `
 ### Interpreter patch level and gh-159449
 
 gh-159449 is a free-threaded asyncio task-list race that can segfault the process. It is fixed in
-3.14.11 and later. The newest 3.14t patch known when the file was written is **3.14.10**, so the
-default `PYTHON_314T_VERSION` predates the fix. The build prints a warning in that case and
-`REQUIRE_GH159449_FIX=1` turns it into a failure. Do not run this image against live orders until
-the pin is 3.14.11 or newer.
+3.14.11 and later, and the default `PYTHON_314T_VERSION` is **3.14.11**. A build that overrides it
+with an older patch prints a warning, and `REQUIRE_GH159449_FIX=1` turns that into a failure. Do
+not run this image against live orders on a patch older than 3.14.11.
 
 To bump the interpreter: raise `PYTHON_314T_VERSION`, and if `uv python install` reports no
 download for it, raise the `uv` pin in `docker/build/requirements.txt` first (a uv release can only
 fetch interpreters it knows). Check what a given uv knows with `uv python list 3.14t --all-versions`.
-The CI job installs the newest 3.14t its own uv knows, so its patch level can differ from the image.
+The CI job installs the same 3.14t patch as the image, with the same uv version as the image's pin.
 
 ## What it excludes
 

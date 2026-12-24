@@ -1062,7 +1062,7 @@ def test_on_tick_clamps_out_of_range_confidence():
 
 
 # ─────────────────────────────────────────────────────────────────────
-# P1-b (commit dad6ee40): _compute_values None guard on cardinality reject
+# P1-b (commit b9cb3846): _compute_values None guard on cardinality reject
 # ─────────────────────────────────────────────────────────────────────
 
 
@@ -1092,7 +1092,7 @@ def test_process_lob_stats_swallows_compute_values_none_without_typeerror():
 
 
 # ─────────────────────────────────────────────────────────────────────
-# B110 (commit f9b60bcc): kernel reset failure surfaces via counter + log
+# B110 (commit 194fa124): kernel reset failure surfaces via counter + log
 # ─────────────────────────────────────────────────────────────────────
 
 

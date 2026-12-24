@@ -13,6 +13,7 @@ from research.data_pipeline.hist_ingest.ratelimit import RateLimiter
 
 NS = 1_000_000_000
 MIGRATION = Path("src/hft_platform/migrations/clickhouse/20261121_001_create_hist_market_data.sql")
+OPT_DAILY_MIGRATION = Path("src/hft_platform/migrations/clickhouse/20261224_001_create_hist_opt_daily.sql")
 
 
 def taipei(day: str, hhmm: str) -> dt.datetime:
@@ -119,9 +120,14 @@ def test_rate_limiter_waits_for_the_window_without_a_real_sleep():
 
 
 @pytest.mark.parametrize(
-    ("table", "row"),
-    [("hist_ticks", model.TickRow), ("hist_kbars", model.KbarRow), ("hist_ingest_watermark", model.WatermarkRow)],
+    ("migration", "table", "row"),
+    [
+        (MIGRATION, "hist_ticks", model.TickRow),
+        (MIGRATION, "hist_kbars", model.KbarRow),
+        (MIGRATION, "hist_ingest_watermark", model.WatermarkRow),
+        (OPT_DAILY_MIGRATION, "hist_opt_daily", model.OptDailyRow),
+    ],
 )
-def test_row_fields_match_the_migration_columns_in_order(table, row):
-    body = re.search(rf"hft\.{table} \((.*?)\) ENGINE", MIGRATION.read_text(), re.S).group(1)
+def test_row_fields_match_the_migration_columns_in_order(migration, table, row):
+    body = re.search(rf"hft\.{table} \((.*?)\) ENGINE", migration.read_text(), re.S).group(1)
     assert [line.split()[0] for line in body.strip().splitlines()] == list(row._fields)

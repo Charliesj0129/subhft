@@ -44,7 +44,8 @@ def ck_mb02(errors: list[str], warnings: list[str]) -> None:
         for n, line in enumerate(open(f, errors="replace"), 1):
             for sdk in ("shioaji", "fubon_neo"):
                 if re.search(rf"\bimport\s+{sdk}\b", line) and not _is_comment_or_string(line):
-                    errors.append(f"MB-02: {r}:{n} — import {sdk} outside feed_adapter/")
+                    errors.append(f"MB-02: {r}:{n} — import {sdk} outside feed_adapter/ ties this module to one broker; "
+                        "reach it through BrokerClientProtocol (feed_adapter/protocol.py)")
 
 
 def ck_slots(errors: list[str], warnings: list[str]) -> None:
@@ -56,7 +57,8 @@ def ck_slots(errors: list[str], warnings: list[str]) -> None:
         for i, line in enumerate(lines):
             if line.strip() == "@dataclass" and i + 1 < len(lines) and lines[i + 1].strip().startswith("class "):
                 cn = lines[i + 1].strip().split("(")[0].replace("class ", "").rstrip(":")
-                errors.append(f"SLOTS: {r}:{i + 1} — {cn} missing slots=True")
+                errors.append(f"SLOTS: {r}:{i + 1} — {cn} missing slots=True: each instance carries a dict and a "
+                              "misspelled attribute is accepted silently. Write @dataclass(slots=True)")
 
 
 def ck_datetime(errors: list[str], warnings: list[str]) -> None:
@@ -69,7 +71,8 @@ def ck_datetime(errors: list[str], warnings: list[str]) -> None:
         lines = f.read_text(errors="replace").splitlines()
         for i, line in enumerate(lines):
             if pat.search(line) and not _is_comment_or_string(line) and not _in_docstring(lines, i):
-                errors.append(f"NO-DATETIME: {r}:{i + 1} — datetime.now() usage")
+                errors.append(f"NO-DATETIME: {r}:{i + 1} — datetime.now() usage: no time zone, and replay cannot control it. "
+                              "Use timebase.now_ns() (core/timebase.py)")
 
 
 def main() -> int:

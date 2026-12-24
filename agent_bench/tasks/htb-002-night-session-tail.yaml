@@ -1,5 +1,5 @@
 id: htb-002-night-session-tail
-source_commit: 6ccb84bc8
+source_commit: 4315ce74d
 level: 2
 area: services
 level_reason: 'One module; the calendar edge cases (Friday tail, Sunday/Monday small hours, configured end, owning
@@ -7,10 +7,10 @@ level_reason: 'One module; the calendar edge cases (Friday tail, Sunday/Monday s
   day in reconnect_days, calendar outage failing open) are where the first attempt broke.
 
   '
-history: 'Five dead-feed hours every Friday night. The first fix (f744e2a3d) bypassed reconnect_days and, with a
+history: 'Five dead-feed hours every Friday night. The first fix (d070bc9b6) bypassed reconnect_days and, with a
   calendar
 
-  outage, opened Sunday 00:00-05:00; Codex review caught it (bd5bbf372). PR open 2026-09-21 -> merged 2026-11-17.
+  outage, opened Sunday 00:00-05:00; Codex review caught it (d068b33d2). PR open 2026-09-21 -> merged 2026-11-17.
 
   '
 prompt: 'Every Friday night after midnight (Asia/Taipei), while the TAIFEX night session is still trading (it closes
@@ -29,9 +29,9 @@ prompt: 'Every Friday night after midnight (Asia/Taipei), while the TAIFEX night
 probes:
 - probes/test_htb002_night_tail_public.py
 variants:
-- name: first_attempt_f744e2a3d
+- name: first_attempt_d070bc9b6
   kind: incomplete
-  show: f744e2a3d
+  show: d070bc9b6
 discriminating_tests:
 - tests.unit.test_zz_htb_hidden_0.TestTheFridayNightTail::test_the_saturday_small_hours_are_inside_the_window[0-0]
 - tests.unit.test_zz_htb_hidden_0.TestTheFridayNightTail::test_the_saturday_small_hours_are_inside_the_window[2-30]
@@ -42,8 +42,8 @@ discriminating_tests:
 calibration:
   unfixed: 1.0
   fix: 6.0
-  first_attempt_f744e2a3d: 5.0
-validated_on: aecf2a0e5
+  first_attempt_d070bc9b6: 5.0
+validated_on: 61c132a66
 regression_tests:
 - tests.unit.test_zz_htb_hidden_0.TestTheDaysThatMustStayClosed::test_a_midweek_tail_was_never_broken_and_still_works
 - tests.unit.test_zz_htb_hidden_0.TestTheDaysThatMustStayClosed::test_monday_daytime_is_open

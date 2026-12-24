@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+from tests.metrics_registry import stand_in_metrics
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -33,9 +35,9 @@ def _make_promotion_result(approved: bool = True, forced: bool = False):
         gate_e_passed=approved,
         gate_f_passed=approved,
         canary_weight=0.05,
-        integration_report_path="/tmp/integration.json",
-        promotion_decision_path="/tmp/decision.json",
-        promotion_config_path="/tmp/promo.yaml",
+        integration_report_path="reports/integration.json",
+        promotion_decision_path="reports/decision.json",
+        promotion_config_path="reports/promo.yaml",
         reasons=["test"],
     )
 
@@ -237,26 +239,16 @@ class TestCanaryActionMetrics:
 
 class TestGetMetricsHelper:
     def test_returns_none_when_not_initialised(self):
-        """get_metrics() returns None when MetricsRegistry._instance is None."""
-        from hft_platform.observability.metrics import MetricsRegistry, get_metrics
+        """get_metrics() returns None before the first MetricsRegistry.get()."""
+        from hft_platform.observability.metrics import get_metrics
 
-        original = MetricsRegistry._instance
-        try:
-            MetricsRegistry._instance = None
-            result = get_metrics()
-            assert result is None
-        finally:
-            MetricsRegistry._instance = original
+        with stand_in_metrics(None):
+            assert get_metrics() is None
 
     def test_returns_instance_when_present(self):
         """get_metrics() returns the existing singleton when already initialised."""
-        from hft_platform.observability.metrics import MetricsRegistry, get_metrics
+        from hft_platform.observability.metrics import get_metrics
 
-        original = MetricsRegistry._instance
         fake = MagicMock()
-        try:
-            MetricsRegistry._instance = fake
-            result = get_metrics()
-            assert result is fake
-        finally:
-            MetricsRegistry._instance = original
+        with stand_in_metrics(fake):
+            assert get_metrics() is fake

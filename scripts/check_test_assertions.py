@@ -198,7 +198,8 @@ def main() -> int:
         return 1
     if args.max_advisory > 0 and len(advisory) > args.max_advisory:
         print(f"\n::error::Advisory zero-assertion count ({len(advisory)}) exceeds "
-              f"threshold ({args.max_advisory}). Fix or allowlist with '# noqa: no-assert'.")
+              f"threshold ({args.max_advisory}). A test without an assertion passes "
+              "whatever the code does. Assert the result, the state after it, or the error with pytest.raises.")
         return 1
     return 0
 

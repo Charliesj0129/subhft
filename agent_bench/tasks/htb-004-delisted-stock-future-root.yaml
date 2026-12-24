@@ -1,5 +1,5 @@
 id: htb-004-delisted-stock-future-root
-source_commit: bc15f0feb
+source_commit: 3a273b105
 level: 3
 area: config
 level_reason: 'The cache guard (config) must learn which roots are protected, and that list exists only at the
@@ -7,7 +7,7 @@ level_reason: 'The cache guard (config) must learn which roots are protected, an
   contract refresh (feed_adapter); the fix also has to keep refusing the two real partial downloads.
 
   '
-history: 'Regression of 0157e84c9 (2026-11-03, boot from the last good universe): 44 refused rewrites froze the
+history: 'Regression of d6f7542cf (2026-11-03, boot from the last good universe): 44 refused rewrites froze the
   contract
 
   cache on 2026-11-05.
@@ -51,7 +51,7 @@ calibration:
   unfixed: 1.0
   fix: 6.0
   guard_without_runtime_wiring: 5.17
-validated_on: aecf2a0e5
+validated_on: 61c132a66
 regression_tests:
 - tests.unit.test_zz_htb_hidden_1::test_an_index_root_missing_is_still_refused_nov_02
 - tests.unit.test_zz_htb_hidden_1::test_zero_futures_is_still_refused_nov_04

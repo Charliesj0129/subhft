@@ -58,7 +58,7 @@ def main() -> int:
                 violations.append(f"  {py_file}:{node.lineno} {node.name}")
 
     if violations:
-        print("Forbidden test names found:")
+        print("Test names that say which lines run instead of what must hold:")
         for line in violations:
             print(line)
         print(

@@ -1079,7 +1079,7 @@ class TestOptionsRoundRobinSharding:
 
 
 # ─────────────────────────────────────────────────────────────────────
-# P1-d (commit e6edea37): pool degraded gauge + debounced CRITICAL log
+# P1-d (commit 38cfc19f): pool degraded gauge + debounced CRITICAL log
 # ─────────────────────────────────────────────────────────────────────
 
 

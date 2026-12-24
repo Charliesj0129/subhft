@@ -9,22 +9,20 @@ swallowing the AttributeError.
 import pytest
 from prometheus_client import Counter, Gauge
 
+from tests.metrics_registry import new_metrics, reset_metrics
+
 
 @pytest.fixture(autouse=True)
 def _isolate_registry():
     """Ensure a fresh MetricsRegistry for each test."""
-    from hft_platform.observability.metrics import MetricsRegistry
 
-    MetricsRegistry._instance = None
+    reset_metrics()
     yield
-    MetricsRegistry._instance = None
+    reset_metrics()
 
 
 def _make_registry():
-    from hft_platform.observability.metrics import MetricsRegistry
-
-    MetricsRegistry._instance = None
-    return MetricsRegistry()
+    return new_metrics()
 
 
 class TestPipelineHealthMetricsRegistered:
@@ -55,13 +53,10 @@ class TestPipelineHealthTrackerUpdatesMetrics:
 
     def test_data_loss_event_sets_gauge_to_three(self):
         """DATA_LOSS state == 3; gauge must reflect this after transition."""
-        from hft_platform.observability.metrics import MetricsRegistry
         from hft_platform.recorder.health import PipelineHealthTracker
 
         # Force fresh singleton so tracker picks up new registry
-        MetricsRegistry._instance = None
-        registry = MetricsRegistry()
-        MetricsRegistry._instance = registry
+        registry = new_metrics()
 
         tracker = PipelineHealthTracker()
         # Inject the registry directly to bypass any import caching
@@ -75,12 +70,9 @@ class TestPipelineHealthTrackerUpdatesMetrics:
 
     def test_state_transition_increments_counter(self):
         """Each state transition must increment pipeline_degradation_events_total."""
-        from hft_platform.observability.metrics import MetricsRegistry
         from hft_platform.recorder.health import PipelineHealthTracker
 
-        MetricsRegistry._instance = None
-        registry = MetricsRegistry()
-        MetricsRegistry._instance = registry
+        registry = new_metrics()
 
         tracker = PipelineHealthTracker()
         tracker._metrics = registry
@@ -97,12 +89,9 @@ class TestPipelineHealthTrackerUpdatesMetrics:
 
     def test_no_transition_does_not_increment_counter(self):
         """Repeated same-state events must NOT increment the transition counter."""
-        from hft_platform.observability.metrics import MetricsRegistry
         from hft_platform.recorder.health import PipelineHealthTracker
 
-        MetricsRegistry._instance = None
-        registry = MetricsRegistry()
-        MetricsRegistry._instance = registry
+        registry = new_metrics()
 
         tracker = PipelineHealthTracker()
         tracker._metrics = registry

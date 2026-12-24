@@ -4,18 +4,19 @@ import sys
 from prometheus_client import REGISTRY, Counter
 
 from hft_platform.observability.metrics import MetricsRegistry, _unregister_metric_prefixes
+from tests.metrics_registry import new_metrics, reset_metrics
 
 
 def test_order_path_gauge_defaults_enabled_before_startup():
-    registry = MetricsRegistry()
+    registry = new_metrics()
     assert registry.order_path_enabled._value.get() == 1
     assert REGISTRY.get_sample_value(registry.order_path_enabled._name) == 1
 
 
 def test_order_path_gauge_reinitializes_enabled_after_disabled():
-    registry = MetricsRegistry()
+    registry = new_metrics()
     registry.order_path_enabled.set(0)
-    replacement = MetricsRegistry()
+    replacement = new_metrics()
     assert replacement.order_path_enabled._value.get() == 1
     assert REGISTRY.get_sample_value(replacement.order_path_enabled._name) == 1
 
@@ -42,7 +43,7 @@ def test_metrics_registry_system_metrics(monkeypatch):
             return DummyVM()
 
     monkeypatch.setitem(sys.modules, "psutil", DummyPsutil)
-    MetricsRegistry._instance = None
+    reset_metrics()
     registry = MetricsRegistry.get()
     assert hasattr(registry, "system_cpu_usage")
     registry.update_system_metrics()
@@ -57,7 +58,7 @@ def test_metrics_registry_import_error(monkeypatch):
         return original_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
-    MetricsRegistry._instance = None
+    reset_metrics()
     registry = MetricsRegistry.get()
     assert not hasattr(registry, "system_cpu_usage")
 
@@ -69,7 +70,7 @@ def test_metrics_registry_update_system_metrics_handles_error(monkeypatch):
             raise RuntimeError("boom")
 
     monkeypatch.setitem(sys.modules, "psutil", BadPsutil)
-    MetricsRegistry._instance = None
+    reset_metrics()
     registry = MetricsRegistry.get()
     # Should not raise even when psutil throws
     registry.update_system_metrics()
@@ -90,7 +91,7 @@ def test_unregister_metric_prefixes_handles_keyerror(monkeypatch):
 
 def test_metrics_registry_has_process_raw_error_total():
     """MetricsRegistry exposes process_raw_error_total counter for LOB/feature/publish errors."""
-    MetricsRegistry._instance = None
+    reset_metrics()
     registry = MetricsRegistry.get()
     assert hasattr(registry, "process_raw_error_total")
     # Verify it is callable for incrementing (has .inc())

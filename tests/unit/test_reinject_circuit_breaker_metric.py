@@ -10,10 +10,11 @@ from prometheus_client import REGISTRY
 
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.recorder.batcher import Batcher
+from tests.metrics_registry import reset_metrics
 
 
 def _make_registry() -> MetricsRegistry:
-    MetricsRegistry._instance = None
+    reset_metrics()
     return MetricsRegistry.get()
 
 
@@ -39,7 +40,7 @@ def test_reinject_counter_survives_second_metrics_registry_init():
     """Creating a second MetricsRegistry instance must not orphan the counter."""
     _make_registry()
     # Force re-init (simulates test teardown / re-setup)
-    MetricsRegistry._instance = None
+    reset_metrics()
     reg2 = MetricsRegistry.get()
     assert hasattr(reg2, "recorder_reinject_circuit_breaker_drops_total")
     names = set(REGISTRY._names_to_collectors.keys())  # type: ignore[attr-defined]

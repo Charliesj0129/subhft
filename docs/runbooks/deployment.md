@@ -324,6 +324,10 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
 Class B). It is the last column, so rows written before D0 existed — 7 columns —
 still read correctly for D3.
 
+The repository's history was rewritten on 2026-12-24, so every commit has a new hash. The host's own git was not
+touched: ledger rows before that date, the host's HEAD and the labels of images built before it still carry the old
+hashes. `~/deploy_ledger.commit-map-20261224.txt` on the host lists `<old> <new>` for each commit.
+
 The host tree's own `git status` cannot serve this purpose: the deployed files
 show as plain `M`, with no record of which commit they came from.
 
