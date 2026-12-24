@@ -52,12 +52,57 @@ async def test_attribute_style_margin_response_is_classified(fake_logger: MagicM
 
 
 @pytest.mark.asyncio
-async def test_attribute_style_response_without_fields_reads_as_zero_use(fake_logger: MagicMock) -> None:
-    monitor = _monitor(SimpleNamespace())
+@pytest.mark.parametrize(
+    "response",
+    [
+        SimpleNamespace(),
+        {},
+        None,
+        [],
+        {"margin_used": 5},
+        {"margin_available": 5},
+        {"margin_used": "n/a", "margin_available": 100},
+        {"margin_used": float("nan"), "margin_available": 100},
+        SimpleNamespace(initial_margin=46_000.0),
+        SimpleNamespace(initial_margin=46_000.0, equity=100_000.0, status=SimpleNamespace(value="Unfetch")),
+        SimpleNamespace(initial_margin=0.0, equity=0.0, status="Fetching"),
+    ],
+)
+async def test_a_response_without_usable_margin_figures_is_an_error_not_ok(
+    fake_logger: MagicMock, response: Any
+) -> None:
+    result = await _monitor(response).check(STEP_NS)
 
-    result = await monitor.check(STEP_NS)
+    assert result == MarginCheckResult(ratio=0.0, action="error", margin_used=0, margin_available=0)
+    assert _events(fake_logger.warning) == ["margin_monitor.unreadable_response"]
 
-    assert result == MarginCheckResult(ratio=0.0, action="ok", margin_used=0, margin_available=1)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("initial_margin", "action"), [(46_000.0, "ok"), (85_000.0, "warn"), (95_000.0, "critical"), (0.0, "ok")]
+)
+async def test_the_shioaji_margin_object_is_read_by_its_own_field_names(
+    fake_logger: MagicMock, initial_margin: float, action: str
+) -> None:
+    margin = SimpleNamespace(
+        initial_margin=initial_margin, equity=100_000.0, available_margin=1.0, status=SimpleNamespace(value="Fetched")
+    )
+
+    result = await _monitor(margin).check(STEP_NS)
+
+    assert (result.action, result.margin_used, result.margin_available) == (action, int(initial_margin), 100_000)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_response_does_not_look_like_a_recovery(fake_logger: MagicMock) -> None:
+    critical = {"margin_used": 95, "margin_available": 100}
+    monitor = _monitor(critical, {}, critical)
+
+    actions = [(await monitor.check(STEP_NS * n)).action for n in (1, 2, 3)]
+
+    assert actions == ["critical", "error", "critical"]
+    assert _events(fake_logger.error) == ["margin_monitor.critical"]
+    assert _events(fake_logger.info) == []
 
 
 @pytest.mark.asyncio
