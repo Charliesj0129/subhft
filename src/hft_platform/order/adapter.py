@@ -4630,6 +4630,8 @@ class OrderAdapter:
         already marked sent.
         """
         intent = cmd.intent
+        if getattr(getattr(self, "_trace_sampler", None), "enabled", False):
+            self._emit_trace("order_command", intent, {"cmd_id": cmd.cmd_id, "prepare_only": prepare_only})
 
         order_mode_reason = self._order_mode_refusal(intent)
         if order_mode_reason:
@@ -4779,6 +4781,7 @@ class OrderAdapter:
             # Shadow mode intercept (WU-10)
             if self.shadow_sink.enabled:
                 self.shadow_sink.intercept(intent)
+                self._emit_trace("order_reject", intent, {"reason": "shadow_intercepted", "cmd_id": int(cmd.cmd_id)})
                 self.per_symbol_rate_limiter.record(intent.symbol)
                 if intent.intent_type == IntentType.NEW:
                     self._send_dispatch_rejection(intent, "shadow_intercepted", phantom_pending=False)
@@ -5170,6 +5173,7 @@ class OrderAdapter:
         halt_exempt_blocked: bool = False,
     ) -> None:
         """Add a rejected order to the dead letter queue."""
+        self._emit_trace("order_dead_letter", intent, {"reason": str(reason), "detail": error_message})
         self._dedup_commit(intent.idempotency_key, False, error_message, 0)
         if self.running and self._gateway_dedup is not None:
             self._gateway_dedup.commit(intent.idempotency_key, False, error_message, 0)
@@ -5756,6 +5760,7 @@ class OrderAdapter:
                         price_type=_canonical_pt,
                         tif=tif_str,
                     )
+                    self._emit_trace("order_reject", intent, {"reason": "market_order_needs_ioc_or_fok"})
                     self.metrics.order_reject_total.inc()
                     async with self._live_orders_lock:
                         self.live_orders.pop(order_key, None)
@@ -5771,6 +5776,7 @@ class OrderAdapter:
                             "Rejecting order: CA not active",
                             symbol=intent.symbol,
                         )
+                        self._emit_trace("order_reject", intent, {"reason": "ca_not_active"})
                         self.metrics.order_reject_total.inc()
                         async with self._live_orders_lock:
                             self.live_orders.pop(order_key, None)
@@ -7199,6 +7205,6 @@ class OrderAdapter:
                     **payload,
                 },
             )
-        except (TypeError, ValueError, AttributeError) as exc:
+        except Exception as exc:
             logger.debug("operation_fallback", error=str(exc))
             pass

@@ -630,6 +630,8 @@ class RiskEngine:
                 intent: OrderIntent = await self.intent_queue.get()
                 intent_dequeued = True
                 first_sight = self._first_sight(intent)
+                if self._tracing():
+                    self._emit_trace("order_intent", intent, {"intent_id": getattr(intent, "intent_id", 0)})
 
                 # TTL expiry check — reject stale intents before evaluation
                 if intent.ttl_ns > 0 and intent.timestamp_ns > 0:
@@ -710,6 +712,9 @@ class RiskEngine:
                         except Exception:
                             pass
                         self._emit_reject_metric(intent.strategy_id, "HALT_BLOCKED_POST_APPROVE")
+                        self._emit_trace(
+                            "risk_reject", intent, {"stage": "post_approve", "reason": "HALT_BLOCKED_POST_APPROVE"}
+                        )
                         if self._rejection_sink is not None and self._may_send_feedback(
                             intent, first_sight, "HALT_BLOCKED_POST_APPROVE"
                         ):
@@ -884,6 +889,7 @@ class RiskEngine:
         With pending admission enforced, the command's reservation is released
         first: every caller passes a command that will never be sent.
         """
+        self._emit_trace("risk_reject", cmd.intent, {"stage": "order_dlq", "reason": reason})
         admission = getattr(self, "_admission", None)
         if admission is not None:
             admission.release(cmd)
@@ -1066,6 +1072,8 @@ class RiskEngine:
             self.metrics.risk_dlq_drained_total.inc(drained)
 
     def evaluate(self, intent: Any) -> RiskDecision:  # noqa: C901
+        if self._tracing():
+            self._emit_trace("risk_check", intent, {"intent_type": getattr(intent, "intent_type", None)})
         config_generation = self._config_generation
         price = getattr(intent, "price", None)
         if price is not None and (isinstance(price, bool) or not isinstance(price, int)):
@@ -1306,6 +1314,7 @@ class RiskEngine:
             reason=reason,
         )
         self._emit_reject_metric(intent.strategy_id, reason)
+        self._emit_trace("risk_reject", intent, {"stage": "admission", "reason": reason})
         if self._rejection_sink is not None and self._may_send_feedback(intent, first_sight, reason):
             try:
                 self._rejection_sink.put_nowait(
@@ -1366,7 +1375,9 @@ class RiskEngine:
         return decision
 
     def _audit_risk_decision(self, intent: Any, decision: RiskDecision) -> None:
-        """Non-blocking audit log of risk evaluation result."""
+        """Trace and audit the one result every evaluation ends with, without blocking."""
+        if self._tracing():
+            self._emit_trace("risk_decision", intent, {"approved": decision.approved, "reason": decision.reason_code})
         try:
             from hft_platform.recorder.audit import get_audit_writer
 
@@ -1384,6 +1395,11 @@ class RiskEngine:
             )
         except Exception as exc:
             logger.debug("audit_risk_decision_failed", error=str(exc))
+
+    def _tracing(self) -> bool:
+        """Whether a trace record would be kept, so that a payload is only built when it is."""
+        sampler = getattr(self, "_trace_sampler", None)
+        return sampler is not None and getattr(sampler, "enabled", True) is True
 
     def _emit_trace(self, stage: str, intent: Any, payload: dict[str, Any]) -> None:
         sampler = getattr(self, "_trace_sampler", None)

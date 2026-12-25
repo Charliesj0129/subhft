@@ -708,3 +708,88 @@ async def test_typed_admission_refusal_releases_only_current_exposure(pipeline):
     assert record is not None
     assert record.approved is False
     assert record.reason_code == "LIMIT"
+
+
+def test_dispatched_orders_leave_exactly_the_expected_records_under_one_id():
+    """Typed and object intents, refused orders and repeated deals, through the real modules."""
+    from scripts.roadmap import unit01_causal_probe
+
+    report = unit01_causal_probe.dispatched_orders(orders=40)
+    assert report["refused_orders"] == 8
+    assert report["complete_chains"] == report["orders"] == 40
+    assert report["recorded"] == report["expected_records"]
+    assert report["unexpected"] == report["dropped"] == 0
+
+
+class _RaisingSampler:
+    enabled = True
+
+    def emit_always(self, **_kwargs):
+        raise RuntimeError("synthetic trace failure")
+
+
+@pytest.mark.asyncio
+async def test_trace_failure_changes_no_risk_order_or_execution_result(pipeline):
+    from hft_platform.risk.engine import RiskDecision
+
+    p = pipeline
+    for owner in (p.gateway, p.risk, p.adapter, p.execution):
+        owner._trace_sampler = _RaisingSampler()
+    order = OrderIntent(7, "unit01", "2330", IntentType.NEW, Side.BUY, 1_001_500, 1, idempotency_key="k7")
+    await p.gateway._process_envelope(IntentEnvelope(intent=order, enqueued_ns=0, ack_token="t"))
+    command = p.adapter._api_queue.get_nowait()
+    assert await p.adapter._dispatch_to_api(command)
+    refused = p.risk.evaluate(OrderIntent(8, "unit01", "2330", IntentType.NEW, Side.BUY, 10**15, 1))
+    assert isinstance(refused, RiskDecision) and not refused.approved
+    p.execution._trace_order_status(RawExecEvent("order", {}, 1), SimpleNamespace(client_order_id="unit01:7"))
+    p.execution._trace_deal(RawExecEvent("deal", {}, 1), _fill())
+    p.execution._trace_deal(RawExecEvent("deal", {}, 1), None)
+
+
+@pytest.mark.asyncio
+async def test_order_status_joins_its_order_and_an_unreadable_callback_is_still_recorded(pipeline):
+    p = pipeline
+    p.adapter._cmd_trace_id_map["unit01:9"] = "trace-9"
+    p.adapter.order_id_map["B9"] = "unit01:9"
+    body = {"ordno": "B9", "seqno": "S9", "action": "Buy", "price": 100.15, "quantity": 1}
+    readable = {"status": {"status": "Cancelled"}, "contract": {"code": "2330"}, "order": body}
+    router = asyncio.create_task(p.execution._run_router_loop())
+    for topic, data in (("order", readable), ("order", "unreadable"), ("deal", {"quantity": 0})):
+        p.execution.raw_queue.put_nowait(RawExecEvent(topic, data, timebase.now_ns()))
+    await p.execution.raw_queue.join()
+    router.cancel()
+    assert p.sampler.flush()
+    records = [r for r in _records(Path(p.sampler.out_dir)) if r["stage"] in {"order_status", "fill"}]
+    assert [(r["stage"], r["payload"]["correlation"]) for r in records] == [
+        ("order_status", "linked"),
+        ("order_status", "unresolved"),
+        ("fill", "unresolved"),
+    ]
+    assert records[0]["trace_id"] == "trace-9"
+    assert records[0]["payload"]["client_order_id"] == "unit01:9"
+    assert len({r["trace_id"] for r in records}) == 3
+
+
+@pytest.mark.asyncio
+async def test_disabled_tracing_leaves_intents_and_the_sampler_untouched(pipeline, tmp_path):
+    p = pipeline
+    disabled = DecisionTraceSampler(False, 1, str(tmp_path / "off"), 1_000_000)
+    for owner in (p.gateway, p.risk, p.adapter, p.execution):
+        owner._trace_sampler = disabled
+    order = OrderIntent(11, "unit01", "2330", IntentType.NEW, Side.BUY, 1_001_500, 1, idempotency_key="k11")
+    await p.gateway._process_envelope(IntentEnvelope(intent=order, enqueued_ns=0, ack_token="t"))
+    assert p.adapter._api_queue.get_nowait().intent.trace_id == ""
+    assert disabled.accepted_total == 0
+    assert not (tmp_path / "off").exists()
+
+
+def test_dead_lettered_and_admission_refused_orders_are_traced(pipeline):
+    p = pipeline
+    order = OrderIntent(12, "unit01", "2330", IntentType.NEW, Side.BUY, 1_001_500, 1, trace_id="trace-12")
+    command = p.risk.create_command(order)
+    p.risk._send_dlq_rejection(command, "dlq_overflow_evicted")
+    p.risk._admission = SimpleNamespace(admit=lambda cmd: (False, "PENDING_LIMIT"))
+    assert not p.risk._admit_command(command, order, True)
+    assert p.sampler.flush()
+    reasons = {r["payload"].get("reason") for r in _records(Path(p.sampler.out_dir)) if r["stage"] == "risk_reject"}
+    assert reasons == {"dlq_overflow_evicted", "PENDING_LIMIT"}

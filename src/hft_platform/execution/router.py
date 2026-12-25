@@ -814,6 +814,54 @@ class ExecutionRouter:
         if callable(note) and not phantom_claimed:
             note(str(getattr(fill, "order_id", "") or ""), int(fill.qty))
 
+    def _tracing(self) -> bool:
+        return getattr(getattr(self, "_trace_sampler", None), "enabled", False) is True
+
+    def _trace_unread(self, stage: str, raw: RawExecEvent) -> None:
+        """Record a broker callback the normalizer refused; its order cannot be named, only its arrival."""
+        try:
+            self._trace_sampler.emit_always(
+                stage=stage,
+                trace_id=f"unread-{stage}:{raw.ingest_ts_ns}:{timebase.now_ns()}",
+                payload={"normalized": False, "ingest_ts_ns": raw.ingest_ts_ns, "correlation": "unresolved"},
+            )
+        except Exception as exc:
+            logger.warning("execution_trace_emit_failed", stage=stage, error_type=type(exc).__name__)
+
+    def _trace_deal(self, raw: RawExecEvent, fill: Any) -> None:
+        """Record every broker deal at the edge, before deduplication and including one that cannot be read."""
+        if fill:
+            self._trace_fill("fill", fill)
+        else:
+            self._trace_unread("fill", raw)
+
+    def _trace_order_status(self, raw: RawExecEvent, event: Any) -> None:
+        """Join a broker order-status callback to its order before a terminal status retires the mapping."""
+        if not event:
+            self._trace_unread("order_status", raw)
+            return
+        try:
+            order_key = self._resolve_order_key_for_fill(event) or ""
+            trace_id = self._cmd_trace_id_map.get(order_key, "")
+            self._trace_sampler.emit_always(
+                stage="order_status",
+                trace_id=trace_id or f"unresolved-order-status:{timebase.now_ns()}",
+                payload={
+                    "strategy_id": event.strategy_id,
+                    "symbol": event.symbol,
+                    "client_order_id": order_key,
+                    "status": int(event.status),
+                    "filled_qty": event.filled_qty,
+                    "remaining_qty": event.remaining_qty,
+                    "rejected_operation": event.rejected_operation,
+                    "broker_ts_ns": event.broker_ts_ns,
+                    "ingest_ts_ns": event.ingest_ts_ns,
+                    "correlation": "linked" if trace_id else "unresolved",
+                },
+            )
+        except Exception as exc:
+            logger.warning("execution_trace_emit_failed", stage="order_status", error_type=type(exc).__name__)
+
     def _trace_fill(self, stage: str, fill: Any) -> None:
         """Join every fill path before terminal callbacks can retire metadata."""
         try:
@@ -912,6 +960,8 @@ class ExecutionRouter:
                 if raw.topic == "order":
                     order_ids_changed = self._backfill_order_id_map(raw)
                     order_event = self.normalizer.normalize_order(raw)
+                    if self._tracing():
+                        self._trace_order_status(raw, order_event)
                     if order_event:
                         self._publish_order(order_event)
 
@@ -954,6 +1004,8 @@ class ExecutionRouter:
 
                 elif raw.topic == "deal":
                     fill_event = self.normalizer.normalize_fill(raw)
+                    if self._tracing():
+                        self._trace_deal(raw, fill_event)
                     if fill_event is None:
                         # M3/M4: normalization failed (missing account, parse error, etc.)
                         # Persist raw event data to exec overflow DLQ for later recovery.
@@ -1183,6 +1235,8 @@ class ExecutionRouter:
                 elif raw.topic == "order":
                     self._backfill_order_id_map(raw)
                     order_event = self.normalizer.normalize_order(raw)
+                    if self._tracing():
+                        self._trace_order_status(raw, order_event)
                     if order_event:
                         self._publish_order(order_event)
                         if is_order_terminal(order_event):
@@ -1205,6 +1259,8 @@ class ExecutionRouter:
                         )
                 elif raw.topic == "deal":
                     fill_event = self.normalizer.normalize_fill(raw)
+                    if self._tracing():
+                        self._trace_deal(raw, fill_event)
                     if fill_event is None:
                         with metric_write:
                             self.metrics.fill_normalization_failed_total.inc()

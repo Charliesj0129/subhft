@@ -6,6 +6,7 @@ sampler. This is a synthetic emitter benchmark, not tick-to-broker latency.
 
 import argparse
 import json
+import os
 import sys
 import tempfile
 from time import perf_counter_ns
@@ -14,16 +15,63 @@ from types import SimpleNamespace
 import numpy as np
 
 from hft_platform.diagnostics.trace import DecisionTraceSampler
+from hft_platform.execution.router import ExecutionRouter
 from hft_platform.gateway.service import GatewayService
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.risk.engine import RiskEngine
 from hft_platform.strategy.runner import StrategyRunner
 
 
+def disabled_cost(samples: int) -> int:
+    """Time what the entry points added to one filled order cost with tracing off: each only checks a flag."""
+    sampler = DecisionTraceSampler(False, 1, "/nonexistent", 1_000_000)
+    risk = RiskEngine.__new__(RiskEngine)
+    router = ExecutionRouter.__new__(ExecutionRouter)
+    gateway = GatewayService.__new__(GatewayService)
+    adapter = OrderAdapter.__new__(OrderAdapter)
+    for emitter in (risk, router, gateway, adapter):
+        emitter._trace_sampler = sampler
+    timed = np.empty(samples, dtype=np.int64)
+    timer = np.empty(samples, dtype=np.int64)
+    for i in range(samples):
+        start = perf_counter_ns()
+        timer[i] = perf_counter_ns() - start
+        start = perf_counter_ns()
+        if getattr(gateway._trace_sampler, "enabled", False):
+            raise RuntimeError("tracing is on")
+        if risk._tracing():
+            raise RuntimeError("tracing is on")
+        if risk._tracing():
+            raise RuntimeError("tracing is on")
+        if getattr(getattr(adapter, "_trace_sampler", None), "enabled", False):
+            raise RuntimeError("tracing is on")
+        if router._tracing():
+            raise RuntimeError("tracing is on")
+        if router._tracing():
+            raise RuntimeError("tracing is on")
+        timed[i] = perf_counter_ns() - start
+    names = ("p50", "p99", "p99_9", "p99_99")
+    points = [50, 99, 99.9, 99.99]
+    report = {
+        "samples": samples,
+        "flag_checks_per_filled_order": 6,
+        "all_checks_ns": dict(zip(names, np.percentile(timed, points).tolist(), strict=True)),
+        "timer_ns": dict(zip(names, np.percentile(timer, points).tolist(), strict=True)),
+        "mean_ns_less_timer": round(float(timed.mean() - timer.mean()), 1),
+        "load_average": os.getloadavg(),
+        "accepted_total": sampler.accepted_total,
+    }
+    sys.stdout.write(json.dumps(report, sort_keys=True) + "\n")
+    return int(sampler.accepted_total != 0)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=10000)
+    parser.add_argument("--disabled", action="store_true", help="time the flag checks that remain with tracing off")
     args = parser.parse_args()
+    if args.disabled:
+        return disabled_cost(args.samples)
     samples = np.empty(args.samples, dtype=np.int64)
     with tempfile.TemporaryDirectory(prefix="unit01-latency-") as directory:
         sampler = DecisionTraceSampler(True, 100, directory, 100_000_000)

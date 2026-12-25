@@ -1,8 +1,10 @@
 """Probe critical trace output against independent synthetic event populations.
 
-Exercises real emitters, risk evaluation/command construction, fill correlation
-and HALT transition emission. Gateway/adapter dispatch and broker I/O are not
-executed here; integration regressions exercise the async routing separately.
+``probe`` calls the emitters directly. ``dispatched_orders`` runs whole orders
+through the real strategy runner, gateway, risk engine, order adapter and execution
+router with a broker double, typed and object intents in turn, including refused
+orders and deals sent twice, and
+compares the trace with the exact list of records each order must leave.
 
 The failure cases then flood the sampler from several threads, break its storage
 for a while, fill its critical lane, close it during an outage and kill a child
@@ -14,12 +16,15 @@ declaring it critical fails the probe.
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,7 +45,9 @@ from hft_platform.strategy.runner import StrategyRunner
 ORDER_STAGES = frozenset(
     (
         "strategy_intent_submit",
+        "risk_check",
         "risk_approve",
+        "risk_decision",
         "risk_command",
         "gateway_dispatch",
         "order_enqueue_api",
@@ -51,10 +58,37 @@ ORDER_STAGES = frozenset(
     )
 )
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src" / "hft_platform"
-TRACE_CALLS = frozenset({"_emit_trace", "_emit_trace_always", "_trace_fill", "emit_always"})
+TRACE_CALLS = frozenset({"_emit_trace", "_emit_trace_always", "_trace_fill", "_trace_unread", "emit_always"})
 ORDER_PACKAGES = frozenset({"order", "gateway", "risk", "execution"})
-STAGES_WITHOUT_EMITTER = frozenset({"order_intent", "risk_decision", "order_command", "fill", "risk_check"})
+STAGES_WITHOUT_EMITTER: frozenset[str] = frozenset()
+REFUSED_STAGES = (
+    "strategy_intent_submit",
+    "order_intent",
+    "risk_check",
+    "risk_reject",
+    "risk_decision",
+    "gateway_reject",
+)
+FILLED_STAGES = (
+    "strategy_intent_submit",
+    "order_intent",
+    "risk_check",
+    "risk_approve",
+    "risk_decision",
+    "risk_command",
+    "order_command",
+    "order_enqueue_api",
+    "gateway_dispatch",
+    "order_dispatch_start",
+    "order_dispatch_ok",
+    "order_status",
+    "fill",
+    "execution_fill",
+    "execution_applied",
+)
+REPEATED_DEAL_STAGES = ("fill", "execution_fill")
 
 
 def probe(directory: Path, population_size: int = 100) -> dict:
@@ -148,6 +182,55 @@ def probe(directory: Path, population_size: int = 100) -> dict:
         "dropped_total": sampler.dropped_total,
         "write_errors_total": sampler.write_errors_total,
         "drained": closed,
+    }
+
+
+async def _dispatch(directory: Path, orders: int) -> dict[str, Counter[str]]:
+    from unit01_metric_overhead import OrderRig
+
+    rig = OrderRig(directory)
+    expected: dict[str, Counter[str]] = {}
+    for n in range(orders):
+        refused, repeated = n % 5 == 4, n % 7 == 6
+        rig.runner._typed_intent_fastpath = n % 2 == 0
+        trace_id = await rig.order(refused=refused, repeated_deal=repeated)
+        if not trace_id or trace_id in expected:
+            raise RuntimeError("an order has no trace id of its own")
+        stages = Counter(REFUSED_STAGES if refused else FILLED_STAGES)
+        if repeated and not refused:
+            stages.update(REPEATED_DEAL_STAGES)
+        expected[trace_id] = stages
+    rig.router_task.cancel()
+    return expected
+
+
+def dispatched_orders(orders: int = 2_000) -> dict:
+    """Whole orders through the real modules: every expected record, no other, under one id from intent to position."""
+    with tempfile.TemporaryDirectory(prefix="unit01-dispatch-") as directory:
+        traces = Path(directory) / "traces"
+        sampler = DecisionTraceSampler(True, 1, str(traces), 1_000_000_000)
+        with patch.object(trace_module, "_SAMPLER", sampler), patch.dict(os.environ):
+            expected = asyncio.run(_dispatch(Path(directory), orders))
+        drained = sampler.close(timeout=60)
+        rows = [json.loads(line) for path in traces.glob("*.jsonl") for line in path.open(encoding="utf-8")]
+    actual: dict[str, Counter[str]] = defaultdict(Counter)
+    for row in rows:
+        if row["stage"] in CRITICAL_TRACE_STAGES:
+            actual[row["trace_id"]][row["stage"]] += 1
+    wanted = sum(sum(stages.values()) for stages in expected.values())
+    found = sum((expected[trace_id] & actual[trace_id]).total() for trace_id in expected)
+    complete = sum(actual[trace_id] == stages for trace_id, stages in expected.items())
+    return {
+        "orders": orders,
+        "refused_orders": sum(stages["risk_reject"] for stages in expected.values()),
+        "expected_records": wanted,
+        "recorded": found,
+        "unexpected": sum(stages.total() for stages in actual.values()) - found,
+        "complete_chains": complete,
+        "completeness_pct": 100 * found / wanted,
+        "causal_chain_pct": 100 * complete / orders,
+        "dropped": sampler.dropped_total,
+        "drained": drained,
     }
 
 
@@ -320,7 +403,11 @@ def main() -> int:
         result = probe(Path(directory))
     cases, crash, inventory = failure_cases(), process_crash_case(), emitter_inventory()
     problems = failure_problems(cases, crash, inventory)
+    dispatched = dispatched_orders()
+    if dispatched["complete_chains"] != dispatched["orders"] or dispatched["unexpected"] or not dispatched["drained"]:
+        problems.append("dispatched_orders: a chain is incomplete or has an extra record")
     report = result | {
+        "dispatched_orders": dispatched,
         "failure_cases": cases,
         "process_crash": crash,
         "emitter_sites": {stage: len(found) for stage, found in inventory["critical_sites"].items()},
