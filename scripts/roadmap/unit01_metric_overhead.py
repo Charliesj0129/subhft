@@ -550,7 +550,15 @@ class OrderRig:
         return str(command.intent.trace_id)
 
 
+ORDERS_PER_SESSION = 500
+
+
 async def order_path(orders: int, captured: int, replay_total: int, directory: Path) -> dict[str, Any]:
+    """New modules every ``ORDERS_PER_SESSION`` recorded orders.
+
+    One adapter kept for thousands of orders scans its full id map on each order. That
+    makes the order dearer, and would make the metric share look smaller than it is.
+    """
     rig = OrderRig(directory)
     for _ in range(500):
         await rig.order()
@@ -561,15 +569,24 @@ async def order_path(orders: int, captured: int, replay_total: int, directory: P
         await rig.order()
     capture.active = False
     capture.remove()
+    rig.router_task.cancel()
     mute = Mute(capture)
     fills = rig.router.metrics.fills_total._value
-    before = fills.get()
+    recorded = 0.0
     real: list[float] = []
     muted: list[float] = []
     wall: list[int] = []
     group = 10
     clock = time.perf_counter_ns
     for step in range(orders // group):
+        if step % (ORDERS_PER_SESSION // group) == 0:
+            rig.router_task.cancel()
+            session = directory / f"session{step}"
+            session.mkdir()
+            rig = OrderRig(session)
+            for _ in range(50):
+                await rig.order()
+        before = fills.get()
         for silent in (step & 1, 1 - (step & 1)):
             if silent:
                 mute.on()
@@ -583,8 +600,8 @@ async def order_path(orders: int, captured: int, replay_total: int, directory: P
             if silent:
                 mute.off()
             (muted if silent else real).append(spent)
+        recorded += fills.get() - before
     total = orders // group * group
-    recorded = fills.get() - before
     rig.router_task.cancel()
     timer = timer_overhead()
     return summarize(capture, captured, real, muted, 2 * timer["mean"], replay_total) | {
