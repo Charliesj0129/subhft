@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import sys
 import threading
+from collections import deque
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -194,6 +196,15 @@ def test_committed_events_carry_the_tap_sequence_in_per_symbol_order(
     assert len(set(normalizer_seqs)) == len(normalizer_seqs)
 
 
+_RACE_INBOX_CAPACITY = 512
+"""Bounds the race test's work per iteration: stats() copies and scans every inbox, so with room for 100,000
+the unthrottled producer decided the runtime (nightly run 51462371023 timed out inside that scan)."""
+
+_RACE_SWITCH_INTERVAL_S = 1e-5
+"""At the 5 ms default every iteration can wait a whole GIL slice for the producer and each worker; short
+slices also interleave the drain with the workers' pops far more often."""
+
+
 @pytest.mark.timeout(60)
 def test_reconnect_drain_and_stats_while_workers_pop_never_raise() -> None:
     """Under 3.14t a deque copied or iterated while its worker pops raises 'deque mutated during iteration'."""
@@ -201,7 +212,7 @@ def test_reconnect_drain_and_stats_while_workers_pop_never_raise() -> None:
     async def main() -> tuple[int, int, int]:
         committed = [0]
         pipe = ShardedMDPipeline(
-            2, 100_000, 256, _pending_compute, lambda r: committed.__setitem__(0, committed[0] + 1)
+            2, _RACE_INBOX_CAPACITY, 256, _pending_compute, lambda r: committed.__setitem__(0, committed[0] + 1)
         )
         pipe.start(asyncio.get_running_loop())
         stop = threading.Event()
@@ -228,9 +239,34 @@ def test_reconnect_drain_and_stats_while_workers_pop_never_raise() -> None:
         stats = pipe.stats()
         return stats["offered"], committed[0] + drained + stats["dropped"], pipe.stale_drained - drained
 
-    offered, accounted, stale_gap = asyncio.run(main())
+    switch_interval = sys.getswitchinterval()
+    sys.setswitchinterval(_RACE_SWITCH_INTERVAL_S)
+    try:
+        offered, accounted, stale_gap = asyncio.run(main())
+    finally:
+        sys.setswitchinterval(switch_interval)
     assert offered == accounted
     assert stale_gap == 0
+
+
+class _PopOnlyDeque(deque):
+    """A shard inbox whose iteration fails, as iterating one a worker pops concurrently may."""
+
+    def __iter__(self):
+        raise AssertionError("drain_stale_inputs iterated a shard inbox")
+
+
+def test_drain_stale_inputs_pops_each_inbox_and_never_iterates_it() -> None:
+    """The stress test above only reaches this race by luck: an iterating drain passed it 20 of 20 runs on 3.12."""
+    pipe = ShardedMDPipeline(2, 8, 8, _pending_compute, lambda r: None)
+    for worker in pipe._workers:
+        worker.inbox = _PopOnlyDeque()
+    pipe._admitting = True
+    for n in range(6):
+        pipe.offer({"code": f"S{n}", "n": n})
+
+    assert pipe.drain_stale_inputs() == 6
+    assert [len(w.inbox) for w in pipe._workers] == [0, 0]
 
 
 def test_tap_sequence_set_by_a_dispatcher_worker_reaches_the_shard_inbox(monkeypatch: pytest.MonkeyPatch) -> None:
