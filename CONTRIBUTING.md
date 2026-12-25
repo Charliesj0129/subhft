@@ -55,7 +55,7 @@ Checked by `make lint`, `make typecheck` and `make discipline`:
 Compose files, CI workflows, the Makefile, the Dockerfile and the production host's cron point at paths
 directly. Run `git grep -F <path>` and update every reference in the same change.
 
-The production host is deployed only through [docs/runbooks/deployment.md](docs/runbooks/deployment.md).
+The production host is deployed only by hand; read [docs/runbooks/deployment.md](docs/runbooks/deployment.md) first.
 
 ## License and security
 

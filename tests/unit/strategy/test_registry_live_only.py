@@ -76,7 +76,7 @@ class TestLiveRegistryStructure:
         leaked = live_ids & archived_ids
         assert not leaked, (
             f"archived strategies leaked into live registry: {sorted(leaked)}; "
-            f"see docs/runbooks/forced_promotion.md and L11 freeze policy."
+            f"see docs/runbooks/README.md#research-gates and L11 freeze policy."
         )
 
 

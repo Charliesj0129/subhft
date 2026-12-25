@@ -46,4 +46,4 @@ repository) and a clean tree; see handbook section 5.
 | Decision record | `docs/adr/005_research_v2.md` |
 | Research data, scales, book depth (0-5) | `.agent/rules/70-research-data.md` |
 | Backtest engines and their bias | `docs/runbooks/backtest-engine-selection.md` |
-| Replay-parity gate | `docs/runbooks/replay-parity-gate.md` |
+| Replay-parity gate | `docs/runbooks/README.md#research-gates` |

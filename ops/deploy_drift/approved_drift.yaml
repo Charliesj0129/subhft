@@ -5,9 +5,9 @@ approvals:
     subject: config/symbols.yaml
     pin: any
     reason: >-
-      The host regenerates this file at every contract roll (docs/runbooks/SymbolsYamlRegeneration.md), so its
+      The host regenerates this file at every contract roll (docs/runbooks/README.md#contracts-and-symbols), so its
       content and modification time legitimately differ from the commit and from the ledger.
-    approved_by: by design per docs/runbooks/SymbolsYamlRegeneration.md; confirm at review
+    approved_by: by design per docs/runbooks/README.md#contracts-and-symbols; confirm at review
     approved_on: 2026-12-17
     expires: 2027-03-17
   - id: host-regenerated-contracts-json
@@ -17,6 +17,6 @@ approvals:
     reason: >-
       The contract cache is rewritten on the host by the hourly contract refresh and is not tracked in git, so it has
       no commit counterpart and no ledger row.
-    approved_by: by design per docs/runbooks/SymbolsYamlRegeneration.md; confirm at review
+    approved_by: by design per docs/runbooks/README.md#contracts-and-symbols; confirm at review
     approved_on: 2026-12-17
     expires: 2027-03-17
