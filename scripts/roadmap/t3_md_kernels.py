@@ -334,6 +334,14 @@ def check_features(ev: np.ndarray, keep: np.ndarray) -> int:
     return bad
 
 
+def check_greeks(options: np.ndarray, got: np.ndarray) -> int:
+    bad = 0
+    for i in range(min(len(options), 2_000)):
+        w = compute_greeks(*options[i, :5].tolist(), "C" if options[i, G.IN_CALL] else "P")
+        bad += not np.allclose(got[i], [w.delta, w.gamma, w.theta, w.vega, w.rho], 1e-10, 1e-10)
+    return bad
+
+
 def rate_of(name: str, rows: int, row_bytes: int, threads: int, fn: Any, args: list[tuple], cpus: list[int]) -> dict:
     counts = [0] * threads
     gate = threading.Barrier(threads + 1)
@@ -362,12 +370,12 @@ def rate_of(name: str, rows: int, row_bytes: int, threads: int, fn: Any, args: l
     }
 
 
-def run(n: int, warm: int, oracle: int, cpu: int, threads: int) -> dict[str, Any]:
+def run(n: int, warm: int, oracle: int, cpu: int, threads: int, symbols: int) -> dict[str, Any]:
     rate = C.ns_per_tick()
     total = n + warm
-    ev = C.book_stream(total, SYMBOLS)
+    ev = C.book_stream(total, symbols)
     raw = raw_rows(ev)
-    scales = np.full(SYMBOLS, 10_000, dtype=np.int64)
+    scales = np.full(symbols, 10_000, dtype=np.int64)
     lat: dict[str, Any] = {"timer_overhead": C.timer_overhead(cpu, rate)}
     errors: dict[str, int] = {}
     ticks = np.zeros(n, dtype=np.int64)
@@ -377,55 +385,56 @@ def run(n: int, warm: int, oracle: int, cpu: int, threads: int) -> dict[str, Any
     lat["normalize_bidask_row"] = C.stats_ns(ticks, rate)
 
     seen = np.zeros((total, 4), dtype=np.int64)
-    lat_book(ev[:10], *new_books(SYMBOLS), 5, ticks[:5], seen[:10])
-    C.on_cpu(cpu, lat_book, ev, *new_books(SYMBOLS), warm, ticks, seen)
+    lat_book(ev[:10], *new_books(symbols), 5, ticks[:5], seen[:10])
+    C.on_cpu(cpu, lat_book, ev, *new_books(symbols), warm, ticks, seen)
     errors["book"] = check_books(ev, seen)
     lat["bbo_book_update"] = C.stats_ns(ticks, rate)
 
     kinds, keep = np.zeros(5, dtype=np.int64), np.zeros((oracle, 1 + F.N_V3), dtype=np.int64)
-    lat_features(ev[:10], F.new_states(SYMBOLS), *new_books(SYMBOLS), WARMUP, 5, ticks[:5], kinds.copy(), keep[:0])
-    C.on_cpu(cpu, lat_features, ev, F.new_states(SYMBOLS), *new_books(SYMBOLS), WARMUP, warm, ticks, kinds, keep)
+    lat_features(ev[:10], F.new_states(symbols), *new_books(symbols), WARMUP, 5, ticks[:5], kinds.copy(), keep[:0])
+    C.on_cpu(cpu, lat_features, ev, F.new_states(symbols), *new_books(symbols), WARMUP, warm, ticks, kinds, keep)
     errors["features"] = check_features(ev, keep)
     lat["feature_update_27"] = {**C.stats_ns(ticks, rate), "status_counts": kinds.tolist()}
 
     single = np.zeros((len(SINGLE_KERNELS), n), dtype=np.int64)
-    lat_single(ev[:10], F.new_states(SYMBOLS), *new_books(SYMBOLS), 5, single[:, :0])
-    got, _ = C.on_cpu(cpu, lat_single, ev, F.new_states(SYMBOLS), *new_books(SYMBOLS), warm // 2, single)
+    lat_single(ev[:10], F.new_states(symbols), *new_books(symbols), 5, single[:, :0])
+    got, _ = C.on_cpu(cpu, lat_single, ev, F.new_states(symbols), *new_books(symbols), warm // 2, single)
     for k, name in enumerate(SINGLE_KERNELS):
         lat[f"single_{name}"] = C.stats_ns(single[k, : min(got, n)], rate)
 
     rng = np.random.default_rng(C.STREAM_SEED)
-    rows, symbols, orders, want = fill_rows(total, rng)
-    lat_fills(rows[:10], symbols, orders, 5, ticks[:5], want)
-    errors["fills"] = int(C.on_cpu(cpu, lat_fills, rows, symbols, orders, warm, ticks, want))
+    rows, codes, orders, want = fill_rows(total, rng)
+    lat_fills(rows[:10], codes, orders, 5, ticks[:5], want)
+    errors["fills"] = int(C.on_cpu(cpu, lat_fills, rows, codes, orders, warm, ticks, want))
     lat["fill_report_row"] = C.stats_ns(ticks, rate)
 
     options = greek_rows(total, rng)
     got_greeks = np.zeros((total, G.GREEKS_WIDTH))
     lat_greeks(options[:10], 5, ticks[:5], got_greeks)
     C.on_cpu(cpu, lat_greeks, options, warm, ticks, got_greeks)
-    errors["greeks"] = 0
-    for i in range(min(oracle, 2_000)):
-        w = compute_greeks(*options[i, :5].tolist(), "C" if options[i, G.IN_CALL] else "P")
-        errors["greeks"] += not np.allclose(got_greeks[i], [w.delta, w.gamma, w.theta, w.vega, w.rho], 1e-10, 1e-10)
+    errors["greeks"] = check_greeks(options[:oracle], got_greeks)
     lat["greeks_one"] = C.stats_ns(ticks, rate)
 
     cpus = [cpu] + [c for c in range(2, os.cpu_count() or 2, 2) if c != cpu]
     out = np.zeros((1024, L.EVENT_WIDTH), dtype=np.int64)
     run_normalize(raw[:10], scales, out)
-    run_books(ev[:10], *new_books(SYMBOLS))
-    run_features(ev[:10], F.new_states(SYMBOLS), *new_books(SYMBOLS), WARMUP)
+    run_books(ev[:10], *new_books(symbols))
+    run_features(ev[:10], F.new_states(symbols), *new_books(symbols), WARMUP)
     G.greeks_batch(options[:10], got_greeks[:10])
     throughput = [
         rate_of("normalize", total, 256, 1, run_normalize, [(raw, scales, out)], cpus),
-        rate_of("lob_update", total, 256, 1, run_books, [(ev, *new_books(SYMBOLS))], cpus),
+        rate_of("lob_update", total, 256, 1, run_books, [(ev, *new_books(symbols))], cpus),
     ]
     for t in (1, threads):
-        args = [(ev, F.new_states(SYMBOLS), *new_books(SYMBOLS), WARMUP) for _ in range(t)]
+        args = [(ev, F.new_states(symbols), *new_books(symbols), WARMUP) for _ in range(t)]
         r = rate_of("lob_update + 27 features", total, 256, t, run_features, args, cpus)
         r["feature_values_per_s"] = round(r["counted"] * F.N_V3 / r["wall_s"])
         throughput.append(r)
-    throughput.append(rate_of("greeks", total, 48, 1, G.greeks_batch, [(options, got_greeks)], cpus))
+    got_greeks[:] = np.nan
+    r = rate_of("greeks", total, 48, 1, G.greeks_batch, [(options, got_greeks)], cpus)
+    r["counted"] = int(np.isfinite(got_greeks).all(axis=1).sum())
+    errors["greeks"] += check_greeks(options[:oracle], got_greeks)
+    throughput.append(r)
     return {"latency": lat, "throughput": throughput, "oracle_errors": errors, "noise": C.gap_probe(cpu, rate)}
 
 
@@ -436,6 +445,9 @@ def main() -> int:
     parser.add_argument("--oracle", type=int, default=20_000, help="events also run through the Python reference")
     parser.add_argument("--cpu", type=int, default=4)
     parser.add_argument("--threads", type=int, default=8, help="thread count of the multi-thread feature run")
+    parser.add_argument(
+        "--symbols", type=int, default=SYMBOLS, help="symbols in the book stream; each holds 1 KB of state"
+    )
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--json", default=None)
     args = parser.parse_args()
@@ -445,7 +457,7 @@ def main() -> int:
     reports = []
     failed = False
     for index in range(args.runs):
-        report = run(args.samples, args.warmup, args.oracle, args.cpu, args.threads)
+        report = run(args.samples, args.warmup, args.oracle, args.cpu, args.threads, args.symbols)
         reports.append(report)
         print(
             f"\nrun {index + 1}/{args.runs}  {C.environment()['uptime']}\n" + C.table(list(report["latency"].items()))
