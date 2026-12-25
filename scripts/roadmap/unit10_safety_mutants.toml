@@ -12,7 +12,7 @@ hotpath_kernel = "hotpath/: a compiled mirror of the Python path, compared with 
 dispatch_body = "The rest of OrderAdapter._dispatch_to_api, the API worker and the router loops: broker I/O and bookkeeping around the refusals and dedup checks that are in scope."
 loss_exit = "risk/loss_exit.py and risk/halt_flattener.py: they close positions after a stop. The stop itself is in scope."
 drift_burst = "The toxicity part of StormGuard.update_with_lob: it reaches at most WARM, which blocks no order. Its crossed-book branch, which reaches STORM, is in scope."
-price_scale_refusal = "No refusal on an unknown price scale exists in this revision; PriceCodec falls back to 1. The codec and the force-flat price are in scope."
+price_scale = "Price scale lookup and symbol metadata loading. The codec and the force-flat price are in scope."
 constructors = "Constructors, config loading and reload, sinks and callbacks."
 
 [target.risk-engine]
