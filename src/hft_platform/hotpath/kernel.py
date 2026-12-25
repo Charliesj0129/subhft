@@ -13,10 +13,12 @@ from __future__ import annotations
 from numba import njit
 
 from hft_platform.hotpath._intrinsics import (
+    BORROW,
     cpu_relax,
     fence_acquire,
     fence_release,
     load_acquire,
+    prefetch,
     rdtsc,
     store_release,
 )
@@ -171,7 +173,24 @@ from hft_platform.hotpath.risk import (
 CLK_NS_PER_TICK = 0
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
+def request_event(ev):
+    """Start the four cache misses of an event row together; the producer's core wrote it last. A hint only."""
+    prefetch(ev, 0, 0)
+    prefetch(ev, 8, 0)
+    prefetch(ev, 16, 0)
+    prefetch(ev, 24, 0)
+
+
+@njit(**BORROW, inline="always")
+def own_command(cmd):
+    """Take the next command row for writing; the consumer's core read it last. A hint only."""
+    prefetch(cmd, 0, 1)
+    prefetch(cmd, 8, 1)
+    prefetch(cmd, 16, 1)
+
+
+@njit(**BORROW, inline="always")
 def classify(st, s, price):
     bb = st[s, ST_CLS_BID]
     ba = st[s, ST_CLS_ASK]
@@ -196,7 +215,7 @@ def classify(st, s, price):
     return st[s, ST_CLS_PREV]
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def write_cmd_traced(
     cmds,
     cmd_cur,
@@ -256,7 +275,7 @@ def write_cmd_traced(
     return True
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def write_cmd_stamped(
     cmds,
     cmd_cur,
@@ -310,7 +329,7 @@ def write_cmd_stamped(
     )
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def write_cmd(
     cmds,
     cmd_cur,
@@ -357,7 +376,7 @@ def write_cmd(
     )
 
 
-@njit(cache=True, nogil=True)
+@njit(**BORROW)
 def take_cmd(cmd_slots, cursors, mask, out_row):
     """Consume one published command: copy it into out_row, stamp CMD_TAKE_TSC, release the slot.
 
@@ -384,19 +403,19 @@ def take_cmd(cmd_slots, cursors, mask, out_row):
     return tail
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def raise_fault(g):
     """Latch the kernel's sticky fault: one more unacknowledged fault in g[G_FAULT]."""
     store_release(g, G_FAULT, g[G_FAULT] + 1)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def is_faulted(g, ctl):
     """True while a fault the control plane has not acknowledged (K_FAULT_ACK) is latched."""
     return load_acquire(ctl, K_INGRESS_FAULT) != 0 or g[G_FAULT] != load_acquire(ctl, K_FAULT_ACK)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def _new_fault_code(g, ctl):
     if is_faulted(g, ctl):
         return R_FAULTED
@@ -405,7 +424,7 @@ def _new_fault_code(g, ctl):
     return R_OK
 
 
-@njit(cache=True, nogil=True)
+@njit(**BORROW)
 def acknowledge_fault(ctl, g):
     """Control plane: acknowledge every fault latched so far and return the count.
 
@@ -418,7 +437,7 @@ def acknowledge_fault(ctl, g):
     return seen
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def emit_intents_traced(
     n,
     ib,
@@ -596,7 +615,7 @@ def emit_intents_traced(
             raise_fault(g)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, now_wall, now_mono, tsc_in):
     """emit_intents_traced without the callback and R47 stamps (both stay 0)."""
     emit_intents_traced(
@@ -607,14 +626,14 @@ def emit_intents(n, ib, books, st, g, cf, ctl, rk, cmds, cmd_cur, cmd_mask, s, n
 CMD_RESERVE = 8
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def is_stale(cf, now_wall, local_ts):
     if local_ts <= 0:
         return False
     return now_wall - local_ts > cf[CF_STALE_EVENT_NS]
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def process_tick(ev, books, imb, st, fl, g, cf, cff, s, now_wall):
     direction = 0
     if ev[EV_N_ASK] == 1:
@@ -629,7 +648,7 @@ def process_tick(ev, books, imb, st, fl, g, cf, cff, s, now_wall):
             r47_on_tick(st, fl, cff, s, direction, ev[EV_LAST_QTY])
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def capture_decisions(ev, s, n, ib, decisions, decision_cur, decision_mask, g, ctl):
     dh = decision_cur[HEAD]
     if dh - load_acquire(decision_cur, TAIL) + n + 1 > decision_mask + 1:
@@ -647,7 +666,7 @@ def capture_decisions(ev, s, n, ib, decisions, decision_cur, decision_mask, g, c
         store_release(decision_cur, HEAD, dh + n + 1)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def process_event(
     ev,
     books,
@@ -749,7 +768,7 @@ def process_event(
             r47_on_features(st, fl, g, cf, cff, pe_q, pe_dq, pe_cnt, pe_tab, s, l1b, l1a, ppm, qflags)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def apply_feedback(fb, st, fl, g, pe_q, pe_dq, pe_cnt, rk):
     kind = fb[FB_KIND]
     s = fb[FB_SYM]
@@ -785,7 +804,7 @@ def apply_feedback(fb, st, fl, g, pe_q, pe_dq, pe_cnt, rk):
         apply_reseed_feedback(fb, st)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def apply_reseed_feedback(fb, st):
     s = fb[FB_SYM]
     kind = fb[FB_KIND]
@@ -802,7 +821,7 @@ def apply_reseed_feedback(fb, st):
         st[s, ST_LAST_Q_NS] = fb[FB_V0]
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def clock_now(ctl, clk):
     if ctl[K_CLOCK_MODE] != 0:
         return ctl[K_NOW_WALL], ctl[K_NOW_MONO]
@@ -822,7 +841,7 @@ def clock_now(ctl, clk):
     return wall0 + d, mono0 + d
 
 
-@njit(cache=True, nogil=True)
+@njit(**BORROW)
 def clock_reanchor(ctl, clk, tsc, wall, mono, rate):
     seq = ctl[K_CLK_SEQ]
     store_release(ctl, K_CLK_SEQ, seq + 1)
@@ -834,7 +853,7 @@ def clock_reanchor(ctl, clk, tsc, wall, mono, rate):
     store_release(ctl, K_CLK_SEQ, seq + 2)
 
 
-@njit(cache=True, nogil=True)
+@njit(**BORROW)
 def drain(
     ring,
     ring_cur,
@@ -903,7 +922,7 @@ def drain(
     )
 
 
-@njit(cache=True, nogil=True)
+@njit(**BORROW)
 def drain_timed(
     ring,
     ring_cur,
@@ -957,6 +976,8 @@ def drain_timed(
             if ftail < fhead and feedback_done >= max_feedback:
                 return done
         ev = ring[tail & ring_mask]
+        request_event(ev)
+        own_command(cmds[cmd_cur[HEAD] & cmd_mask])
         t0 = rdtsc()
         now_wall, now_mono = clock_now(ctl, clk)
         process_event(
@@ -1005,7 +1026,7 @@ def drain_timed(
     return done
 
 
-@njit(cache=True, nogil=True)
+@njit(**BORROW)
 def hot_loop(
     ring,
     ring_cur,

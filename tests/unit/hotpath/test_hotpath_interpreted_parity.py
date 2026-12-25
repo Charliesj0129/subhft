@@ -40,6 +40,7 @@ def _load_interpreted():
             module.cpu_relax = lambda: None
             module.fence_acquire = lambda: None
             module.fence_release = lambda: None
+            module.prefetch = lambda a, i, write: None
     finally:
         numba.config.DISABLE_JIT = old_jit
         for short, name in zip(names, qualified, strict=True):

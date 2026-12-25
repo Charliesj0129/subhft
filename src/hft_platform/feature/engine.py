@@ -229,6 +229,7 @@ class FeatureEngine:
         "_index_by_id",
         "_states",
         "_lob_kernel_states",
+        "_compiled",
         "_seq_counter",
         "_emit_events",
         "_quality_flags_next",
@@ -299,7 +300,10 @@ class FeatureEngine:
         self._alpha_30s = 2.0 / 241.0
         self._alpha_300s = 2.0 / 2401.0
         backend = str(kernel_backend or os.getenv("HFT_FEATURE_ENGINE_BACKEND", "python")).strip().lower()
-        if backend not in {"", "python"}:
+        self._compiled: Any = None
+        if backend == "numba":
+            self._compiled = self._load_compiled()
+        elif backend not in {"", "python"}:
             logger.warning("feature_backend_retired", requested_backend=backend, active_backend="python")
         n = len(self._feature_set.features)
         self._full_warmup_mask: int = (1 << n) - 1 if n > 0 else 0
@@ -322,8 +326,59 @@ class FeatureEngine:
     def schema_version(self) -> int:
         return int(self._feature_set.schema_version)
 
+    def _load_compiled(self) -> Any:
+        """The opt-in numba backend, or None (Python path) for a feature set it does not implement."""
+        from hft_platform.feature.compiled import FEATURE_SETS, CompiledFeatures
+
+        n = FEATURE_SETS.get(self._feature_set.feature_set_id)
+        if n is None or n != len(self._feature_ids):
+            logger.warning("feature_backend_unsupported_set", feature_set_id=self._feature_set.feature_set_id)
+            return None
+        return CompiledFeatures(n)
+
+    def _tracked_states(self) -> int:
+        compiled = self._compiled
+        return len(self._lob_kernel_states) + (len(compiled.rows) if compiled is not None else 0)
+
+    def _hand_back(self, symbol: str, row: np.ndarray) -> None:
+        """Move a symbol from the compiled backend to the Python state, exactly, until its next reset."""
+        from hft_platform.feature.compiled import export_state
+
+        with self._state_lock:
+            if self._compiled.rows.get(symbol) is not row:
+                return
+            self._lob_kernel_states[symbol] = export_state(row, _LobKernelState())
+            del self._compiled.rows[symbol]
+        logger.info("feature_symbol_left_compiled_backend", symbol=symbol)
+
+    def _compiled_row(self, symbol: str) -> np.ndarray | None:
+        """The symbol's compiled state row; None when the Python path owns it or the symbol table is full."""
+        from hft_platform.hotpath.features import new_state
+
+        rows = self._compiled.rows
+        row = rows.get(symbol)
+        if row is None and symbol not in self._lob_kernel_states and self._tracked_states() < self._max_symbols:
+            row = rows[symbol] = new_state()
+        return row
+
+    def _compiled_values(self, symbol: str, event: object | None, stats: Any) -> tuple | None:
+        """CompiledFeatures.step for the symbol, or None when the Python path must compute the values.
+
+        A symbol whose accumulators stopped being finite is handed back too, so the caller's NaN guard resets it.
+        """
+        compiled = self._compiled
+        row = compiled.rows.get(symbol)
+        if row is None:
+            row = self._compiled_row(symbol)
+            if row is None:
+                return None
+        result = compiled.step(row, event, stats)
+        if result is None or not result[2]:
+            self._hand_back(symbol, row)
+        return result
+
     def kernel_backend(self) -> str:
-        return "python"
+        return "python" if self._compiled is None else "numba"
 
     def active_profile_id(self) -> str | None:
         prof = self._feature_profile
@@ -369,6 +424,8 @@ class FeatureEngine:
         ema_window = max(1, ema_window)
         self._ema_alpha = 2.0 / float(ema_window + 1)
         self._ofi_enabled = str(params.get("ofi_enabled", True)).strip().lower() not in {"0", "false", "no", "off"}
+        if self._compiled is not None:
+            self._compiled.configure(self._ema_alpha, self._ofi_enabled)
 
     def last_update_ns(self, symbol: str) -> int | None:
         """Return the wall-clock ns timestamp of the last successful update, or None if never updated."""
@@ -382,6 +439,8 @@ class FeatureEngine:
         with self._state_lock:
             self._states.pop(symbol, None)
             self._lob_kernel_states.pop(symbol, None)
+            if self._compiled is not None:
+                self._compiled.rows.pop(symbol, None)
             self._last_update_ns.pop(symbol, None)
             self._warmup_ready_symbols.discard(symbol)
             self._event_cache.pop(symbol, None)
@@ -436,6 +495,8 @@ class FeatureEngine:
                 self._quality_flags_next[symbol] = self._quality_flags_next.get(symbol, 0) | QUALITY_FLAG_STATE_RESET
             self._states.clear()
             self._lob_kernel_states.clear()
+            if self._compiled is not None:
+                self._compiled.rows.clear()
             self._last_update_ns.clear()
             self._warmup_ready_symbols.clear()
             self._event_cache.clear()
@@ -634,7 +695,8 @@ class FeatureEngine:
 
         warm_count = (prev.warm_count + 1) if prev else 1
 
-        values_opt = self._compute_values(symbol, event, stats_resolved)
+        compiled = self._compiled_values(symbol, event, stats_resolved) if self._compiled is not None else None
+        values_opt = compiled[0] if compiled is not None else self._compute_values(symbol, event, stats_resolved)
         # P1-b: ``_compute_values`` returns ``None`` when a new symbol cannot
         # be admitted (max-symbol cardinality, line ~762). Without this guard
         # downstream code would feed ``None`` into ``math.isfinite`` and
@@ -658,7 +720,11 @@ class FeatureEngine:
             logger.warning("feature_nan_detected", symbol=symbol)
             self.reset_symbol(symbol)
             return None
-        changed_mask = self._compute_changed_mask(prev.values if prev else None, values)
+        changed_mask = (
+            compiled[1]
+            if compiled is not None and prev is not None
+            else self._compute_changed_mask(prev.values if prev else None, values)
+        )
         warmup_ready_mask = self._compute_warmup_ready_mask(warm_count, symbol)
 
         # M1: drain pending quality flags + commit state under the lock.
@@ -745,7 +811,7 @@ class FeatureEngine:
 
         ks = self._lob_kernel_states.get(symbol)
         if ks is None:
-            if len(self._lob_kernel_states) >= self._max_symbols:
+            if self._tracked_states() >= self._max_symbols:
                 return None
             ks = _LobKernelState()
             self._lob_kernel_states[symbol] = ks
@@ -1108,9 +1174,16 @@ class FeatureEngine:
         if trade_direction == 0 or volume <= 0:
             return
 
+        if self._compiled is not None:
+            row = self._compiled_row(symbol)
+            if row is not None:
+                if self._compiled.tick(row, volume, trade_direction, trade_confidence):
+                    return
+                self._hand_back(symbol, row)
+
         ks = self._lob_kernel_states.get(symbol)
         if ks is None:
-            if len(self._lob_kernel_states) >= self._max_symbols:
+            if self._tracked_states() >= self._max_symbols:
                 return
             ks = _LobKernelState()
             self._lob_kernel_states[symbol] = ks
