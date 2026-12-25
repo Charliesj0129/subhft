@@ -3,7 +3,8 @@
 Two properties do the work:
 
 * Held-out days are a budget, not a single shot. At most ``max_reads`` strategies are ever read there and each must
-  reach p < family_error / max_reads. A failed read answers only FAIL, so the next hypothesis cannot be fitted to it.
+  reach p < family_error / max_reads. A failed read answers FAIL and one of :data:`FAIL_REASONS`,
+  never a number, so the next hypothesis cannot be fitted to it.
 * Whether research is finished is computed from what was tried, not stated by whoever did the work.
 
 An account that can edit this repository and read the store can bypass both. Results count only when the judge is
@@ -38,6 +39,12 @@ JUDGE_PATHS = (
     "src/hft_platform/alpha/stats.py",
 )
 YEAR = 250
+FAIL_REASONS = {
+    "not_significant": "the held-out days cannot tell it from luck, which does not prove it is worthless; "
+    "only new data can decide",
+    "cost": "it does not survive doubled costs",
+    "too_few_days": "it trades on too few held-out days to judge",
+}
 
 
 class Refused(RuntimeError):
@@ -166,6 +173,14 @@ def failed_gates(m: dict[str, float], gate: dict[str, float], *, p_max: float | 
     return out
 
 
+def fail_reason(failed: list[str]) -> str:
+    """The key of :data:`FAIL_REASONS` for a failed held-out read; failing to beat luck comes before the others."""
+    gates = {line.split()[0] for line in failed}
+    if gates & {"sharpe", "p_value"}:
+        return "not_significant"
+    return "cost" if "sharpe_double_cost" in gates else "too_few_days"
+
+
 def check_lookahead(path: Path, store: Store, trades: pd.DataFrame, cuts: int) -> None:
     """Rerun the strategy knowing only what had happened at some of its own order times; the orders must not change."""
     times = trades.t.drop_duplicates()
@@ -246,6 +261,8 @@ def open_heldout(name: str, store: Store, ledger: Ledger) -> dict[str, Any]:
     gate = rules["heldout_gate"]
     failed = failed_gates(measured, gate, p_max=gate["family_error"] / gate["max_reads"])
     row = {"event": "verdict", "study": name, "mechanism": studied[name]["mechanism"], "passed": not failed}
+    if failed:
+        row["reason"] = fail_reason(failed)
     ledger.append(**row)
     return {**row, "measured": measured} if not failed else row
 

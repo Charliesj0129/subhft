@@ -197,6 +197,60 @@ def test_heldout_is_read_once_and_a_near_copy_is_refused(lab: tuple[Store, judge
             judge.open_heldout(name, store, ledger)
 
 
+CLEARS_HELDOUT = {
+    "sharpe": 2.0831,
+    "sharpe_double_cost": 0.7942,
+    "sharpe_first_half": 2.0,
+    "sharpe_second_half": 2.0,
+    "sharpe_without_best_5_days": 1.0,
+    "active_days": 417.0,
+    "p_value": 0.000013,
+}
+
+
+@pytest.mark.parametrize(
+    ("measured", "reason", "sentence"),
+    [
+        ({"sharpe": 1.4321}, "not_significant", "only new data can decide"),
+        ({"p_value": 0.0123}, "not_significant", "only new data can decide"),
+        ({"sharpe": 1.4321, "sharpe_double_cost": -0.4321, "active_days": 3.0}, "not_significant", "tell it from luck"),
+        ({"sharpe_double_cost": -0.4321}, "cost", "does not survive doubled costs"),
+        ({"active_days": 3.0}, "too_few_days", "too few held-out days to judge"),
+    ],
+)
+def test_a_failed_read_names_its_kind_and_shows_no_number(
+    lab: tuple[Store, judge.Ledger, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    measured: dict[str, float],
+    reason: str,
+    sentence: str,
+) -> None:
+    store, ledger, folder = lab
+    name = judge.study(_write(folder, HONEST.format(wait=5)), "idea", store, ledger)["study"]
+    monkeypatch.setattr(judge, "measure", lambda *_: CLEARS_HELDOUT | measured)
+    monkeypatch.setattr(judge, "Ledger", lambda: ledger)
+    monkeypatch.setattr(cli, "Store", lambda: store)
+    assert cli.main(["open", name]) == 0
+    row = ledger.rows()[-1]
+    del row["previous"]
+    assert row == {"event": "verdict", "study": name, "mechanism": "idea", "passed": False, "reason": reason}
+    out = capsys.readouterr().out
+    assert f"HELD-OUT FAIL ({reason})" in out and sentence in out
+    assert not any(c.isdigit() for c in out.replace(name, ""))
+
+
+def test_heldout_passes_a_strategy_that_doubled_costs_leave_above_zero(
+    lab: tuple[Store, judge.Ledger, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, ledger, folder = lab
+    name = judge.study(_write(folder, HONEST.format(wait=5)), "idea", store, ledger)["study"]
+    monkeypatch.setattr(judge, "measure", lambda *_: CLEARS_HELDOUT)
+    verdict = judge.open_heldout(name, store, ledger)
+    assert verdict["passed"] is True
+    assert "reason" not in verdict and "reason" not in ledger.rows()[-1]
+
+
 def test_heldout_stays_shut_for_a_failed_study_and_for_a_changed_judge(
     lab: tuple[Store, judge.Ledger, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
