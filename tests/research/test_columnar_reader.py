@@ -143,13 +143,13 @@ def _tick_rows(keys: list[tuple[int, int, int]]) -> list[tuple[Any, ...]]:
     return [("Tick", ts, ts, [], [], [], [], price, volume, i) for i, (ts, price, volume) in enumerate(keys)]
 
 
-def _assert_tick_mask_equals_row_rule(keys: list[tuple[int, int, int]]) -> None:
+def _both_tick_rules(keys: list[tuple[int, int, int]]) -> tuple[Any, Any]:
+    """Kept positions, statistics and the order of their counters: by the columnar mask, and by the row rule."""
     kept, stats = dedup.dedup_tick_rows(_tick_rows(keys))
     columns = [np.array(column, dtype=np.int64) for column in zip(*keys, strict=True)]
     mask, got = columnar.tick_keep_mask(*columns)
-    assert np.flatnonzero(mask).tolist() == [row[9] for row in kept]
-    assert got == stats
-    assert list(got.multiplicity_keys) == list(stats.multiplicity_keys)
+    by_mask = (np.flatnonzero(mask).tolist(), got, list(got.multiplicity_keys))
+    return by_mask, ([row[9] for row in kept], stats, list(stats.multiplicity_keys))
 
 
 @pytest.mark.parametrize("shuffled", [False, True])
@@ -164,12 +164,14 @@ def test_tick_mask_equals_the_row_rule_in_any_order(seed: int, shuffled: bool) -
         keys += [(ts, rng.randrange(3), rng.randrange(3))] * copies
     if shuffled:
         rng.shuffle(keys)
-    _assert_tick_mask_equals_row_rule(keys)
+    by_mask, by_rows = _both_tick_rules(keys)
+    assert by_mask == by_rows
 
 
 def test_tick_mask_handles_a_run_longer_than_the_scanning_limit() -> None:
     long_run = [(CONTEXT_START, i % 40, i % 7) for i in range(columnar._MAX_SCANNED_RUN * 3)]
-    _assert_tick_mask_equals_row_rule(long_run + [(CONTEXT_START + SECOND, 1, 1)] * 3)
+    by_mask, by_rows = _both_tick_rules(long_run + [(CONTEXT_START + SECOND, 1, 1)] * 3)
+    assert by_mask == by_rows
 
 
 def test_content_hash_covers_every_integer_width_and_sign() -> None:
