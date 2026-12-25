@@ -2,9 +2,9 @@
 
 Symptom (downstream of Bug 21/22): even with Gateway reduce-only bypass fixed,
 OrderAdapter re-checks StormGuard HALT at dispatch time (TOCTOU closure, M1 gap).
-The adapter's ``_halt_exempt`` clause at ``adapter.py:1055`` only allows
-CANCEL / FORCE_FLAT / halt_exempt strategies — a covering NEW BUY against a short
-position still hits ``_is_halt and not _halt_exempt`` and is refused.
+The adapter's ``_halt_allows`` clause at ``adapter.py:1055`` only allows
+CANCEL / FORCE_FLAT — a covering NEW BUY against a short
+position still hits ``_is_halt and not _halt_allows`` and is refused.
 
 Scenario (race that triggers it):
   1. Gateway passes cover BUY (HALT_REDUCE_ONLY, Bug 22 fix).
@@ -15,7 +15,7 @@ Scenario (race that triggers it):
   5. Adapter blocks → refused → position stays stuck → deadlock returns.
 
 Fix: Add ``_intent_reduces_position(intent)`` helper delegating to StormGuard's
-existing predicate and include it in ``_halt_exempt`` so reducing orders flow
+existing predicate and include it in ``_halt_allows`` so reducing orders flow
 through at the adapter layer as well.
 """
 
@@ -70,8 +70,6 @@ def _make_adapter_in_halt(*, short_position: int = -1) -> OrderAdapter:
     adapter = OrderAdapter.__new__(OrderAdapter)
     adapter._storm_guard = MagicMock()
     adapter._storm_guard.state = StormGuardState.HALT
-    adapter._storm_guard._halt_exempt_strategies = frozenset()
-    adapter._storm_guard.is_halt_exempt = lambda sid: False
 
     def _pos(symbol: str, sid: str) -> int:
         return short_position if (symbol, sid) == ("TMFE6", "R47_MAKER_TMF") else 0
@@ -123,8 +121,8 @@ class TestAdapterHaltReduceOnlyBypass:
     async def test_cover_order_bypasses_halt_gate(self):
         """End-to-end: NEW BUY covering short passes adapter HALT gate.
 
-        Before fix: ``_halt_exempt`` is False → the HALT refusal is booked.
-        After fix: ``_halt_exempt`` includes ``_intent_reduces_position`` →
+        Before fix: ``_halt_allows`` is False → the HALT refusal is booked.
+        After fix: ``_halt_allows`` includes ``_intent_reduces_position`` →
         the code past line 1067 runs (rate limits, dedup, dispatch).
         """
         adapter = _make_adapter_in_halt(short_position=-1)
@@ -147,7 +145,6 @@ class TestAdapterHaltReduceOnlyBypass:
         adapter.circuit_breaker.is_open = MagicMock(return_value=False)
         adapter.check_rate_limit = MagicMock(return_value=True)
         adapter._emit_trace = MagicMock()
-        adapter._is_strategy_halt_exempt = lambda sid: False
 
         await adapter.execute(cmd)
 
@@ -165,7 +162,6 @@ class TestAdapterHaltReduceOnlyBypass:
 
         opener = _make_intent(intent_type=IntentType.NEW, side=Side.SELL, qty=1)
         cmd = _make_cmd(opener, sg_state=StormGuardState.HALT)
-        adapter._is_strategy_halt_exempt = lambda sid: False
 
         await adapter.execute(cmd)
 

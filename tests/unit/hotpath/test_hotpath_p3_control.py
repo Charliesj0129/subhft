@@ -596,7 +596,7 @@ def test_unknown_stormguard_state_rejects_new_while_cancels_pass(pipeline, state
     row[L.CMD_KIND] = L.OP_NEW
     rig.eng.ctl[R.K_SG_STATE] = state
     assert halt_raised(rig.eng.ctl, row)
-    assert R.check_storm_guard(rig.eng.ctl, 1, 0) == R.R_STORM_HALT
+    assert R.check_storm_guard(rig.eng.ctl, 0) == R.R_STORM_HALT
     row[L.CMD_KIND] = L.OP_CANCEL_SIDE
     consumer = rig.assembly._consumer_factory(
         rig.eng,

@@ -620,16 +620,12 @@ def test_missing_index_cannot_release_unrelated_exposure():
     assert shared.pending_quantities("TXF", "s") == (1, 0)
 
 
-def test_optional_halt_observers_and_idempotent_hold_release():
+def test_optional_state_observer_and_idempotent_hold_release():
     guard = StormGuard()
     guard.set_state_sink(None)
     guard.release_boot_recovery_hold()
     guard.release_boot_recovery_hold()
-    observer = MagicMock(side_effect=RuntimeError)
-    guard.add_halt_exempt_sink(observer)
-    guard.set_halt_exempt_sink(observer)
-    guard._notify_halt_exempt_revoked("s")
-    assert observer.call_count == 2
+    assert guard.boot_recovery_hold is False
 
 
 def test_typed_trace_missing_identity_and_malformed_frame():

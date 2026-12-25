@@ -227,7 +227,6 @@ class Case:
     net: int = 0
     net_split: int = 0
     sg_state: int = 0
-    exempt: bool = False
     hold: bool = False
     bp_thr_us: int = 1_000_000
     bp_silence: int | None = None
@@ -473,7 +472,6 @@ class Rig:
                 "mark_pending": dl._mark_pending,
                 "sg_state": int(self.sg.state),
                 "sg_daily_loss_hold": self.sg.daily_loss_hold,
-                "sg_halt_exempt": self.sg._halt_exempt_strategies,
                 "cmd_id": self.engine._monotonic_cmd_id,
             }
         )
@@ -485,7 +483,6 @@ class Rig:
         eval_wall = c.wall
         self.clock.wall, self.clock.mono = eval_wall, MONO_BASE + c.delta
         self.sg.state = StormGuardState(c.sg_state)
-        self.sg._halt_exempt_strategies = frozenset({SID}) if c.exempt else frozenset()
         self.sg._daily_loss_hold = c.hold
         self.sg.thresholds.broker_backpressure_silence_us = c.bp_thr_us
         pub_silence = None if c.bp_silence is None else c.bp_silence - c.delta
@@ -700,7 +697,6 @@ def case_strategy(rig: Rig, *, qtys=(1, 2)):
         net=st.integers(-3, 3),
         net_split=st.sampled_from((0, 1, -1, 2)),
         sg_state=st.sampled_from((0, 1, 2, 3)),
-        exempt=_flag(1),
         hold=_flag(2),
         bp_thr_us=st.sampled_from((1_000_000, 1_000_000, 500_000, 0)),
         bp_silence=st.sampled_from(BP_SILENCES),
@@ -723,7 +719,6 @@ def steady_strategy(rig: Rig):
         net=st.integers(-3, 3),
         net_split=st.sampled_from((0, 1, -1, 2)),
         sg_state=st.sampled_from((0, 1)),
-        exempt=_flag(1),
         hold=st.just(False),
         bp_silence=st.just(None),
         wall=st.just(GENERIC_WALL),
@@ -755,9 +750,8 @@ def edge_cases(rig: Rig, *, qtys=(1, 2)) -> list[Case]:
     for sg in (0, 1, 2, 3):
         for net in range(-3, 4):
             for side in (0, 1):
-                for exempt in (False, True):
-                    for silence in (None, 999_999_999, 1_000_000_000):
-                        add(Case(sg_state=sg, net=net, side=side, exempt=exempt, bp_silence=silence))
+                for silence in (None, 999_999_999, 1_000_000_000):
+                    add(Case(sg_state=sg, net=net, side=side, bp_silence=silence))
     for thr_us in (0, 500_000):
         for silence in BP_SILENCES:
             for net in (-1, 0, 1):
@@ -824,7 +818,7 @@ REJECT_CODES_ALWAYS = {
     hr.R_POSITION_LIMIT,
     hr.R_EXPIRY,
 }
-SLOW_CODES_ALWAYS = {hr.S_EXEMPT, hr.S_DAILY_LOSS, hr.S_STALE_CONTROL, hr.S_REDUCE_BYPASS}
+SLOW_CODES_ALWAYS = {hr.S_DAILY_LOSS, hr.S_STALE_CONTROL, hr.S_REDUCE_BYPASS}
 
 
 def test_kernel_matches_python_on_comparator_edge_table(rig):
@@ -1082,6 +1076,7 @@ def _kernel_code(hp: HotPathEngine, rig: Rig, case: Case) -> int:
 
 def test_reducing_order_that_only_a_bypass_approves_is_approved_by_emit_intents_in_kernel(rig):
     """risk_check_new still hands these to Python (S_REDUCE_BYPASS); emit_intents decides them exactly (P5)."""
+    rig.check(Case())
     lots = int(rig.pl._max_position_cache[SID])
     expiry_sym, (expiry_start, _end) = next((s, w) for s, w in rig.windows.items() if w[0] < NEVER)
     scenarios = {

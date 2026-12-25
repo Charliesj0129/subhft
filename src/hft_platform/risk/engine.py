@@ -686,20 +686,14 @@ class RiskEngine:
                     # returns ``(True, "HALT_REDUCE_ONLY")`` -- and every
                     # validator returns ``REDUCE_ONLY_BYPASS``; this gate then
                     # rejected them anyway, because it only counted
-                    # CANCEL/FORCE_FLAT/halt-exempt. Nothing is halt-exempt in
-                    # any shipped config, so a strategy holding a position
+                    # CANCEL/FORCE_FLAT, so a strategy holding a position
                     # during HALT could not unwind it. That is the deadlock the
                     # comment on ``set_position_provider`` says the wiring was
                     # added to prevent; the layer above StormGuard reimposed it.
-                    _is_safety_order = (
-                        cmd.intent.intent_type
-                        in (
-                            IntentType.CANCEL,
-                            IntentType.FORCE_FLAT,
-                        )
-                        or self._is_halt_exempt(intent.strategy_id)
-                        or self._cmd_reduces_position(cmd)
-                    )
+                    _is_safety_order = cmd.intent.intent_type in (
+                        IntentType.CANCEL,
+                        IntentType.FORCE_FLAT,
+                    ) or self._cmd_reduces_position(cmd)
                     if self.storm_guard.state == StormGuardState.HALT and not _is_safety_order:
                         logger.warning(
                             "risk_engine_blocked_by_halt",
@@ -1330,20 +1324,6 @@ class RiskEngine:
             except asyncio.QueueFull:
                 self.metrics.rejection_sink_overflow_total.inc()
         return False
-
-    def _is_halt_exempt(self, strategy_id: str) -> bool:
-        """Check if a strategy is halt-exempt via StormGuard's public API.
-
-        ``StormGuard.is_halt_exempt`` is the canonical entry point; the prior
-        ``getattr(sg, "_halt_exempt_strategies", ...)`` fallback was a
-        compatibility relic from before the public method existed and reached
-        through the slot wall, defeating future refactors of the storage
-        format. Removed 2026-04-27 alongside RC-3.
-        """
-        sg = self.storm_guard
-        if sg is None:
-            return False
-        return bool(sg.is_halt_exempt(strategy_id))
 
     def _emit_reject_metric(self, strategy_id: str, reason: str) -> None:
         metrics = self.metrics

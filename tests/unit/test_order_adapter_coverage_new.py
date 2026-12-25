@@ -1221,22 +1221,6 @@ async def test_execute_dispatch_exception_commits_dedup_false(tmp_config):
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# _is_strategy_halt_exempt — frozenset attribute path (line 1149)
-# ═════════════════════════════════════════════════════════════════════════════
-
-
-def test_is_strategy_halt_exempt_calls_is_halt_exempt_when_callable(tmp_config):
-    """_is_strategy_halt_exempt calls is_halt_exempt(strategy_id) when it's callable (line 1148)."""
-    adapter = _make_adapter(tmp_config)
-
-    sg = SimpleNamespace(is_halt_exempt=lambda sid: sid == "special")
-    adapter._storm_guard = sg
-
-    assert adapter._is_strategy_halt_exempt("special") is True
-    assert adapter._is_strategy_halt_exempt("other") is False
-
-
-# ═════════════════════════════════════════════════════════════════════════════
 # _pending_close_qty helpers (lines 1259-1267)
 # ═════════════════════════════════════════════════════════════════════════════
 

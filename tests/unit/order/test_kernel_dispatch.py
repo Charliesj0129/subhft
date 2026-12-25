@@ -120,7 +120,7 @@ async def test_prepare_gate_matches_execute_refusals_without_sdk(adapter, monkey
     elif case == "sim_real":
         adapter.client.mode = "real"
     elif case == "halt":
-        adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT, is_halt_exempt=lambda strategy: False)
+        adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT)
     elif case == "capacity":
         monkeypatch.setattr(OrderAdapter, "_live_order_capacity_reached", lambda self: True)
     elif case == "symbol_rate":
@@ -533,7 +533,7 @@ async def test_direct_registers_before_sdk_with_consumer_thread_and_loop_complet
 
 
 @pytest.mark.asyncio
-async def test_direct_cancel_calls_sdk_on_consumer_and_preserves_halt_exemption(adapter) -> None:
+async def test_direct_cancel_calls_sdk_on_consumer_under_halt(adapter) -> None:
     import threading
 
     from hft_platform.contracts.strategy import IntentType
@@ -642,7 +642,6 @@ def test_gate_inventory_covers_adapter_preflight_conditions() -> None:
         "_order_mode_refusal": "order_mode",
         "_intent_reduces_position": "halt",
         "_position_conflict_refuses": "halt",
-        "_is_strategy_halt_exempt": "halt",
         "_live_order_capacity_reached": "capacity",
         "_platform_degrade_allows": "degrade",
         "_validate_client": "client",

@@ -129,7 +129,6 @@ def _gateway(oa) -> GatewayService:
     risk_engine.create_command.side_effect = lambda i: _cmd(i)
     storm_guard = MagicMock()
     storm_guard.state = StormGuardState.NORMAL
-    storm_guard.is_halt_exempt.return_value = False
     return GatewayService(
         channel=LocalIntentChannel(maxsize=8, ttl_ms=0),
         risk_engine=risk_engine,

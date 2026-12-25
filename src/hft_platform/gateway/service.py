@@ -407,7 +407,7 @@ class GatewayService:
                 self._record_latency(t0)
                 return
 
-        # Step 2: Policy gate (pass strategy_id for halt-exempt awareness)
+        # Step 2: Policy gate (strategy_id: reduce-only needs its position)
         sg_state = self._storm_guard.state
         _strategy_id = str(getattr(intent, "strategy_id", ""))
         if is_typed_view and hasattr(self._policy, "gate_typed"):

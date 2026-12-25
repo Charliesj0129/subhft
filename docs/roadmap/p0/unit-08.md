@@ -86,4 +86,6 @@ killed a writer with SIGKILL at random moments while a second thread synced, con
 failed 41 of 1,000 such cases, because a trigger that met a running release returned before its record
 was written. The campaign uses StormGuard and the cause store, not a whole engine, and SIGKILL keeps
 the page cache, so losing power is untested. The persistence and release rows above keep their status.
-Halt-exempt strategies still pass a HALT outside a position conflict.
+No strategy is exempt from HALT or STORM (owner decision, 2026-12-26). The platform's own exits
+(flattener, loss exit) close the account's net; `StrategyRunner` refuses a strategy's order that
+carries their identity and reports `PLATFORM_EXIT_IDENTITY` to the strategy.

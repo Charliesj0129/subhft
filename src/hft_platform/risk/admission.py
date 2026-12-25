@@ -12,7 +12,7 @@ Selection is the boot-only flag HFT_PENDING_LEDGER:
 - enforce (default): each NEW command reserves its quantity in the pending ledger
   atomically before it is queued or handed to the order gate. Working orders on
   the opposite side never net against each other; only the settled position
-  does. Under HALT (and not halt-exempt) the reservation must be reduce-only, so
+  does. Under HALT the reservation must be reduce-only, so
   the pending sells of a long can never cross flat, and it must also fit what the
   account's net position across every strategy leaves to close (_account_refuses).
   A delayed (DLQ) command is
@@ -194,13 +194,13 @@ def engine_limit_provider(engine: Any) -> Callable[[str], int]:
 
 
 def engine_reduce_only_provider(engine: Any) -> Callable[[str], bool]:
-    """Reduce-only while the engine's StormGuard is in HALT and the strategy is not halt-exempt."""
+    """Reduce-only while the engine's StormGuard is in HALT."""
 
-    def reduce_only(strategy_id: str) -> bool:
+    def reduce_only(_strategy_id: str) -> bool:
         state = engine.storm_guard.state
         if not isinstance(state, int) or isinstance(state, bool) or state not in (0, 1, 2, 3):
             raise RuntimeError("unknown StormGuard state")
-        return state == StormGuardState.HALT and not engine._is_halt_exempt(strategy_id)
+        return state == StormGuardState.HALT
 
     return reduce_only
 
@@ -287,7 +287,7 @@ class SharedAdmission:
     position_provider: (symbol, strategy_id) -> settled signed net lots.
     limit_provider: strategy_id -> max position lots (account and strategy limit).
     reduce_only_provider: strategy_id -> True when only reducing orders may open
-    (HALT and the strategy is not halt-exempt).
+    (HALT).
     account_position_provider: symbol -> settled signed net lots of the whole
     account. Service assembly always supplies it; without one a reduce-only order is
     held to its strategy's position alone.

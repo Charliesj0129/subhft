@@ -1238,7 +1238,7 @@ class HotpathAssembly:
 
     async def _dispatch_on_loop(self, command: Any, generation: int) -> None:
         from hft_platform.hotpath.risk import (
-            K_EXEMPT_SYNC_FAULT,
+            K_CONFLICT_SYNC_FAULT,
             K_INGRESS_FAULT,
             K_JOURNAL_FULL,
             K_POSITION_CONFLICT,
@@ -1255,7 +1255,7 @@ class HotpathAssembly:
             or int(stack.engine.ctl[K_JOURNAL_FULL]) != 0
             or int(stack.engine.ctl[K_INGRESS_FAULT]) != 0
             or int(stack.engine.ctl[K_POSITION_CONFLICT]) != 0
-            or int(stack.engine.ctl[K_EXEMPT_SYNC_FAULT]) != 0
+            or int(stack.engine.ctl[K_CONFLICT_SYNC_FAULT]) != 0
             or int(stack.engine.ctl[K_TRADING_ENABLED]) != 1
             or not 0 <= int(stack.engine.ctl[K_SG_STATE]) < 3
         ):

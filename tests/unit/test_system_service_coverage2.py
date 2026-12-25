@@ -56,7 +56,6 @@ def _make_stub(**overrides) -> HFTSystem:
     sys_obj.order_id_map = {}
     sys_obj.storm_guard = MagicMock()
     sys_obj.storm_guard.state = StormGuardState.NORMAL
-    sys_obj.storm_guard.is_halt_exempt = MagicMock(return_value=False)
     sys_obj.md_client = MagicMock()
     sys_obj.order_client = MagicMock()
     sys_obj.client = MagicMock()
@@ -719,42 +718,6 @@ class TestSuperviseHaltRiskQueueDrain:
         assert sys_obj.risk_queue.qsize() == 1
         preserved = sys_obj.risk_queue.get_nowait()
         assert preserved.intent_type == IntentType.CANCEL
-
-    @pytest.mark.asyncio
-    async def test_halt_preserves_halt_exempt_intents(self):
-        sys_obj = _make_stub()
-        sys_obj.running = True
-        sys_obj.storm_guard.state = StormGuardState.HALT
-        sys_obj.storm_guard.is_halt_exempt = MagicMock(return_value=True)
-
-        new_intent = MagicMock()
-        new_intent.intent_type = IntentType.NEW
-        new_intent.strategy_id = "exempt_strat"
-
-        await sys_obj.risk_queue.put(new_intent)
-
-        mock_metrics = MagicMock()
-        mock_metrics.cap_symbol = MagicMock(return_value="X")
-
-        iteration = 0
-
-        async def _mock_sleep(s):
-            nonlocal iteration
-            iteration += 1
-            if iteration >= 2:
-                sys_obj.running = False
-
-        with patch("hft_platform.observability.metrics.MetricsRegistry") as MockMR:
-            MockMR.get.return_value = mock_metrics
-            with patch("asyncio.sleep", side_effect=_mock_sleep):
-                with patch.object(sys_obj, "_iter_supervised_services", return_value=[]):
-                    with patch.object(sys_obj, "_update_platform_degrade_state"):
-                        with patch.object(sys_obj, "_get_max_feed_gap_s", return_value=0.0):
-                            with patch("hft_platform.services.system.write_heartbeat"):
-                                await sys_obj._supervise()
-
-        # Halt-exempt intent should be preserved
-        assert sys_obj.risk_queue.qsize() == 1
 
 
 class TestSuperviseHaltOrderQueueDrain:

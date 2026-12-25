@@ -231,7 +231,6 @@ class MetricsRegistry:
                 _pn("stormguard_latency_input_armed"),
                 _pn("stormguard_latency_input_max_us"),
                 _pn("drift_burst_detected_total"),
-                _pn("stormguard_halt_exempt_bypass_total"),
                 _pn("halt_drain_safety_intent_lost_total"),
                 _pn("loss_exit_orders_total"),
                 _pn("loss_exit_unpriced_total"),
@@ -780,10 +779,6 @@ class MetricsRegistry:
             _pn("stormguard_transitions_total"),
             "StormGuard state transitions",
             ["direction"],  # "escalation" or "de_escalation"
-        )
-        self.stormguard_halt_exempt_bypass_total = Counter(
-            _pn("stormguard_halt_exempt_bypass_total"),
-            "StormGuard halt-exempt bypass events (strategy allowed through HALT)",
         )
         self.halt_drain_safety_intent_lost_total = Counter(
             _pn("halt_drain_safety_intent_lost_total"),

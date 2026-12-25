@@ -36,7 +36,7 @@ def _intent(kind: IntentType, side: Side = Side.SELL, number: int = 1) -> OrderI
 
 @pytest.fixture
 def guard() -> StormGuard:
-    built = StormGuard(halt_exempt_strategies=frozenset({"exempt"}), position_provider=lambda *_: 1)
+    built = StormGuard(position_provider=lambda *_: 1)
     return built
 
 
@@ -48,8 +48,6 @@ def test_only_a_cancel_passes_during_a_conflict(guard: StormGuard, halted: bool)
     guard.set_position_conflict("sample", True)
     for kind in (IntentType.NEW, IntentType.AMEND, IntentType.FORCE_FLAT):
         assert guard.validate(_intent(kind)) == (False, "POSITION_CONFLICT")
-    exempt = OrderIntent(2, "exempt", SYMBOL, IntentType.NEW, Side.SELL, 1, 1)
-    assert guard.validate(exempt) == (False, "POSITION_CONFLICT")
     assert guard.validate(_intent(IntentType.CANCEL))[0]
     assert guard.begin_dispatch(_intent(IntentType.CANCEL))[0]
 

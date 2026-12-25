@@ -8,6 +8,11 @@ from typing import Any, List, Mapping
 
 from structlog import get_logger
 
+from hft_platform.contracts.constants import (
+    FLATTENER_STRATEGY_ID,
+    LOSS_EXIT_REASON_PREFIX,
+    PLATFORM_EXIT_INTENT_ID_BASE,
+)
 from hft_platform.contracts.execution import PositionDelta
 from hft_platform.contracts.strategy import (
     TIF,
@@ -155,6 +160,20 @@ def _stamp_intent_session_phase(intent: Any, phase: Any) -> None:
         intent.session_phase = getattr(phase, "name", str(phase))
     except (AttributeError, TypeError):
         pass
+
+
+def _claims_platform_exit(intent: Any) -> bool:
+    """Whether a strategy's intent carries any mark of the platform's own exits.
+
+    Those close the account's net, other strategies' lots included, so only the platform may send them.
+    """
+    intent_id, strategy_id, _symbol, _side = _typed_intent_identity(intent)
+    reason = intent[12] if isinstance(intent, tuple) and len(intent) > 12 else getattr(intent, "reason", "")
+    return (
+        strategy_id == FLATTENER_STRATEGY_ID
+        or str(reason).startswith(LOSS_EXIT_REASON_PREFIX)
+        or (str(intent_id).isdigit() and int(intent_id) >= PLATFORM_EXIT_INTENT_ID_BASE)
+    )
 
 
 class StrategyRunner:
@@ -561,6 +580,28 @@ class StrategyRunner:
         hotpath = getattr(self, "hotpath_assembly", None)
         if hotpath is not None:
             hotpath.on_risk_feedback(feedback)
+
+    def _refuse_platform_exit_claim(self, strategy: Any, intent: Any) -> None:
+        intent_id, claimed, symbol, side = _typed_intent_identity(intent)
+        logger.error(
+            "strategy_intent_claims_platform_exit",
+            strategy_id=strategy.strategy_id,
+            claimed_strategy_id=claimed,
+            intent_id=intent_id,
+            symbol=symbol,
+        )
+        self._deliver_risk_feedback(
+            (strategy,),
+            RiskFeedback(
+                intent_id=intent_id,
+                strategy_id=strategy.strategy_id,
+                symbol=symbol,
+                reason_code="PLATFORM_EXIT_IDENTITY",
+                timestamp_ns=timebase.now_ns(),
+                side=_feedback_side(side),
+                was_approved=False,
+            ),
+        )
 
     async def _run_rejection_consumer(self) -> None:
         """Consume RiskFeedback from rejection queue and dispatch to strategies."""
@@ -1509,6 +1550,9 @@ class StrategyRunner:
                 _d7_submitted = 0
                 _d7_dropped = 0
                 for intent in intents:
+                    if _claims_platform_exit(intent):
+                        self._refuse_platform_exit_claim(strategy, intent)
+                        continue
                     # Populate decision prices from LOB L1 data
                     if self._lob_l1_source is not None:
                         _event_symbol = (
@@ -1727,6 +1771,9 @@ class StrategyRunner:
                 continue
 
             for intent in intents:
+                if _claims_platform_exit(intent):
+                    self._refuse_platform_exit_claim(strategy, intent)
+                    continue
                 # Tag decision_price for TCA (mirror process_event:1444-1465).
                 if self._lob_l1_source is not None and isinstance(intent, OrderIntent):
                     sym = getattr(intent, "symbol", None)

@@ -56,7 +56,7 @@ from dataclasses import dataclass
 
 from structlog import get_logger
 
-from hft_platform.contracts.constants import LOSS_EXIT_REASON_PREFIX
+from hft_platform.contracts.constants import LOSS_EXIT_REASON_PREFIX, PLATFORM_EXIT_INTENT_ID_BASE
 from hft_platform.contracts.strategy import TIF, IntentType, OrderIntent, Side
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.risk.expiry import DEFAULT_EXPIRY_CUTOFF_MINUTE, expiry_window_ns
@@ -76,7 +76,7 @@ UNATTRIBUTED_STRATEGY_ID = "__loss_exit__"
 # Intent ids for platform exits start here so their order keys
 # (``strategy_id:intent_id``) cannot collide with a strategy's own counter,
 # which restarts daily and has reached ~50,000 on THESHOW. Below 2**31.
-INTENT_ID_BASE = 1_900_000_000
+INTENT_ID_BASE = PLATFORM_EXIT_INTENT_ID_BASE
 
 # An unpriced exit is retried every supervisor tick (1 Hz). Logging each retry
 # wrote ``loss_exit_unpriced`` 62,946 times on THESHOW 10/30-10/31 while the

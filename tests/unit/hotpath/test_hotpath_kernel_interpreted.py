@@ -229,7 +229,7 @@ def random_control(rng, pair, wall, mono):
         if which == 0:
             ctl[risk.K_SG_STATE] = value
         elif which == 1:
-            ctl[risk.K_HALT_EXEMPT] = value
+            ctl[risk.K_POSITION_CONFLICT] = value
         elif which == 2:
             ctl[risk.K_TRADING_ENABLED] = value
         elif which == 3:
@@ -477,12 +477,14 @@ def force_risk(monkeypatch, interpreted, verdict):
 def test_a_slow_verdict_is_published_as_a_slow_intent_and_keeps_the_pending_slot(engine, interpreted, monkeypatch):
     args = fresh(engine)
     push_event(args, quote_event())
-    force_risk(monkeypatch, interpreted, (risk.S_EXEMPT, 7, 9))
+    force_risk(monkeypatch, interpreted, (risk.S_OVERFLOW, 7, 9))
     assert interpreted.kernel.drain(*args, 8) == 1
     rows = command_rows(args)
     assert [int(r[L.CMD_KIND]) for r in rows] == [L.OP_SLOW_INTENT, L.OP_SLOW_INTENT]
     assert [int(r[L.CMD_SIDE]) for r in rows] == [L.SIDE_BUY, L.SIDE_SELL]
-    assert [(int(r[L.CMD_REASON]), int(r[L.CMD_AUX0]), int(r[L.CMD_AUX1])) for r in rows] == [(21, 7, 9)] * 2
+    assert [(int(r[L.CMD_REASON]), int(r[L.CMD_AUX0]), int(r[L.CMD_AUX1])) for r in rows] == [
+        (risk.S_OVERFLOW, 7, 9)
+    ] * 2
     assert all(r[L.CMD_PRICE] > 0 and r[L.CMD_QTY] == 1 and r[L.CMD_CMD_ID] == 0 for r in rows)
     assert args[G][r47.G_SLOW] == 2 and args[G][r47.G_FAULT] == 0
     assert (args[ST][0, r47.ST_PEND_B], args[ST][0, r47.ST_PEND_S]) == (1, 1)
@@ -519,11 +521,6 @@ def test_an_approved_new_in_a_halt_that_no_longer_reduces_is_rejected_after_appr
     assert {int(r[L.CMD_REASON]) for r in rows} == {risk.R_HALT_POST_APPROVE}
     assert (args[G][r47.G_CMD_ID], args[G][r47.G_REJECT]) == (2, 2)
     assert (args[ST][0, r47.ST_PEND_B], args[ST][0, r47.ST_PEND_S]) == (0, 0)
-    args[CTL][risk.K_HALT_EXEMPT] = 1
-    args[CTL][risk.K_SG_STATE] = risk.SG_HALT
-    push_event(args, quote_event(2, MID0 + 3 * TICK))
-    interpreted.kernel.drain(*args, 8)
-    assert [int(r[L.CMD_KIND]) for r in command_rows(args)[2:]] == [L.OP_NEW, L.OP_NEW]
 
 
 def test_an_approved_new_that_finds_no_command_slot_is_rejected_as_ring_full(engine, interpreted, monkeypatch):

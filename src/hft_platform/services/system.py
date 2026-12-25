@@ -3200,7 +3200,7 @@ class HFTSystem:
                 if self.gateway_service is not None:
                     self.gateway_service.set_halt()
                 self._write_halt_entry_checkpoint()
-                # Drain risk queue — preserve safety orders + halt-exempt intents
+                # Drain risk queue — preserve safety orders
                 risk_drained = 0
                 _requeue: list = []
                 while not self.risk_queue.empty():
@@ -3208,11 +3208,9 @@ class HFTSystem:
                         item = self.risk_queue.get_nowait()
                         self.risk_queue.task_done()
                         _itype = getattr(item, "intent_type", None)
-                        _sid = getattr(item, "strategy_id", None)
-                        # Preserve: CANCEL/FORCE_FLAT (always safe) + halt-exempt strategies
+                        # Preserve: CANCEL/FORCE_FLAT (always safe)
                         _is_safety = _itype in (IntentType.CANCEL, IntentType.FORCE_FLAT)
-                        _is_exempt = bool(_sid) and self.storm_guard.is_halt_exempt(_sid)
-                        if _is_safety or _is_exempt:
+                        if _is_safety:
                             _requeue.append(item)
                         else:
                             risk_drained += 1
@@ -3243,10 +3241,8 @@ class HFTSystem:
                     _all_envelopes = self.intent_channel.drain_nowait()
                     for envelope in _all_envelopes:
                         _itype = self.intent_channel.envelope_intent_type(envelope)
-                        _sid = self.intent_channel.envelope_strategy_id(envelope)
                         _is_safety = _itype in (IntentType.CANCEL, IntentType.FORCE_FLAT)
-                        _is_exempt = bool(_sid) and self.storm_guard.is_halt_exempt(_sid)
-                        if _is_safety or _is_exempt:
+                        if _is_safety:
                             _ic_requeue.append(envelope)
                         else:
                             _ic_drained += 1
@@ -3265,7 +3261,7 @@ class HFTSystem:
                             "Drained blocked intents from intent_channel during HALT",
                             count=_ic_drained,
                         )
-                # Drain order queue — preserve safety commands + halt-exempt
+                # Drain order queue — preserve safety commands
                 drained_count = 0
                 _cmd_requeue: list = []
                 while not self.order_queue.empty():
@@ -3274,10 +3270,8 @@ class HFTSystem:
                         self.order_queue.task_done()
                         _intent = getattr(cmd, "intent", None)
                         _itype = getattr(_intent, "intent_type", None) if _intent else None
-                        _sid = getattr(_intent, "strategy_id", None) if _intent else None
                         _is_safety = _itype in (IntentType.CANCEL, IntentType.FORCE_FLAT)
-                        _is_exempt = bool(_sid) and self.storm_guard.is_halt_exempt(_sid)
-                        if _is_safety or _is_exempt:
+                        if _is_safety:
                             _cmd_requeue.append(cmd)
                         else:
                             drained_count += 1

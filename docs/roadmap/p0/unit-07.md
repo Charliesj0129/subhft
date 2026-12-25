@@ -246,8 +246,8 @@ has no pending orders and does not exercise the full production rule set.
 
 `hotpath.risk.risk_decide_new` replaces `risk_check_new` in `kernel.emit_intents`; it returns
 no slow code, so the R47 path emits no `OP_SLOW_INTENT`. `risk_check_new` is unchanged and still
-used by the earlier shadow scripts. Mapping: unresolved row -> `R_UNRESOLVED`; halt-exempt ->
-StormGuard's HALT/STORM rule ported (reducing first, then the exemption; HALT bypasses counted);
+used by the earlier shadow scripts. Mapping: unresolved row -> `R_UNRESOLVED`; HALT/STORM ->
+StormGuard's rule ported (only a reducing order passes);
 overflow -> `R_OVERFLOW` / `R_MULT_UNAVAILABLE`; daily loss -> `DailyLossLimitValidator.check`
 ported over a seqlocked block that RiskPublisher publishes each cycle and on `on_pnl`, including
 the next day's starting total, with kernel-requested latches applied by the publisher; stale
@@ -260,17 +260,17 @@ matches today's assembly with no pending provider).
 |---|---|---|
 | False rejects vs Python `RiskEngine.evaluate` | `UV_OFFLINE=1 uv run --no-sync python -u scripts/roadmap/kernel_slowcode_parity.py --cases 10000000 --stale-cases 10000 --workers 2` | 10,000,000 fresh-control cases (prod limits): 0 false rejects, 0 false approvals, 0 reason mismatches, 0 daily-loss mutation mismatches, 0 slow codes; PASS in 531 s |
 | Stale control (reported, not gated) | same command | 10,000 cases: 1,813 rejected where Python approved, all `R_STALE_CONTROL` (fail closed by design) |
-| Parity tests | `tests/unit/hotpath/test_hotpath_slowcode_parity.py` | randomized states with pending, edge table, halt-exempt rule, each former slow code, interpreted vs compiled |
+| Parity tests | `tests/unit/hotpath/test_hotpath_slowcode_parity.py` | randomized states with pending, edge table, HALT/STORM rule, each former slow code, interpreted vs compiled |
 | Decision latency (diagnostic) | scratch rdtsc loop, 1,000,000 calls, healthy state | `risk_decide_new` P50/P99 95/119 ns vs `risk_check_new` 85/118 ns; P99.99 8.1 us vs 1.1 us, one unisolated run |
 
 Limits: the random population draws from the unit fuzz dimensions, not production traffic; the
 SG daily-loss escalation and hold release that `evaluate` performs are left to the supervisor's
 `_check_daily_loss_halt` tick.
 
-### Config-reload state and halt-exemption revocation reach the kernel at once
+### Config-reload state reaches the kernel at once
 
-Two Python states used to reach `risk_decide_new` late or not at all; both now arrive in the moment
-they change (`tests/unit/hotpath/test_hotpath_config_and_exemption_sink.py`).
+It used to reach `risk_decide_new` late or not at all; it now arrives in the moment it changes
+(`tests/unit/hotpath/test_hotpath_config_sink.py`).
 
 - Config reload: `RiskEngine.set_config_state_sink` (installed by `RiskPublisher`) sets
   `ctl[K_CONFIG_STATE]` (word 25) under the engine's config lock when a reload begins, the same
@@ -281,19 +281,13 @@ they change (`tests/unit/hotpath/test_hotpath_config_and_exemption_sink.py`).
   lock), so the kernel never decides from rows published before the reloaded config: it rejects up to
   one cycle longer than `evaluate` does, never shorter. A reload that lands mid-`evaluate`
   (`RISK_CONFIG_CHANGED`) leaves the word set the same way.
-- Halt exemption: `StormGuard.set_halt_exempt_sink` (installed by `RiskPublisher`) clears
-  `ctl[K_HALT_EXEMPT]` before `revoke_halt_exemption` returns, under StormGuard's lock, and the
-  per-cycle mirror of the word runs under that lock too, so a cycle that read the set before a revoke
-  cannot write the stale 1 back. The next `risk_decide_new` after the revoke sees it.
-- Fail closed: a sink that raises never aborts the revocation. StormGuard logs
-  `halt_exempt_sink_failed` and calls the failure sink, which sets `ctl[K_EXEMPT_SYNC_FAULT]`
-  (word 26); `risk_decide_new` then rejects every NEW with `R_EXEMPT_SYNC` (42,
-  `HOTPATH_HALT_EXEMPT_SYNC_FAILED`) until a publish cycle rewrites `K_HALT_EXEMPT` from the
-  exemption set and clears the word. A config sink that raises is logged and never aborts the reload;
-  the next cycle's snapshot sets the word again if the engine is still in a failed reload.
+- A config sink that raises is logged and never aborts the reload; the next cycle's snapshot sets the
+  word again if the engine is still in a failed reload.
+- Halt exemption: removed (owner decision, 2026-12-26). Ctl words 1 and 61 and reason 42 are unused.
+  `ctl[K_CONFLICT_SYNC_FAULT]` (word 26) now only means that a position conflict could not be written.
 
 Remaining limits: only one sink per StormGuard and per RiskEngine (a second publisher replaces the
-first); a grant still reaches the kernel on the next publish cycle (late in the fail-closed direction);
+first);
 `risk_check_new` (the pre-P5 decision, used by the shadow scripts) does not read the two new words.
 
 ## Local kernel reruns on 2026-12-14

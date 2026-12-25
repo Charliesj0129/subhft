@@ -20,10 +20,10 @@ def test_corrupt_guard_state_rejects_open_and_preserves_cancel(bad_state: int) -
 
 
 @pytest.mark.parametrize("bad_state", [-1, 4, 99])
-def test_corrupt_kernel_state_rejects_open_even_if_exempt(bad_state: int) -> None:
+def test_corrupt_kernel_state_rejects_open(bad_state: int) -> None:
     control, _ = new_control(1)
     control[K_SG_STATE] = bad_state
-    assert check_storm_guard(control, True, 1000) == R_STORM_HALT
+    assert check_storm_guard(control, 1000) == R_STORM_HALT
 
 
 @pytest.mark.parametrize("bad_state", [-1, 4, 99, None])

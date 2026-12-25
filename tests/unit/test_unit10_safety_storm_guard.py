@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -236,20 +235,3 @@ def test_an_unknown_or_flat_position_is_not_reduced(provider) -> None:
 
 def _broken(_strategy: str) -> None:
     raise RuntimeError("sink down")
-
-
-def test_a_revoked_exemption_reaches_every_reader() -> None:
-    guard = StormGuard(RiskThresholds(), halt_exempt_strategies=frozenset({"S"}))
-    heard = SimpleNamespace(sink=[], subscriber=[], sink_failed=[], subscriber_failed=[])
-    guard.add_halt_exempt_sink(heard.subscriber.append)
-    guard.add_halt_exempt_sink(_broken)
-    guard.add_halt_exempt_sink(_broken, heard.subscriber_failed.append)
-    guard.set_halt_exempt_sink(heard.sink.append)
-    assert guard.revoke_halt_exemption("S") is True
-    guard.grant_halt_exemption("T")
-    guard.set_halt_exempt_sink(_broken, heard.sink_failed.append)
-    assert guard.revoke_halt_exemption("T") is True
-    assert heard.sink == ["S"]
-    assert heard.sink_failed == ["T"]
-    assert heard.subscriber == heard.subscriber_failed == ["S", "T"]
-    assert guard._halt_exempt_strategies == frozenset()

@@ -1,9 +1,8 @@
-"""Risk publisher edges: a stale-day kernel halt request, the exempt-bypass export, the publish thread and the store words."""
+"""Risk publisher edges: a stale-day kernel halt request, the publish thread and the store words."""
 
 from __future__ import annotations
 
 import threading
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -84,20 +83,6 @@ def test_the_stormguard_state_is_mirrored_even_when_it_has_no_state_lock(risk_ri
         rig.pub.publish()
     assert rig.pub.errors == 0
     assert int(rig.hp.ctl[R.K_SG_STATE]) == R.SG_HALT
-
-
-def test_halt_exempt_bypasses_counted_by_the_kernel_reach_the_stormguard_metric_once(risk_rig, monkeypatch):
-    rig = risk_rig
-    counter = Mock()
-    monkeypatch.setattr(rig.sg, "metrics", SimpleNamespace(stormguard_halt_exempt_bypass_total=counter), raising=False)
-    rig.hp.ctl[R.K_P5_EXEMPT_BYPASS] = 3
-    rig.pub.export_kernel_counters()
-    counter.inc.assert_called_once_with(3)
-    rig.pub.export_kernel_counters()
-    counter.inc.assert_called_once_with(3)
-    rig.hp.ctl[R.K_P5_EXEMPT_BYPASS] = 4
-    rig.pub.export_kernel_counters()
-    assert [call.args for call in counter.inc.call_args_list] == [(3,), (1,)]
 
 
 def test_the_publish_thread_publishes_at_start_and_each_period_and_stops_for_good(risk_rig, monkeypatch):

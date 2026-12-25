@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 import yaml
 from structlog import get_logger
 
-from hft_platform.contracts.constants import FLATTENER_STRATEGY_ID, LOSS_EXIT_REASON_PREFIX
+from hft_platform.contracts.constants import is_platform_exit_identity
 from hft_platform.contracts.execution import require_open_orders
 from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, OrderIntent, Side, StormGuardState
 from hft_platform.core import timebase
@@ -3934,7 +3934,7 @@ class OrderAdapter:
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
         # Also drain _api_queue (gateway mode dispatches directly to it)
-        # Safety-order filter: preserve CANCEL/FORCE_FLAT + halt-exempt strategies
+        # Safety-order filter: preserve CANCEL/FORCE_FLAT
         _api_drained = 0
         _api_safety: list = []
         while not self._api_queue.empty():
@@ -3943,10 +3943,8 @@ class OrderAdapter:
                 self._api_queue.task_done()
                 _intent = getattr(cmd, "intent", None)
                 _itype = getattr(_intent, "intent_type", None) if _intent else None
-                _sid = getattr(_intent, "strategy_id", None) if _intent else None
                 _is_safety = _itype in (IntentType.CANCEL, IntentType.FORCE_FLAT)
-                _is_exempt = bool(_sid) and self._is_strategy_halt_exempt(str(_sid))
-                if _is_safety or _is_exempt:
+                if _is_safety:
                     _api_safety.append(cmd)
                 else:
                     _api_drained += 1
@@ -4758,13 +4756,12 @@ class OrderAdapter:
         # Bug 24 (2026-04-17): reducing cover orders also bypass (mirrors Bug 21/22
         # reduce-only bypass at validator / Gateway layers — adapter is the last gate
         # and must remain consistent under HALT, else cover orders stranded in DLQ).
-        _halt_exempt = (
+        _halt_allows = (
             intent.intent_type == IntentType.CANCEL
             or intent.intent_type == IntentType.FORCE_FLAT
-            or self._is_strategy_halt_exempt(intent.strategy_id)
             or self._intent_reduces_position(intent)
         )
-        if _is_halt and not _halt_exempt:
+        if _is_halt and not _halt_allows:
             if self._refuse_live_duplicate(intent):
                 return False
             await self._reject_before_dispatch(
@@ -4772,7 +4769,6 @@ class OrderAdapter:
                 RejectionReason.STORMGUARD_HALT,
                 "StormGuard HALT",
                 "dispatch_halt_reject",
-                halt_exempt_blocked=self._is_strategy_halt_exempt(intent.strategy_id),
             )
             return DispatchOutcome.NOT_SENT
 
@@ -5249,26 +5245,11 @@ class OrderAdapter:
         if self._dedup_store is not None and key:
             self._dedup_store.release(key)
 
-    def _is_strategy_halt_exempt(self, strategy_id: str) -> bool:
-        """Check if a strategy is halt-exempt via StormGuard's public API.
-
-        Uses ``StormGuard.is_halt_exempt`` exclusively; the prior
-        ``getattr(sg, "_halt_exempt_strategies", ...)`` fallback reached past
-        the public surface into ``__slots__``-protected state and would
-        silently approve every strategy if the slot were renamed.
-        Removed 2026-04-27 alongside RC-3.
-        """
-        sg = self._storm_guard
-        if sg is None:
-            return False
-        return bool(sg.is_halt_exempt(strategy_id))
-
     async def _add_to_dlq(
         self,
         intent: OrderIntent,
         reason: RejectionReason,
         error_message: str,
-        halt_exempt_blocked: bool = False,
     ) -> None:
         """Add a rejected order to the dead letter queue."""
         self._emit_trace("order_dead_letter", intent, {"reason": str(reason), "detail": error_message})
@@ -5287,7 +5268,6 @@ class OrderAdapter:
                 error_message=error_message,
                 intent_type=str(intent.intent_type.name if hasattr(intent.intent_type, "name") else intent.intent_type),
                 trace_id=getattr(intent, "trace_id", ""),
-                halt_exempt_blocked=halt_exempt_blocked,
             )
         except (TypeError, ValueError, OSError) as e:
             logger.error("Failed to add to DLQ", error=str(e))
@@ -5298,7 +5278,6 @@ class OrderAdapter:
         reason: RejectionReason,
         error_message: str,
         reason_code: str,
-        halt_exempt_blocked: bool = False,
     ) -> None:
         """Refuse an intent at a guard that runs BEFORE any broker call.
 
@@ -5354,7 +5333,7 @@ class OrderAdapter:
         that this intent never took.
         """
         self._emit_trace("order_reject", intent, {"reason": reason_code})
-        self._record_local_reject(intent, reason, error_message, halt_exempt_blocked)
+        self._record_local_reject(intent, reason, error_message)
         if intent.intent_type == IntentType.NEW:
             self._send_dispatch_rejection(intent, reason_code, phantom_pending=False)
 
@@ -5363,7 +5342,6 @@ class OrderAdapter:
         intent: OrderIntent,
         reason: RejectionReason,
         error_message: str,
-        halt_exempt_blocked: bool = False,
     ) -> None:
         """Book a pre-dispatch refusal: dedup commit, counter, audit row, structured log.
 
@@ -5411,7 +5389,6 @@ class OrderAdapter:
             reason=reason_label,
             error_message=error_message,
             trace_id=getattr(intent, "trace_id", ""),
-            halt_exempt_blocked=halt_exempt_blocked,
         )
 
     def _order_mode_refusal(self, intent: OrderIntent) -> str:
@@ -5477,11 +5454,9 @@ class OrderAdapter:
         )
 
     def _halt_holds_to_closing(self, intent: OrderIntent) -> bool:
-        """HALT lets this NEW through only because it closes: not a halt-exempt strategy's order."""
+        """HALT lets this NEW through only because it closes."""
         return (
-            intent.intent_type == IntentType.NEW
-            and getattr(self._storm_guard, "state", None) == StormGuardState.HALT
-            and not self._is_strategy_halt_exempt(intent.strategy_id)
+            intent.intent_type == IntentType.NEW and getattr(self._storm_guard, "state", None) == StormGuardState.HALT
         )
 
     def _platform_reduce_only_new_order_allowed(self, intent: OrderIntent) -> bool:
@@ -5561,7 +5536,7 @@ class OrderAdapter:
         """
         closable = self._close_capacity(self._platform_net_position_for_symbol(intent.symbol), close_side)
         account = closable - self._pending_close_qty(intent.symbol, close_side)
-        if intent.strategy_id == FLATTENER_STRATEGY_ID or intent.reason.startswith(LOSS_EXIT_REASON_PREFIX):
+        if is_platform_exit_identity(intent.strategy_id, int(intent.intent_id), intent.reason):
             return account
         return min(account, self._strategy_closable(dataclasses.replace(intent, side=close_side)))
 
@@ -5714,7 +5689,7 @@ class OrderAdapter:
         if type(state) not in (int, StormGuardState) or state not in (0, 1, 2, 3):
             return False
         if StormGuardState.HALT in (cmd.storm_guard_state, state):
-            return self._is_strategy_halt_exempt(cmd.intent.strategy_id) or self._intent_reduces_position(cmd.intent)
+            return self._intent_reduces_position(cmd.intent)
         return True
 
     async def _dispatch_to_api(self, cmd: OrderCommand) -> bool:
@@ -6872,7 +6847,7 @@ class OrderAdapter:
                     _exempt = item.intent.intent_type in (
                         IntentType.CANCEL,
                         IntentType.FORCE_FLAT,
-                    ) or self._is_strategy_halt_exempt(item.intent.strategy_id)
+                    )
                     _sg_halt = (
                         self._storm_guard is not None
                         and getattr(self._storm_guard, "state", None) == StormGuardState.HALT
@@ -6892,7 +6867,6 @@ class OrderAdapter:
                             item.intent,
                             RejectionReason.STORMGUARD_HALT,
                             "STORMGUARD_HALT_SKIP",
-                            halt_exempt_blocked=self._is_strategy_halt_exempt(item.intent.strategy_id),
                         )
                         self._release_gateway_exposure(item)
                         self._send_dispatch_rejection(item.intent, "dispatch_halt_skip")

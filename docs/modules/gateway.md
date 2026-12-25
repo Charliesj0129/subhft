@@ -57,11 +57,11 @@ Steps 1-3 as documented in the `service.py` docstring (lines 8-10); step 4's syn
 
 Docstring (policy.py:1-7):
 
-| Mode | NEW / AMEND | CANCEL | FORCE_FLAT | Halt-exempt strategies |
-|------|-------------|--------|------------|------------------------|
-| NORMAL | allowed | allowed | allowed | n/a |
-| DEGRADE | blocked | allowed | allowed | allowed |
-| HALT | blocked | allowed | allowed | allowed |
+| Mode | NEW / AMEND | CANCEL | FORCE_FLAT |
+|------|-------------|--------|------------|
+| NORMAL | allowed | allowed | allowed |
+| DEGRADE | only when it reduces the position | allowed | allowed |
+| HALT | only when it reduces the position | allowed | allowed |
 
 - CANCEL in HALT is governed by `HFT_GATEWAY_HALT_CANCEL`, default `"1"` (policy.py:56).
 - `HFT_GATEWAY_DEGRADE_ON_STORM`, default `"1"` (policy.py:57), controls NORMAL to DEGRADE on StormGuard STORM. Recovery path NOT VERIFIED.

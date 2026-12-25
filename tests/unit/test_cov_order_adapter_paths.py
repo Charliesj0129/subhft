@@ -604,7 +604,7 @@ async def test_the_api_worker_survives_an_item_that_left_the_inflight_list(adapt
     adapter._handle_dispatch_exception = handle
     adapter._backpressure_blocks = lambda _intent_: path == "backpressure"
     if path == "halted":
-        adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT, is_halt_exempt=lambda _sid: False)
+        adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT)
     adapter.running = True
     worker = asyncio.create_task(adapter._api_worker())
     await adapter._api_queue.put(_command(1, expired=path == "expired"))

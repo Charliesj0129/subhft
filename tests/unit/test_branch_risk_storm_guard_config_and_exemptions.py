@@ -1,4 +1,4 @@
-"""StormGuard: threshold reload clamp, halt-callback hygiene, reduce-only side check, exemptions."""
+"""StormGuard: threshold reload clamp, halt-callback hygiene, reduce-only side check."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from hft_platform.contracts.strategy import TIF, IntentType, OrderIntent, Side
+from hft_platform.contracts.strategy import TIF, IntentType, Side
 from hft_platform.risk import storm_guard as storm_guard_module
 from hft_platform.risk.storm_guard import RiskThresholds, StormGuard, StormGuardState
 
@@ -180,42 +180,3 @@ def test_report_norm_recovery_holds_the_flag_until_the_anti_flap_period_passes(m
     guard.report_norm_recovery()
     assert guard._norm_failure_active is False
     assert "normalizer_recovered_flag_cleared" in _logged(spy_logger, "info")
-
-
-def test_grant_halt_exemption_refuses_a_new_strategy_at_the_cardinality_cap(spy_logger):
-    guard = _guard()
-    cap = StormGuard._MAX_HALT_EXEMPT_STRATEGIES
-
-    granted = [guard.grant_halt_exemption(f"s{i}") for i in range(cap)]
-    over = guard.grant_halt_exemption("one_too_many")
-
-    assert all(granted)
-    assert over is False
-    assert guard.is_halt_exempt("one_too_many") is False
-    assert len(guard._halt_exempt_strategies) == cap
-    assert "halt_exempt_grant_rejected_cardinality" in _logged(spy_logger, "warning")
-
-
-def test_grant_halt_exemption_succeeds_again_once_a_slot_is_revoked():
-    guard = _guard()
-    cap = StormGuard._MAX_HALT_EXEMPT_STRATEGIES
-    for i in range(cap):
-        guard.grant_halt_exemption(f"s{i}")
-
-    assert guard.revoke_halt_exemption("s0") is True
-
-    assert guard.grant_halt_exemption("replacement") is True
-    assert guard.is_halt_exempt("replacement") is True
-    assert guard.is_halt_exempt("s0") is False
-
-
-def test_a_halt_exempt_strategy_passes_halt_but_an_order_from_another_is_blocked():
-    guard = _guard()
-    guard.grant_halt_exemption("maker")
-    guard.trigger_halt("DAILY_LOSS_LIMIT_EXCEEDED")
-    order = OrderIntent(
-        intent_id=1, strategy_id="maker", symbol="TMFK6", intent_type=IntentType.NEW, side=Side.BUY, price=1, qty=1
-    )
-
-    assert guard.validate(order) == (True, "HALT_EXEMPT")
-    assert guard.validate(_intent(side=Side.BUY, strategy_id="other")) == (False, "STORMGUARD_HALT")

@@ -523,7 +523,7 @@ answer's arrival (a call queued behind a stuck one starts counting when that
 one comes back). A waiting call sent before an answered one is a lost reply,
 not silence. While
 silence >= `broker_backpressure_silence_us` (1 s), a NEW/AMEND that does not
-reduce a position (and is not from a HALT-exempt strategy) is refused with
+reduce a position is refused with
 `BROKER_BACKPRESSURE`:
 
 ```
@@ -579,7 +579,7 @@ SIGHUP (env wins). Metrics: `order_broker_silence_seconds`,
 | Component | Check | Behavior |
 |-----------|-------|----------|
 | `RiskEngine.evaluate()` | `storm_guard.validate(intent)` | Block NEW; allow CANCEL/FORCE_FLAT |
-| `GatewayPolicy.gate()` | `storm_guard.state >= HALT` | Block NEW/AMEND; allow CANCEL + halt-exempt |
+| `GatewayPolicy.gate()` | `storm_guard.state >= HALT` | Block NEW/AMEND; allow CANCEL and reducing orders |
 | `OrderAdapter.execute()` | `cmd.storm_guard_state == HALT` | Block unless safety-exempt |
 | `cancel_all_live_orders()` | Not called anywhere in `src/` (`order/halt_canceller.py`) | None (when invoked: cancels all live orders in batches of 20, 5ms delay) |
 | `HaltFlattener` | Not constructed anywhere (`risk/halt_flattener.py`) | None |

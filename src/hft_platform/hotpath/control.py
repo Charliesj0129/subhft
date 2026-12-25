@@ -34,19 +34,10 @@ installs a StormGuard state sink (store_sg_state) that _transition calls
 under StormGuard's lock, and the per-cycle mirror store is taken under the
 same lock, so a stale cycle can never overwrite a newer HALT.
 
-A halt-exemption revocation reaches ctl[K_HALT_EXEMPT] the same way: the
-publisher installs StormGuard's halt-exempt sink, which clears the word
-before revoke_halt_exemption returns, and the per-cycle mirror of the word
-runs under StormGuard's lock too, so a cycle that read the exemption set
-before a revoke can never write the stale 1 back. A sink that raises sets
-ctl[K_EXEMPT_SYNC_FAULT] through the failure sink and risk_decide_new rejects
-NEW (R_EXEMPT_SYNC) until the next cycle has rewritten K_HALT_EXEMPT from the
-exemption set under that lock and cleared the fault.
-
 A position conflict (StormGuard.position_conflict: only cancels may leave) reaches
-ctl[K_POSITION_CONFLICT] the same way, set and cleared under StormGuard's lock before
-the call that changed it returns. A sink that raises sets the same fault word to
-SYNC_FAULT_CONFLICT, which rejects NEW with R_CONFLICT_SYNC until the next cycle.
+ctl[K_POSITION_CONFLICT] the same way: set and cleared under StormGuard's lock before
+the call that changed it returns. A sink that raises sets
+K_CONFLICT_SYNC_FAULT, which rejects NEW with R_CONFLICT_SYNC until the next cycle.
 
 While HALT or platform reduce-only holds, each cycle publishes how much the strategy
 may still close (close_limits.CloseLimitFeed): RK_CLOSE_ROOM per symbol, then
@@ -99,17 +90,15 @@ from hft_platform.hotpath.risk import (
     K_BP_THR_US,
     K_CLOSE_ACK,
     K_CONFIG_STATE,
+    K_CONFLICT_SYNC_FAULT,
     K_DL_BOUNDARY,
     K_DL_ESCALATE,
     K_DL_OPEN_OK,
     K_DL_VALID_UNTIL,
-    K_EXEMPT_SYNC_FAULT,
     K_EXPIRY_ENABLED,
-    K_HALT_EXEMPT,
     K_INGRESS_FAULT,
     K_JOURNAL_FULL,
     K_MAX_LOTS,
-    K_P5_EXEMPT_BYPASS,
     K_P5_OVERFLOW_REJECTS,
     K_P5_STALE_REJECTS,
     K_P5_UNCERTAIN_REJECTS,
@@ -129,8 +118,6 @@ from hft_platform.hotpath.risk import (
     RK_PRICE_CAP,
     RK_VALID,
     RK_VER,
-    SYNC_FAULT_CONFLICT,
-    SYNC_FAULT_EXEMPT,
     p5_dl_fail_closed,
     p5_dl_write,
     p5_read_request,
@@ -287,11 +274,6 @@ class RiskPublisher:
         set_state_sink = getattr(risk_engine.storm_guard, "set_state_sink", None)
         if set_state_sink is None:
             raise UnsupportedRiskConfigError("StormGuard has no state sink: HALT would reach the kernel a cycle late")
-        set_exempt_sink = getattr(risk_engine.storm_guard, "set_halt_exempt_sink", None)
-        if set_exempt_sink is None:
-            raise UnsupportedRiskConfigError(
-                "StormGuard has no halt-exempt sink: a revoked exemption would reach the kernel a cycle late"
-            )
         if getattr(risk_engine.storm_guard, "add_position_conflict_sink", None) is None:
             raise UnsupportedRiskConfigError(
                 "StormGuard has no position-conflict sink: a conflict would reach the kernel a cycle late"
@@ -308,30 +290,22 @@ class RiskPublisher:
         self._thread: threading.Thread | None = None
         self._unsubscribe: tuple[Callable[[], None], ...] = (
             risk_engine.storm_guard.add_state_sink(self._on_state),
-            risk_engine.storm_guard.add_halt_exempt_sink(self._on_exempt_revoked, self._on_exempt_sink_failed),
             risk_engine.storm_guard.add_position_conflict_sink(self._on_conflict, self._on_conflict_sink_failed),
             risk_engine.add_config_state_sink(self._on_config_state),
         )
         self._p5_applied = 0
-        self._p5_seen = {K_P5_STALE_REJECTS: 0, K_P5_EXEMPT_BYPASS: 0}
+        self._p5_seen = {K_P5_STALE_REJECTS: 0}
 
     def _on_state(self, state: int) -> None:
         store_sg_state(self.hp.ctl, int(state))
         if int(state) == SG_HALT:
             disarm_trading(self.hp.ctl)
 
-    def _on_exempt_revoked(self, strategy_id: str) -> None:
-        if strategy_id == self.strategy_id:
-            _store_word(self.hp.ctl, K_HALT_EXEMPT, 0)
-
-    def _on_exempt_sink_failed(self, strategy_id: str) -> None:
-        _store_word(self.hp.ctl, K_EXEMPT_SYNC_FAULT, SYNC_FAULT_EXEMPT)
-
     def _on_conflict(self, conflict: bool) -> None:
         _store_word(self.hp.ctl, K_POSITION_CONFLICT, 0 if conflict is False else 1)
 
     def _on_conflict_sink_failed(self, conflict: bool) -> None:
-        _store_word(self.hp.ctl, K_EXEMPT_SYNC_FAULT, SYNC_FAULT_CONFLICT)
+        _store_word(self.hp.ctl, K_CONFLICT_SYNC_FAULT, 1)
 
     def _on_config_state(self, inconsistent: bool) -> None:
         if inconsistent:
@@ -358,8 +332,7 @@ class RiskPublisher:
     def _mirror_guard_words(self, sg: Any) -> None:
         ctl = self.hp.ctl
         _store_word(ctl, K_POSITION_CONFLICT, 0 if sg.position_conflict is False else 1)
-        _store_word(ctl, K_HALT_EXEMPT, 1 if self.strategy_id in sg._halt_exempt_strategies else 0)
-        _store_word(ctl, K_EXEMPT_SYNC_FAULT, 0)
+        _store_word(ctl, K_CONFLICT_SYNC_FAULT, 0)
 
     def _publish_close_limits(self, now_mono: int) -> None:
         feed = self.close_limits
@@ -549,29 +522,18 @@ class RiskPublisher:
         ctl = self.hp.ctl
         return {
             "stale_control_rejects": int(ctl[K_P5_STALE_REJECTS]),
-            "halt_exempt_bypass": int(ctl[K_P5_EXEMPT_BYPASS]),
             "daily_loss_uncertain_rejects": int(ctl[K_P5_UNCERTAIN_REJECTS]),
             "overflow_rejects": int(ctl[K_P5_OVERFLOW_REJECTS]),
         }
 
     def export_kernel_counters(self) -> None:
-        """Alert on new stale-control rejects; mirror halt-exempt bypasses into StormGuard's counter."""
+        """Alert on new stale-control rejects."""
         ctl = self.hp.ctl
         stale = int(ctl[K_P5_STALE_REJECTS])
         delta = stale - self._p5_seen[K_P5_STALE_REJECTS]
         if delta > 0:
             logger.error("hotpath_stale_control_rejects", count=delta, total=stale)
         self._p5_seen[K_P5_STALE_REJECTS] = stale
-        bypass = int(ctl[K_P5_EXEMPT_BYPASS])
-        delta = bypass - self._p5_seen[K_P5_EXEMPT_BYPASS]
-        if delta > 0:
-            logger.warning("stormguard_halt_exempt_bypass", strategy_id=self.strategy_id, count=delta, source="hotpath")
-            metric = getattr(
-                getattr(self.risk.storm_guard, "metrics", None), "stormguard_halt_exempt_bypass_total", None
-            )
-            if metric is not None:
-                metric.inc(delta)
-        self._p5_seen[K_P5_EXEMPT_BYPASS] = bypass
 
     def on_pnl(self) -> None:
         """Publish at once; call right after RiskEngine.record_pnl / update_unrealized."""

@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from hft_platform.contracts.constants import PLATFORM_EXIT_INTENT_ID_BASE
 from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, OrderIntent, Side, StormGuardState
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.risk import admission as adm
@@ -175,8 +176,8 @@ def _hold(adapter: OrderAdapter, **lots: int) -> None:
     )
 
 
-def _halt(adapter: OrderAdapter, exempt: bool = False) -> None:
-    guard = StormGuard(halt_exempt_strategies=frozenset({"A"}) if exempt else None)
+def _halt(adapter: OrderAdapter) -> None:
+    guard = StormGuard()
     guard.set_position_provider(
         lambda symbol, strategy: getattr(adapter.position_store.positions.get(strategy), "net_qty", 0)
     )
@@ -231,7 +232,7 @@ def test_a_strategy_force_flat_leaves_another_strategys_lots(adapter) -> None:
 def test_a_platform_exit_closes_the_accounts_net(adapter, strategy: str, reason: str) -> None:
     _hold(adapter, A=1, B=2)
     _halt(adapter)
-    cmd = _cmd(1, strategy, Side.SELL, kind=IntentType.FORCE_FLAT)
+    cmd = _cmd(PLATFORM_EXIT_INTENT_ID_BASE, strategy, Side.SELL, kind=IntentType.FORCE_FLAT)
     cmd = dataclasses.replace(cmd, intent=dataclasses.replace(cmd.intent, reason=reason))
     assert _dispatch(adapter, cmd) is True
     assert adapter._call_api.await_args.kwargs["qty"] == 3

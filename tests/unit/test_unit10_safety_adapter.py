@@ -48,8 +48,8 @@ def _cmd(intent: OrderIntent | None = None, state: int = 0, **fields) -> OrderCo
     return OrderCommand(7, intent or _intent(), 2**62, state, **fields)
 
 
-def _guard(state: object = StormGuardState.NORMAL, exempt: bool = False) -> SimpleNamespace:
-    return SimpleNamespace(state=state, is_halt_exempt=lambda _strategy: exempt, backpressure_blocks=lambda _i: False)
+def _guard(state: object = StormGuardState.NORMAL) -> SimpleNamespace:
+    return SimpleNamespace(state=state, backpressure_blocks=lambda _i: False)
 
 
 def _run(adapter: OrderAdapter, cmd: OrderCommand, prepare_only: bool = True):
@@ -82,11 +82,6 @@ def test_an_unknown_or_halted_guard_refuses_whichever_side_reports_it(adapter, r
     adapter._storm_guard = _guard(live)
     assert _run(adapter, _cmd(state=stamped)) is DispatchOutcome.NOT_SENT
     assert refused.await_args.args[3] == reason
-
-
-def test_a_halt_exempt_strategy_passes_a_halt_that_is_stamped_or_live(adapter, refused) -> None:
-    adapter._storm_guard = _guard(StormGuardState.HALT, exempt=True)
-    assert _run(adapter, _cmd(state=3)) is True
 
 
 def _per_symbol_limit(adapter: OrderAdapter) -> None:
@@ -233,23 +228,22 @@ def test_an_order_may_still_go_at_its_deadline(adapter, monkeypatch, late_ns, al
 
 
 @pytest.mark.parametrize(
-    ("state", "exempt", "net", "allowed"),
+    ("state", "net", "allowed"),
     [
-        (0, False, 0, True),
-        (1, False, 0, True),
-        (2, False, 0, True),
-        (3, False, 0, False),
-        (3, True, 0, True),
-        (3, False, 1, True),
-        (4, False, 0, False),
-        (1.0, False, 0, False),
-        (True, False, 0, False),
-        (None, False, 0, False),
+        (0, 0, True),
+        (1, 0, True),
+        (2, 0, True),
+        (3, 0, False),
+        (3, 1, True),
+        (4, 0, False),
+        (1.0, 0, False),
+        (True, 0, False),
+        (None, 0, False),
     ],
 )
-def test_the_last_guard_reads_only_a_known_state(adapter, monkeypatch, state, exempt, net, allowed) -> None:
+def test_the_last_guard_reads_only_a_known_state(adapter, monkeypatch, state, net, allowed) -> None:
     adapter._admission = owner = object()
-    adapter._storm_guard = _guard(state, exempt)
+    adapter._storm_guard = _guard(state)
     monkeypatch.setattr(OrderAdapter, "_intent_reduces_position", lambda _self, _intent: net > 0)
     assert adapter._send_guard(_cmd(), owner) is allowed
 

@@ -37,7 +37,6 @@ def random_state(rng, wall, mono, bias):
     ctl[risk.K_PUBLISH_MONO] = pick(rng, [mono - 1000, mono + 5, -1, mono - 10**12], mono - 1000, bias)
     ctl[risk.K_PUBLISH_MAX_AGE] = pick(rng, [2**62, 10**9, 0], 2**62, bias)
     ctl[risk.K_SG_STATE] = pick(rng, [0, 1, 2, 3, -1, 4], 0, bias)
-    ctl[risk.K_HALT_EXEMPT] = pick(rng, [0, 1])
     ctl[risk.K_BP_THR_US] = pick(rng, [0, 1, 100], 0, bias)
     ctl[risk.K_BP_START_MONO] = pick(rng, [0, mono - 500, mono - 10**9, -5])
     ctl[risk.K_MAX_LOTS] = pick(rng, [0, 1, 2, 5, 10**9], 10**9, bias)
@@ -46,7 +45,7 @@ def random_state(rng, wall, mono, bias):
     ctl[risk.K_DL_VALID_UNTIL] = pick(rng, [2**62, wall - 1, wall + 1], 2**62, bias)
     ctl[risk.K_DL_BOUNDARY] = pick(rng, [2**62, boundary - risk.DAY_NS, boundary], 2**62, bias)
     ctl[risk.K_CONFIG_STATE] = pick(rng, [0, 1], 0, bias)
-    ctl[risk.K_EXEMPT_SYNC_FAULT] = pick(rng, [0, 1, 2], 0, bias)
+    ctl[risk.K_CONFLICT_SYNC_FAULT] = pick(rng, [0, 1], 0, bias)
     ctl[risk.K_POSITION_CONFLICT] = pick(rng, [0, 1], 0, bias)
     ctl[risk.K_REDUCE_ONLY] = pick(rng, [0, 1], 0, bias)
     ctl[risk.K_CLOSE_ACK] = pick(rng, [0, 5, 6])
@@ -247,12 +246,9 @@ def test_pending_aware_reduce_test_counts_same_side_pending_quantity(
     assert risk.reduces_with_pending(*args) is expected
 
 
-def test_post_approve_safety_lets_an_exempt_symbol_through_and_otherwise_needs_a_reducing_order(python_risk):
+def test_post_approve_safety_needs_a_reducing_order(python_risk):
     ctl, rk = risk.new_control(1)
     rk[0, risk.RK_NET] = 4
     assert bool(python_risk.p5_post_approve_safety(ctl, rk, 0, SELL, 4, 0, 0))
     assert not python_risk.p5_post_approve_safety(ctl, rk, 0, SELL, 5, 0, 0)
     assert not python_risk.p5_post_approve_safety(ctl, rk, 0, BUY, 1, 0, 0)
-    ctl[risk.K_HALT_EXEMPT] = 1
-    assert python_risk.p5_post_approve_safety(ctl, rk, 0, BUY, 1, 0, 0)
-    assert risk.p5_post_approve_safety(ctl, rk, 0, BUY, 1, 0, 0)

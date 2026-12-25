@@ -31,10 +31,9 @@ class _Service:
 
 
 class _Guard:
-    def __init__(self, state=StormGuardState.NORMAL, exempt=()) -> None:
+    def __init__(self, state=StormGuardState.NORMAL) -> None:
         self.state = state
         self.state_reason = "spread blew out"
-        self.exempt = set(exempt)
         self.updates: list[dict] = []
         self.halts: list[str] = []
         self.kill_holds: list[bool] = []
@@ -49,9 +48,6 @@ class _Guard:
 
     def set_kill_switch_hold(self, hold: bool) -> None:
         self.kill_holds.append(hold)
-
-    def is_halt_exempt(self, strategy_id: str) -> bool:
-        return strategy_id in self.exempt
 
     def set_session_active(self, active: bool) -> None:
         self.session_active.append(active)
@@ -817,12 +813,12 @@ class TestHaltDrain:
         assert (entry["log_level"], entry["strategy_id"]) == ("critical", "R47")
 
     @pytest.mark.asyncio
-    async def test_a_halt_exempt_envelope_survives_and_the_rest_is_drained(self, build, monkeypatch):
-        keep = SimpleNamespace(kind="exempt")
+    async def test_a_closing_envelope_survives_and_the_rest_is_drained(self, build, monkeypatch):
+        keep = SimpleNamespace(kind="force_flat")
         drop = SimpleNamespace(kind="new")
         drained: list = []
         queue = _ScriptedQueue()
-        kinds = {id(keep): ("R47_EXEMPT", IntentType.NEW), id(drop): ("R47", IntentType.NEW)}
+        kinds = {id(keep): ("R47", IntentType.FORCE_FLAT), id(drop): ("R47", IntentType.NEW)}
         channel = SimpleNamespace(
             qsize=lambda: 0,
             drain_nowait=lambda: [keep, drop],
@@ -830,7 +826,7 @@ class TestHaltDrain:
             envelope_strategy_id=lambda e: kinds[id(e)][0],
             _queue=queue,
         )
-        system = build(storm_guard=_Guard(state=StormGuardState.HALT, exempt={"R47_EXEMPT"}), intent_channel=channel)
+        system = build(storm_guard=_Guard(state=StormGuardState.HALT), intent_channel=channel)
         system._release_halt_drained = drained.append
 
         await _ticks(system, monkeypatch)

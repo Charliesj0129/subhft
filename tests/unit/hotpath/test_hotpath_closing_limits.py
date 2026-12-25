@@ -292,9 +292,8 @@ def test_the_new_reason_codes_carry_the_text_the_python_path_refuses_with():
     assert len(words) == len(set(words)) and max(words) < hr.K_WIDTH
 
 
-@pytest.mark.parametrize("exempt", [False, True])
 @pytest.mark.parametrize("source", ["sample", "reconciliation_hold"])
-def test_a_conflict_stops_new_orders_before_any_halt_is_latched_and_without_a_publish(world, source, exempt):
+def test_a_conflict_stops_new_orders_before_any_halt_is_latched_and_without_a_publish(world, source):
     def conflict(active: bool) -> None:
         if source == "sample":
             world.guard.set_position_conflict(source, active)
@@ -302,8 +301,6 @@ def test_a_conflict_stops_new_orders_before_any_halt_is_latched_and_without_a_pu
             world.guard.set_reconciliation_hold(active)
 
     world.hold(a=1)
-    if exempt:
-        world.guard.grant_halt_exemption(A)
     world.beat()
     assert world.decide(SELL) == hr.R_OK
     conflict(True)
@@ -425,12 +422,12 @@ def test_a_conflict_sink_that_fails_rejects_new_until_the_next_good_cycle(world,
         world.guard.set_position_conflict("sample", True)
         assert world.guard.position_conflict is True
         assert word(world, hr.K_POSITION_CONFLICT) == 0
-        assert word(world, hr.K_EXEMPT_SYNC_FAULT) == hr.SYNC_FAULT_CONFLICT
+        assert word(world, hr.K_CONFLICT_SYNC_FAULT) == 1
         assert world.decide(SELL) == hr.R_CONFLICT_SYNC
         world.pub.publish()
         assert world.decide(SELL) == hr.R_CONFLICT_SYNC, "a cycle that failed proves nothing"
     world.beat()
-    assert word(world, hr.K_EXEMPT_SYNC_FAULT) == 0
+    assert word(world, hr.K_CONFLICT_SYNC_FAULT) == 0
     assert world.decide(SELL) == hr.R_POSITION_CONFLICT
     world.guard.set_position_conflict("sample", False)
     assert world.decide(SELL) == hr.R_OK
@@ -458,9 +455,7 @@ def test_a_broken_sink_neither_undoes_the_conflict_nor_hides_it_from_the_others(
 
 
 def test_a_publisher_refuses_a_stormguard_without_a_conflict_sink(world):
-    world.engine.storm_guard = SimpleNamespace(
-        broker_silence_ns=lambda: 0, set_state_sink=lambda _s: None, set_halt_exempt_sink=lambda _s: None
-    )
+    world.engine.storm_guard = SimpleNamespace(broker_silence_ns=lambda: 0, set_state_sink=lambda _s: None)
     with pytest.raises(UnsupportedRiskConfigError, match="position-conflict sink"):
         RiskPublisher(world.hp, world.engine, A)
 
@@ -531,7 +526,7 @@ async def test_reduce_only_refuses_the_side_that_opens_or_adds(world, lots):
 
 
 @pytest.mark.asyncio
-async def test_halt_holds_a_close_to_the_account_unless_the_strategy_is_exempt(world):
+async def test_halt_holds_a_close_to_the_account(world):
     world.hold(a=2, b=-1)
     world.start()
     world.guard.trigger_halt("test")
@@ -540,12 +535,9 @@ async def test_halt_holds_a_close_to_the_account_unless_the_strategy_is_exempt(w
     assert world.decide(SELL, 2) == hr.R_CLOSE_LIMIT
     assert world.emit(SELL) == hr.R_OK
     assert world.emit(SELL) == hr.R_CLOSE_LIMIT
-    world.guard.grant_halt_exemption(A)
-    world.beat()
-    assert world.decide(SELL, 2) == hr.R_OK
     world.degrade.reduce_only_active = True
     await world.publish()
-    assert world.decide(SELL, 2) == hr.R_REDUCE_ONLY, "platform reduce-only knows no exemption"
+    assert world.decide(SELL, 2) == hr.R_REDUCE_ONLY
 
 
 @pytest.mark.asyncio

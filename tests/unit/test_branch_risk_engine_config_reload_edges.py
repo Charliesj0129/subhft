@@ -41,9 +41,6 @@ class _BareGuard:
     def validate(self, intent):
         return True, "OK"
 
-    def is_halt_exempt(self, strategy_id):
-        return False
-
 
 class _LegacyValidator:
     reload = None
