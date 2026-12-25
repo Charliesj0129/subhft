@@ -369,17 +369,19 @@ async def test_a_paper_position_does_not_keep_a_conflict_that_is_over(guard: Sto
     assert (guard.position_conflict, guard.reconciliation_hold) == (False, False)
 
 
-def test_a_damaged_latch_can_be_replaced_then_reviewed_but_not_ended(capsys) -> None:
+@pytest.mark.parametrize("damaged", ['{"actor": "eng', "{}", "[]", '{"latch": "reconciliation_mismatch"}'])
+def test_a_damaged_latch_can_be_replaced_then_reviewed_but_not_ended(capsys, damaged: str) -> None:
     manual_latches.activate(NAME, "books differ", actor="engine")
     path = manual_latches.latch_dir() / f"{NAME}.json"
-    path.write_text(path.read_text()[:20])
+    path.write_text(damaged)
+    listed = manual_latches.tokens()[NAME]
     with pytest.raises(SystemExit):
-        _risk.cmd_risk_rearm(SimpleNamespace(latch=NAME, token="unreadable", reason=" ", adopt_broker=False))
-    _risk.cmd_risk_rearm(SimpleNamespace(latch=NAME, token="unreadable", reason="disk was full", adopt_broker=True))
+        _risk.cmd_risk_rearm(SimpleNamespace(latch=NAME, token=listed, reason=" ", adopt_broker=False))
+    _risk.cmd_risk_rearm(SimpleNamespace(latch=NAME, token=listed, reason="disk was full", adopt_broker=True))
     assert "still holds HALT" in capsys.readouterr().out
     assert manual_latches.confirmation(NAME) is None
     token = manual_latches.tokens()[NAME]
-    assert token != "unreadable"
+    assert token != listed
     assert manual_latches.replace_damaged(NAME, reason="again", actor="cli:op") is False
     assert manual_latches.confirm(NAME, token=token, reason="reviewed", actor="cli:op")
     entry = json.loads((manual_latches.latch_dir() / manual_latches.AUDIT_FILE).read_text().splitlines()[0])

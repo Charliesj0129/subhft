@@ -5,7 +5,6 @@ import sys
 
 from structlog import get_logger
 
-from hft_platform.ops import release_audit
 from hft_platform.risk import halt_causes, kill_switch, manual_latches
 
 logger = get_logger(__name__)
@@ -141,7 +140,7 @@ def cmd_risk_rearm(args):
     if args.latch not in manual_latches.LATCH_NAMES:
         _confirm_cause(args)
         return
-    if args.token == release_audit.UNREADABLE_TOKEN and _replace_damaged(args):
+    if manual_latches.tokens().get(args.latch) == args.token and _replace_damaged(args):
         return
     if args.latch == manual_latches.RECONCILIATION_MISMATCH:
         _confirm_mismatch(args)

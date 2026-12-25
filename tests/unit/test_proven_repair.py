@@ -34,7 +34,9 @@ from hft_platform.execution.proven_repair import ProvenRepair, Unproven, owner_o
 from hft_platform.execution.router import ExecutionRouter
 from hft_platform.execution.startup_recon import StartupPositionVerifier
 from hft_platform.risk import manual_latches
+from hft_platform.risk.engine import RiskEngine
 from hft_platform.risk.storm_guard import StormGuard
+from hft_platform.risk.validators import DailyLossLimitValidator
 from tests.unit.test_auto_recovery import FakeBroker, FakeTime, _coordinator, approve_broker_book
 
 SEC = 1_000_000_000
@@ -887,3 +889,14 @@ async def test_only_a_loss_from_before_the_day_roll_counts_in_todays_limit(
     before = world.loss.total
     assert (await world.restart()).armed
     assert (world.loss.total != before) is counted
+
+
+def test_the_daily_loss_boundary_does_not_wait_for_the_validators_own_reset() -> None:
+    validator = object.__new__(DailyLossLimitValidator)
+    validator.export_state = lambda: {"boundary_ns": 5}
+    validator._current_boundary_ns = lambda: 9
+    engine = object.__new__(RiskEngine)
+    engine.validators = [validator]
+    assert engine.daily_loss_boundary_ns() == 9
+    engine.validators = []
+    assert engine.daily_loss_boundary_ns() == 0

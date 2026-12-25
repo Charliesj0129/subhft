@@ -1434,7 +1434,7 @@ class RiskEngine:
         """Start of the trading day the daily loss counts; 0 without that validator."""
         for v in self.validators:
             if isinstance(v, DailyLossLimitValidator):
-                return int(v.export_state()["boundary_ns"])
+                return max(int(v.export_state()["boundary_ns"]), v._current_boundary_ns())
         return 0
 
     def update_unrealized_pnl(self, unrealized_scaled: int, *, complete: bool = False) -> None:

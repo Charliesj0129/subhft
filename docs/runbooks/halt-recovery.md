@@ -353,8 +353,8 @@ engine still waits for clean reconciliations. `--adopt-broker` also approves
 replacing the platform's positions with the broker's; compare both books first.
 An approval covers the books `hft risk latches` lists under the latch, and one adoption. If either
 book changed since, nothing is replaced: the latch gets the new books and a new token, and needs a
-new review. A latch whose token is `unreadable` has a damaged record; `rearm` with that token
-replaces the record without releasing it, then run `hft risk latches` and rearm with the new token.
+new review. When the latch's own record is damaged, `rearm` with the listed token (often
+`unreadable`) replaces the record without releasing it, then run `hft risk latches` and rearm with the new token.
 Correcting the books does not resume trading by itself: any other open cause
 still holds HALT.
 
