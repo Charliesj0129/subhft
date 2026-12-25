@@ -59,6 +59,9 @@ The same commands before and after. "Characters" is what lands in the context.
 Runs the unit tests that import what the branch changed, or `FILES="..."`. An earlier study measured the import match at 89%
 of the test files that proved a change (25 tasks), so it does not replace the whole suite.
 
+When tests fail, `scripts/base_failures.py` runs the failing ones again in a temporary clone of the branch point and marks those
+that fail there for the same reason. Before, 6 of 11 sampled runs stashed their own work or unpacked the old tree to find that out.
+
 ### 5. Summaries by default (`scripts/brief.py`)
 
 - **Now:** `test-file`, `test-node`, `test-changed`, `test`, `lint`, `format-check`, `typecheck`, `discipline` and the new `make diff` print a summary and the path of the whole output in `.runtime/brief/` (last 100 kept).
@@ -72,6 +75,14 @@ of the test files that proved a change (25 tasks), so it does not replace the wh
 - **Now:** a mypy daemon per checkout reports each new error once, also in the files that use the edited one. Renaming `PriceCodec` showed all 8 users in 1.1 s.
 - **Cost:** about 600 MB per checkout while it runs; it stops after 10 idle minutes.
 - **Undo:** remove the `type_feedback` entry from `.claude/settings.json`.
+
+### 7. The same feedback after a shell command (`.claude/hooks/bash_feedback.py`)
+
+- **Was:** the discipline, comment and type feedback ran after Edit and Write only. In 11 of 11 sampled runs (Opus 5.6, low effort) every file was written with a shell command, so none of it ever ran.
+- **Now:** after each shell command, the Python files whose time or size moved get that feedback. A new unit test or research tool is also checked against its registry.
+  The first platform edit of a session also names `make test-changed`, which 1 of 14 sampled runs had found.
+- **Cost:** 0.1 s when nothing changed; about 15 s for the first platform edit (mypy daemon start), 3.5 s when a new test file changed.
+- **Undo:** remove the `bash_feedback` entry from `.claude/settings.json`.
 
 ### 7. Smaller start (`.claude/context-diet.json`, `scripts/local_settings.py`)
 

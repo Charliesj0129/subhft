@@ -420,3 +420,29 @@ def test_pr_ready_alert_rules_runs_promtool_when_a_docker_daemon_answers(tmp_pat
         ["check", "rules"],
         ["test", "rules"],
     ]
+
+
+def test_make_check_reaches_every_blocking_gate_of_the_ci_lint_job():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    lint = workflow["jobs"]["lint"]
+    blocking = [step for step in lint["steps"] if not step.get("continue-on-error")]
+    invocations, problems = parity.ci_invocations({"jobs": {"lint": {**lint, "steps": blocking}}})
+    reached = parity.closure(parity.parse_makefile((ROOT / "Makefile").read_text(encoding="utf-8")), "check").targets
+    too_slow_while_working = {"test-collection-check"}
+    assert problems == []
+    assert {call.target for call in invocations} - reached == too_slow_while_working
+
+
+def test_make_recipes_run_only_tools_pinned_in_the_lock_file():
+    recipes = [line for line in (ROOT / "Makefile").read_text(encoding="utf-8").splitlines() if line.startswith("\t")]
+    assert [line.strip() for line in recipes if re.search(r"\buvx\b|\buv tool (run|install)\b", line)] == []
+
+
+@pytest.mark.skipif(not HAS_MAKE, reason="needs make")
+def test_conflict_marker_check_rejects_a_marker_and_accepts_clean_files(tmp_path):
+    for name in ("src", "tests", "docs"):
+        (tmp_path / name).mkdir()
+    command = ["make", "-f", str(ROOT / "Makefile"), "conflict-marker-check"]
+    assert subprocess.run(command, cwd=tmp_path, capture_output=True).returncode == 0
+    (tmp_path / "docs/a.md").write_text("<" * 7 + " HEAD\n")
+    assert subprocess.run(command, cwd=tmp_path, capture_output=True).returncode == 2

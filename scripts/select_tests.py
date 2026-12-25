@@ -18,6 +18,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 PACKAGE = "hft_platform"
+DEFAULT_BASE = "origin/main"
 
 
 def module_name(path: Path) -> str:
@@ -57,7 +58,15 @@ def _git(*args: str) -> list[str]:
     return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.splitlines()
 
 
+def _exists(ref: str) -> bool:
+    return not subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], capture_output=True).returncode
+
+
 def changed_files(base: str) -> list[str]:
+    """A clone without origin/main has no branch point to compare with, so there only uncommitted changes count."""
+    if base == DEFAULT_BASE and not _exists(base):
+        print(f"no {base} in this clone: only uncommitted changes are selected", file=sys.stderr)
+        base = "HEAD"
     start = _git("merge-base", base, "HEAD")[0]
     return sorted({*_git("diff", "--name-only", start), *_git("ls-files", "--others", "--exclude-standard")})
 
@@ -65,7 +74,7 @@ def changed_files(base: str) -> list[str]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("files", nargs="*", help="changed files; default: ask git")
-    parser.add_argument("--base", default="origin/main")
+    parser.add_argument("--base", default=DEFAULT_BASE)
     args = parser.parse_args(argv)
     try:
         files = args.files or changed_files(args.base)

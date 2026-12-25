@@ -64,11 +64,15 @@ coverage-html: ## Generate HTML coverage report
 # Code Quality
 # ============================================================================
 
+.PHONY: conflict-marker-check
+conflict-marker-check: ## Refuse unresolved merge conflict markers in source, tests and docs
+	@! grep -rnE '^<<<<<<< |^=======$$|^>>>>>>> ' src tests docs --include='*.py' --include='*.md' --include='*.yaml' --include='*.yml' --include='*.toml'
+
 arch-gate: ## Run architecture conformance gate
 	$(PY) scripts/arch_conformance_gate.py
 
 dependency-boundary: ## Enforce import-layer and protected-module contracts
-	env PYTHONPATH=src uv tool run --from import-linter lint-imports --config $(CURDIR)/.importlinter
+	env PYTHONPATH=src uv run lint-imports --config $(CURDIR)/.importlinter
 
 test-assertion-check: ## Check test functions have assertions
 	$(PY) scripts/check_test_assertions.py --max-advisory 10
@@ -86,10 +90,10 @@ test-file: ## Run one test file without repository-wide coverage gate
 	@$(BRIEF) uv run pytest --no-cov $(FILE) -q
 
 .PHONY: test-changed
-test-changed: ## Run the unit tests that import what this branch changed: make test-changed [FILES="src/hft_platform/x.py"]
+test-changed: ## Run the unit tests that import what this branch changed and mark failures that are not yours: make test-changed [FILES="src/hft_platform/x.py"]
 	@tests=$$($(PY) scripts/select_tests.py $(FILES)) || exit $$?; \
 	test -n "$$tests" || { echo "no unit test imports the changed files"; exit 0; }; \
-	$(BRIEF) uv run pytest --no-cov -q --tb=short -n 8 --dist worksteal $$tests
+	$(BRIEF) $(PY) scripts/base_failures.py -- python -m pytest --no-cov -q --tb=short -n 8 --dist worksteal $$tests
 
 test-node: ## Run one pytest node without repository-wide coverage gate
 	@test -n "$(NODE)" || (echo "Usage: make test-node NODE=tests/unit/test_x.py::test_y" && exit 1)
@@ -249,7 +253,7 @@ git-bundle-backup: ## Verified git bundle backup to DEST (existing dir OUTSIDE t
 merge-train: ## One merge-train pass (gh REST, not a CI gate): update the first behind auto-merge PR; REPO=OWNER/NAME, DRY_RUN=1 reports only
 	$(PY) scripts/ops/merge_train.py $(if $(REPO),--repo $(REPO)) $(if $(DRY_RUN),--dry-run)
 
-check: lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check ## Run all code quality checks
+check: conflict-marker-check format-check lint typecheck discipline discipline-hft float-gate arch-gate dependency-boundary env-vars-guard latency-audit research-audit-strict test-hygiene-check harness-check ratchet-baselines-check ## Run all code quality checks: every blocking static gate of CI's lint job except the slow test-collection-check
 
 # ============================================================================
 # Benchmarks
@@ -341,7 +345,7 @@ clean-all: clean ## Clean everything
 # CI Simulation
 # ============================================================================
 
-ci: format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check bandit coverage ## Run full CI pipeline locally
+ci: conflict-marker-check format-check lint typecheck discipline float-gate dependency-boundary test-hygiene-check harness-check ratchet-baselines-check bandit coverage ## Run full CI pipeline locally
 	$(MAKE) coverage-domain
 
 .PHONY: test-unit-ci coverage-branch-gate coverage-domain coverage-markdown test-integration-ci test-clickhouse-writer-smoke

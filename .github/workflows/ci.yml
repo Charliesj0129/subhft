@@ -109,13 +109,7 @@ jobs:
           fi
 
       - name: Detect conflict markers (AWG-03)
-        run: |
-          CONFLICTS=$(grep -rnE '^<<<<<<< |^=======$|^>>>>>>> ' src/ tests/ docs/ --include='*.py' --include='*.md' --include='*.yaml' --include='*.yml' --include='*.toml' || true)
-          if [ -n "$CONFLICTS" ]; then
-            echo "::error::Conflict markers found in tracked files — resolve before merge:"
-            echo "$CONFLICTS"
-            exit 1
-          fi
+        run: make conflict-marker-check
 
       - name: Detect worktree artifacts
         run: |
@@ -184,10 +178,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a  # v4
-        with:
-          version: "latest"
+      - uses: ./.github/actions/setup-python-uv
 
       - name: Enforce import contracts
         run: make dependency-boundary

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import stat
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -29,9 +30,12 @@ def test_dlq_write_calls_fsync(tmp_path):
 
     synced = []
     real_fsync = os.fsync
+    writer = threading.get_ident()
 
     def record_fsync(fd):
-        synced.append(os.fstat(fd).st_mode)
+        """The patch is process-wide: a thread left by another test may sync its own file meanwhile."""
+        if threading.get_ident() == writer:
+            synced.append(os.fstat(fd).st_mode)
         real_fsync(fd)
 
     with patch("os.fsync", side_effect=record_fsync):
