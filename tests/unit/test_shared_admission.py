@@ -279,7 +279,7 @@ def test_dlq_replay_keeps_own_reservation_and_releases_on_rejection(tmp_path):
     assert shared.admit(stale) == (False, adm.R_PENDING_LIMIT)
     shared.release(cmd)
     assert shared.admit(stale)[0]
-    engine._order_dlq.append((stale, 0))
+    engine._order_dlq.append((stale, time.monotonic_ns() - engine._dlq_ttl_ns - 1))
     engine._drain_order_dlq()
     assert not shared.reserved(stale.cmd_id)
     assert feedback.get_nowait().reason_code == "dlq_ttl_expired"
