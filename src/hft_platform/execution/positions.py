@@ -1,6 +1,7 @@
 import dataclasses
 import os
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from operator import attrgetter
 from typing import Any, Dict
@@ -9,6 +10,7 @@ from structlog import get_logger
 
 from hft_platform.contracts.execution import FillEvent, PositionDelta, Side
 from hft_platform.core.pricing import PriceCodec, SymbolMetadataPriceScaleProvider
+from hft_platform.execution.fill_identity import APPLIED_FILLS_MAX, AppliedFills, fill_digest
 from hft_platform.feed_adapter.normalizer import SymbolMetadata
 from hft_platform.observability.metrics import MetricsRegistry
 
@@ -152,6 +154,8 @@ class PositionStore:
         "_evicted_realized_pnl_scaled",
         "_recovery_positions",
         "_recovery_broker_alias",
+        "_applied_fills",
+        "_applied_cut_ns",
         "__dict__",  # needed for test monkey-patching
     )
 
@@ -176,6 +180,8 @@ class PositionStore:
         # Recovery positions from crash recovery (keyed by "account:symbol")
         self._recovery_positions: Dict[str, Dict[str, Any]] = {}
         self._recovery_broker_alias = ""
+        self._applied_fills: OrderedDict[str, int] = OrderedDict()
+        self._applied_cut_ns: int | None = None
         # Portfolio-level tracking (exported drawdown gauge, checkpoint aggregates)
         self._peak_equity_scaled: int = 0  # High watermark of total realized PnL
         #: TAIFEX trading date the high-watermark above belongs to. Empty
@@ -493,6 +499,7 @@ class PositionStore:
             rkey = f"{account_id}:{strategy_id}:{symbol}"
         else:
             rkey = f"{account_id}:{symbol}"
+        self._applied_cut_ns = None
         self._recovery_positions[rkey] = {
             "account_id": account_id,
             "strategy_id": strategy_id,
@@ -562,6 +569,7 @@ class PositionStore:
         # Merge recovery and apply the fill under the same lock.
         with self._fill_lock:
             self._fill_generation += 1
+            cut_ns, self._applied_cut_ns = self._applied_cut_ns, None
             # Merge recovery position on first fill for this key.
 
             # Only a key with no live position takes one: seeding never runs on
@@ -573,7 +581,44 @@ class PositionStore:
                 self._seed_from_recovery(key, fill, recovery)
 
             delta = self._on_fill_python(fill, key)
+            self._note_applied_locked(fill, cut_ns)
             return delta
+
+    def _note_applied_locked(self, fill: FillEvent, cut_ns: int | None) -> None:
+        """List *fill* as contained in the book and put the cut back; caller holds the fill lock.
+
+        ``on_fill`` withdraws the cut before it touches the book, so an application that
+        raised half way leaves a book that vouches for nothing. So does a deal applied twice.
+        """
+        digest = fill_digest(fill)
+        if digest in self._applied_fills:
+            return
+        self._applied_fills[digest] = fill.match_ts_ns
+        if len(self._applied_fills) > APPLIED_FILLS_MAX:
+            _, evicted_ns = self._applied_fills.popitem(last=False)
+            cut_ns = None if cut_ns is None else max(cut_ns, evicted_ns)
+        self._applied_cut_ns = cut_ns
+
+    def _applied_fill_log_locked(self) -> AppliedFills | None:
+        if self._applied_cut_ns is None:
+            return None
+        return AppliedFills(self._applied_cut_ns, dict(self._applied_fills))
+
+    def applied_fill_log(self) -> AppliedFills | None:
+        """Which deals the book contains, or None when something other than fills changed it."""
+        with self._fill_lock:
+            return self._applied_fill_log_locked()
+
+    def begin_applied_fill_log(self, cut_ns: int) -> None:
+        """Vouch for the book from *cut_ns* on, when it has just been shown equal to the broker's."""
+        with self._fill_lock:
+            if self._applied_cut_ns is None:
+                self._applied_cut_ns = cut_ns
+
+    def _restore_applied_fills_locked(self, log: AppliedFills) -> None:
+        """Take over the checkpoint's list with its book; caller holds the fill lock."""
+        self._applied_fills = OrderedDict(log.fills)
+        self._applied_cut_ns = log.cut_ns
 
     def realized_before_fill(self, fill: FillEvent) -> int:
         """Gross realized PnL *fill*'s position carries before the fill is applied.
@@ -785,8 +830,16 @@ class PositionStore:
     def snapshot_checkpoint_state(self) -> tuple[dict, dict, int, int]:
         """Copy positions and portfolio aggregates at the same fill boundary."""
         with self._fill_lock:
-            positions, recovery = self._snapshot_positions_with_recovery_locked()
-            return positions, recovery, self._peak_equity_scaled, self._total_realized_pnl_scaled
+            return self._checkpoint_state_locked()
+
+    def _checkpoint_state_locked(self) -> tuple[dict, dict, int, int]:
+        positions, recovery = self._snapshot_positions_with_recovery_locked()
+        return positions, recovery, self._peak_equity_scaled, self._total_realized_pnl_scaled
+
+    def snapshot_for_checkpoint(self) -> tuple[tuple[dict, dict, int, int], AppliedFills | None]:
+        """``snapshot_checkpoint_state`` and the list of deals that very book contains."""
+        with self._fill_lock:
+            return self._checkpoint_state_locked(), self._applied_fill_log_locked()
 
     @property
     def fill_generation(self) -> int:
@@ -851,6 +904,8 @@ class PositionStore:
             count = len(self.positions)
             self.positions.clear()
             self._recovery_positions.clear()
+            self._applied_fills.clear()
+            self._applied_cut_ns = None
             self._peak_equity_scaled = 0
             self._total_realized_pnl_scaled = 0
             self._evicted_realized_pnl_scaled = 0
@@ -897,6 +952,8 @@ class PositionStore:
                 self._evicted_realized_pnl_scaled += self.positions[k].realized_pnl_scaled
                 del self.positions[k]
             rkeys_to_remove = [rk for rk, rd in self._recovery_positions.items() if _recovery_matches(rd)]
+            if keys_to_remove or rkeys_to_remove:
+                self._applied_cut_ns = None
             for rk in rkeys_to_remove:
                 # Bank it, exactly as the live-position branch above does. A
                 # recovery entry's realized PnL counts toward the portfolio total

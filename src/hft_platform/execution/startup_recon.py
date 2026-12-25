@@ -19,6 +19,7 @@ from hft_platform.contracts.ref import FutureRef, parse_display
 from hft_platform.core import timebase
 from hft_platform.core.market_calendar import get_calendar, taifex_delivery_cutoff, taifex_third_wednesday
 from hft_platform.core.symbol_classifier import is_futures_symbol
+from hft_platform.execution.checkpoint import checkpoint_applied_fills
 from hft_platform.execution.positions import PositionStore
 from hft_platform.execution.reconciliation import (
     PositionDiscrepancy,
@@ -404,7 +405,24 @@ class StartupPositionVerifier:
                     _set_recon_status(3)
                     result = RecoveryResult(source="empty", halted=True)
                 self._rebank_unaccounted_realized_pnl()
+                self._restore_applied_fills(ckpt_data, result)
         return result
+
+    def _restore_applied_fills(self, ckpt_data: Dict[str, Any] | None, result: RecoveryResult) -> None:
+        """Take over the checkpoint's list of contained deals when the book restored is the checkpoint's own.
+
+        Not for a checkpoint of an unproven account, nor when recovery corrected a quantity
+        or restored nothing: the list would then describe another book. Caller holds the fill lock.
+        """
+
+        if ckpt_data is None:
+            return
+        log = checkpoint_applied_fills(ckpt_data)
+        own = bool(self.identity) and isinstance(ckpt_data.get("identity"), dict)
+        kept = all(m.get("action") in ("kept_local_conflict", "dropped_settled") for m in result.mismatches)
+        restored = result.source == "checkpoint_only" or (result.source == "dual" and not result.halted)
+        if log is not None and own and kept and restored:
+            self.store._restore_applied_fills_locked(log)
 
     def _no_local_book(self, ckpt_unproven: bool, broker_map: Dict[str, int]) -> bool:
         """True when the broker's positions would be taken with no platform record to check them against.
@@ -790,7 +808,12 @@ class StartupPositionVerifier:
         if external:
             self._apply_broker_truth(entries, broker_qty, account_id, merged, symbol=symbol)
         else:
-            merged.update({key: dict(data) for key, data in entries if data.get("net_qty", 0)})
+            for key, data in entries:
+                ckpt_acct, ckpt_strat, _sym = self._parse_composite_key(key)
+                history = ckpt_strat and (data.get("realized_pnl_scaled", 0) or data.get("fees_scaled", 0))
+                if data.get("net_qty", 0) or history:
+                    owner = {"account_id": ckpt_acct or account_id, "strategy_id": ckpt_strat}
+                    merged[key] = {**owner, **data}
         return True
 
     def _apply_broker_truth(

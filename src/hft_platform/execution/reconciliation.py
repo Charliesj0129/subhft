@@ -5,6 +5,7 @@ import operator
 import os
 import random
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
@@ -233,6 +234,7 @@ class ReconciliationService:
         self._consecutive_failures: int = 0
         self._halt_triggered: bool = False
         self._mismatch_halted: bool = False
+        self.boot_recovery_undecided: Callable[[], bool] = lambda: False
         self._answered_mono_ns: int = 0
         self._not_comparable_only: bool = False
         self._unwritten_latch: tuple[str, dict[str, Any]] | None = None
@@ -877,7 +879,10 @@ class ReconciliationService:
                             streak=self._critical_drift_streak,
                             symbols=[d.symbol for d in critical],
                         )
-                    elif self._critical_drift_streak >= self._critical_drift_debounce:
+                    elif (
+                        self._critical_drift_streak >= self._critical_drift_debounce
+                        and not self.boot_recovery_undecided()
+                    ):
                         self._halt_triggered = self._mismatch_halted = True
                         await self._trigger_halt(critical)
                     else:

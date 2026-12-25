@@ -1,16 +1,19 @@
 """Automatic restart recovery: boot in HALT, clear the broker book, check the positions, rearm.
 
 Owner decision (ROADMAP P0, 2026-12-25): a restart needs no human while the restored
-positions equal the broker's. When they differ the platform's are kept, only cancels are
-sent, and a person decides (``position_conflict`` below). Every boot runs::
+positions equal the broker's, or differ by exactly the fills the broker's own deal records
+prove a crash lost. Any other difference keeps the platform's, sends only cancels, and a
+person decides (``position_conflict`` below). Every boot runs::
 
     engage()            StormGuard HALT + boot-recovery hold (NEW blocked, cancels allowed)
     run_attempt()       list working orders -> cancel each once
                         -> poll (open orders, positions) until two consecutive
                            identical snapshots with no working order span at
                            least the quiescence window
-                        -> compare PositionStore with the broker positions; replace it
-                           only when an operator approved that
+                        -> compare PositionStore with the broker positions; when they
+                           differ, apply the fills the broker's deal records prove
+                           missing (``proven_repair``); replace the store only when
+                           an operator approved that
                         -> confirm: one more snapshot equal to the last, store
                            equal to broker, no fill applied meanwhile
                         -> release the hold (HALT de-escalates via StormGuard.update)
@@ -28,10 +31,11 @@ Fail-closed refusals:
 * ``open_orders_unsupported``: the client class defines no
   ``list_open_orders`` (a client without one; both Fubon clients define it).
   Working orders cannot be enumerated, so the hold stays.
-* ``position_conflict``: the platform's positions and the broker's differ and no
-  operator has approved adopting the broker's. A fill still on its way settles this by
-  itself on a later attempt; after ``CONFLICT_ATTEMPTS`` in a row the
-  ``reconciliation_mismatch`` latch is written, with both books in it, and
+* ``position_conflict``: the platform's positions and the broker's differ, the broker's
+  deals do not prove why (the detail says what is missing), and no operator has approved
+  adopting the broker's. A fill still on its way settles this by itself on a later
+  attempt; after ``CONFLICT_ATTEMPTS`` in a row the ``reconciliation_mismatch`` latch is
+  written, with both books in it, and
   ``hft risk rearm reconciliation_mismatch --adopt-broker`` is the way to approve.
 * ``broker_query_failed``: any listing or position query error, ``None``
   positions, or a recorded ``last_positions_error``.
@@ -62,6 +66,8 @@ from structlog import get_logger
 
 from hft_platform.contracts.constants import MANUAL_STRATEGY_ID
 from hft_platform.contracts.execution import require_open_orders
+from hft_platform.core import timebase
+from hft_platform.execution.proven_repair import ProvenRepair
 from hft_platform.execution.reconciliation import (
     ReconciliationService,
     _extract_positions_error,
@@ -214,7 +220,7 @@ def _get_or_create(kind: type, name: str, doc: str, labelnames: tuple[str, ...] 
 class AutoRecoveryMetrics:
     """The alert surface of automatic restart recovery; every labelled child is born at 0."""
 
-    __slots__ = ("state", "boot_hold", "consecutive_failures", "attempts", "cancels", "last_cancels")
+    __slots__ = ("state", "boot_hold", "consecutive_failures", "attempts", "cancels", "last_cancels", "repaired")
 
     def __init__(self) -> None:
         self.state = _get_or_create(
@@ -234,6 +240,9 @@ class AutoRecoveryMetrics:
         )
         self.last_cancels = _get_or_create(
             Gauge, "auto_recovery_last_attempt_cancels", "Cancels issued by the most recent attempt"
+        )
+        self.repaired = _get_or_create(
+            Counter, "auto_recovery_repaired_fills", "Lost fills applied from the broker's deal records at restart"
         )
         for result in RESULTS:
             self.attempts.labels(result=result)
@@ -339,6 +348,7 @@ class AutoRecoveryCoordinator:
         exec_backlog: Callable[[], int] | None = None,
         strategies: Callable[[], Iterable[Any]] | None = None,
         on_armed: Callable[[], None] | None = None,
+        repair: ProvenRepair | None = None,
         sleep: Callable[[float], Any] = asyncio.sleep,
         clock_ns: Callable[[], int] = time.monotonic_ns,
         run_blocking: Callable[..., Any] = asyncio.to_thread,
@@ -352,6 +362,8 @@ class AutoRecoveryCoordinator:
         self._exec_backlog = exec_backlog
         self._strategies = strategies
         self._on_armed = on_armed
+        self._repair = repair
+        self._book_read_ns = 0
         self._hotpath: Any = None
         self._sleep = sleep
         self._clock_ns = clock_ns
@@ -361,6 +373,7 @@ class AutoRecoveryCoordinator:
         self.consecutive_failures = 0
         self.armed = False
         self._conflicts = 0
+        self.first_verdict_pending = True
         self._stopped = False
         self._running = False
         self._escalation_task: asyncio.Task[AttemptResult] | None = None
@@ -411,6 +424,7 @@ class AutoRecoveryCoordinator:
             return False
         self._running = True
         self.armed = False
+        self._repair = None
         self.consecutive_failures = 0
         self.engage(reason)
         task = loop.create_task(self.run(), name="auto_recovery_escalation")
@@ -476,7 +490,9 @@ class AutoRecoveryCoordinator:
         if self._backlog() > 0:
             return self._fail(RESULT_EXEC_BACKLOG, f"raw_exec backlog {self._backlog()}", cancels)
         if self.positions_comparable and self.local_position_map() != final.position_map():
-            refused = await self._refuse_unapproved_conflict(final)
+            self._guard.set_position_conflict("boot", True)
+            unproven = await self._repair_from_deals(final)
+            refused = await self._refuse_unapproved_conflict(final, unproven) if unproven else ""
             if refused:
                 return self._fail(RESULT_POSITION_CONFLICT, refused, cancels)
         self._conflicts = 0
@@ -496,13 +512,37 @@ class AutoRecoveryCoordinator:
 
         return await self._prepare_and_arm(lister, confirm, generation, cancels, corrections)
 
-    async def _refuse_unapproved_conflict(self, final: BrokerSnapshot) -> str:
+    async def _repair_from_deals(self, final: BrokerSnapshot) -> str:
+        """Empty when the broker's deals proved the difference and it is gone, else why not.
+
+        Boot only: a running system that re-enters recovery did not lose its memory, so a
+        difference there is not a crash's.
+        """
+        if self._repair is None:
+            return "no deal evidence is available"
+        try:
+            fills = await self._repair.apply(
+                final.position_map(),
+                query=self._query,
+                run_blocking=self._run_blocking,
+                timeout_s=max(1, self.config.query_timeout_ms // 1000),
+            )
+        except (RuntimeError, OSError) as exc:
+            logger.warning("auto_recovery_difference_not_proven", reason=str(exc) or repr(exc))
+            return str(exc) or repr(exc)
+        self.metrics.repaired.inc(len(fills))
+        logger.warning(
+            "auto_recovery_lost_fills_applied",
+            fills=[{"symbol": f.symbol, "side": f.side.name, "qty": f.qty, "strategy": f.strategy_id} for f in fills],
+        )
+        return "" if self.local_position_map() == final.position_map() else "the book still differs after the repair"
+
+    async def _refuse_unapproved_conflict(self, final: BrokerSnapshot, unproven: str) -> str:
         """Empty when an operator approved replacing the platform's positions, else why not.
 
         Both books go to the audit file before the store changes, because the store is
         the only place the platform's own record of them lives.
         """
-        self._guard.set_position_conflict("boot", True)
         broker = final.position_map()
         local = [
             {"symbol": p.symbol, "strategy_id": str(p.strategy_id or ""), "net_qty": int(p.net_qty)}
@@ -527,7 +567,7 @@ class AutoRecoveryCoordinator:
                 await self._run_blocking(lambda: latch_position_conflict(books, local))
             except (OSError, RuntimeError) as exc:
                 logger.error("auto_recovery_conflict_latch_failed", error=repr(exc))
-        return f"platform and broker positions differ: {books}"
+        return f"platform and broker positions differ: {books}; not proven by deals: {unproven}"
 
     async def _prepare_and_arm(
         self,
@@ -592,18 +632,24 @@ class AutoRecoveryCoordinator:
             logger.warning("auto_recovery_cancelled_working_orders", count=issued)
         return issued
 
-    async def _snapshot(self, lister: Callable[[], Any]) -> BrokerSnapshot:
+    async def _query(self, fn: Callable[[], Any]) -> Any:
+        """One broker read; every failure is ``_BrokerQueryError``, never an empty answer."""
         try:
-            orders = require_open_orders(await self._call(lister))
-            raw_positions = await self._call(self._client.get_positions)
+            return await self._call(fn)
         except Exception as exc:
             raise _BrokerQueryError(f"broker snapshot failed: {exc!r}") from exc
+
+    async def _snapshot(self, lister: Callable[[], Any]) -> BrokerSnapshot:
+        read_ns = timebase.now_ns()
+        orders = await self._query(lambda: require_open_orders(lister()))
+        raw_positions = await self._query(self._client.get_positions)
         if raw_positions is None or _extract_positions_error(self._client):
             raise _BrokerQueryError("broker position snapshot unavailable or incomplete")
         try:
             broker_map = ReconciliationService._build_broker_map(raw_positions)
         except (TypeError, ValueError, OverflowError) as exc:
             raise _BrokerQueryError("malformed broker positions") from exc
+        self._book_read_ns = read_ns
         return BrokerSnapshot(
             open_orders=tuple(sorted(_order_identity(t) for t in orders)),
             positions=tuple(sorted((sym, int(qty)) for sym, qty in broker_map.items() if int(qty) != 0)),
@@ -743,6 +789,7 @@ class AutoRecoveryCoordinator:
         cancels: int,
         corrections: list[dict[str, Any]] | None = None,
     ) -> AttemptResult:
+        self.first_verdict_pending = False
         self.consecutive_failures += 1
         self.metrics.attempts.labels(result=result).inc()
         self.metrics.state.set(STATE_RETRYING)
@@ -793,6 +840,9 @@ class AutoRecoveryCoordinator:
             self._guard.release_boot_recovery_hold()
             self.armed = True
         self._guard.set_position_conflict("boot", False)
+        self.first_verdict_pending = False
+        if self.positions_comparable:
+            self._store.begin_applied_fill_log(self._book_read_ns)
         self.consecutive_failures = 0
         self.metrics.attempts.labels(result=RESULT_ARMED).inc()
         self.metrics.boot_hold.set(0)

@@ -221,6 +221,26 @@ def _bind_hotpath_recovery(system: Any) -> None:
     hotpath.bind_recovery(system.auto_recovery)
 
 
+def _proven_repair(system: Any) -> Any:
+    """The deal-evidence repair for boot recovery, or None when a part it needs is not there."""
+    from hft_platform.execution.proven_repair import ProvenRepair
+
+    client = getattr(system, "order_client", None)
+    router = getattr(system, "exec_service", None)
+    account = getattr(client, "get_default_account_id", None)
+    order_records = getattr(getattr(system, "order_adapter", None), "durable_order_records", None)
+    if router is None or not callable(account) or not callable(order_records):
+        return None
+    return ProvenRepair(
+        client,
+        system.position_store,
+        account_id=lambda: str(account() or ""),
+        order_records=order_records,
+        router=router,
+        audit_path=lambda: manual_latches.latch_dir() / manual_latches.AUDIT_FILE,
+    )
+
+
 def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
     """Boot into HALT under the boot-recovery hold when automatic restart recovery is on.
 
@@ -251,6 +271,7 @@ def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
     runner = getattr(system, "strategy_runner", None)
     raw_exec_queue = getattr(system, "raw_exec_queue", None)
     system.auto_recovery = AutoRecoveryCoordinator(
+        repair=_proven_repair(system),
         client=system.order_client,
         position_store=system.position_store,
         storm_guard=system.storm_guard,
@@ -263,6 +284,10 @@ def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
     )
     _bind_hotpath_recovery(system)
     system.auto_recovery.engage()
+    recon = getattr(system, "recon_service", None)
+    if recon is not None:
+        coordinator = system.auto_recovery
+        recon.boot_recovery_undecided = lambda: coordinator.first_verdict_pending
     binder = getattr(getattr(system, "order_adapter", None), "set_restart_recovery", None)
     if callable(binder):
         binder(system.auto_recovery)
@@ -397,6 +422,10 @@ class HFTSystem:
                 consequence="today's realized loss starts from zero",
             )
             return
+        restore_counted = getattr(getattr(self, "exec_service", None), "restore_counted_fills", None)
+        if callable(restore_counted):
+            counted = document.get("counted_fills")
+            restore_counted(counted if restored or isinstance(counted, list) else [])
         if restored:
             self._daily_loss_latch_published = bool(document.get("latch_published", False))
             logger.warning(
@@ -450,6 +479,9 @@ class HFTSystem:
                 except Exception as exc:  # noqa: BLE001 - retried next tick; the in-memory hold stands
                     logger.error("daily_loss_latch_write_failed", error=str(exc))
             document = {"validator": validator.export_state(), "latch_published": self._daily_loss_latch_published}
+            counted_fills = getattr(getattr(self, "exec_service", None), "counted_fills", None)
+            if callable(counted_fills):
+                document["counted_fills"] = counted_fills()
             if document != self._daily_loss_state_written:
                 try:
                     await asyncio.to_thread(daily_loss_state.save, document)

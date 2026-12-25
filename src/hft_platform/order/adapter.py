@@ -281,6 +281,7 @@ class OrderAdapter:
         # older than ``HFT_ORDER_ID_MAP_TTL_S`` or already terminal are dropped.
         "_order_id_meta",
         "_order_id_map_ttl_ns",
+        "_order_attribution",
         "running",
         "metrics",
         "latency",
@@ -476,6 +477,8 @@ class OrderAdapter:
         # is assumed terminal at the broker even if no terminal callback was
         # observed (callback loss, daemon-thread crash, etc.).
         self._order_id_map_ttl_ns: int = int(float(os.getenv("HFT_ORDER_ID_MAP_TTL_S", "86400")) * 1_000_000_000)
+        self._order_attribution: dict[str, tuple[str, int]] = {}
+        self._load_order_attribution()
         self._load_order_id_map()
         self._cmd_map_max_size = int(os.getenv("HFT_CMD_MAP_MAX_SIZE", "10000"))
         self.running = False
@@ -3585,6 +3588,79 @@ class OrderAdapter:
         except Exception as exc:
             logger.warning("order_id_map_load_failed", error=str(exc), path=path)
 
+    def _attribution(self) -> dict[str, tuple[str, int]]:
+        """The attribution records, created on first use like ``_get_order_id_meta``."""
+        held = getattr(self, "_order_attribution", None)
+        if held is None:
+            held = self._order_attribution = {}
+        return held
+
+    def _order_attribution_path(self) -> str:
+        return os.path.join(os.path.dirname(self._order_id_map_persist_path) or ".", "order_attribution.jsonl")
+
+    def _load_order_attribution(self) -> None:
+        """Read which order each broker id belonged to, finished orders included.
+
+        Evidence for boot recovery only (``durable_order_records``). It never enters
+        ``order_id_map``: a finished order must not claim a live report through an id the
+        broker reused. An unreadable line costs its own id, whose deals then stay unowned.
+        """
+        path = self._order_attribution_path()
+        if not os.path.exists(path):
+            return
+        skipped = 0
+        try:
+            with open(path, "rb") as f:
+                for raw in f:
+                    try:
+                        row = jsonfast.loads(raw)
+                        self._attribution()[str(row["k"])] = (str(row["v"]), int(row["t_ns"]))
+                    except (KeyError, TypeError, ValueError):
+                        skipped += 1
+        except OSError as exc:
+            logger.error("order_attribution_load_failed", error=str(exc))
+        logger.info("order_attribution_loaded", count=len(self._attribution()), skipped=skipped)
+
+    def durable_order_records(self) -> dict[str, str]:
+        """Broker id to order key for every order of the last day, this process's and the previous ones'."""
+        with self._order_id_map_lock:
+            records = {token: key for token, (key, _) in self._attribution().items()}
+            records.update(self.order_id_map)
+        return records
+
+    def _persist_order_attribution(self) -> None:
+        """Save every id of the last day, before the map drops those of finished orders.
+
+        The fills a crash loses are mostly the last ones of finished orders, which
+        ``persist_order_id_map`` removes from disk. Caller holds ``_order_id_map_io_lock``.
+        """
+        now_ns = timebase.now_ns()
+        meta = self._get_order_id_meta()
+        known = self._attribution()
+        with self._order_id_map_lock:
+            for token, key in self.order_id_map.items():
+                held = known.get(token)
+                stamped = meta.get(token)
+                t_ns = stamped[0] if stamped else held[1] if held and held[0] == key else now_ns
+                known[token] = (key, t_ns)
+            if self._order_id_map_ttl_ns > 0:
+                oldest_ns = now_ns - self._order_id_map_ttl_ns
+                known = self._order_attribution = {t: row for t, row in known.items() if row[1] >= oldest_ns}
+            rows = list(known.items())
+        path = self._order_attribution_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(suffix=".tmp", dir=os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "wb") as f:
+                for token, (key, t_ns) in rows:
+                    f.write(jsonfast.dumps({"k": token, "v": key, "t_ns": t_ns}) + b"\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.rename(tmp_path, path)
+        finally:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+
     def persist_order_id_map(self) -> None:
         """Persist order_id_map to disk atomically (temp+fsync+rename).
 
@@ -3609,6 +3685,10 @@ class OrderAdapter:
         the lock guarantees the state and order_id_map views agree.
         """
         with self._order_id_map_io_lock:
+            try:
+                self._persist_order_attribution()
+            except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                logger.error("order_attribution_persist_failed", error=str(exc))
             path = self._order_id_map_persist_path
             # Snapshot under the lock so the order_id_map and metadata views agree.
             meta_dict = self._get_order_id_meta()

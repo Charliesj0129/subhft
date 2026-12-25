@@ -83,6 +83,7 @@ CRITICAL_FILES = frozenset(
         "execution/normalizer.py",
         "execution/auto_recovery.py",
         "execution/fill_validation.py",
+        "execution/proven_repair.py",
         "observability/metric_write.py",
     }
 )
