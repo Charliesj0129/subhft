@@ -179,32 +179,3 @@ def normalize_row(raw, scales, max_future, max_lag, out):
     out[EV_N_ASK] = na
     out[EV_LOCAL_TS] = local
     return NORM_OK
-
-
-@njit("i8(f8[::1], i8[::1], i8, f8, i8[:, ::1])", cache=True)
-def scale_book(prices, volumes, n_bid, scale, out):
-    """Both book sides at once: priced levels as [price, quantity] rows of out, bids first then asks from row 5.
-
-    Returns bid levels * 8 + ask levels, or -1 when the Python path must decide.
-    """
-    n = prices.shape[0]
-    if volumes.shape[0] != n or n_bid > n:
-        return -1
-    counts = [0, 0]
-    for side in range(2):
-        first = 0 if side == 0 else n_bid
-        last = n_bid if side == 0 else n
-        m = 0
-        for k in range(first, last):
-            price = prices[k]
-            if not np.isfinite(price):
-                return -1
-            if price > 0.0:
-                ok, scaled = scale_price(price, scale)
-                if not ok or volumes[k] < 0 or m == MAX_LEVELS:
-                    return -1
-                out[side * MAX_LEVELS + m, 0] = scaled
-                out[side * MAX_LEVELS + m, 1] = volumes[k]
-                m += 1
-        counts[side] = m
-    return counts[0] * 8 + counts[1]

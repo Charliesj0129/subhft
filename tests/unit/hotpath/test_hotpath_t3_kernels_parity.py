@@ -14,7 +14,7 @@ from numba import njit
 from hft_platform.core.pricing import FixedPriceScaleProvider, PriceCodec
 from hft_platform.execution.normalizer import ExecutionNormalizer, RawExecEvent
 from hft_platform.feed_adapter import normalizer as normalizer_mod
-from hft_platform.feed_adapter.normalizer import MarketDataNormalizer, _scale_book_compiled, _scale_book_levels
+from hft_platform.feed_adapter.normalizer import MarketDataNormalizer
 from hft_platform.hotpath import exec_normalize as X
 from hft_platform.hotpath import greeks as G
 from hft_platform.hotpath import layout as L
@@ -24,13 +24,6 @@ from hft_platform.options.greeks import compute_greeks
 
 NOW = 1_800_000_000_000_000_000
 pytestmark = pytest.mark.timeout(600, func_only=True)
-
-
-def _python_book(bp: Any, bv: Any, ap: Any, av: Any, scale: int) -> Any:
-    try:
-        return _scale_book_levels(bp, bv, scale).tolist(), _scale_book_levels(ap, av, scale).tolist()
-    except (TypeError, ValueError, OverflowError):
-        return None
 
 
 def _random_price(rng: np.random.Generator) -> Any:
@@ -43,63 +36,6 @@ def _random_price(rng: np.random.Generator) -> Any:
     if draw < 0.6:
         return ticks / 20_000
     return ticks / 100
-
-
-@pytest.mark.parametrize("scale", [1, 100, 10_000])
-def test_compiled_book_scaling_equals_python_or_defers_to_it(scale: int) -> None:
-    rng = np.random.default_rng(scale)
-    seen: collections.Counter[str] = collections.Counter()
-    for _ in range(20_000):
-        nb, na = int(rng.integers(0, 7)), int(rng.integers(0, 7))
-        bp, ap = [_random_price(rng) for _ in range(nb)], [_random_price(rng) for _ in range(na)]
-        bv, av = rng.integers(0, 500, nb).tolist(), rng.integers(0, 500, na).tolist()
-        if rng.random() < 0.03 and nb:
-            bv[0] = [-1, 2.5, "7", None, 1 << 70, True][int(rng.integers(0, 6))]
-        if rng.random() < 0.02:
-            av.append(1)
-        want = _python_book(bp, bv, ap, av, scale)
-        got = _scale_book_compiled(N.scale_book, bp, bv, ap, av, scale)
-        if got is None:
-            seen["deferred_ok" if want is not None else "refused"] += 1
-            continue
-        assert want == (got[0].tolist(), got[1].tolist()), (bp, bv, ap, av)
-        assert all(side.dtype == np.int64 and side.ndim == 2 and side.shape[1] == 2 for side in got)
-        seen["compiled"] += 1
-    assert seen["compiled"] > 10_000 and seen["refused"] > 1_000
-
-
-def test_normalizer_backend_is_opt_in_and_gives_the_same_events(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
-    config = tmp_path / "symbols.yaml"
-    config.write_text("symbols:\n  - {code: '2330', exchange: TSE, price_scale: 10000}\n", encoding="utf-8")
-    monkeypatch.setattr(normalizer_mod.timebase, "now_ns", lambda: NOW)
-    monkeypatch.delenv("HFT_NORMALIZER_BACKEND", raising=False)
-    ref = MarketDataNormalizer(str(config))
-    assert ref._book_scaler is None
-    monkeypatch.setenv("HFT_NORMALIZER_BACKEND", "typo")
-    assert MarketDataNormalizer(str(config))._book_scaler is None
-    monkeypatch.setenv("HFT_NORMALIZER_BACKEND", "numba")
-    new = MarketDataNormalizer(str(config))
-    assert new._book_scaler is N.scale_book
-    rng = np.random.default_rng(1)
-    for i in range(2_000):
-        nb, na = int(rng.integers(0, 7)), int(rng.integers(0, 6))
-        payload = {
-            "code": "2330",
-            "ts": NOW - int(rng.integers(0, 10**9)),
-            "bid_price": [_random_price(rng) for _ in range(nb)],
-            "bid_volume": rng.integers(0, 500, nb).tolist(),
-            "ask_price": [_random_price(rng) for _ in range(na)],
-            "ask_volume": rng.integers(0, 500, na).tolist(),
-        }
-        a, b = ref.normalize_bidask(payload), new.normalize_bidask(payload)
-        assert (a is None) == (b is None), i
-        if a is not None and b is not None:
-            assert (a.meta, a.symbol, a.bids.tolist(), a.asks.tolist()) == (
-                b.meta,
-                b.symbol,
-                b.bids.tolist(),
-                b.asks.tolist(),
-            )
 
 
 def _raw_row(
@@ -120,7 +56,6 @@ def _raw_row(
 def test_raw_row_kernel_matches_the_normalizer(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     config = tmp_path / "symbols.yaml"
     config.write_text("symbols:\n  - {code: '2330', exchange: TSE, price_scale: 10000}\n", encoding="utf-8")
-    monkeypatch.delenv("HFT_NORMALIZER_BACKEND", raising=False)
     monkeypatch.setattr(normalizer_mod.timebase, "now_ns", lambda: NOW)
     ref = MarketDataNormalizer(str(config))
     limits = normalizer_mod._TS_MAX_FUTURE_NS, normalizer_mod._TS_MAX_LAG_NS

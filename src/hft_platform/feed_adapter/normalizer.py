@@ -602,40 +602,6 @@ def _scale_book_levels(prices, volumes, scale):
     return np.array(flat, dtype=np.int64).reshape(-1, 2)
 
 
-def _load_book_scaler() -> Any:
-    """The compiled book scaler when HFT_NORMALIZER_BACKEND=numba, else None (the Python path, the default)."""
-    backend = os.getenv("HFT_NORMALIZER_BACKEND", "python").strip().lower()
-    if backend != "numba":
-        if backend not in {"", "python"}:
-            logger.warning("normalizer_backend_unknown", requested_backend=backend, active_backend="python")
-        return None
-    from hft_platform.hotpath.md_normalize import scale_book
-
-    return scale_book
-
-
-def _scale_book_compiled(scaler: Any, bp: Any, bv: Any, ap: Any, av: Any, scale: int) -> Any:
-    """(bids, asks) equal to two _scale_book_levels calls, or None when that Python path must decide.
-
-    Only non-empty lists with plain int quantities qualify. Every refusal comes from the Python path, which then sees
-    the untouched payload.
-    """
-    if type(bp) is not list or type(bv) is not list or type(ap) is not list or type(av) is not list:
-        return None
-    n_bid = len(bp)
-    if n_bid != len(bv) or len(ap) != len(av):
-        return None
-    out = np.empty((10, 2), np.int64)
-    try:
-        prices = np.fromiter(map(float, bp + ap), np.float64, n_bid + len(ap))
-        packed = scaler(prices, np.array(bv + av), n_bid, scale, out)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if packed < 0:
-        return None
-    return out[: packed >> 3], out[5 : 5 + (packed & 7)]
-
-
 def _event_contract_kw(event_cls: type, metadata: "SymbolMetadata | None", symbol: str) -> dict[str, Any]:
     if event_cls is TickEvent:
         supports_contract = _TICK_EVENT_SUPPORTS_CONTRACT
@@ -731,7 +697,6 @@ class MarketDataNormalizer:
         "_last_local_ts_snapshot",
         "_last_skew_log_ns",
         "_trade_classifier",
-        "_book_scaler",
         "_latency_metrics_counter",
         "_latency_metrics_sample_every",
         "_skip_tick_missing_symbol",
@@ -763,7 +728,6 @@ class MarketDataNormalizer:
         self._latency_metrics_sample_every: int = max(1, int(os.getenv("HFT_NORMALIZER_METRICS_SAMPLE_EVERY", "4")))
         self._last_skew_log_ns = 0
         self._trade_classifier = TradeClassifier()
-        self._book_scaler = _load_book_scaler()
 
     def _next_seq(self) -> int:
         return next(self._seq_gen)
@@ -1059,14 +1023,8 @@ class MarketDataNormalizer:
 
             scale = self._get_scale(symbol)
 
-            scaled = None
-            if self._book_scaler is not None:
-                scaled = _scale_book_compiled(self._book_scaler, bp, bv, ap, av, scale)
-            if scaled is not None:
-                bids, asks = scaled
-            else:
-                bids = _scale_book_levels(bp, bv, scale)
-                asks = _scale_book_levels(ap, av, scale)
+            bids = _scale_book_levels(bp, bv, scale)
+            asks = _scale_book_levels(ap, av, scale)
             bids, asks, _ = self._maybe_synthesize_side(symbol, bids, asks, scale)
 
             if len(bids) and len(asks):
