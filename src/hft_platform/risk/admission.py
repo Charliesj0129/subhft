@@ -7,13 +7,15 @@ and revalidate() methods, so for one ledger state they give one decision.
 
 Selection is the boot-only flag HFT_PENDING_LEDGER:
 
-- off (default): no admission object is built; the assembly is exactly the
-  pre-ledger assembly. Rollback from enforce is a restart with off.
-- enforce: each NEW command reserves its quantity in the pending ledger
+- off: no admission object is built; the assembly is exactly the pre-ledger
+  assembly. It has to be asked for by name: it is the rollback, a restart with off.
+- enforce (default): each NEW command reserves its quantity in the pending ledger
   atomically before it is queued or handed to the order gate. Working orders on
   the opposite side never net against each other; only the settled position
   does. Under HALT (and not halt-exempt) the reservation must be reduce-only, so
-  the pending sells of a long can never cross flat. A delayed (DLQ) command is
+  the pending sells of a long can never cross flat, and it must also fit what the
+  account's net position across every strategy leaves to close (_account_refuses).
+  A delayed (DLQ) command is
   revalidated excluding its own reservation. The gateway ExposureStore age-based
   release is disabled, because age does not prove an order terminal.
 
@@ -112,9 +114,9 @@ R_JOURNAL = "ADMISSION_JOURNAL_FAILED"
 
 
 def pending_ledger_mode(value: str | None = None) -> str:
-    """Parse HFT_PENDING_LEDGER; unset or empty means off, anything unknown raises."""
+    """Parse HFT_PENDING_LEDGER; unset or empty means enforce, anything unknown raises."""
     raw = os.getenv(PENDING_LEDGER_ENV, "") if value is None else value
-    mode = str(raw).strip().lower() or MODE_OFF
+    mode = str(raw).strip().lower() or MODE_ENFORCE
     if mode not in _MODES:
         raise ValueError(f"{PENDING_LEDGER_ENV} must be one of {_MODES}, got {raw!r}")
     return mode
@@ -174,6 +176,8 @@ class AdmissionBackend(Protocol):
 
     def sums(self, account: str, strategy: str, symbol: str, side: str) -> tuple[int, int]: ...
 
+    def account_working(self, account: str, symbol: str, side: str) -> int: ...
+
 
 def engine_limit_provider(engine: Any) -> Callable[[str], int]:
     """Max position lots per strategy, read from the engine's live PositionLimitValidator."""
@@ -199,6 +203,18 @@ def engine_reduce_only_provider(engine: Any) -> Callable[[str], bool]:
     return reduce_only
 
 
+def engine_account_position_provider(engine: Any) -> Callable[[str], int]:
+    """Account net lots per symbol: every strategy, manual and recovered lots included."""
+
+    def account_net(symbol: str) -> int:
+        net = getattr(engine._position_provider, "net_qty_for_symbol", None)
+        if not callable(net):
+            raise RuntimeError("account position unavailable")
+        return net(symbol)
+
+    return account_net
+
+
 def bind_risk_engine(
     engine: Any, account_provider: Callable[[], Any], journal: Callable[[dict[str, Any]], Any] | None = None
 ) -> "SharedAdmission":
@@ -208,6 +224,7 @@ def bind_risk_engine(
         position_provider=engine._current_strategy_symbol_net_position,
         limit_provider=engine_limit_provider(engine),
         reduce_only_provider=engine_reduce_only_provider(engine),
+        account_position_provider=engine_account_position_provider(engine),
         journal=journal,
     )
     engine.attach_admission(shared)
@@ -269,6 +286,9 @@ class SharedAdmission:
     limit_provider: strategy_id -> max position lots (account and strategy limit).
     reduce_only_provider: strategy_id -> True when only reducing orders may open
     (HALT and the strategy is not halt-exempt).
+    account_position_provider: symbol -> settled signed net lots of the whole
+    account. Service assembly always supplies it; without one a reduce-only order is
+    held to its strategy's position alone.
     journal: callable receiving every ledger record before the command is
     published; an exception refuses the admission.
     All methods run on the single event-loop owner of the order path.
@@ -280,6 +300,7 @@ class SharedAdmission:
         "_position_provider",
         "_limit_provider",
         "_reduce_only_provider",
+        "_account_position_provider",
         "_journal",
         "_journal_failed",
         "_signatures",
@@ -305,6 +326,7 @@ class SharedAdmission:
         backend: AdmissionBackend | None = None,
         journal: Callable[[dict[str, Any]], Any] | None = None,
         capacity: int = 10_000,
+        account_position_provider: Callable[[str], Any] | None = None,
     ) -> None:
         if type(capacity) is not int or capacity < 1:
             raise ValueError("capacity must be a positive integer")
@@ -313,6 +335,7 @@ class SharedAdmission:
         self._position_provider = position_provider
         self._limit_provider = limit_provider
         self._reduce_only_provider = reduce_only_provider
+        self._account_position_provider = account_position_provider
         self._journal = journal if journal is not None else _discard_record
         self._journal_failed = False
         self._signatures: dict[int, tuple[Any, ...]] = {}
@@ -413,6 +436,29 @@ class SharedAdmission:
             return 0, 0, False, self._fault_reason(exc)
         return position, limit, reduce_only, OK
 
+    def _account_refuses(self, account: str, intent: Any, own: int = 0) -> str:
+        """OK when a reduce-only order fits what the account as a whole can still close.
+
+        The ledger holds each strategy to its own position. With one strategy at +2 and
+        another at -1 the account is at +1, and two sells the first strategy is entitled
+        to would leave the account short. ``own`` is the order's own reservation.
+        """
+        provider = self._account_position_provider
+        if provider is None:
+            return OK
+        symbol = str(intent.symbol)
+        try:
+            net = provider(symbol)
+            if type(net) is not int:
+                raise TypeError("account position is not an integer")
+        except Exception as exc:
+            logger.warning("admission_account_position_unavailable", error_type=type(exc).__name__)
+            return R_POSITION_UNAVAILABLE
+        selling = intent.side == Side.SELL
+        closable = max(0, net if selling else -net)
+        working = self._backend.account_working(account, symbol, "SELL" if selling else "BUY") - own
+        return OK if intent.qty <= closable - working else R_PENDING_LIMIT
+
     def _emit(self, record: dict[str, Any] | None) -> bool:
         if record is None:
             return True
@@ -468,6 +514,8 @@ class SharedAdmission:
         qty = intent.qty
         side = "BUY" if intent.side == Side.BUY else "SELL"
         _, limit, reduce_only, reason = self._inputs(intent, account)
+        if reason == OK and reduce_only:
+            reason = self._account_refuses(account, intent)
         if reason != OK:
             return False, reason
         scope = (account, str(intent.strategy_id), str(intent.symbol), side)
@@ -509,6 +557,8 @@ class SharedAdmission:
         if account != key[0]:
             return False, R_ACCOUNT_CHANGED
         _, limit, reduce_only, reason = self._inputs(intent, account)
+        if reason == OK and reduce_only:
+            reason = self._account_refuses(account, intent, self.quantity(cmd.cmd_id))
         if reason != OK:
             return False, reason
         try:
@@ -610,6 +660,8 @@ class SharedAdmission:
                 ):
                     return False
                 _, limit, reducing, reason = self._inputs(cmd.intent, key[0])
+                if reason == OK and reducing:
+                    reason = self._account_refuses(key[0], cmd.intent, self.quantity(cmd_id))
                 if reason != OK:
                     return False
                 self._backend.revalidate_marked(key, limit, limit, reducing)

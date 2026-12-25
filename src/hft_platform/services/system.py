@@ -565,8 +565,11 @@ class HFTSystem:
         # orders it was not given, so two would reset each other's throttle.
         if kill:
             intents.extend(controller.cancel_intents(self._resting_orders(), now_ns, trigger=TRIGGER_KILL_SWITCH))
-        elif operator_symbols:
-            resting = [o for o in self._resting_orders() if o[2] in operator_symbols]
+        elif operator_symbols or intents:
+            # A FORCE_FLAT leaves out what resting closes may still take, so those have
+            # to be cancelled or the next retry finds nothing left to send.
+            closing = operator_symbols | {intent.symbol for intent in intents}
+            resting = [o for o in self._resting_orders() if o[2] in closing]
             intents.extend(controller.cancel_intents(resting, now_ns))
         # With the gateway on, RiskEngine.run() is never started and nothing
         # reads risk_queue: the exits must enter where the gateway listens.

@@ -16,6 +16,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def _patch_env(tmp_path, monkeypatch):
     monkeypatch.setenv("HFT_STRATEGY_CONFIG", str(tmp_path / "empty.yaml"))
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "off")  # the services here are stand-ins with no risk engine
     (tmp_path / "empty.yaml").write_text("strategies: []\n")
     monkeypatch.setenv("HFT_STRATEGY_FEATURE_COMPAT_FAIL_FAST", "0")
 

@@ -614,6 +614,8 @@ async def test_control_gate_verdict_matches_adapter_state_table(adapter, case, c
             reduce_only_active=True,
             reference_net_qty_after_fills=lambda symbol, local_net: -1 if case == "reduce_close" else 0,
         )
+        held = SimpleNamespace(symbol=intent.symbol, strategy_id=intent.strategy_id, net_qty=-1)
+        adapter.position_store = SimpleNamespace(positions={"p": held} if case == "reduce_close" else {})
     adapter.client.cancel_order = MagicMock()
     result = await adapter.execute_with_outcome(_make_cmd(intent), prepare_only=True)
     assert (result is True) is allowed

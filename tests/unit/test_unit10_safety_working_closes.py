@@ -37,7 +37,9 @@ def adapter(tmp_path, monkeypatch):
         client = MagicMock(mode="simulation", activate_ca=False)
         client.get_exchange.return_value = "TAIFEX"
         built = OrderAdapter(str(config), asyncio.Queue(), client)
-        built.position_store = SimpleNamespace(positions={"a": SimpleNamespace(symbol=SYMBOL, net_qty=5)})
+        built.position_store = SimpleNamespace(
+            positions={"a": SimpleNamespace(symbol=SYMBOL, net_qty=5, strategy_id="S")}
+        )
         built._fill_ledger_ttl_s = TTL
         built._live_orders_ttl_s = LIVE_TTL
         yield built

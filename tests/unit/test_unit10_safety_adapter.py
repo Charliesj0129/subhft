@@ -150,6 +150,9 @@ class _Controller:
 
 def test_an_accepted_close_uses_up_the_lot_it_closes(adapter, refused) -> None:
     adapter.platform_degrade_controller = _Controller(reference=1)
+    adapter.position_store = SimpleNamespace(
+        positions={"a": SimpleNamespace(symbol=SYMBOL, net_qty=1, strategy_id="S")}
+    )
     adapter.running = False
     assert _run(adapter, _cmd(_intent(Side.SELL)), prepare_only=False) is True
     assert adapter._platform_reduce_only_new_order_allowed(_intent(Side.SELL)) is False
@@ -158,7 +161,9 @@ def test_an_accepted_close_uses_up_the_lot_it_closes(adapter, refused) -> None:
 def test_an_unknown_reference_position_leaves_only_the_platform_book(adapter) -> None:
     adapter.platform_degrade_controller = _Controller(reference=None)
     assert adapter._platform_reduce_only_new_order_allowed(_intent(Side.SELL)) is False
-    adapter.position_store = SimpleNamespace(positions={"a": SimpleNamespace(symbol=SYMBOL, net_qty=1)})
+    adapter.position_store = SimpleNamespace(
+        positions={"a": SimpleNamespace(symbol=SYMBOL, net_qty=1, strategy_id="S")}
+    )
     assert adapter._platform_reduce_only_new_order_allowed(_intent(Side.SELL)) is True
     assert adapter._platform_reduce_only_new_order_allowed(_intent(Side.BUY)) is False
 

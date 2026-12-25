@@ -222,6 +222,7 @@ def harness(monkeypatch):
     monkeypatch.setenv("HFT_ORDER_MODE", "sim")
     monkeypatch.setenv("HFT_AUTO_RECOVERY_ENABLED", "0")
     monkeypatch.setenv("HFT_MD_RECORD_DIRECT", "1")
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "off")  # the registry is a stand-in with no risk engine
     audit = _AuditWriter()
     engine_starts: list = []
     monkeypatch.setattr("hft_platform.recorder.audit.get_audit_writer", lambda *a, **k: audit)

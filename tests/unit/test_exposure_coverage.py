@@ -219,7 +219,8 @@ def test_release_by_order_unknown():
 # ---------------------------------------------------------------------------
 
 
-def test_expire_stale_orders():
+def test_expire_stale_orders(monkeypatch):
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "off")  # under enforce only broker evidence releases
     store = ExposureStore()
     store.check_and_update(_key(), _intent(price=100, qty=10), order_key="ord1")
     # Set old timestamp

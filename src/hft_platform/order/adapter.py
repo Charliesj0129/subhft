@@ -4175,8 +4175,11 @@ class OrderAdapter:
             del self._fills_due[key]
         self._fills_due[order_key] = (sent[0].symbol, sent[1], filled_qty, now)
 
-    def _fills_due_qty(self, symbol: str, side: Side) -> int:
-        """Lots of ``symbol``/``side`` the broker reported traded whose deals have not arrived."""
+    def _fills_due_qty(self, symbol: str, side: Side, owner: str = "") -> int:
+        """Lots of ``symbol``/``side`` the broker reported traded whose deals have not arrived.
+
+        ``owner`` limits the count to order keys that start with it.
+        """
         fills_due = getattr(self, "_fills_due", None)
         if not fills_due:
             return 0
@@ -4186,7 +4189,9 @@ class OrderAdapter:
             missing = filled_qty - self.filled_qty_for(key)
             if missing <= 0 or since < cutoff:
                 del fills_due[key]
-            elif key not in self.live_orders and due_symbol == symbol and due_side == side:
+            elif not key.startswith(owner) or key in self.live_orders:
+                continue
+            elif due_symbol == symbol and due_side == side:
                 lots += missing
         return lots
 
@@ -5365,6 +5370,8 @@ class OrderAdapter:
         if intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT):
             return True
         controller = getattr(self, "platform_degrade_controller", None)
+        if self._halt_holds_to_closing(intent) and not self._platform_reduce_only_new_order_allowed(intent):
+            return False
         if controller is None:
             return True
         if getattr(controller, "reduce_only_active", False) and intent.intent_type == IntentType.NEW:
@@ -5374,8 +5381,39 @@ class OrderAdapter:
             opens_risk=self._intent_opens_risk(intent),
         )
 
+    def _halt_holds_to_closing(self, intent: OrderIntent) -> bool:
+        """HALT lets this NEW through only because it closes: not a halt-exempt strategy's order."""
+        return (
+            intent.intent_type == IntentType.NEW
+            and getattr(self._storm_guard, "state", None) == StormGuardState.HALT
+            and not self._is_strategy_halt_exempt(intent.strategy_id)
+        )
+
     def _platform_reduce_only_new_order_allowed(self, intent: OrderIntent) -> bool:
         """A NEW may only close lots that no order already sent could close first.
+
+        It must fit the smaller of what its own strategy and what the account can still
+        close. Strategies can hold opposite sides of one symbol: a strategy at +2 beside
+        one at -1 may close two lots of its own, but the account only has one to give.
+        """
+        return int(intent.qty) <= min(self._strategy_closable(intent), self._account_closable(intent))
+
+    def _strategy_closable(self, intent: OrderIntent) -> int:
+        """Lots of the strategy's own position that its orders already sent leave to close."""
+        net = getattr(getattr(self, "position_store", None), "net_qty_for_symbol", None)
+        own_net = net(intent.symbol, intent.strategy_id) if callable(net) else None
+        if type(own_net) is not int:
+            own_net = sum(
+                int(getattr(pos, "net_qty", 0))
+                for pos in getattr(getattr(self, "position_store", None), "positions", {}).values()
+                if getattr(pos, "symbol", None) == intent.symbol
+                and getattr(pos, "strategy_id", None) == intent.strategy_id
+            )
+        sent = self._pending_close_qty(intent.symbol, intent.side, intent.strategy_id)
+        return self._close_capacity(own_net, intent.side) - sent
+
+    def _account_closable(self, intent: OrderIntent) -> int:
+        """Lots of the account's net position that orders already sent leave to close.
 
         Closable is the larger of what the platform's own book and the reconciled
         reference book hold, because either can miss a position the other knows.
@@ -5385,7 +5423,7 @@ class OrderAdapter:
         closable = self._close_capacity(self._platform_net_position_for_symbol(intent.symbol), intent.side)
         reference_net = self._reference_net_position_for_intent(intent)
         closable = max(closable, self._close_capacity(reference_net, intent.side))
-        return int(intent.qty) <= closable - self._pending_close_qty(intent.symbol, intent.side)
+        return closable - self._pending_close_qty(intent.symbol, intent.side)
 
     def _intent_opens_risk(self, intent: OrderIntent) -> bool:
         if intent.intent_type != IntentType.NEW:
@@ -5407,6 +5445,11 @@ class OrderAdapter:
                 return int(ref_qty)
         return local_net
 
+    def _force_flat_qty(self, symbol: str, close_side: Side) -> int:
+        """Lots a FORCE_FLAT may send: the account's net on that side less closes already sent."""
+        closable = self._close_capacity(self._platform_net_position_for_symbol(symbol), close_side)
+        return closable - self._pending_close_qty(symbol, close_side)
+
     @staticmethod
     def _close_capacity(net_qty: int, side: Side) -> int:
         if net_qty > 0 and side == Side.SELL:
@@ -5415,8 +5458,10 @@ class OrderAdapter:
             return int(abs(net_qty))
         return 0
 
-    def _pending_close_qty(self, symbol: str, side: Side) -> int:
+    def _pending_close_qty(self, symbol: str, side: Side, strategy_id: str | None = None) -> int:
         """Lots on ``symbol``/``side`` that were sent, or are being sent, and may still trade.
+
+        With ``strategy_id``, only that strategy's orders: every order key starts with it.
 
         Read from the platform's own record of each order (``_live_order_intents``),
         less what the fill ledger has seen. An order counts once, by key, from:
@@ -5430,10 +5475,11 @@ class OrderAdapter:
         this method contains no await points, so no other coroutine can mutate
         live_orders during execution.
         """
-        lots = self._fills_due_qty(symbol, side)
+        owner = "" if strategy_id is None else f"{strategy_id}:"
+        lots = self._fills_due_qty(symbol, side, owner)
         tracked = getattr(self, "_live_order_intents", None) or {}
         for key, trade in self.live_orders.items():
-            if trade is _TERMINAL_BEFORE_REGISTERED:
+            if trade is _TERMINAL_BEFORE_REGISTERED or not key.startswith(owner):
                 continue
             sent = tracked.get(key)
             if sent is not None:
@@ -5442,18 +5488,20 @@ class OrderAdapter:
             else:
                 lots += self._untracked_trade_qty(key, trade, symbol, side)
         for key, order in self._drop_ended_unproven().items():
-            if key not in self.live_orders and order.intent.symbol == symbol and order.side == side:
+            if not key.startswith(owner) or key in self.live_orders:
+                continue
+            if order.intent.symbol == symbol and order.side == side:
                 lots += max(0, order.intent.qty - self.filled_qty_for(key))
-        return lots + self._phantom_qty(symbol, side)
+        return lots + self._phantom_qty(symbol, side, owner)
 
-    def _phantom_qty(self, symbol: str, side: Side) -> int:
+    def _phantom_qty(self, symbol: str, side: Side, owner: str = "") -> int:
         """Unfilled lots of timed-out orders that may be working at the broker."""
         if getattr(self, "_phantom_lock", None) is None:
             return 0
         lots = 0
         with self._phantom_lock:
             for key, records in self._get_phantom_records().items():
-                if key in self.live_orders:
+                if key in self.live_orders or not key.startswith(owner):
                     continue
                 for record in records:
                     if record.symbol == symbol and record.side in (-1, int(side)):
@@ -6029,7 +6077,6 @@ class OrderAdapter:
                         logger.warning("Order params lookup failed", symbol=intent.symbol, error=str(op_err))
 
                 close_side = Side.SELL if net_qty > 0 else Side.BUY
-                close_qty = abs(net_qty)
                 action_str = self._broker_codec.encode_side(close_side)
                 tif_str = self._broker_codec.encode_tif(TIF.IOC)
                 price_type = self._broker_codec.encode_price_type("LMT")
@@ -6043,11 +6090,26 @@ class OrderAdapter:
 
                 order_key = f"{intent.strategy_id}:{intent.intent_id}"
                 async with self._live_orders_lock:
-                    self.live_orders[order_key] = _PENDING_SENTINEL
-                    self._pending_order_keys.add(order_key)
-                    self._live_orders_inserted_at[order_key] = time.monotonic()
-                    # FORCE_FLAT places on the closing side, not intent.side.
-                    self._track_live_order_intent(order_key, dataclasses.replace(intent, qty=close_qty), close_side)
+                    # Counted and registered with no await between: closes already sent can
+                    # still fill, and closing the whole net on top of them would cross flat.
+                    close_qty = self._force_flat_qty(intent.symbol, close_side)
+                    if close_qty > 0:
+                        self.live_orders[order_key] = _PENDING_SENTINEL
+                        self._pending_order_keys.add(order_key)
+                        self._live_orders_inserted_at[order_key] = time.monotonic()
+                        # FORCE_FLAT places on the closing side, not intent.side.
+                        sent_intent = dataclasses.replace(intent, qty=close_qty)
+                        self._track_live_order_intent(order_key, sent_intent, close_side)
+                if close_qty <= 0:
+                    logger.warning(
+                        "force_flat_waits_for_working_closes",
+                        symbol=intent.symbol,
+                        strategy_id=intent.strategy_id,
+                        net_qty=net_qty,
+                        reason=intent.reason,
+                    )
+                    self.metrics.order_reject_total.inc()
+                    return False
 
                 await self._register_pending_fill(order_key, intent.symbol, close_side, c_field, defer_log=True)
 
@@ -6064,7 +6126,7 @@ class OrderAdapter:
                     custom_field=c_field,
                     product_type=product_type,
                     price_type=price_type,
-                    intent=intent,
+                    intent=sent_intent,
                     **force_flat_order_params,
                 )
                 if trade is None or trade is _GUARD_TIMEOUT:
