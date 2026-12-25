@@ -16,6 +16,10 @@ from hook_common import event_cwd, project_root, read_event, warn
 STATE_DIR = ".runtime/bash_feedback"
 MAX_FILES = 12
 BUDGET_S = 100
+TEST_TIP = (
+    "`make test-changed` runs the unit tests that import what you changed; for each failure it says whether the code "
+    "fails the same way without your change, so there is no need to stash."
+)
 PER_FILE = ("discipline_feedback.py", "comment_feedback.py")
 WHOLE_TREE = "type_feedback.py"
 REGISTRIES = {
@@ -61,6 +65,16 @@ def _changed(root: str, session: str) -> dict[str, str]:
     return {path: status for path, (status, stamp) in dirty.items() if before.get(path) != stamp}
 
 
+def _first_platform_edit(root: str, session: str, changed: dict[str, str]) -> bool:
+    if not any(path.startswith("src/hft_platform/") for path in changed):
+        return False
+    try:
+        with open(os.path.join(root, STATE_DIR, re.sub(r"\W", "_", session) + ".tip"), "x", encoding="utf-8"):
+            return True
+    except OSError:
+        return False
+
+
 def _run(argv: list[str], root: str, stdin: str = "") -> str:
     """What the check reported, or nothing when it passed or could not run."""
     try:
@@ -102,6 +116,8 @@ def main() -> None:
         reports = [
             text for text in pool.map(lambda check: _run(check[0], root, check[1]), _checks(root, changed)) if text
         ]
+    if _first_platform_edit(root, str(event.get("session_id") or "none"), changed):
+        reports.append(TEST_TIP)
     if reports:
         warn("[feedback on files this command changed]\n" + "\n".join(reports))
     sys.exit(0)

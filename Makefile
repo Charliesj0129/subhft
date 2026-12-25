@@ -90,10 +90,10 @@ test-file: ## Run one test file without repository-wide coverage gate
 	@$(BRIEF) uv run pytest --no-cov $(FILE) -q
 
 .PHONY: test-changed
-test-changed: ## Run the unit tests that import what this branch changed: make test-changed [FILES="src/hft_platform/x.py"]
+test-changed: ## Run the unit tests that import what this branch changed and mark failures that are not yours: make test-changed [FILES="src/hft_platform/x.py"]
 	@tests=$$($(PY) scripts/select_tests.py $(FILES)) || exit $$?; \
 	test -n "$$tests" || { echo "no unit test imports the changed files"; exit 0; }; \
-	$(BRIEF) uv run pytest --no-cov -q --tb=short -n 8 --dist worksteal $$tests
+	$(BRIEF) $(PY) scripts/base_failures.py -- python -m pytest --no-cov -q --tb=short -n 8 --dist worksteal $$tests
 
 test-node: ## Run one pytest node without repository-wide coverage gate
 	@test -n "$(NODE)" || (echo "Usage: make test-node NODE=tests/unit/test_x.py::test_y" && exit 1)

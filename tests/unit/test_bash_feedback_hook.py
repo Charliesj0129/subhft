@@ -49,6 +49,15 @@ def test_file_changed_by_a_shell_command_gets_feedback_once(tmp_path):
     assert _after_bash(tmp_path).returncode == 0
 
 
+def test_the_related_test_command_is_named_once_at_the_first_platform_edit(tmp_path):
+    _repo(tmp_path)
+    _after_bash(tmp_path)
+    (tmp_path / EDITED).write_text("x = 2\n")
+    assert "make test-changed" in _after_bash(tmp_path).stderr
+    (tmp_path / EDITED).write_text("x = 33\n")
+    assert _after_bash(tmp_path).returncode == 0
+
+
 def test_files_already_modified_when_the_session_starts_are_not_reported(tmp_path):
     _repo(tmp_path)
     (tmp_path / EDITED).write_text("# someone else's work\nx = 1\n")
