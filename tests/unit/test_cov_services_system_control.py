@@ -667,8 +667,10 @@ class TestShutdownHelpers:
         entry = _events(logs, "hotpath_stop_failed")[0]
         assert (entry["log_level"], entry["error"]) == ("critical", "thread stuck")
 
-    def test_no_hot_path_means_nothing_to_stop(self):
+    def test_no_hot_path_means_nothing_to_stop(self, module_log_sink):
+        logs = module_log_sink(system_module)
         _bare(hotpath_assembly=None)._stop_hotpath_sync()
+        assert not _events(logs, "hotpath_stop_failed")
 
     @pytest.mark.asyncio
     async def test_the_async_hot_path_stop_runs_the_join_off_the_loop(self):
@@ -680,8 +682,10 @@ class TestShutdownHelpers:
         assert stops == ["stopped"]
 
     @pytest.mark.asyncio
-    async def test_the_async_hot_path_stop_is_a_no_op_without_an_assembly(self):
+    async def test_the_async_hot_path_stop_is_a_no_op_without_an_assembly(self, module_log_sink):
+        logs = module_log_sink(system_module)
         await _bare(hotpath_assembly=None)._stop_hotpath()
+        assert not _events(logs, "hotpath_stop_failed")
 
     @pytest.mark.asyncio
     async def test_safety_dispatches_that_do_not_settle_are_reported_before_the_pool_closes(
