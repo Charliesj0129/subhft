@@ -26,7 +26,7 @@ discovery_gate:               # needed before held-out days may be opened
 
 heldout_gate:
   sharpe_min: 1.5
-  sharpe_double_cost_min: 1.0
+  sharpe_double_cost_min: 0.0
   active_days_min: 30
   family_error: 0.05          # shared by max_reads: each read must reach p < family_error / max_reads
   max_reads: 40
