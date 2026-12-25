@@ -1014,12 +1014,26 @@ tests = [
     "tests/unit/test_unit10_safety_exposure.py",
 ]
 
+[target.fill-identity]
+module = "hft_platform.execution.fill_identity"
+path = "src/hft_platform/execution/fill_identity.py"
+reason = "Names one deal the same way for dedup, the checkpoint's list of applied fills and the boot repair."
+functions = [
+    "fill_dedup_key",
+]
+tests = [
+    "tests/unit/test_fill_dedup.py",
+    "tests/unit/test_fill_dedup_reissued_seqno.py",
+    "tests/unit/test_proven_repair.py",
+    "tests/unit/test_roadmap_unit04_timestamp_identity.py",
+    "tests/unit/test_unit10_safety_fill_dedup.py",
+]
+
 [target.fill-dedup]
 module = "hft_platform.execution.router"
 path = "src/hft_platform/execution/router.py"
 reason = "Stops one deal from being booked twice, on every path that applies a fill and across a restart."
 functions = [
-    "fill_dedup_key",
     "ExecutionRouter._load_fill_dedup",
     "ExecutionRouter._is_legacy_fill_duplicate",
     "ExecutionRouter._persist_fill_dedup_locked",

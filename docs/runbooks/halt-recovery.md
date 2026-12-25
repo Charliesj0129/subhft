@@ -183,7 +183,9 @@ the order path enabled recovers on its own
    `HFT_AUTO_RECOVERY_QUIESCENCE_MS` (default 2000 ms, above the measured
    submit-ack P99 of about 700 ms) apart.
 4. It compares `PositionStore` with the broker positions. When they agree it
-   goes on. When they differ, nothing is replaced: the attempt ends
+   goes on. When they differ by exactly the fills the broker's deal records
+   prove a crash lost, it applies those fills and goes on ("Fills a crash lost"
+   below). Otherwise nothing is replaced: the attempt ends
    `position_conflict`, only cancels are sent, and after 3 such attempts in a row
    (time for a late fill to arrive) the `reconciliation_mismatch` latch is set
    with both books as evidence. The broker's quantities are loaded only after a
@@ -205,6 +207,7 @@ to `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS`, default 60000 ms). Watch:
 | `auto_recovery_consecutive_failures` | failed attempts since the last success |
 | `auto_recovery_attempts_total{result}` | `armed`, `mock_in_live`, `open_orders_unsupported`, `broker_query_failed`, `not_quiescent`, `exec_backlog`, `fill_during_seed`, `verify_mismatch`, `position_conflict`, `strategy_seed_failed`, `internal_error` |
 | `auto_recovery_cancels_total` | cancels issued for working orders found at restart |
+| `auto_recovery_repaired_fills_total` | lost fills applied from the broker's deal records at restart |
 
 Two results never clear by retrying alone: `mock_in_live` (no SDK session
 under `HFT_ORDER_MODE=live`, where an empty order list proves nothing) and
@@ -263,9 +266,33 @@ Unconfirmed against a live response: `orig_lots` is read as the lots held (`trad
 order rests, and recovery cancels working orders before it reads positions), and `convert_symbol` is the only
 product-to-contract mapping; a product it rejects keeps HALT.
 
-The checkpoint can be up to 60 s old, so a crash shortly after a fill can also end
-in `position_conflict`. Late fills are the only difference the engine resolves on
-its own; it does not yet prove one from the broker's deal list.
+#### Fills a crash lost
+
+The checkpoint can be up to 60 s old, so a crash shortly after a fill restores a book
+without it. On Shioaji the engine resolves this itself when the broker's deal records
+(`list_fill_records`) prove it (`src/hft_platform/execution/proven_repair.py`). All of
+this must hold:
+
+- The checkpoint lists the deals its positions contain (`applied_fills`). The list
+  starts when recovery arms on a book equal to the broker's. A checkpoint without it,
+  such as the first one after this version is installed, proves nothing.
+- Every deal after that start and not in the list has a full identity, whole quantity,
+  price, exchange time and this account, and traded after every deal in the list.
+- The platform's own order records name exactly one strategy for it
+  (`order_attribution.jsonl`, beside the order id map, one day). A deal without an
+  order record is never given to `MANUAL`.
+- The restored book plus exactly these deals equals the broker's for every symbol.
+
+The evidence is written first, as a `proven_repair` line in `audit.jsonl` of the latch
+directory. The fills then go through the execution router. A crash in between repeats the
+same repair from the same checkpoint (same `repair_id`). The remaining boot checks still
+run, and a latch that was already set stays set.
+
+Otherwise the attempt ends `position_conflict` and its detail says what was missing, after
+`not proven by deals:`. Fubon always ends there: its SDK gives order status and filled lots,
+but no identity or exchange time per deal. A repair happens at boot only, not when a running
+engine enters recovery again. Until the first attempt has ended, the periodic reconciliation
+holds new orders for a difference but does not write the `reconciliation_mismatch` latch.
 
 The two latches end like this:
 
