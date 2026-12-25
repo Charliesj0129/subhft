@@ -43,6 +43,7 @@ def make_service(tmp_path, **overrides: Any) -> SimpleNamespace:
         "_strict_order": False,
         "_loader_stats_lock": threading.Lock(),
         "_last_processed_ts": 0,
+        "_retained_files": set(),
         "_processed_files_total": 0,
         "_loader_concurrency": 1,
         "ch_client": MagicMock(),

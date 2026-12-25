@@ -400,13 +400,25 @@ def process_single_file(svc: Any, fpath: str, force: bool = False) -> bool:
         logger.debug("WAL file already claimed, skipping", file=fname)
         return False
 
+    loaded = False
     try:
-        return _process_single_file_inner(svc, fpath, fname, force)
+        loaded = _process_single_file_inner(svc, fpath, fname, force)
+        return loaded
     except ConnectionError:
         logger.error("WAL file processing failed due to ClickHouse connection error", file=fname)
         return False
     finally:
+        _note_retained(svc, fpath, fname, loaded)
         svc._claim_registry.release_claim(fname)
+
+
+def _note_retained(svc: Any, fpath: str, fname: str, loaded: bool) -> None:
+    """Remember a file that was tried and kept, so its retry is not taken for a late arrival."""
+    with svc._loader_stats_lock:
+        if not loaded and os.path.exists(fpath):
+            svc._retained_files.add(fname)
+        else:
+            svc._retained_files.discard(fname)
 
 
 def _process_single_file_inner(svc: Any, fpath: str, fname: str, force: bool) -> bool:
@@ -437,7 +449,8 @@ def _process_single_file_inner(svc: Any, fpath: str, fname: str, force: bool) ->
         file_ts = extract_file_ts(fname)
         with svc._loader_stats_lock:
             last_ts_snapshot = svc._last_processed_ts
-        if file_ts and file_ts < last_ts_snapshot:
+            retained = fname in svc._retained_files
+        if file_ts and file_ts < last_ts_snapshot and not retained:
             logger.warning(
                 "WAL file timestamp out of order, quarantining (strict mode)",
                 file=fname,

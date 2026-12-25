@@ -105,6 +105,7 @@ def _make_svc(tmp_path) -> SimpleNamespace:
         _eta_sample_last_processed=0,
         _strict_order=False,
         _last_processed_ts=0,
+        _retained_files=set(),
         _loader_stats_lock=threading.Lock(),
         _loader_concurrency=1,
         _dedup_enabled=False,
