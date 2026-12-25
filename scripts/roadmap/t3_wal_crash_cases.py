@@ -14,7 +14,9 @@ replaying what the writer left. It covers process death, not power loss.
 The stand-in ClickHouse stores a block once per deduplication token, as the engine does
 with the repository's window setting (``t3_wal_clickhouse_parity.py`` checks that).
 Every case must end with each committed row stored exactly once, or, for a damaged
-file, with nothing stored and the damaged bytes preserved in quarantine.
+file, with nothing stored and the damaged bytes preserved in quarantine. Stale bytes
+that replace the whole file with another complete segment are that segment, not damage:
+its rows must be stored exactly once.
 """
 
 import argparse
@@ -128,6 +130,10 @@ def run_cases(job: tuple[str, int, int, int]) -> Counter:
             loader.ch_client = client
             kind = rng.choice(DAMAGE) if case % 10 < 7 else rng.choice(INTERRUPTED)
             content = damaged(kind, image, images[pick - 1][1], rng) if kind in DAMAGE else image
+            if kind == "stale_tail" and content == images[pick - 1][1]:
+                pick -= 1
+                columns, image = images[pick]
+                tally["replaced_by_another_whole_segment"] += 1
             whole = content == image
             expected = int(whole)
             if kind == "unpublished_temporary":
