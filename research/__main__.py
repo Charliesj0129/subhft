@@ -25,6 +25,9 @@ Scaffold command:
   scaffold <alpha_id> [--paper ref] [--complexity O1|ON]
                     Scaffold a new governed alpha package under research/alphas/
 
+Bar-study commands (1-minute bars of TXF/MXF/TMF/TXO; exploration, no verdict in the evidence ledger):
+  bars {build|study|open|status}  Judge a strategy file; `status` exits 0 only when research is finished
+
 Paper commands:
   fetch-paper <arxiv_id>          Fetch and index a paper from arXiv
   search-papers <query> [--max N] Search arXiv by query
@@ -64,6 +67,7 @@ _AUTO_SCAFFOLD_CMD = "auto-scaffold"
 _EVIDENCE_CMDS = frozenset({"status", "evidence"})
 _ALPHA_CMD = "alpha"
 _CAPABILITY_CMD = "capability"
+_BARS_CMD = "bars"
 
 _USAGE = """\
 Usage: python -m research <command> [options]
@@ -75,6 +79,7 @@ Alpha:    alpha {scaffold|search|mine|screen|validate|validate-batch|pipeline|
           batch-correlation|promote-batch} (as `hft alpha`)
 Capability: capability judge-oc --spec <yaml> --out <dir> [--workers N] [--scale F]
 Capability v2: capability judge-oc-v2-truth --spec <yaml> | judge-oc-v2 --spec <yaml> --out <dir>
+Bars:     bars {build|study|open|status}
 Scaffold: scaffold <alpha_id>
 Paper:    fetch-paper <arxiv_id> | search-papers <query>
 Paper-prototype: paper-to-prototype <paper_ref>
@@ -120,6 +125,11 @@ def main() -> int:
         from research.registry.capability_judge_oc import main as _capability_main
 
         return int(_capability_main(sys.argv[2:]))
+
+    if cmd == _BARS_CMD:
+        from research.bar_study.cli import main as _bars_main
+
+        return int(_bars_main(sys.argv[2:]))
 
     if cmd == _SCAFFOLD_CMD:
         # Remove "scaffold" so alpha_scaffold's positional arg is alpha_id at [1].
