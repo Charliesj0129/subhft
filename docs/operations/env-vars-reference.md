@@ -347,6 +347,8 @@ Shadow deployment note:
 | `HFT_FAULT_CHECK_INTERVAL_MS` | `20` | 偵測間隔（毫秒，1 至 60000） | 越大負擔越小、偵測越慢 |
 | `HFT_FAULT_LOOP_STALL_MS` | `50` | event loop 多久沒有回應算停頓（毫秒，1 至 60000） | 加上偵測間隔須低於 100 ms |
 | `HFT_FAULT_EVIDENCE_DIR` | `outputs/fault_detections` | 每次偵測到故障就在這裡的當日 `YYYYMMDD.jsonl` 加一行，重啟後仍留著；單檔 10 MB 為上限 | 空字串、`0` 或 `off` = 不寫檔 |
+| `HFT_FAULT_WATCHER_ENABLED` | `0` | `1` = 另啟一個只讀心跳的子程序（`observability/stall_watcher.py`），GIL 被佔住時也能在停頓期間寫入 `HFT_FAULT_EVIDENCE_DIR` 與 stderr；門檻同 `HFT_FAULT_LOOP_STALL_MS` | `0` = 停頓結束後才由程序內偵測回報 |
+| `HFT_METRICS_BUFFERED` | `0` | `1` = 熱路徑指標改用免鎖寫入（`observability/buffered_metrics.py`），匯出的名稱、標籤與數值不變 | 無 GIL 的直譯器或 multiprocess 模式會自動維持原本實作 |
 | `HFT_ALPHA_AUDIT_ENABLED` | `0` | `1` = 啟用 Alpha 審計模式：gate 與 promotion 稽核列寫入 ClickHouse `audit.*` | `0` = 不寫 |
 | `HFT_FRONT_MONTH_WATCH_S` | `60` | 近月一致性檢查間隔（秒）：行情是否訂到交易所規則的近月、各策略是否在近月；輸出 `front_month_*` gauge（`ops/front_month_watch.py`） | `0` = 停用（`FrontMonthWatchStalled` 會告警） |
 

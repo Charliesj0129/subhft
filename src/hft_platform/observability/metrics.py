@@ -1,9 +1,12 @@
 import os
 import threading
 
-from prometheus_client import REGISTRY, Counter, Gauge, Histogram
+from prometheus_client import REGISTRY
 
+from hft_platform.observability.buffered_metrics import metric_types
 from hft_platform.observability.code_identity import running_code_sha
+
+Counter, Gauge, Histogram = metric_types()
 
 _METRICS_PREFIX = os.getenv("HFT_METRICS_PREFIX", "")
 
