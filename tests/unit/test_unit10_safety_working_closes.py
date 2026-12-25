@@ -84,6 +84,9 @@ def test_a_timed_out_order_of_unknown_side_holds_back_a_buy_too(adapter) -> None
 def test_lots_claimed_for_a_timed_out_order_are_not_counted_twice(adapter) -> None:
     _phantom(adapter, 3, int(Side.SELL), claimed=1)
     assert closable(adapter) == 3
+    adapter._get_phantom_records().clear()
+    _phantom(adapter, 3, int(Side.SELL), claimed=3)
+    assert closable(adapter) == 5
 
 
 @pytest.mark.parametrize(("quantity", "filled", "counted"), [(3, 0, 3), (3, 1, 2), (3, 3, 0)])

@@ -207,12 +207,15 @@ def test_the_oldest_tenth_of_flat_positions_is_evicted(store, held, evicted) -> 
 
 def test_the_per_symbol_book_counts_live_and_recovered_lots(store) -> None:
     store.on_fill(_fill(Side.BUY, 2))
+    store.on_fill(_fill(Side.BUY, 1, account="B"))
+    store.on_fill(_fill(Side.SELL, 1, account="B"))
     store._recovery_positions = {
+        "TXFR1": {"net_qty": 1},
         "A:S:TMFR1": {"symbol": "TMFR1", "net_qty": 3},
         "A:OLD:MXFR1": {"net_qty": -4},
         "A:S:NOQTY": {"symbol": "NOQTY"},
         "A:S:BROKEN": None,
     }
     totals = store.net_qty_by_symbol()
-    assert totals == {"TMFR1": 5, "MXFR1": -4, "NOQTY": 0}
+    assert totals == {"TMFR1": 5, "MXFR1": -4, "NOQTY": 0, "TXFR1": 1}
     assert all(store.net_qty_for_symbol(symbol) == qty for symbol, qty in totals.items())

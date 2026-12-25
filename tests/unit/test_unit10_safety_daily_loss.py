@@ -122,6 +122,7 @@ def test_the_stop_is_released_at_05_00_taipei_and_not_a_nanosecond_earlier(clock
     validator.update_unrealized(0, complete=True)
     validator.update_unrealized(-6_000, complete=True)
     assert validator.halt_triggered is True
+    assert validator.export_state()["boundary_ns"] == opening_ns - DAY_NS
     clock["ns"] = opening_ns - 1
     validator.update_unrealized(0, complete=True)
     assert validator.halt_triggered is True

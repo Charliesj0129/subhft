@@ -437,3 +437,11 @@ reason = "A soft-limit cooldown end of 1 ns and of 0 are both in the past for ev
 [mutant."platform-reduce-only:PlatformDegradeController.reference_net_qty_after_fills:CMP_BOUNDARY:9b827864ef"]
 status = "equivalent"
 reason = "With a reference of 0 both branches clamp the result to 0."
+
+[mutant."adapter-refusals:OrderAdapter._pending_close_qty:CONST_INT:692f29e75e"]
+status = "equivalent"
+reason = "The floor is never reached below 1: _drop_ended_unproven removes every order whose filled quantity reaches its intent quantity before this line runs."
+
+[mutant."position-accounting:PositionStore.net_qty_by_symbol:CONST_INT:11956f7787"]
+status = "equivalent"
+reason = "The last element of rsplit is the text after the last separator for any maxsplit of 1 or more."
