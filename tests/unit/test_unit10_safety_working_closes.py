@@ -161,6 +161,15 @@ def test_an_order_whose_deals_arrived_stays_uncounted_after_its_ledger_ages_out(
     assert closable(adapter) == 5
 
 
+def test_an_order_whose_deals_arrived_stays_uncounted_when_the_ledger_drops_it(adapter, clock) -> None:
+    _ended(adapter, "S:1", 2)
+    adapter._record_fill_ledger("S:1", 2)
+    assert closable(adapter) == 5
+    adapter._fill_ledger_max = 1
+    adapter._record_fill_ledger("S:2", 1)
+    assert closable(adapter) == 5
+
+
 def test_a_terminal_report_for_an_unknown_order_is_ignored(adapter, clock) -> None:
     adapter.expect_fills("S:404", 2)
     assert closable(adapter) == 5
