@@ -212,6 +212,53 @@ def test_heldout_stays_shut_for_a_failed_study_and_for_a_changed_judge(
     assert not [r for r in ledger.rows() if r["event"] == "open"]
 
 
+def test_a_study_counts_only_for_the_judge_that_measured_it(
+    lab: tuple[Store, judge.Ledger, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, ledger, folder = lab
+    strategy = _write(folder, HONEST.format(wait=5))
+    monkeypatch.setattr(judge, "judge_digest", lambda: "relaxed gate")
+    name = judge.study(strategy, "idea", store, ledger)["study"]
+    monkeypatch.setattr(judge, "judge_digest", lambda: "checked in")
+    with pytest.raises(judge.Refused, match="by this version of the judge"):
+        judge.open_heldout(name, store, ledger)
+    state = judge.status(ledger)
+    assert (state["studies"], state["stale_studies"], state["done"]) == (0, 1, False)
+    judge.study(strategy, "idea", store, ledger)
+    assert judge.open_heldout(name, store, ledger)["event"] == "verdict"
+
+
+def test_the_digest_follows_the_judge_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(judge, "repo_root", lambda: tmp_path)
+    monkeypatch.setattr(judge, "repo_path", lambda p: tmp_path / p)
+    monkeypatch.setattr(judge, "JUDGE_PATHS", ("judge", "rules.yaml"))
+    (tmp_path / "judge").mkdir()
+    code, rules = _write(tmp_path / "judge", "a"), _write(tmp_path, "b", "rules.yaml")
+    seen = {judge.judge_digest()}
+    code.write_text("c")
+    seen.add(judge.judge_digest())
+    rules.write_text("d")
+    seen.add(judge.judge_digest())
+    assert len(seen) == 3
+
+
+@pytest.mark.parametrize("damage", ["edited", "missing"])
+def test_a_damaged_strategy_file_costs_no_read(lab: tuple[Store, judge.Ledger, Path], damage: str) -> None:
+    store, ledger, folder = lab
+    code = HONEST.format(wait=5)
+    name = judge.study(_write(folder, code), "idea", store, ledger)["study"]
+    saved = ledger.root / "studies" / name / "strategy.py"
+    if damage == "edited":
+        saved.write_text(code + "x = 1")
+    else:
+        saved.unlink()
+    with pytest.raises(judge.Refused, match="missing or was changed"):
+        judge.open_heldout(name, store, ledger)
+    assert not [r for r in ledger.rows() if r["event"] == "open"]
+    saved.write_text(code)
+    assert judge.open_heldout(name, store, ledger)["event"] == "verdict"
+
+
 def test_finished_is_computed_from_the_ledger(lab: tuple[Store, judge.Ledger, Path]) -> None:
     store, ledger, folder = lab
     assert judge.status(ledger)["done"] is False  # nothing tried

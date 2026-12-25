@@ -76,6 +76,17 @@ def judge_changes() -> list[str]:
     return sorted({*diff.stdout.split(), *new.stdout.split()})
 
 
+def judge_digest() -> str:
+    """Identity of the judge files as they are on disk now. A study counts only for the judge that measured it."""
+    digest = hashlib.sha256()
+    for entry in JUDGE_PATHS:
+        path = repo_path(entry)
+        for file in sorted(path.rglob("*")) if path.is_dir() else [path]:
+            if file.is_file() and "__pycache__" not in file.parts:
+                digest.update(f"{file.relative_to(repo_root())}\0".encode() + file.read_bytes() + b"\0")
+    return digest.hexdigest()[:16]
+
+
 class Ledger:
     """Append-only record under the evidence root. Each line carries the hash of the one before it."""
 
@@ -176,7 +187,7 @@ def check_lookahead(path: Path, store: Store, trades: pd.DataFrame, cuts: int) -
 
 def study(path: Path, mechanism: str, store: Store, ledger: Ledger) -> dict[str, Any]:
     """Judge a strategy on discovery days and record it as a trial, whatever the result."""
-    rules = load_rules()
+    rules, version = load_rules(), judge_digest()
     known = load_mechanisms().get(mechanism)
     if known is None:
         raise Refused(f"unknown mechanism {mechanism!r}: say in {PROGRAM} who misprices what and why, then study it")
@@ -193,11 +204,17 @@ def study(path: Path, mechanism: str, store: Store, ledger: Ledger) -> dict[str,
     failed = failed_gates(measured, rules["discovery_gate"])
     net = (result.daily.gross - result.daily.cost).loc[span[0] : span[1]]
     row = {"event": "study", "study": name, "mechanism": mechanism, "measured": measured, "failed": failed}
-    if not any(r["event"] == "study" and r["study"] == name for r in ledger.rows()):
+    row["judge"] = version
+    if name not in _studies(ledger.rows(), version):
         ledger.save_study(name, code, net)
         ledger.append(**row)
     years = {str(y): round(sharpe(v), 2) for y, v in net.groupby(net.index.year)}
     return {**row, "years": years, "orders": result.orders, "unfilled": result.unfilled, "late": result.late}
+
+
+def _studies(rows: list[dict[str, Any]], version: str) -> dict[str, dict[str, Any]]:
+    """Studies measured by the judge ``version``, by name."""
+    return {r["study"]: r for r in rows if r["event"] == "study" and r["judge"] == version}
 
 
 def open_heldout(name: str, store: Store, ledger: Ledger) -> dict[str, Any]:
@@ -207,9 +224,9 @@ def open_heldout(name: str, store: Store, ledger: Ledger) -> dict[str, Any]:
     if changed:
         raise Refused(f"the judge differs from origin/main: {', '.join(changed)}")
     rows = ledger.rows()
-    studied = {r["study"]: r for r in rows if r["event"] == "study"}
+    studied = _studies(rows, judge_digest())
     if name not in studied:
-        raise Refused(f"no study {name!r}")
+        raise Refused(f"no study {name!r} by this version of the judge; run `bars study` on it again")
     if studied[name]["failed"]:
         raise Refused(f"study {name} did not pass the discovery gate: {'; '.join(studied[name]['failed'])}")
     copy = _near_copy(ledger, name, {r["study"] for r in rows if r["event"] == "open"}, rules)
@@ -217,13 +234,13 @@ def open_heldout(name: str, store: Store, ledger: Ledger) -> dict[str, Any]:
         raise Refused(f"held-out days were already read for this strategy or a near copy ({copy})")
     if reads_left(rules, rows) < 1:
         raise Refused("the held-out budget is spent; only forward data can decide now")
+    path = ledger.root / "studies" / name / "strategy.py"
+    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()[:10] != name:
+        raise Refused(f"{path} is missing or was changed after the study")
 
     ledger.append(event="open", study=name, mechanism=studied[name]["mechanism"])
     evidence.record_exploratory_holdout_access(holdout_key="bar_study/2023-01..2026-12", alpha_id=name, run_id=None)
     span = window(rules, "heldout")
-    path = ledger.root / "studies" / name / "strategy.py"
-    if hashlib.sha256(path.read_bytes()).hexdigest()[:10] != name:
-        raise Refused(f"{path} was changed after the study")
     trades = run_strategy(path, Market(store, span[1] + pd.Timedelta(hours=14)))
     measured = measure(evaluate(store, trades, span[1], rules["costs"]), span)
     gate = rules["heldout_gate"]
@@ -250,7 +267,7 @@ def reads_left(rules: dict[str, Any], rows: list[dict[str, Any]]) -> int:
 def status(ledger: Ledger) -> dict[str, Any]:
     """What is still open, computed from the ledger. ``done`` is the only definition of finished."""
     rules, mechanisms, rows = load_rules(), load_mechanisms(), ledger.rows()
-    studies = {r["study"]: r for r in rows if r["event"] == "study"}
+    studies = _studies(rows, judge_digest())
     opened = {r["study"] for r in rows if r["event"] == "open"}
     passed = [r["study"] for r in rows if r["event"] == "verdict" and r["passed"]]
     left = reads_left(rules, rows)
@@ -277,6 +294,7 @@ def status(ledger: Ledger) -> dict[str, Any]:
         "done": not changed and (enough or not todo),
         "passed": passed,
         "studies": len(studies),
+        "stale_studies": len({r["study"] for r in rows if r["event"] == "study"} - studies.keys()),
         "reads_left": left,
         "todo": [] if enough else todo,
         "judge_changes": changed,

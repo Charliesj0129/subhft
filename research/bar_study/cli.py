@@ -39,6 +39,8 @@ def _print_study(row: dict[str, Any]) -> None:
 
 def _print_status(s: dict[str, Any]) -> None:
     print(f"studies {s['studies']}   passed held-out {len(s['passed'])}   held-out reads left {s['reads_left']}")
+    if s["stale_studies"]:
+        print(f"  {s['stale_studies']} studies were measured by another version of the judge and do not count")
     for path in s["judge_changes"]:
         print(f"  judge differs from origin/main: {path}")
     for item in s["todo"]:
