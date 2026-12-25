@@ -17,6 +17,11 @@ def test_gateway_benchmark_dispatches_every_intent(bench) -> None:
     assert bench(n=50) > 0
 
 
+def test_gateway_benchmark_dispatches_past_the_default_outstanding_order_cap() -> None:
+    """The noop adapter never finishes an order; the heavy drill sends 20,000 against a 10,000 cap."""
+    assert gate.bench_gateway_process_envelope_obj(n=10_001) > 0
+
+
 def test_strategy_benchmark_calls_the_strategy_for_every_event() -> None:
     assert gate.bench_strategy_noop(n=50) > 0
 

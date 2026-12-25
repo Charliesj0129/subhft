@@ -493,11 +493,13 @@ async def _bench_gateway_process_envelope(kind: str, n: int = 10_000) -> float:
         order_adapter = _NoopOrderAdapter()
         with patch.dict(os.environ, {"HFT_GATEWAY_STARTUP_HOLDOFF_S": "0"}):
             policy = GatewayPolicy()
+        with patch.dict(os.environ, {"HFT_EXPOSURE_MAX_ORDERS": str(n)}):
+            exposure_store = ExposureStore()
         svc = GatewayService(
             channel=channel,
             risk_engine=risk_engine,
             order_adapter=order_adapter,
-            exposure_store=ExposureStore(),
+            exposure_store=exposure_store,
             dedup_store=IdempotencyStore(persist_enabled=False),
             storm_guard=_StormGuardStub(),
             policy=policy,
