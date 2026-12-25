@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import random
 import struct
+import sys
+from dataclasses import replace
 from datetime import date
 from types import SimpleNamespace
 
+import numba
+import numpy as np
 import pytest
 from clickhouse_connect.driver.ctypes import RespBuffCls
 from clickhouse_connect.driver.query import QueryContext
@@ -396,3 +401,98 @@ def test_mixed_backlog_replays_in_file_order(tmp_path, manifest):
         assert {name for name in loader._manifest if name.endswith(".walb")} == set(
             _names(tmp_path / "archive", "*.walb")
         )
+
+
+@pytest.fixture(scope="module")
+def interpreted():
+    """wal_segment loaded again with the JIT disabled, so the varint kernels run as Python."""
+    name = "hft_platform.recorder._wal_segment_interpreted"
+    spec = importlib.util.spec_from_file_location(name, wal_segment.__file__)
+    module = importlib.util.module_from_spec(spec)
+    previous = numba.config.DISABLE_JIT
+    numba.config.DISABLE_JIT = 1
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        numba.config.DISABLE_JIT = previous
+        del sys.modules[name]
+    return module
+
+
+def _whole_unit_rows(count: int) -> list[dict]:
+    rows = _rows(count, seed=5)
+    for row in rows:
+        row["exch_ts"] -= row["exch_ts"] % 1_000
+        row["price_scaled"] = row["price_scaled"] // 10_000 * 10_000 if abs(row["price_scaled"]) < 2**60 else 0
+        for name in ("bids_price", "asks_price"):
+            row[name] = [value // 10_000 * 10_000 if abs(value) < 2**60 else 10_000 for value in row[name]]
+    return rows
+
+
+@pytest.mark.parametrize("rows", [_rows(64, seed=2), _rows(64, seed=3), _whole_unit_rows(64)], ids=["a", "b", "units"])
+def test_interpreted_kernels_write_and_read_the_same_bytes_as_compiled(interpreted, rows):
+    image = _image(rows)
+    mirrored = b"".join(interpreted.encode_segment(interpreted.columns_from_rows(rows), "id"))
+
+    assert mirrored == image
+    assert interpreted.rows_from_columns(interpreted.decode_segment(image)) == _json_view(rows)
+
+
+def test_interpreted_decoder_refuses_the_streams_the_compiled_decoder_refuses(interpreted):
+    rows = _rows(8)
+    image = _image(rows)
+    body = 12 + struct.unpack_from("<I", image, 8)[0]
+    header = jsonfast.loads(image[12:body])
+    payload = image[body:-32]
+
+    def sealed(changes, data=payload):
+        text = jsonfast.dumps({**header, "payload": len(data), **changes})
+        return _reseal(image[:8] + struct.pack("<I", len(text)) + text + data)
+
+    damaged = [
+        sealed({"rows": 7}),
+        sealed({"rows": 9}),
+        sealed({"levels": [0, 0, 0, 0]}),
+        sealed({"idents": header["idents"][:1]}),
+        sealed({}, payload[:-1]),
+        sealed({}, payload + b"\0"),
+        sealed({}, b"\xff" * len(payload)),
+        sealed({"rows": 1}, b"\0\0\0\0"),
+    ]
+    for blob in damaged:
+        with pytest.raises(SegmentCorrupt) as compiled:
+            decode_segment(blob)
+        with pytest.raises(interpreted.SegmentCorrupt) as mirrored:
+            interpreted.decode_segment(blob)
+        assert str(mirrored.value) == str(compiled.value)
+
+
+@pytest.mark.parametrize(
+    "names, rows_given, message",
+    [
+        (("symbol", "surprise"), 1, "unexpected market data columns"),
+        (("symbol", "symbol"), 1, "unexpected market data columns"),
+        (("symbol", "exchange"), 1, "incomplete market data columns"),
+    ],
+)
+def test_columns_that_are_not_the_market_data_columns_are_refused(names, rows_given, message):
+    with pytest.raises(SegmentUnsupported, match=message):
+        wal_segment.columns_from_lists(names, [["x"]] * len(names), rows_given)
+
+
+@pytest.mark.parametrize(
+    "damage, message",
+    [
+        (lambda c: c.slice(0, 0), "a segment holds"),
+        (lambda c: replace(c, code=np.full_like(c.code, len(c.idents))), "instrument codes"),
+        (lambda c: replace(c, counts=np.full_like(c.counts, 6)), "book depth"),
+        (lambda c: replace(c, counts=np.zeros_like(c.counts)), "do not match the level counts"),
+    ],
+    ids=["empty", "code", "depth", "levels"],
+)
+def test_encoder_refuses_columns_that_contradict_themselves(damage, message):
+    columns = columns_from_rows(_rows(16))
+
+    with pytest.raises(SegmentUnsupported, match=message):
+        encode_segment(damage(columns), "id")
