@@ -402,6 +402,75 @@ class TestGracefulReset:
         assert sg.state == StormGuardState.NORMAL
 
 
+_UPTIME_SHORTER_THAN_COOLDOWN_S = 40.0
+
+
+class TestGracefulResetSoonAfterBoot:
+    """graceful_reset() skips the cooldown however short the host's uptime is."""
+
+    @staticmethod
+    def _halted_guard(clock: MagicMock):
+        from hft_platform.risk.storm_guard import StormGuard
+
+        clock.monotonic.return_value = _UPTIME_SHORTER_THAN_COOLDOWN_S
+        with patch("hft_platform.risk.storm_guard.MetricsRegistry.get", return_value=MagicMock()):
+            guard = StormGuard()
+        guard._halt_cooldown_s = 60.0
+        guard._storm_cooldown_s = 60.0
+        return guard
+
+    @staticmethod
+    async def _reset(guard) -> dict[str, str]:
+        from hft_platform.services.system import HFTSystem
+
+        system = MagicMock(storm_guard=guard, checkpoint_writer=None, recon_service=None)
+        system.platform_degrade_controller.reduce_only_active = False
+        return await HFTSystem.graceful_reset(system, reason="test_reset")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("trigger", ["trigger_halt", "trigger_storm"])
+    async def test_reset_releases_state_on_a_freshly_booted_host(self, trigger):
+        with patch("hft_platform.risk.storm_guard.time") as clock:
+            guard = self._halted_guard(clock)
+            getattr(guard, trigger)("test")
+            await self._reset(guard)
+
+        assert guard.state == StormGuardState.NORMAL
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "hold",
+        [
+            "_reconciliation_hold",
+            "_daily_loss_hold",
+            "_kill_switch_hold",
+            "_manual_latch_hold",
+            "_boot_recovery_hold",
+        ],
+    )
+    async def test_reset_does_not_release_a_held_halt(self, hold):
+        with patch("hft_platform.risk.storm_guard.time") as clock:
+            guard = self._halted_guard(clock)
+            guard.trigger_halt("test")
+            setattr(guard, hold, True)
+            await self._reset(guard)
+
+        assert guard.state == StormGuardState.HALT
+
+    @pytest.mark.asyncio
+    async def test_halt_after_a_reset_serves_its_full_cooldown(self):
+        with patch("hft_platform.risk.storm_guard.time") as clock:
+            guard = self._halted_guard(clock)
+            guard.trigger_halt("first")
+            await self._reset(guard)
+            guard.trigger_halt("second")
+            clock.monotonic.return_value = _UPTIME_SHORTER_THAN_COOLDOWN_S + 59.0
+            for _ in range(guard._de_escalate_threshold * 2):
+                guard.update(latency_us=0, feed_gap_s=0.0)
+
+        assert guard.state == StormGuardState.HALT
+
+
 # ---------------------------------------------------------------------------
 # Stale event counter reset (Issue #12)
 # ---------------------------------------------------------------------------

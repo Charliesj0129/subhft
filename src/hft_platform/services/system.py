@@ -2171,8 +2171,9 @@ class HFTSystem:
         # 4. Reset StormGuard to NORMAL (if in HALT from reconciliation)
         if self.storm_guard.state >= StormGuardState.STORM:
             old_state = self.storm_guard.state.name
-            self.storm_guard._halt_entry_ts = 0.0
-            self.storm_guard._storm_entry_ts = 0.0
+            before_any_uptime = float("-inf")
+            self.storm_guard._halt_entry_ts = before_any_uptime
+            self.storm_guard._storm_entry_ts = before_any_uptime
             self.storm_guard._de_escalate_count = self.storm_guard._de_escalate_threshold
             # Force de-escalation on next update cycle
             self.storm_guard.update(latency_us=0, feed_gap_s=0.0)
