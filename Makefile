@@ -151,6 +151,10 @@ discipline: ## Run AST-based discipline enforcement (HFT-* rules in scripts/chec
 	@$(BRIEF) uv run python scripts/check_discipline.py --ci
 	@$(BRIEF) uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_discipline_module_metrics.py tests/unit/test_discipline_thread_loops.py
 
+.PHONY: mutation-safety
+mutation-safety: ## Nightly-style, about 2 h: mutate the safety-critical code in scripts/roadmap/unit10_safety_mutants.toml; fails on any unclassified survivor
+	PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -B scripts/roadmap/unit10_safety_mutants.py $(ARGS)
+
 discipline-strict: ## Run discipline enforcement in strict mode (warnings block too)
 	uv run python scripts/check_discipline.py --ci --strict
 
