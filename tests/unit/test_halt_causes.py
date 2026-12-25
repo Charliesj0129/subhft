@@ -17,7 +17,7 @@ from hft_platform.risk.storm_guard import StormGuard
 from hft_platform.services.system import HFTSystem
 
 QUEUE = "order_queue_full_persistent"
-FOREIGN = '{"cause": "x", "reason": "r", "generation": "g", "timestamp_ns": 1, "last_ns": 1}'
+FOREIGN = '{"cause": "x", "reason": "r", "generation": "%s", "timestamp_ns": 1, "last_ns": 1}' % ("0" * 32)
 TICKS = 3
 
 
