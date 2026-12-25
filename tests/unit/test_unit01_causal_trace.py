@@ -793,3 +793,25 @@ def test_dead_lettered_and_admission_refused_orders_are_traced(pipeline):
     assert p.sampler.flush()
     reasons = {r["payload"].get("reason") for r in _records(Path(p.sampler.out_dir)) if r["stage"] == "risk_reject"}
     assert reasons == {"dlq_overflow_evicted", "PENDING_LIMIT"}
+
+
+@pytest.mark.asyncio
+async def test_a_status_callback_drained_at_shutdown_is_traced(pipeline):
+    p = pipeline
+    p.execution.raw_queue.put_nowait(RawExecEvent("order", "unreadable", timebase.now_ns()))
+    assert await p.execution.stop() == 0
+    assert p.sampler.flush()
+    assert [r["stage"] for r in _records(Path(p.sampler.out_dir))] == ["order_status"]
+
+
+@pytest.mark.asyncio
+async def test_risk_loop_traces_the_arrival_of_an_intent(pipeline):
+    p = pipeline
+    order = OrderIntent(13, "unit01", "2330", IntentType.NEW, Side.BUY, 1_001_500, 1, trace_id="trace-13")
+    p.risk.intent_queue.put_nowait(order)
+    loop = asyncio.create_task(p.risk.run())
+    await asyncio.wait_for(p.risk.intent_queue.join(), 5)
+    loop.cancel()
+    assert p.sampler.flush()
+    arrivals = [r for r in _records(Path(p.sampler.out_dir)) if r["stage"] == "order_intent"]
+    assert [(r["trace_id"], r["payload"]["intent_id"]) for r in arrivals] == [("trace-13", 13)]

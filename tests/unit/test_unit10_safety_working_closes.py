@@ -9,7 +9,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from hft_platform.contracts.execution import OrderStatus
 from hft_platform.contracts.strategy import IntentType, OrderCommand, OrderIntent, Side
+from hft_platform.execution.router import ExecutionRouter
 from hft_platform.order import adapter as adapter_module
 from hft_platform.order.adapter import OrderAdapter
 
@@ -293,3 +295,46 @@ def test_reduce_only_entered_at_dispatch_frees_the_key_and_the_gateway_reservati
     adapter._call_api.assert_not_awaited()
     adapter._dedup_store.release.assert_called_once_with("k")
     adapter._gateway_dedup.commit.assert_called_once_with("k", False, "platform_reduce_only", 0)
+
+
+def test_early_fills_beyond_the_cap_are_forgotten(adapter, clock) -> None:
+    adapter._cancel_inflight_max = 0
+    adapter.note_unmatched_fill("B1", 1)
+    assert not adapter._early_fills
+
+
+def test_an_expired_fill_expectation_is_dropped_when_another_order_ends(adapter, clock) -> None:
+    _sent(adapter, "S:1", 1)
+    adapter.expect_fills("S:1", 1)
+    clock["s"] += TTL + 1
+    _sent(adapter, "S:2", 2)
+    adapter.expect_fills("S:2", 2)
+    assert set(adapter._fills_due) == {"S:2"}
+
+
+def test_an_early_fill_of_an_order_unknown_to_admission_changes_only_the_ledger(adapter, clock) -> None:
+    adapter._admission = MagicMock()
+    adapter._admission.cmd_id_for.return_value = None
+    adapter.note_unmatched_fill("B1", 2)
+    adapter._credit_early_fills("S:1", ["B1"])
+    assert adapter.filled_qty_for("S:1") == 2
+    adapter._admission.fill_applied.assert_not_called()
+
+
+def test_a_timed_out_order_that_is_live_again_is_not_counted_twice(adapter) -> None:
+    _phantom(adapter, 2, int(Side.SELL))
+    assert adapter._phantom_qty(SYMBOL, Side.SELL) == 2
+    adapter.live_orders["S:0"] = object()
+    assert adapter._phantom_qty(SYMBOL, Side.SELL) == 0
+
+
+def test_a_rejected_order_leaves_no_fill_expectation() -> None:
+    tracker = MagicMock()
+    router = ExecutionRouter.__new__(ExecutionRouter)
+    router._fill_tracker = tracker
+    order = SimpleNamespace(client_order_id="S:1", status=OrderStatus.FAILED, submitted_qty=2)
+    router._note_fills_due(order, None)
+    tracker.expect_fills.assert_not_called()
+    order.status = OrderStatus.FILLED
+    router._note_fills_due(order, None)
+    tracker.expect_fills.assert_called_once_with("S:1", 2)
