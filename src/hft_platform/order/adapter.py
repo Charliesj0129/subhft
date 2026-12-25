@@ -4650,6 +4650,17 @@ class OrderAdapter:
             )
             return DispatchOutcome.NOT_SENT
 
+        if self._position_conflict_refuses(intent):
+            if self._refuse_live_duplicate(intent):
+                return False
+            await self._reject_before_dispatch(
+                intent,
+                RejectionReason.STORMGUARD_HALT,
+                "Platform and broker positions disagree",
+                "dispatch_position_conflict",
+            )
+            return DispatchOutcome.NOT_SENT
+
         # StormGuard HALT check — both stamped and live state (closes TOCTOU gap)
         if intent.intent_type not in (IntentType.CANCEL, IntentType.FORCE_FLAT):
             live_state = getattr(self._storm_guard, "state", StormGuardState.NORMAL)
@@ -5370,6 +5381,8 @@ class OrderAdapter:
         if intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT):
             return True
         controller = getattr(self, "platform_degrade_controller", None)
+        if self._position_conflict_refuses(intent):
+            return False
         if self._halt_holds_to_closing(intent) and not self._platform_reduce_only_new_order_allowed(intent):
             return False
         if controller is None:
@@ -5583,9 +5596,15 @@ class OrderAdapter:
             return max(ref_price + scale, int(ref_price * 1.07))
         return max(scale, int(ref_price * 0.93))
 
+    def _position_conflict_refuses(self, intent: OrderIntent) -> bool:
+        """While the books disagree only a cancel may go out, FORCE_FLAT and exempt strategies included."""
+        return (
+            intent.intent_type != IntentType.CANCEL and getattr(self._storm_guard, "position_conflict", False) is True
+        )
+
     def _send_guard(self, cmd: OrderCommand, owner: Any) -> bool:
         """Refresh volatile NEW gates after API capacity and journal durability waits."""
-        if self._admission is not owner:
+        if self._admission is not owner or self._position_conflict_refuses(cmd.intent):
             return False
         if self._order_mode_refusal(cmd.intent) or (cmd.deadline_ns and time.monotonic_ns() > cmd.deadline_ns):
             return False
@@ -5607,6 +5626,14 @@ class OrderAdapter:
                 RejectionReason.ORDER_MODE,
                 f"HFT_ORDER_MODE={getattr(self, '_order_mode', 'sim')} forbids this order",
                 order_mode_reason,
+            )
+            return False
+        if self._position_conflict_refuses(intent):
+            await self._reject_before_dispatch(
+                intent,
+                RejectionReason.STORMGUARD_HALT,
+                "Platform and broker positions disagree",
+                "dispatch_position_conflict",
             )
             return False
         admission = getattr(self, "_admission", None)
@@ -6093,6 +6120,8 @@ class OrderAdapter:
                     # Counted and registered with no await between: closes already sent can
                     # still fill, and closing the whole net on top of them would cross flat.
                     close_qty = self._force_flat_qty(intent.symbol, close_side)
+                    if self._position_conflict_refuses(intent):
+                        close_qty = 0
                     if close_qty > 0:
                         self.live_orders[order_key] = _PENDING_SENTINEL
                         self._pending_order_keys.add(order_key)

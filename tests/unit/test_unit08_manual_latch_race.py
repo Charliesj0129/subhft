@@ -9,7 +9,7 @@ from hft_platform.risk import manual_latches
 
 
 def test_manual_latch_new_activation_survives_concurrent_conditional_release(tmp_path: Path) -> None:
-    name = manual_latches.RECONCILIATION_MISMATCH
+    name = manual_latches.DAILY_LOSS
     manual_latches.activate(name, "old discrepancy", actor="engine", directory=tmp_path)
     started = threading.Event()
     finished = threading.Event()
@@ -39,7 +39,7 @@ def test_manual_latch_new_activation_survives_concurrent_conditional_release(tmp
 def test_manual_latch_conditional_release_preserves_latch_when_audit_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    name = manual_latches.RECONCILIATION_MISMATCH
+    name = manual_latches.DAILY_LOSS
     manual_latches.activate(name, "discrepancy", actor="engine", directory=tmp_path)
 
     def fail_audit(*_args, **_kwargs):
@@ -52,7 +52,7 @@ def test_manual_latch_conditional_release_preserves_latch_when_audit_fails(
 
 
 def test_manual_latch_conditional_release_rejects_unmet_condition(tmp_path: Path) -> None:
-    name = manual_latches.RECONCILIATION_MISMATCH
+    name = manual_latches.DAILY_LOSS
     manual_latches.activate(name, "discrepancy", actor="engine", directory=tmp_path)
     assert not manual_latches.release_when(
         name, lambda _record: False, reason="not matched", actor="engine", directory=tmp_path

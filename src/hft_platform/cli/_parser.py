@@ -413,10 +413,15 @@ def build_parser() -> argparse.ArgumentParser:
     risk_latches = risk_sub.add_parser("latches", help="List durable manual latches (daily loss, reconciliation)")
     risk_latches.set_defaults(func=cmd_risk_latches)
 
-    risk_rearm = risk_sub.add_parser("rearm", help="Release one durable manual latch (audited)")
+    risk_rearm = risk_sub.add_parser("rearm", help="Release or confirm one durable manual latch (audited)")
     risk_rearm.add_argument("latch", choices=sorted(manual_latches.LATCH_NAMES))
     risk_rearm.add_argument("--token", required=True, help="Token printed by `hft risk latches`")
     risk_rearm.add_argument("--reason", required=True, help="Why it is safe to resume")
+    risk_rearm.add_argument(
+        "--adopt-broker",
+        action="store_true",
+        help="reconciliation_mismatch only: also replace the platform's positions with the broker's",
+    )
     risk_rearm.set_defaults(func=cmd_risk_rearm)
 
     # ── Health Preflight ───────────────────────────────────────────────

@@ -135,7 +135,10 @@ class StartupPositionVerifier:
         #: ``checkpoint_identity()`` of the running engine, set by bootstrap.
         #: A checkpoint stamped with a different identity is not restored.
         self.identity: Dict[str, str] | None = None
-        self.broker_is_truth: bool = False
+        #: Set by ``services/system.py`` when automatic restart recovery owns the boot: a
+        #: quantity the broker disputes is restored as the checkpoint has it, and the
+        #: coordinator holds HALT until the books agree or an operator decides.
+        self.keep_local_on_mismatch: bool = False
 
         if blocking is not None:
             self.blocking = blocking
@@ -322,6 +325,8 @@ class StartupPositionVerifier:
         ckpt_positions: Dict[str, Dict[str, Any]] = {}
         ckpt_valid = False
         ckpt_aggregates: tuple[int, int] | None = None
+        #: The checkpoint cannot be read, or an outdated one still records lots.
+        ckpt_unproven = False
         self._ckpt_total_rpnl = None
 
         if self.checkpoint_path:
@@ -354,11 +359,16 @@ class StartupPositionVerifier:
                         ckpt_aggregates = (peak_equity, total_rpnl)
                     logger.info("position_recovery: checkpoint valid", symbols=len(ckpt_positions))
                 else:
+                    stale = ckpt_data.get("positions", {}).values()
+                    ckpt_unproven = any(isinstance(p, dict) and p.get("net_qty", 0) for p in stale)
                     logger.warning(
                         "position_recovery: checkpoint stale",
                         checkpoint_date=ckpt_td,
                         current_date=trading_date,
                     )
+            elif os.path.exists(self.checkpoint_path):
+                ckpt_unproven = True
+                logger.error("position_recovery: checkpoint unreadable", path=self.checkpoint_path)
             else:
                 logger.info("position_recovery: no checkpoint found")
 
@@ -384,6 +394,12 @@ class StartupPositionVerifier:
                     self._ckpt_total_rpnl = total_rpnl
                 if ckpt_valid and broker_available:
                     result = self._recover_dual(ckpt_positions, broker_map, account_id)
+                elif broker_available and self._no_local_book(ckpt_unproven, broker_map):
+                    _set_recon_status(3)
+                    held = [
+                        {"symbol": s, "broker_qty": q, "action": "halt_no_local_book"} for s, q in broker_map.items()
+                    ]
+                    result = RecoveryResult(source="no_local_book", halted=True, mismatches=held)
                 elif broker_available:
                     result = self._recover_broker_only(broker_map, account_id)
                 elif ckpt_valid:
@@ -393,6 +409,17 @@ class StartupPositionVerifier:
                     result = RecoveryResult(source="empty", halted=True)
                 self._rebank_unaccounted_realized_pnl()
         return result
+
+    def _no_local_book(self, ckpt_unproven: bool, broker_map: Dict[str, int]) -> bool:
+        """True when the broker's positions would be taken with no platform record to check them against.
+
+        Only where an operator is asked instead (``keep_local_on_mismatch``). Under a paper
+        order path the account's lots are not the platform's, so they are loaded as before.
+        """
+        if not self.keep_local_on_mismatch:
+            return False
+        comparable = self._order_mode not in _NON_COMPARABLE_ORDER_MODES
+        return ckpt_unproven or (comparable and any(broker_map.values()))
 
     def _refuse_foreign_checkpoint(self, ckpt_data: Dict[str, Any]) -> bool:
         """True when the checkpoint belongs to another broker, account or venue.
@@ -552,7 +579,11 @@ class StartupPositionVerifier:
             # explains nothing about it. Same partition as
             # ``ReconciliationService`` draws for the steady-state loop.
             has_open_entries = any(data.get("net_qty", 0) != 0 for _, data in entries)
-            if broker_qty == 0 and has_open_entries and (sim_unverifiable or ckpt_qty == 0):
+            if (
+                broker_qty == 0
+                and has_open_entries
+                and (sim_unverifiable or ckpt_qty == 0 or self.keep_local_on_mismatch)
+            ):
                 try:
                     settled_on = _settled_delivery_date(symbol, cutoff=cutoff)
                 except Exception as exc:
@@ -741,11 +772,15 @@ class StartupPositionVerifier:
     ) -> bool:
         """Record a checkpoint/broker quantity mismatch; True when it was resolved.
 
-        Without ``broker_is_truth`` it is a halt, as it always was. With it (set by
-        ``services/system.py`` when automatic restart recovery owns the boot), the
-        broker quantity is restored (``_apply_broker_truth``) and recovery goes on.
+        Without ``keep_local_on_mismatch`` it is a halt, as it always was. With it the
+        checkpoint's lots are restored as recorded and recovery goes on: nothing here
+        proves which book is right. The exception is a lot the live account holds and a
+        paper platform never had, which is loaded at the broker's quantity.
         """
-        action = "broker_truth" if self.broker_is_truth else "halt"
+        external = ckpt_qty == 0 and self._order_mode in _NON_COMPARABLE_ORDER_MODES
+        action = "halt"
+        if self.keep_local_on_mismatch:
+            action = "broker_truth" if external else "kept_local_conflict"
         mismatches.append(
             {
                 "symbol": symbol,
@@ -754,9 +789,12 @@ class StartupPositionVerifier:
                 "action": action,
             }
         )
-        if not self.broker_is_truth:
+        if not self.keep_local_on_mismatch:
             return False
-        self._apply_broker_truth(entries, broker_qty, account_id, merged, symbol=symbol)
+        if external:
+            self._apply_broker_truth(entries, broker_qty, account_id, merged, symbol=symbol)
+        else:
+            merged.update({key: dict(data) for key, data in entries if data.get("net_qty", 0)})
         return True
 
     def _apply_broker_truth(

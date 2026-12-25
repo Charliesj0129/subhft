@@ -74,8 +74,31 @@ def cmd_risk_latches(args):
     _print_latches()
 
 
+def _confirm_mismatch(args) -> None:
+    """A position mismatch ends on the operator's confirmation and on books that agree, never on one of them."""
+    try:
+        confirmed = manual_latches.confirm(
+            args.latch, token=args.token, reason=args.reason, actor=_actor(), adopt_broker=args.adopt_broker
+        )
+    except ValueError as exc:
+        print(f"Refused: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    if not confirmed:
+        print(f"No manual latch {args.latch} found in {manual_latches.latch_dir()}")
+        return
+    print(f"Manual latch {args.latch} CONFIRMED (audit: {manual_latches.latch_dir() / manual_latches.AUDIT_FILE})")
+    if args.adopt_broker:
+        print("The engine cancels its working orders and replaces its positions with the broker's.")
+    else:
+        print("The platform's positions stay as they are.")
+    print("HALT ends once consecutive reconciliations find the books equal; until then only cancels are sent.")
+
+
 def cmd_risk_rearm(args):
-    """Release one durable manual latch. The engine sees it on its next supervise tick."""
+    """Release or confirm one durable manual latch. The engine sees it on its next supervise tick."""
+    if args.latch == manual_latches.RECONCILIATION_MISMATCH:
+        _confirm_mismatch(args)
+        return
     try:
         released = manual_latches.release(args.latch, token=args.token, reason=args.reason, actor=_actor())
     except ValueError as exc:

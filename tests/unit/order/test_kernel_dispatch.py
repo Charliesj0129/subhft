@@ -641,6 +641,7 @@ def test_gate_inventory_covers_adapter_preflight_conditions() -> None:
     inventory = {
         "_order_mode_refusal": "order_mode",
         "_intent_reduces_position": "halt",
+        "_position_conflict_refuses": "halt",
         "_is_strategy_halt_exempt": "halt",
         "_live_order_capacity_reached": "capacity",
         "_platform_degrade_allows": "degrade",

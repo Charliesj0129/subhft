@@ -69,6 +69,9 @@ class _Guard:
     def set_manual_latch_hold(self, hold: bool) -> None:
         self.latch_holds.append(hold)
 
+    def set_position_conflict(self, source: str, active: bool) -> None:
+        return None
+
     def update(self, **kwargs) -> None:
         return None
 
@@ -598,6 +601,8 @@ class TestAutoRecoveryDeferral:
         assert "checkpoint_writer" not in started
         assert "auto_recovery" in started
         assert _events(logs, "startup_recovery_unresolved_deferred_to_auto_recovery")[0]["source"] == "dual"
+        latch = manual_latches.snapshot(manual_latches.RECONCILIATION_MISMATCH)
+        assert latch["evidence"] == {"mismatches": [{"symbol": "TMFK6"}]}
 
     @pytest.mark.asyncio
     async def test_a_recovery_failure_is_deferred_to_the_coordinator(self, harness, module_log_sink, monkeypatch):
@@ -614,6 +619,7 @@ class TestAutoRecoveryDeferral:
         assert _events(logs, "startup_recovery_failed_deferred_to_auto_recovery")[0]["error"] == (
             "broker snapshot timed out"
         )
+        assert manual_latches.active() == {"reconciliation_mismatch": "STARTUP_RECOVERY_UNPROVEN: exception"}
 
 
 class TestAdmissionJournal:

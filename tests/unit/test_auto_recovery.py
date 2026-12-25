@@ -37,6 +37,7 @@ from hft_platform.execution.auto_recovery import (
 )
 from hft_platform.execution.positions import PositionStore
 from hft_platform.feed_adapter.shioaji.order_gateway import OrderGateway
+from hft_platform.risk import manual_latches
 from hft_platform.risk.storm_guard import StormGuard
 
 CFG = AutoRecoveryConfig(quiescence_window_ms=2000, poll_interval_ms=1000, max_wait_ms=10000, backoff_max_ms=8000)
@@ -160,6 +161,14 @@ def _coordinator(
     )
     coordinator.engage()
     return coordinator
+
+
+def approve_broker_book() -> None:
+    """An operator's ``hft risk rearm reconciliation_mismatch --adopt-broker``."""
+    name = manual_latches.RECONCILIATION_MISMATCH
+    manual_latches.activate(name, "books differ", actor="engine")
+    token = manual_latches.tokens()[name]
+    assert manual_latches.confirm(name, token=token, reason="statement checked", actor="cli:op", adopt_broker=True)
 
 
 def _new_intent() -> OrderIntent:
@@ -308,7 +317,8 @@ async def test_partial_fill_during_cancel_adopted_from_broker(guard: StormGuard)
 
 
 @pytest.mark.asyncio
-async def test_partial_fill_reported_to_broker_only_is_seeded_as_broker_truth(guard: StormGuard) -> None:
+async def test_partial_fill_reported_to_broker_only_is_seeded_once_approved(guard: StormGuard) -> None:
+    approve_broker_book()
     fake = FakeTime()
     store = PositionStore()
     broker = FakeBroker(open_orders=[Trade("bid")])
@@ -325,6 +335,7 @@ async def test_partial_fill_reported_to_broker_only_is_seeded_as_broker_truth(gu
 
 @pytest.mark.asyncio
 async def test_fill_after_seeding_keeps_halt_then_next_attempt_arms(guard: StormGuard) -> None:
+    approve_broker_book()
     fake = FakeTime()
     store = PositionStore()
     broker = FakeBroker(positions={"TMFL6": 1})
@@ -437,7 +448,8 @@ async def test_broker_without_open_order_listing_keeps_halt(guard: StormGuard) -
 
 
 @pytest.mark.asyncio
-async def test_positions_differ_from_checkpoint_broker_quantity_wins_same_side(guard: StormGuard) -> None:
+async def test_an_approved_broker_quantity_wins_same_side(guard: StormGuard) -> None:
+    approve_broker_book()
     store = PositionStore()
     store.load_recovery("ACC", "TMFL6", net_qty=2, avg_price_scaled=200_000_000, strategy_id="r47")
     broker = FakeBroker(positions={"TMFL6": 1})
@@ -453,7 +465,8 @@ async def test_positions_differ_from_checkpoint_broker_quantity_wins_same_side(g
 
 
 @pytest.mark.asyncio
-async def test_positions_differ_from_checkpoint_side_flip_has_unknown_basis(guard: StormGuard) -> None:
+async def test_an_approved_side_flip_has_unknown_basis(guard: StormGuard) -> None:
+    approve_broker_book()
     store = PositionStore()
     store.load_recovery("ACC", "TMFL6", net_qty=1, avg_price_scaled=200_000_000, strategy_id="r47")
     broker = FakeBroker(positions={"TMFL6": -1, "TXFL6": 1})
@@ -470,7 +483,8 @@ async def test_positions_differ_from_checkpoint_side_flip_has_unknown_basis(guar
 
 
 @pytest.mark.asyncio
-async def test_checkpoint_position_broker_flat_is_cleared(guard: StormGuard) -> None:
+async def test_checkpoint_position_broker_flat_is_cleared_once_approved(guard: StormGuard) -> None:
+    approve_broker_book()
     store = PositionStore()
     store.load_recovery("ACC", "TMFL6", net_qty=1, avg_price_scaled=200_000_000, strategy_id="r47")
     coordinator = _coordinator(FakeBroker(), store, guard, FakeTime())

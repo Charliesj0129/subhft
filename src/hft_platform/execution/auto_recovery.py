@@ -1,20 +1,22 @@
-"""Automatic restart recovery: boot in HALT, clear the broker book, adopt broker truth, rearm.
+"""Automatic restart recovery: boot in HALT, clear the broker book, check the positions, rearm.
 
-Owner decision (ROADMAP P0): a restart never needs a human. Every boot runs::
+Owner decision (ROADMAP P0, 2026-12-25): a restart needs no human while the restored
+positions equal the broker's. When they differ the platform's are kept, only cancels are
+sent, and a person decides (``position_conflict`` below). Every boot runs::
 
     engage()            StormGuard HALT + boot-recovery hold (NEW blocked, cancels allowed)
     run_attempt()       list working orders -> cancel each once
                         -> poll (open orders, positions) until two consecutive
                            identical snapshots with no working order span at
                            least the quiescence window
-                        -> seed PositionStore from the broker positions
+                        -> compare PositionStore with the broker positions; replace it
+                           only when an operator approved that
                         -> confirm: one more snapshot equal to the last, store
                            equal to broker, no fill applied meanwhile
                         -> release the hold (HALT de-escalates via StormGuard.update)
     run()               repeats run_attempt with exponential backoff until it arms
 
-A failed attempt never releases the hold and never asks an operator: it is
-counted in ``auto_recovery_attempts_total{result=...}``, raises
+A failed attempt never releases the hold: it is counted in ``auto_recovery_attempts_total{result=...}``, raises
 ``auto_recovery_state`` to 3 (retrying) and ``auto_recovery_consecutive_failures``,
 and is retried. Those series are the alert surface.
 
@@ -26,6 +28,11 @@ Fail-closed refusals:
 * ``open_orders_unsupported``: the client class defines no
   ``list_open_orders`` (a client without one; both Fubon clients define it).
   Working orders cannot be enumerated, so the hold stays.
+* ``position_conflict``: the platform's positions and the broker's differ and no
+  operator has approved adopting the broker's. A fill still on its way settles this by
+  itself on a later attempt; after ``CONFLICT_ATTEMPTS`` in a row the
+  ``reconciliation_mismatch`` latch is written, with both books in it, and
+  ``hft risk rearm reconciliation_mismatch --adopt-broker`` is the way to approve.
 * ``broker_query_failed``: any listing or position query error, ``None``
   positions, or a recorded ``last_positions_error``.
 
@@ -56,6 +63,7 @@ from structlog import get_logger
 from hft_platform.contracts.constants import MANUAL_STRATEGY_ID
 from hft_platform.contracts.execution import require_open_orders
 from hft_platform.execution.reconciliation import ReconciliationService, _extract_positions_error
+from hft_platform.risk import manual_latches
 
 logger = get_logger("auto_recovery")
 
@@ -74,6 +82,7 @@ RESULT_NOT_QUIESCENT = "not_quiescent"
 RESULT_EXEC_BACKLOG = "exec_backlog"
 RESULT_FILL_DURING_SEED = "fill_during_seed"
 RESULT_VERIFY_MISMATCH = "verify_mismatch"
+RESULT_POSITION_CONFLICT = "position_conflict"
 RESULT_STRATEGY_SEED_FAILED = "strategy_seed_failed"
 RESULT_INTERNAL_ERROR = "internal_error"
 
@@ -86,6 +95,7 @@ RESULTS = (
     RESULT_EXEC_BACKLOG,
     RESULT_FILL_DURING_SEED,
     RESULT_VERIFY_MISMATCH,
+    RESULT_POSITION_CONFLICT,
     RESULT_STRATEGY_SEED_FAILED,
     RESULT_INTERNAL_ERROR,
 )
@@ -93,6 +103,8 @@ RESULTS = (
 _NON_COMPARABLE_ORDER_MODES = frozenset({"sim", "simulation", "paper"})
 _FALSE_WORDS = frozenset({"0", "false", "no", "off"})
 BOOT_HALT_REASON = "BOOT_RECOVERY: restart"
+#: Consecutive attempts that may find the books different before a person is asked.
+CONFLICT_ATTEMPTS = 3
 
 
 def auto_recovery_enabled() -> bool:
@@ -345,6 +357,7 @@ class AutoRecoveryCoordinator:
         self.attempts = 0
         self.consecutive_failures = 0
         self.armed = False
+        self._conflicts = 0
         self._stopped = False
         self._running = False
         self._escalation_task: asyncio.Task[AttemptResult] | None = None
@@ -377,7 +390,7 @@ class AutoRecoveryCoordinator:
             task.cancel()
 
     def escalate(self, reason: str) -> bool:
-        """Re-enter recovery on a running system: HALT, cancel every working order, rearm on broker truth.
+        """Re-enter recovery on a running system: HALT, cancel every working order, rearm once the books agree.
 
         For a condition the order path cannot settle itself (a reservation held on a terminal the
         broker never identified). The same sequence a boot runs: ``engage`` (HALT under the
@@ -459,6 +472,11 @@ class AutoRecoveryCoordinator:
 
         if self._backlog() > 0:
             return self._fail(RESULT_EXEC_BACKLOG, f"raw_exec backlog {self._backlog()}", cancels)
+        if self.positions_comparable and self.local_position_map() != final.position_map():
+            refused = await self._refuse_unapproved_conflict(final)
+            if refused:
+                return self._fail(RESULT_POSITION_CONFLICT, refused, cancels)
+        self._conflicts = 0
         generation = self._store.fill_generation
         corrections = self.seed_store(final) if self.positions_comparable else []
         if self._store.fill_generation != generation:
@@ -474,6 +492,50 @@ class AutoRecoveryCoordinator:
             return self._fail(RESULT_VERIFY_MISMATCH, mismatch, cancels, corrections)
 
         return await self._prepare_and_arm(lister, confirm, generation, cancels, corrections)
+
+    async def _refuse_unapproved_conflict(self, final: BrokerSnapshot) -> str:
+        """Empty when an operator approved replacing the platform's positions, else why not.
+
+        Both books go to the audit file before the store changes, because the store is
+        the only place the platform's own record of them lives.
+        """
+        self._guard.set_position_conflict("boot", True)
+        broker = final.position_map()
+        local = [
+            {"symbol": p.symbol, "strategy_id": str(p.strategy_id or ""), "net_qty": int(p.net_qty)}
+            for entries in self._local_by_symbol().values()
+            for p in entries
+        ]
+        try:
+            approved = await self._run_blocking(
+                lambda: manual_latches.record_adoption(
+                    manual_latches.RECONCILIATION_MISMATCH, local=local, broker=broker
+                )
+            )
+        except (OSError, RuntimeError) as exc:
+            return f"adoption could not be audited: {exc!r}"
+        if approved:
+            return ""
+        self._conflicts += 1
+        platform = self.local_position_map()
+        books = [
+            {"symbol": s, "local": platform.get(s, 0), "broker": broker.get(s, 0)}
+            for s in sorted(set(platform) | set(broker))
+            if platform.get(s, 0) != broker.get(s, 0)
+        ]
+        if self._conflicts >= CONFLICT_ATTEMPTS:
+            try:
+                await self._run_blocking(
+                    lambda: manual_latches.activate(
+                        manual_latches.RECONCILIATION_MISMATCH,
+                        f"RECOVERY_POSITION_CONFLICT: {[b['symbol'] for b in books][:3]}",
+                        actor="engine:auto_recovery",
+                        evidence={"positions": books, "local_lots": local},
+                    )
+                )
+            except (OSError, RuntimeError) as exc:
+                logger.error("auto_recovery_conflict_latch_failed", error=repr(exc))
+        return f"platform and broker positions differ: {books}"
 
     async def _prepare_and_arm(
         self,
@@ -738,6 +800,7 @@ class AutoRecoveryCoordinator:
         else:
             self._guard.release_boot_recovery_hold()
             self.armed = True
+        self._guard.set_position_conflict("boot", False)
         self.consecutive_failures = 0
         self.metrics.attempts.labels(result=RESULT_ARMED).inc()
         self.metrics.boot_hold.set(0)

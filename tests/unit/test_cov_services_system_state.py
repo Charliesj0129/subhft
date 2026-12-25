@@ -207,10 +207,12 @@ class TestApplyManualLatches:
     def test_a_guard_already_halted_is_not_halted_again(self):
         halts: list[str] = []
         holds: list[bool] = []
+        conflicts: list[tuple[str, bool]] = []
         guard = SimpleNamespace(
             state=StormGuardState.HALT,
             trigger_halt=halts.append,
             set_manual_latch_hold=holds.append,
+            set_position_conflict=lambda source, active: conflicts.append((source, active)),
             metrics=None,
         )
         system = _bare(storm_guard=guard)
@@ -219,6 +221,7 @@ class TestApplyManualLatches:
 
         assert halts == []
         assert holds == [True]
+        assert conflicts == [("latch", True)]
 
     def test_the_gauge_follows_each_latch_name(self):
         values: dict[str, int] = {}

@@ -226,9 +226,9 @@ def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
 
     Runs before the order session logs in and before any order service
     starts, so nothing can dispatch a NEW order ahead of the hold. Sets
-    ``startup_verifier.broker_is_truth`` so a checkpoint/broker quantity
-    mismatch is restored at the broker quantity instead of latching the
-    kill switch, and marks the store unverified: no checkpoint is written
+    ``startup_verifier.keep_local_on_mismatch`` so a checkpoint/broker quantity
+    mismatch restores the checkpoint's lots, for the coordinator to compare and a
+    person to decide on, instead of latching the kill switch, and marks the store unverified: no checkpoint is written
     until the coordinator arms. ``HFT_AUTO_RECOVERY_ENABLED=0`` restores the
     legacy latch-and-operator path.
     """
@@ -247,7 +247,7 @@ def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
     system._auto_recovery_pending = True
     verifier = getattr(system, "startup_verifier", None)
     if verifier is not None:
-        verifier.broker_is_truth = True
+        verifier.keep_local_on_mismatch = True
     runner = getattr(system, "strategy_runner", None)
     raw_exec_queue = getattr(system, "raw_exec_queue", None)
     system.auto_recovery = AutoRecoveryCoordinator(
@@ -329,6 +329,8 @@ class HFTSystem:
     # Durable manual latches present at the last supervise tick (name -> reason).
     # Replaced, never mutated, so the class-level default is never shared state.
     _manual_latches_active: Mapping[str, str] = MappingProxyType({})
+    #: Token of the latch whose approved adoption this process already started.
+    _adoption_started: str = ""
     # The daily-loss manual latch was written for the stop now latched.
     _daily_loss_latch_published: bool = False
     # Last document written to daily_loss_state; None before the first write.
@@ -415,6 +417,10 @@ class HFTSystem:
             self.storm_guard.trigger_halt(f"MANUAL_LATCH: {summary}")
             logger.critical("Manual latch present - HALT", latches=dict(latches))
         self.storm_guard.set_manual_latch_hold(bool(latches))
+        # "unreadable" stands for a latch directory nobody could read at boot.
+        self.storm_guard.set_position_conflict(
+            "latch", manual_latches.RECONCILIATION_MISMATCH in latches or "unreadable" in latches
+        )
         metrics = getattr(self.storm_guard, "metrics", None)
         gauge = getattr(metrics, "manual_latch_active", None)
         if gauge is not None:
@@ -460,6 +466,44 @@ class HFTSystem:
             logger.error("manual_latch_read_failed", error=str(exc))
             latches = dict(self._manual_latches_active)
         self._apply_manual_latches(latches)
+        if manual_latches.RECONCILIATION_MISMATCH in latches:
+            await self._start_approved_adoption()
+
+    async def _start_approved_adoption(self) -> None:
+        """Run the recovery sequence once when an operator approved the broker's positions.
+
+        The sequence itself checks the approval again before it replaces anything
+        (``AutoRecoveryCoordinator._refuse_unapproved_conflict``); this only starts it on a
+        running engine, where boot would not.
+        """
+        try:
+            approved = await asyncio.to_thread(manual_latches.confirmation, manual_latches.RECONCILIATION_MISMATCH)
+        except OSError as exc:
+            logger.error("adoption_approval_read_failed", error=str(exc))
+            return
+        if approved is None or approved["adopt_broker"] is not True or approved["token"] == self._adoption_started:
+            return
+        coordinator = getattr(self, "auto_recovery", None)
+        if coordinator is None:
+            logger.error("adoption_needs_auto_recovery", enable="HFT_AUTO_RECOVERY_ENABLED=1, then restart")
+            self._adoption_started = approved["token"]
+        elif coordinator.escalate("POSITION_ADOPTION_APPROVED"):
+            logger.warning("broker_position_adoption_started", actor=approved["actor"])
+            self._adoption_started = approved["token"]
+
+    @staticmethod
+    async def _latch_unproven_recovery(source: str, mismatches: Any) -> None:
+        """The recovery could not say what the platform held: a person has to, before it trades."""
+        try:
+            await asyncio.to_thread(
+                manual_latches.activate,
+                manual_latches.RECONCILIATION_MISMATCH,
+                f"STARTUP_RECOVERY_UNPROVEN: {source}",
+                actor="engine:startup",
+                evidence={"mismatches": mismatches},
+            )
+        except (OSError, RuntimeError) as exc:
+            logger.critical("startup_recovery_latch_write_failed", error=str(exc))
 
     @staticmethod
     async def _release_daily_loss_latch_after_roll(boundary_ns: int) -> None:
@@ -571,6 +615,9 @@ class HFTSystem:
             closing = operator_symbols | {intent.symbol for intent in intents}
             resting = [o for o in self._resting_orders() if o[2] in closing]
             intents.extend(controller.cancel_intents(resting, now_ns))
+        if getattr(getattr(self, "storm_guard", None), "position_conflict", False) is True:
+            # The books disagree: a close sized on either one may open a position.
+            intents = [intent for intent in intents if intent.intent_type == IntentType.CANCEL]
         # With the gateway on, RiskEngine.run() is never started and nothing
         # reads risk_queue: the exits must enter where the gateway listens.
         intent_channel = getattr(self, "intent_channel", None)
@@ -1329,8 +1376,10 @@ class HFTSystem:
                             "startup_recovery_unresolved_deferred_to_auto_recovery",
                             source=recovery.source,
                             mismatches=recovery.mismatches,
-                            consequence="boot HALT held until the store is seeded from broker truth",
+                            consequence="HALT held; the platform's own positions are not known",
                         )
+                        if recovery.source != "empty":
+                            await self._latch_unproven_recovery(recovery.source, recovery.mismatches)
                     logger.info(
                         "Position recovery complete",
                         source=recovery.source,
@@ -1342,8 +1391,9 @@ class HFTSystem:
                         logger.error(
                             "startup_recovery_failed_deferred_to_auto_recovery",
                             error=str(exc),
-                            consequence="boot HALT held until the store is seeded from broker truth",
+                            consequence="HALT held; the platform's own positions are not known",
                         )
+                        await self._latch_unproven_recovery("exception", [])
                     else:
                         self._on_startup_recovery_halt(
                             reason="startup_position_recovery_failed",
@@ -2135,6 +2185,9 @@ class HFTSystem:
         Returns a dict of {component: status} for operator visibility.
         """
         results: dict[str, str] = {}
+        if getattr(self.storm_guard, "position_conflict", False) is True:
+            logger.error("graceful_reset_refused_during_position_conflict", reason=reason)
+            return {"refused": "positions disagree with the broker; the platform's record of them is evidence"}
 
         # 1. Clear checkpoint file
         if self.checkpoint_writer is not None:

@@ -414,7 +414,7 @@ class TestReconciliationMismatchLatch:
 
         service = object.__new__(ReconciliationService)
         service.storm_guard = StormGuard()
-        discrepancy = SimpleNamespace(symbol="TMFK6")
+        discrepancy = SimpleNamespace(symbol="TMFK6", local_qty=1, broker_qty=0)
 
         asyncio.run(service._trigger_halt([discrepancy]))
 
@@ -422,6 +422,8 @@ class TestReconciliationMismatchLatch:
         assert list(latches) == ["reconciliation_mismatch"]
         assert latches["reconciliation_mismatch"].startswith("RECONCILIATION_MISMATCH: 1 critical")
         assert service.storm_guard.state == StormGuardState.HALT
+        record = manual_latches.snapshot("reconciliation_mismatch")
+        assert record["evidence"] == {"positions": [{"symbol": "TMFK6", "local": 1, "broker": 0}]}
 
 
 # ---------------------------------------------------------------------------

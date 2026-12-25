@@ -217,6 +217,9 @@ class ReconciliationService:
         self._broker_zero_streak: int = 0
         self._consecutive_failures: int = 0
         self._halt_triggered: bool = False
+        #: The latch this process still has to write; the hold stays until it is on disk.
+        self._unwritten_latch: tuple[str, dict[str, Any]] | None = None
+        self._confirmation_wait_logged: bool = False
         self._critical_drift_streak: int = 0
         self._auto_correct_streak: int = 0
         self._auto_correct_signature: tuple[tuple[str, int, int], ...] = ()
@@ -244,6 +247,9 @@ class ReconciliationService:
     async def _verified(self, sampled_latch: dict[str, Any] | None) -> None:
         """Only samples collected for the same durable stop can authorize its release."""
         self._verified_mono_ns = time.monotonic_ns()
+        await self._count_toward_release(sampled_latch)
+
+    async def _count_toward_release(self, sampled_latch: dict[str, Any] | None) -> None:
         if sampled_latch != self._sampled_latch:
             self._clean_sync_streak = 0
             self._sampled_latch = sampled_latch
@@ -266,6 +272,13 @@ class ReconciliationService:
             return
         if released:
             logger.warning("reconciliation_latch_released", clean_syncs=streak)
+        elif not self._confirmation_wait_logged:
+            logger.warning(
+                "reconciliation_latch_waits_for_confirmation",
+                clean_syncs=streak,
+                confirm="hft risk latches; hft risk rearm reconciliation_mismatch --token ... --reason ...",
+            )
+        self._confirmation_wait_logged = not released
 
     @property
     def drift_streak(self) -> int:
@@ -479,6 +492,7 @@ class ReconciliationService:
         # never reaches it, "Portfolio Sync Failed") says everything it did.
         t0 = time.monotonic()
         try:
+            await self._write_pending_latch()
             sampled_latch = await asyncio.to_thread(manual_latches.snapshot, manual_latches.RECONCILIATION_MISMATCH)
             # Fence the whole sample. The broker snapshot is fetched BEFORE the
             # local one, so a fill landing between the two reads describes two
@@ -664,6 +678,8 @@ class ReconciliationService:
             local_has_positions = any(int(qty) != 0 for qty in local_map.values())
             if local_has_positions and not broker_has_positions:
                 self._broker_zero_streak += 1
+                if self._order_mode not in _NON_COMPARABLE_ORDER_MODES:
+                    self.storm_guard.set_position_conflict("sample", True)
                 if self._broker_zero_streak < self.broker_zero_debounce_observations:
                     self._auto_correct_streak = 0
                     self._auto_correct_signature = ()
@@ -785,6 +801,9 @@ class ReconciliationService:
                 # 8. Check for critical discrepancies and trigger HALT if needed
                 critical = [d for d in discrepancies if d.is_critical]
                 if critical:
+                    # Not debounced, unlike the HALT: until the next sample says otherwise,
+                    # an order sized on either book may be on the wrong side of flat.
+                    self.storm_guard.set_position_conflict("sample", True)
                     self._last_noncritical_drift_signature = {}
                     self._noncritical_drift_streak = 0
                     # The NONCRITICAL streak resets because the drift escalated,
@@ -862,9 +881,12 @@ class ReconciliationService:
                         self._drift_reduce_only = True
                         await self.platform_degrade_controller.enter_reduce_only_async(reason="reconciliation_drift")
             elif _sim_unverifiable:
-                self._not_verified()
+                self._verified_mono_ns = 0
                 self._auto_correct_streak = 0
                 self._auto_correct_signature = ()
+                # The account cannot confirm paper positions, now or later. Everything it
+                # can say agrees, so an operator's confirmation is the evidence there is.
+                await self._count_toward_release(sampled_latch)
             else:
                 # Drift resolved -- stop asserting the reason so auto-recovery
                 # can legitimately clear it, and clear streak gauges.
@@ -891,11 +913,12 @@ class ReconciliationService:
                 self._critical_drift_streak = 0
                 self._auto_correct_streak = 0
                 self._auto_correct_signature = ()
-                if self._halt_triggered:
-                    # Drift resolved -- release reconciliation hold so
-                    # StormGuard can de-escalate from HALT.
+                self.storm_guard.set_position_conflict("sample", False)
+                if self._halt_triggered and self._unwritten_latch is None:
+                    # The latch on disk holds HALT from here, until an operator confirms
+                    # it. This hold ends only once that file is known to be written.
                     self.storm_guard.set_reconciliation_hold(False)
-                self._halt_triggered = False
+                    self._halt_triggered = False
                 await self._verified(sampled_latch)
                 if sync_log_due:
                     logger.info(
@@ -1240,12 +1263,29 @@ class ReconciliationService:
 
         # The in-memory hold above clears when the drift resolves or the
         # process restarts; the latch file survives a restart and holds HALT
-        # until ``_latch_release_after`` consecutive trusted syncs find the
-        # books equal (``_verified``), or an operator runs
-        # ``hft risk rearm reconciliation_mismatch``.
+        # until an operator has confirmed it (``hft risk rearm
+        # reconciliation_mismatch``) and ``_latch_release_after`` consecutive
+        # trusted syncs find the books equal (``_verified``).
+        books = [{"symbol": d.symbol, "local": d.local_qty, "broker": d.broker_qty} for d in critical_discrepancies]
+        self._unwritten_latch = (reason, {"positions": books})
+        await self._write_pending_latch()
+
+    async def _write_pending_latch(self) -> None:
+        """Write the mismatch latch; a failure is retried at every sync, with the hold in force."""
+        if self._unwritten_latch is None:
+            return
+        reason, evidence = self._unwritten_latch
         try:
             await asyncio.to_thread(
-                manual_latches.activate, manual_latches.RECONCILIATION_MISMATCH, reason, actor="engine"
+                manual_latches.activate,
+                manual_latches.RECONCILIATION_MISMATCH,
+                reason,
+                actor="engine",
+                evidence=evidence,
             )
-        except Exception as exc:  # noqa: BLE001 - the in-memory HALT above already stands
+        except Exception as exc:  # noqa: BLE001 - the in-memory HALT already stands
             logger.error("reconciliation_latch_write_failed", error=str(exc))
+            return
+        self._unwritten_latch = None
+        # Ahead of the supervisor's next read of the latch directory.
+        self.storm_guard.set_position_conflict("latch", True)

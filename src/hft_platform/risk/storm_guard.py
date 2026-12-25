@@ -247,6 +247,7 @@ class StormGuard:
         # operator, by removing the latch file. A restart cannot.
         "_manual_latch_hold",
         "_boot_recovery_hold",
+        "_position_conflict_sources",
         # P0-I4: engine loop reference bound via ``bind_loop()`` by HFTSystem.run().
         # Used by ``_fire_halt_callback`` to dispatch coroutine halt callbacks from
         # non-asyncio threads (e.g. bootstrap lease-refresh daemon).
@@ -377,6 +378,8 @@ class StormGuard:
         self._kill_switch_hold: bool = False
         self._manual_latch_hold: bool = False
         self._boot_recovery_hold: bool = False
+        # Who currently says the platform's positions and the broker's disagree.
+        self._position_conflict_sources: frozenset[str] = frozenset()
         # P0-I4: engine loop reference; bound by HFTSystem.run() via ``bind_loop``.
         # When ``None``, ``_fire_halt_callback`` falls back to a best-effort
         # ``asyncio.get_running_loop()`` lookup (safe on the loop thread itself).
@@ -1486,6 +1489,8 @@ class StormGuard:
         run the validation and the downstream queue-put under one lock
         acquisition, closing the race between the state read and the put.
         """
+        if self.position_conflict and intent.intent_type != IntentType.CANCEL:
+            return False, "POSITION_CONFLICT"
         if self.state == StormGuardState.HALT:
             if intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT):
                 return True, "OK"
@@ -1857,6 +1862,27 @@ class StormGuard:
         """Whether reconciliation hold is active (read-only)."""
         return self._reconciliation_hold
 
+    def set_position_conflict(self, source: str, active: bool) -> None:
+        """Record whether *source* says the platform's and the broker's positions disagree.
+
+        While any source does, only cancels pass, in every state and for every strategy.
+        This is stricter than HALT, which still lets a close through: when the broker
+        reports flat and the platform holds a lot, one of them is wrong, and a "closing"
+        order sent on the wrong one opens a position. Sources are independent, so one
+        clearing never releases another's. Thread-safe.
+        """
+        with self._state_lock:
+            old = self._position_conflict_sources
+            new = old | {source} if active else old - {source}
+            self._position_conflict_sources = new
+        if old != new:
+            logger.warning("stormguard_position_conflict_changed", sources=sorted(new), current_state=self.state.name)
+
+    @property
+    def position_conflict(self) -> bool:
+        """Whether the books disagree, so nothing but a cancel may be sent (read-only)."""
+        return self._reconciliation_hold or bool(self._position_conflict_sources)
+
     @property
     def state_reason(self) -> str:
         """Why the guard is in its current state (read-only).
@@ -1883,6 +1909,7 @@ class StormGuard:
                 ("reconciliation", self._reconciliation_hold),
                 ("daily_loss", self._daily_loss_hold),
                 ("boot_recovery", self._boot_recovery_hold),
+                ("position_conflict", bool(self._position_conflict_sources)),
             )
             if held
         ]
