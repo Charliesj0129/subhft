@@ -254,7 +254,7 @@ async def test_fubon_run_keeps_retrying_after_a_failed_listing_then_rearms(sdk: 
 
 @pytest.mark.asyncio
 async def test_fubon_non_flat_account_rearms_once_its_positions_are_approved(sdk: MagicMock, guard: StormGuard) -> None:
-    approve_broker_book()
+    approve_broker_book(("MXFL6", 0, -3), ("TXFL6", 0, 1))
     _Book(sdk, [])
     sdk.futopt_accounting.query_single_position.return_value = ok(
         [_position_row("FITX", "Buy", 2), _position_row("FITX", "Sell", 1), _position_row("FIMTX", "Sell", 3)]
@@ -276,7 +276,7 @@ async def test_fubon_non_flat_account_rearms_once_its_positions_are_approved(sdk
 
 @pytest.mark.asyncio
 async def test_approved_fubon_positions_replace_a_stale_local_lot(sdk: MagicMock, guard: StormGuard) -> None:
-    approve_broker_book()
+    approve_broker_book(("MXFL6", 1, 0), ("TXFL6", 0, 2))
     _Book(sdk, [])
     sdk.futopt_accounting.query_single_position.return_value = ok([_position_row("FITX", "Buy", 2)])
     store = PositionStore()

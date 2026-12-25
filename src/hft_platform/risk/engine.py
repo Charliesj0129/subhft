@@ -1430,6 +1430,13 @@ class RiskEngine:
                 v.record_pnl(strategy_id, pnl_delta)
                 return
 
+    def daily_loss_boundary_ns(self) -> int:
+        """Start of the trading day the daily loss counts; 0 without that validator."""
+        for v in self.validators:
+            if isinstance(v, DailyLossLimitValidator):
+                return int(v.export_state()["boundary_ns"])
+        return 0
+
     def update_unrealized_pnl(self, unrealized_scaled: int, *, complete: bool = False) -> None:
         """Forward unrealized PnL to the DailyLossLimitValidator.
 

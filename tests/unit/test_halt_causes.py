@@ -521,3 +521,22 @@ def test_the_crash_campaign_loses_no_cause() -> None:
     done = subprocess.run([sys.executable, str(script), "--cases", "25"], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     assert "failed_cases=0" in done.stdout
+
+
+@pytest.mark.parametrize("reason", ["md_worker_crash: worker 0", "exec_overflow_buf_exhausted"])
+def test_a_trigger_while_the_cause_is_judged_is_not_released_with_it(guard: StormGuard, reason: str) -> None:
+    causes = HaltCauses(cooldown_ns=0, healthy_ticks=1)
+    guard.attach_halt_causes(causes)
+    guard.trigger_halt(reason)
+    name = halt_causes.classify(reason)
+    assert name is not None
+    if halt_causes.policy_of(name) == RECONCILED:
+        _confirm(name)
+
+    def probe() -> bool:
+        guard.trigger_halt(reason)
+        return True
+
+    assert _tick(causes, {name: probe, POSITIONS_RECONCILED: probe}) == []
+    assert name in causes.reasons()
+    assert name in halt_causes.stored()

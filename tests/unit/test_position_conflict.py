@@ -222,7 +222,7 @@ async def test_adopting_the_broker_book_takes_its_own_approval_and_is_audited_fi
     guard, store = StormGuard(), PositionStore()
     store.load_recovery("ACC", SYMBOL, net_qty=1, avg_price_scaled=5, strategy_id="r47")
     if adopt:
-        approve_broker_book()
+        approve_broker_book((SYMBOL, 1, 0))
     else:
         manual_latches.activate(NAME, "books differ", actor="engine")
         manual_latches.confirm(NAME, token=manual_latches.tokens()[NAME], reason="seen", actor="cli:op")
@@ -243,7 +243,7 @@ async def test_adopting_the_broker_book_takes_its_own_approval_and_is_audited_fi
 async def test_an_adoption_that_cannot_be_audited_changes_nothing(monkeypatch) -> None:
     guard, store = StormGuard(), PositionStore()
     store.load_recovery("ACC", SYMBOL, net_qty=1, avg_price_scaled=5, strategy_id="r47")
-    approve_broker_book()
+    approve_broker_book((SYMBOL, 1, 0))
     monkeypatch.setattr(manual_latches.release_audit, "append", MagicMock(side_effect=OSError("disk full")))
     result = await _coordinator(FakeBroker(), store, guard, FakeTime()).run_attempt()
     assert result.armed is False
@@ -306,3 +306,98 @@ async def test_graceful_reset_keeps_the_record_while_the_books_disagree(guard: S
 def test_an_absent_latch_cannot_be_confirmed() -> None:
     name = manual_latches.RECONCILIATION_MISMATCH
     assert manual_latches.confirm(name, token="x", reason="reviewed", actor="cli:op") is False
+
+
+@pytest.mark.asyncio
+async def test_an_approval_is_good_for_one_adoption_of_the_books_that_were_reviewed() -> None:
+    def crashed_book() -> PositionStore:
+        store = PositionStore()
+        store.load_recovery("ACC", SYMBOL, net_qty=1, avg_price_scaled=5, strategy_id="r47")
+        return store
+
+    approve_broker_book((SYMBOL, 1, 0))
+    assert (await _coordinator(FakeBroker(), crashed_book(), StormGuard(), FakeTime()).run_attempt()).armed
+    store = crashed_book()
+    again = await _coordinator(FakeBroker(), store, StormGuard(), FakeTime()).run_attempt()
+    assert (again.armed, store.net_qty_for_symbol(SYMBOL)) == (False, 1)
+    assert manual_latches.confirmation(NAME) is not None, "the latch itself stays reviewed"
+
+
+@pytest.mark.asyncio
+async def test_books_that_changed_after_the_review_need_a_new_one() -> None:
+    approve_broker_book((SYMBOL, 1, 0))
+    reviewed = manual_latches.tokens()[NAME]
+    store = PositionStore()
+    store.load_recovery("ACC", SYMBOL, net_qty=1, avg_price_scaled=5, strategy_id="r47")
+    broker = FakeBroker(positions={SYMBOL: -7})
+    assert not (await _coordinator(broker, store, StormGuard(), FakeTime()).run_attempt()).armed
+    assert store.net_qty_for_symbol(SYMBOL) == 1
+    assert manual_latches.reviewed_books(NAME) == [{"symbol": SYMBOL, "local": 1, "broker": -7}]
+    token = manual_latches.tokens()[NAME]
+    assert token != reviewed
+    assert manual_latches.confirmation(NAME) is None
+    manual_latches.confirm(NAME, token=token, reason="seen", actor="cli:op", adopt_broker=True)
+    assert (await _coordinator(broker, store, StormGuard(), FakeTime()).run_attempt()).armed
+    assert store.net_qty_for_symbol(SYMBOL) == -7
+
+
+@pytest.mark.asyncio
+async def test_a_second_approval_is_acted_on_while_the_latch_is_the_same() -> None:
+    system = object.__new__(HFTSystem)
+    system.auto_recovery = SimpleNamespace(escalate=MagicMock(return_value=True))
+    for expected in (1, 2):
+        approve_broker_book((SYMBOL, 1, 0))
+        await system._start_approved_adoption()
+        await system._start_approved_adoption()
+        assert system.auto_recovery.escalate.call_count == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("samples", [1, 3])
+async def test_a_paper_position_does_not_keep_a_conflict_that_is_over(guard: StormGuard, samples: int) -> None:
+    service = _service(guard, 1, [{"code": "TXFL6", "quantity": 1}], order_mode="sim")
+    for _ in range(samples):
+        await service.sync_portfolio()
+    assert guard.position_conflict
+    if samples == 3:
+        manual_latches.confirm(NAME, token=manual_latches.tokens()[NAME], reason="seen", actor="cli:op")
+    service.client.get_positions = lambda: []
+    for _ in range(3):
+        await service.sync_portfolio()
+    guard.set_position_conflict("latch", False)
+    assert manual_latches.active() == {}
+    assert (guard.position_conflict, guard.reconciliation_hold) == (False, False)
+
+
+def test_a_damaged_latch_can_be_replaced_then_reviewed_but_not_ended(capsys) -> None:
+    manual_latches.activate(NAME, "books differ", actor="engine")
+    path = manual_latches.latch_dir() / f"{NAME}.json"
+    path.write_text(path.read_text()[:20])
+    with pytest.raises(SystemExit):
+        _risk.cmd_risk_rearm(SimpleNamespace(latch=NAME, token="unreadable", reason=" ", adopt_broker=False))
+    _risk.cmd_risk_rearm(SimpleNamespace(latch=NAME, token="unreadable", reason="disk was full", adopt_broker=True))
+    assert "still holds HALT" in capsys.readouterr().out
+    assert manual_latches.confirmation(NAME) is None
+    token = manual_latches.tokens()[NAME]
+    assert token != "unreadable"
+    assert manual_latches.replace_damaged(NAME, reason="again", actor="cli:op") is False
+    assert manual_latches.confirm(NAME, token=token, reason="reviewed", actor="cli:op")
+    entry = json.loads((manual_latches.latch_dir() / manual_latches.AUDIT_FILE).read_text().splitlines()[0])
+    assert entry["event"] == "replace_damaged"
+
+
+def test_the_cli_shows_the_books_an_approval_covers(capsys) -> None:
+    approve_broker_book((SYMBOL, 1, -2))
+    _risk.cmd_risk_latches(SimpleNamespace())
+    assert f"    {SYMBOL}: platform 1, broker -2" in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_a_paper_position_the_account_stops_disputing_is_not_proof_that_it_agrees(guard: StormGuard) -> None:
+    service = _service(guard, 1, [{"code": SYMBOL, "quantity": 2}], order_mode="sim")
+    await service.sync_portfolio()
+    assert guard.position_conflict
+    service.client.get_positions = lambda: []
+    for _ in range(5):
+        await service.sync_portfolio()
+    assert guard.position_conflict

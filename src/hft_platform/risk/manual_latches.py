@@ -197,7 +197,8 @@ def confirm(
     It releases nothing: the engine does, once its own condition holds too. The
     confirmation names the latch by token, so it cannot carry over to a later one.
     ``adopt_broker`` also authorises replacing the platform's positions with the
-    broker's; without it the books must come to agree some other way.
+    broker's, once, as the latch's evidence shows them; without it the books must come
+    to agree some other way.
     """
     target = _latch_path(name, directory)
     with exclusive_lock(target):
@@ -235,24 +236,74 @@ def _confirmation_of(target: Path, record: Any) -> dict[str, Any] | None:
     return None
 
 
-def record_adoption(name: str, *, local: Any, broker: Any, directory: Path | None = None) -> bool:
-    """Audit both books before the platform's are replaced by the broker's. Blocking IO.
+def _books(evidence: Any) -> list[dict[str, Any]] | None:
+    """The differing positions in a latch's evidence, in one order; None when it holds none."""
+    rows = evidence.get("positions") if isinstance(evidence, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return None
+    return sorted(rows, key=lambda row: str(row.get("symbol", "")))
 
-    False, auditing nothing, when no operator approved that for the latch now present.
+
+def reviewed_books(name: str, directory: Path | None = None) -> list[dict[str, Any]]:
+    """The differing positions recorded with the latch, for the person who reviews it."""
+    return _books((snapshot(name, directory) or {}).get("evidence")) or []
+
+
+def record_adoption(name: str, *, books: list[dict[str, Any]], local: Any, directory: Path | None = None) -> bool:
+    """Use up the operator's approval to load the broker's book, auditing both first. Blocking IO.
+
+    False when nobody approved it for the latch now present. An approval covers the books
+    in that latch's evidence and one adoption. When *books* are others, the approval is
+    void, used or not, and the latch is rewritten with them, under a new token, for a new review.
     """
-    approved = confirmation(name, directory)
-    if approved is None or approved["adopt_broker"] is not True:
-        return False
-    release_audit.append(
-        _latch_path(name, directory).parent / AUDIT_FILE,
-        event="adopt_broker",
-        actor=approved["actor"],
-        reason=str(approved.get("reason", "")),
-        removed={"local": local},
-        broker=broker,
-        latch=name,
-    )
-    return True
+    target = _latch_path(name, directory)
+    audit = target.parent / AUDIT_FILE
+    with exclusive_lock(target):
+        record = _record(target)
+        approved = _confirmation_of(target, record)
+        if approved is None or not (approved["adopt_broker"] or approved.get("adopted")):
+            return False
+        evidence = {"positions": books, "local_lots": local}
+        fields = {"actor": approved["actor"], "latch": name, "books": books}
+        if _books(record.get("evidence")) != _books(evidence):
+            why = "the books are not the ones that were reviewed"
+            release_audit.append(audit, event="adoption_void", reason=why, removed=record, **fields)
+            atomic_write_json(target, {**record, "generation": uuid.uuid4().hex, "evidence": evidence})
+            _confirmed_path(target).unlink(missing_ok=True)
+            return False
+        if not approved["adopt_broker"]:
+            return False
+        why = str(approved.get("reason", ""))
+        release_audit.append(audit, event="adopt_broker", reason=why, removed={"local": local}, **fields)
+        atomic_write_json(_confirmed_path(target), {**approved, "adopt_broker": False, "adopted": True})
+        return True
+
+
+def replace_damaged(name: str, *, reason: str, actor: str, directory: Path | None = None) -> bool:
+    """Audit a record nobody can read and put a readable one in its place; False when it is readable.
+
+    It releases nothing. The new record has its own token, so the latch can be reviewed and
+    ended like any other. Blocking IO.
+    """
+    if not reason.strip():
+        raise ValueError("replacing a damaged record needs a reason")
+    target = _latch_path(name, directory)
+    with exclusive_lock(target):
+        if not latch_present(target) or _valid_record(_record(target), name):
+            return False
+        release_audit.append(
+            target.parent / AUDIT_FILE, event="replace_damaged", actor=actor, reason=reason, removed=None, latch=name
+        )
+        payload = {
+            "latch": name,
+            "reason": f"replaced a damaged record: {reason}",
+            "actor": actor,
+            "timestamp_ns": timebase.now_ns(),
+            "generation": uuid.uuid4().hex,
+        }
+        atomic_write_json(target, payload)
+        _confirmed_path(target).unlink(missing_ok=True)
+        return True
 
 
 def _release_locked(target: Path, name: str, removed: Any, *, reason: str, actor: str) -> None:

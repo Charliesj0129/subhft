@@ -5,6 +5,7 @@ import sys
 
 from structlog import get_logger
 
+from hft_platform.ops import release_audit
 from hft_platform.risk import halt_causes, kill_switch, manual_latches
 
 logger = get_logger(__name__)
@@ -80,6 +81,8 @@ def _print_manual_latches() -> None:
     print(f"Manual latches ({manual_latches.latch_dir()}):")
     for name, reason in sorted(latches.items()):
         print(f"  {name}: {reason}  token={tokens.get(name, '?')}")
+        for row in manual_latches.reviewed_books(name):
+            print(f"    {row.get('symbol')}: platform {row.get('local')}, broker {row.get('broker')}")
 
 
 def cmd_risk_latches(args):
@@ -120,10 +123,25 @@ def _confirm_mismatch(args) -> None:
     print("HALT ends once consecutive reconciliations find the books equal; until then only cancels are sent.")
 
 
+def _replace_damaged(args) -> bool:
+    """Swap an unreadable latch record for a readable one that can then be reviewed."""
+    try:
+        replaced = manual_latches.replace_damaged(args.latch, reason=args.reason, actor=_actor())
+    except (OSError, ValueError) as exc:
+        print(f"Refused: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    if replaced:
+        print(f"The damaged record of {args.latch} was replaced; the latch still holds HALT.")
+        print("Run `hft risk latches` for its new token, then rearm it again.")
+    return replaced
+
+
 def cmd_risk_rearm(args):
     """Release or confirm one durable stop. The engine sees it on its next supervise tick."""
     if args.latch not in manual_latches.LATCH_NAMES:
         _confirm_cause(args)
+        return
+    if args.token == release_audit.UNREADABLE_TOKEN and _replace_damaged(args):
         return
     if args.latch == manual_latches.RECONCILIATION_MISMATCH:
         _confirm_mismatch(args)

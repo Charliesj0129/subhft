@@ -511,15 +511,16 @@ class HFTSystem:
         except OSError as exc:
             logger.error("adoption_approval_read_failed", error=str(exc))
             return
-        if approved is None or approved["adopt_broker"] is not True or approved["token"] == self._adoption_started:
+        started = "" if approved is None else f"{approved['token']}:{approved.get('timestamp_ns')}"
+        if approved is None or approved["adopt_broker"] is not True or self._adoption_started == started:
             return
         coordinator = getattr(self, "auto_recovery", None)
         if coordinator is None:
             logger.error("adoption_needs_auto_recovery", enable="HFT_AUTO_RECOVERY_ENABLED=1, then restart")
-            self._adoption_started = approved["token"]
+            self._adoption_started = started
         elif coordinator.escalate("POSITION_ADOPTION_APPROVED"):
             logger.warning("broker_position_adoption_started", actor=approved["actor"])
-            self._adoption_started = approved["token"]
+            self._adoption_started = started
 
     def _attach_halt_causes(self) -> None:
         cooldown_s = os.getenv("HFT_STORMGUARD_HALT_COOLDOWN_S", "60")

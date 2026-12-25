@@ -114,9 +114,9 @@ _NON_COMPARABLE_ORDER_MODES = frozenset({"sim", "simulation", "paper"})
 _UNOWNED_STRATEGY_IDS = frozenset({"*", MANUAL_STRATEGY_ID, "UNKNOWN"})
 
 
-def record_approved_adoption(local: list[dict[str, Any]], broker: dict[str, int]) -> bool:
+def record_approved_adoption(books: list[dict[str, Any]], local: list[dict[str, Any]]) -> bool:
     """Audit and use up a person's approval to load the broker's book; False without one. Blocking IO."""
-    return manual_latches.record_adoption(manual_latches.RECONCILIATION_MISMATCH, local=local, broker=broker)
+    return manual_latches.record_adoption(manual_latches.RECONCILIATION_MISMATCH, books=books, local=local)
 
 
 def latch_position_conflict(books: list[dict[str, Any]], local: list[dict[str, Any]]) -> None:
@@ -234,6 +234,7 @@ class ReconciliationService:
         self._consecutive_failures: int = 0
         self._halt_triggered: bool = False
         self._mismatch_halted: bool = False
+        self._conflict_symbols: set[str] = set()
         self.boot_recovery_undecided: Callable[[], bool] = lambda: False
         self._answered_mono_ns: int = 0
         self._not_comparable_only: bool = False
@@ -288,15 +289,16 @@ class ReconciliationService:
         self._verified_mono_ns = time.monotonic_ns()
         await self._count_toward_release(sampled_latch)
 
-    async def _count_toward_release(self, sampled_latch: dict[str, Any] | None) -> None:
+    async def _count_toward_release(self, sampled_latch: dict[str, Any] | None) -> bool:
+        """Release the confirmed latch after enough such samples; True when this one did."""
         if sampled_latch != self._sampled_latch:
             self._clean_sync_streak = 0
             self._sampled_latch = sampled_latch
         if sampled_latch is None:
-            return
+            return False
         self._clean_sync_streak += 1
         if self._clean_sync_streak < self._latch_release_after:
-            return
+            return False
         streak = self._clean_sync_streak
         try:
             released = await asyncio.to_thread(
@@ -308,7 +310,7 @@ class ReconciliationService:
             )
         except Exception as exc:  # noqa: BLE001 - retried on the next clean sync; the latch still holds HALT
             logger.error("reconciliation_latch_release_failed", error=str(exc))
-            return
+            return False
         if released:
             logger.warning("reconciliation_latch_released", clean_syncs=streak)
         elif not self._confirmation_wait_logged:
@@ -318,6 +320,7 @@ class ReconciliationService:
                 confirm="hft risk latches; hft risk rearm reconciliation_mismatch --token ... --reason ...",
             )
         self._confirmation_wait_logged = not released
+        return released
 
     @property
     def drift_streak(self) -> int:
@@ -843,6 +846,7 @@ class ReconciliationService:
                 critical = [d for d in discrepancies if d.is_critical]
                 if critical:
                     self.storm_guard.set_position_conflict("sample", True)
+                    self._conflict_symbols |= {d.symbol for d in critical}
                     self._last_noncritical_drift_signature = {}
                     self._noncritical_drift_streak = 0
                     # The NONCRITICAL streak resets because the drift escalated,
@@ -926,7 +930,13 @@ class ReconciliationService:
                 self._verified_mono_ns = 0
                 self._auto_correct_streak = 0
                 self._auto_correct_signature = ()
-                await self._count_toward_release(sampled_latch)
+                agrees = self._conflict_symbols and self._conflict_symbols.isdisjoint(
+                    d.symbol for d in _sim_unverifiable
+                )
+                if await self._count_toward_release(sampled_latch) or agrees:
+                    self._critical_drift_streak = 0
+                    self._drift_reduce_only = False
+                    self._end_sample_conflict()
             else:
                 # Drift resolved -- stop asserting the reason so auto-recovery
                 # can legitimately clear it, and clear streak gauges.
@@ -953,10 +963,7 @@ class ReconciliationService:
                 self._critical_drift_streak = 0
                 self._auto_correct_streak = 0
                 self._auto_correct_signature = ()
-                self.storm_guard.set_position_conflict("sample", False)
-                if self._halt_triggered and self._unwritten_latch is None:
-                    self.storm_guard.set_reconciliation_hold(False)
-                    self._halt_triggered = self._mismatch_halted = False
+                self._end_sample_conflict()
                 await self._verified(sampled_latch)
                 if sync_log_due:
                     logger.info(
@@ -1307,6 +1314,18 @@ class ReconciliationService:
         books = [{"symbol": d.symbol, "local": d.local_qty, "broker": d.broker_qty} for d in critical_discrepancies]
         self._unwritten_latch = (reason, {"positions": books})
         await self._write_pending_latch()
+
+    def _end_sample_conflict(self) -> None:
+        """End the hold of an earlier sample. The latch on disk, if any, still holds HALT.
+
+        Only when the symbols it was about now agree, or a person confirmed: a paper
+        position the account cannot confirm is no evidence that a difference is gone.
+        """
+        self._conflict_symbols = set()
+        self.storm_guard.set_position_conflict("sample", False)
+        if self._halt_triggered and self._unwritten_latch is None:
+            self.storm_guard.set_reconciliation_hold(False)
+            self._halt_triggered = self._mismatch_halted = False
 
     async def _write_pending_latch(self) -> None:
         """Write the mismatch latch; a failure is retried at every sync, with the hold in force."""

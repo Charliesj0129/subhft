@@ -56,6 +56,7 @@ from dataclasses import dataclass
 
 from structlog import get_logger
 
+from hft_platform.contracts.constants import LOSS_EXIT_REASON_PREFIX
 from hft_platform.contracts.strategy import TIF, IntentType, OrderIntent, Side
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.risk.expiry import DEFAULT_EXPIRY_CUTOFF_MINUTE, expiry_window_ns
@@ -255,7 +256,7 @@ class LossExitController:
                     target_order_id=order_key,
                     timestamp_ns=now_ns,
                     source_ts_ns=now_ns,
-                    reason=f"loss_exit:{trigger}:cancel",
+                    reason=f"{LOSS_EXIT_REASON_PREFIX}{trigger}:cancel",
                 )
             )
             self._last_submit_ns[key] = now_ns
@@ -337,7 +338,7 @@ class LossExitController:
             tif=TIF.IOC,
             timestamp_ns=now_ns,
             source_ts_ns=now_ns,
-            reason=f"loss_exit:{trigger}",
+            reason=f"{LOSS_EXIT_REASON_PREFIX}{trigger}",
             idempotency_key=f"loss_exit:{strategy_id}:{symbol}:{intent_id}",
             decision_price=(bid + ask) // 2,
         )

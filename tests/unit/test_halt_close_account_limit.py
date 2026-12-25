@@ -7,6 +7,7 @@ sells fit A's own position; sent together they leave the account at -1.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import random
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -214,3 +215,23 @@ def test_force_flat_sends_only_what_working_closes_leave(adapter) -> None:
     assert adapter._call_api.await_args.kwargs["qty"] == 2
     assert _dispatch(adapter, _cmd(3, "A", Side.SELL, kind=IntentType.FORCE_FLAT)) is False
     assert "A:3" not in adapter.live_orders
+
+
+def test_a_strategy_force_flat_leaves_another_strategys_lots(adapter) -> None:
+    _hold(adapter, A=1, B=2)
+    _halt(adapter)
+    assert _dispatch(adapter, _cmd(1, "A", Side.SELL, kind=IntentType.FORCE_FLAT)) is True
+    assert adapter._call_api.await_args.kwargs["qty"] == 1
+    assert _dispatch(adapter, _cmd(2, "A", Side.SELL, kind=IntentType.FORCE_FLAT)) is False
+    assert _dispatch(adapter, _cmd(3, "B", Side.SELL, kind=IntentType.FORCE_FLAT)) is True
+    assert adapter._call_api.await_args.kwargs["qty"] == 2
+
+
+@pytest.mark.parametrize(("strategy", "reason"), [("__flattener__", ""), ("A", "loss_exit:kill_switch")])
+def test_a_platform_exit_closes_the_accounts_net(adapter, strategy: str, reason: str) -> None:
+    _hold(adapter, A=1, B=2)
+    _halt(adapter)
+    cmd = _cmd(1, strategy, Side.SELL, kind=IntentType.FORCE_FLAT)
+    cmd = dataclasses.replace(cmd, intent=dataclasses.replace(cmd.intent, reason=reason))
+    assert _dispatch(adapter, cmd) is True
+    assert adapter._call_api.await_args.kwargs["qty"] == 3

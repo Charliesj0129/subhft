@@ -114,6 +114,7 @@ _NON_COMPARABLE_ORDER_MODES = frozenset({"sim", "simulation", "paper"})
 _FALSE_WORDS = frozenset({"0", "false", "no", "off"})
 BOOT_HALT_REASON = "BOOT_RECOVERY: restart"
 CONFLICT_ATTEMPTS = 3
+VERDICT_FAILURES = 10
 
 
 def auto_recovery_enabled() -> bool:
@@ -549,19 +550,19 @@ class AutoRecoveryCoordinator:
             for entries in self._local_by_symbol().values()
             for p in entries
         ]
-        try:
-            approved = await self._run_blocking(lambda: record_approved_adoption(local, broker))
-        except (OSError, RuntimeError) as exc:
-            return f"adoption could not be audited: {exc!r}"
-        if approved:
-            return ""
-        self._conflicts += 1
         platform = self.local_position_map()
         books = [
             {"symbol": s, "local": platform.get(s, 0), "broker": broker.get(s, 0)}
             for s in sorted(set(platform) | set(broker))
             if platform.get(s, 0) != broker.get(s, 0)
         ]
+        try:
+            approved = await self._run_blocking(lambda: record_approved_adoption(books, local))
+        except (OSError, RuntimeError) as exc:
+            return f"adoption could not be audited: {exc!r}"
+        if approved:
+            return ""
+        self._conflicts += 1
         if self._conflicts >= CONFLICT_ATTEMPTS:
             try:
                 await self._run_blocking(lambda: latch_position_conflict(books, local))
@@ -789,8 +790,15 @@ class AutoRecoveryCoordinator:
         cancels: int,
         corrections: list[dict[str, Any]] | None = None,
     ) -> AttemptResult:
-        self.first_verdict_pending = False
+        """Keep HALT and back off.
+
+        Boot recovery has judged the books once a conflict stood ``CONFLICT_ATTEMPTS``
+        times. ``VERDICT_FAILURES`` failures of any kind, about five minutes, end the wait
+        too, so that a broker that never answers cannot keep the periodic check from latching.
+        """
         self.consecutive_failures += 1
+        if self._conflicts >= CONFLICT_ATTEMPTS or self.consecutive_failures >= VERDICT_FAILURES:
+            self.first_verdict_pending = False
         self.metrics.attempts.labels(result=result).inc()
         self.metrics.state.set(STATE_RETRYING)
         self.metrics.consecutive_failures.set(self.consecutive_failures)

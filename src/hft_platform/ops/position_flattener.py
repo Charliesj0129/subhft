@@ -6,6 +6,7 @@ from typing import Any
 
 import structlog
 
+from hft_platform.contracts.constants import FLATTENER_STRATEGY_ID
 from hft_platform.contracts.strategy import IntentType, OrderIntent, Side
 from hft_platform.core import timebase
 
@@ -116,7 +117,7 @@ class PositionFlattener:
                         self._intent_counter += 1
                         intent = OrderIntent(
                             intent_id=self._intent_counter,
-                            strategy_id="__flattener__",
+                            strategy_id=FLATTENER_STRATEGY_ID,
                             symbol=symbol,
                             intent_type=IntentType.FORCE_FLAT,
                             side=close_side,

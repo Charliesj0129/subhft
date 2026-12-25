@@ -772,8 +772,14 @@ class ExecutionRouter:
         self._admission_fill_applied(fill, fill.client_order_id)
         pnl_delta = _net_pnl_delta(delta.realized_pnl - before, fill)
         notify = getattr(self._risk_engine, "notify_fill_pnl", None)
-        if callable(notify) and not counted and (pnl_delta < 0 or (pnl_delta and self._counted_fills_known)):
+        gain_counts = self._counted_fills_known and self._traded_today(fill)
+        if callable(notify) and not counted and (pnl_delta < 0 or (pnl_delta and gain_counts)):
             notify(fill.strategy_id, pnl_delta)
+
+    def _traded_today(self, fill: FillEvent) -> bool:
+        """A gain made before the daily-loss boundary must not add room to today's limit."""
+        boundary = getattr(self._risk_engine, "daily_loss_boundary_ns", None)
+        return not callable(boundary) or int(fill.match_ts_ns) >= boundary()
 
     def _backfill_order_id_map(self, raw: RawExecEvent) -> bool:
         """Extract broker IDs from order callback and backfill order_id_map.

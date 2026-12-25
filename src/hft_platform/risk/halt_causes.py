@@ -335,26 +335,28 @@ class HaltCauses:
     ) -> list[tuple[str, int, str, str]]:
         """One supervisor tick: the causes that may end now, as (name, last_ns, reason, actor)."""
         with self._memory:
-            causes = list(self._open.items())
+            causes = [(name, cause, cause.last_ns, cause.last_mono_ns) for name, cause in self._open.items()]
         ready = []
         now_ns = time.monotonic_ns()
-        for name, cause in causes:
+        for name, cause, last_ns, last_mono_ns in causes:
             policy = effective_policy(name, cause)
             confirmed = confirmations.get(name)
-            reviewed = confirmed is not None and int(confirmed.get("timestamp_ns", 0)) >= cause.last_ns
+            reviewed = confirmed is not None and int(confirmed.get("timestamp_ns", 0)) >= last_ns
             if policy == DAY_ROLL:
-                if day_rolled(cause.last_ns):
-                    ready.append((name, cause.last_ns, "the trading day rolled", "engine:day_roll"))
+                if day_rolled(last_ns):
+                    ready.append((name, last_ns, "the trading day rolled", "engine:day_roll"))
             elif reviewed and confirmed is not None:
                 if policy != RECONCILED or self._healthy(POSITIONS_RECONCILED, probes):
                     why = f"confirmed by {confirmed['actor']}: {confirmed.get('reason', '')}"
-                    ready.append((name, cause.last_ns, why, "engine:confirmed"))
+                    ready.append((name, last_ns, why, "engine:confirmed"))
             elif policy == AUTO:
-                waited = now_ns - cause.last_mono_ns >= self._cooldown_ns
-                cause.healthy = cause.healthy + 1 if waited and self._healthy(name, probes) else 0
-                if cause.healthy >= self._healthy_ticks:
-                    why = f"{cause.healthy} consecutive healthy checks after the cooldown"
-                    ready.append((name, cause.last_ns, why, "engine:auto_release"))
+                healthy = now_ns - last_mono_ns >= self._cooldown_ns and self._healthy(name, probes)
+                with self._memory:
+                    cause.healthy = cause.healthy + 1 if healthy and cause.last_ns == last_ns else 0
+                    count = cause.healthy
+                if count >= self._healthy_ticks:
+                    why = f"{count} consecutive healthy checks after the cooldown"
+                    ready.append((name, last_ns, why, "engine:auto_release"))
         return ready
 
     @staticmethod

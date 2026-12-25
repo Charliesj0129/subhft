@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import yaml
 from structlog import get_logger
 
+from hft_platform.contracts.constants import FLATTENER_STRATEGY_ID, LOSS_EXIT_REASON_PREFIX
 from hft_platform.contracts.execution import require_open_orders
 from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, OrderIntent, Side, StormGuardState
 from hft_platform.core import timebase
@@ -5552,10 +5553,17 @@ class OrderAdapter:
                 return int(ref_qty)
         return local_net
 
-    def _force_flat_qty(self, symbol: str, close_side: Side) -> int:
-        """Lots a FORCE_FLAT may send: the account's net on that side less closes already sent."""
-        closable = self._close_capacity(self._platform_net_position_for_symbol(symbol), close_side)
-        return closable - self._pending_close_qty(symbol, close_side)
+    def _force_flat_qty(self, intent: OrderIntent, close_side: Side) -> int:
+        """Lots a FORCE_FLAT may send, less closes already sent.
+
+        A strategy's own closes no more than the strategy holds, within the account's net.
+        The platform's exits act on the account's net, whichever strategy it is booked to.
+        """
+        closable = self._close_capacity(self._platform_net_position_for_symbol(intent.symbol), close_side)
+        account = closable - self._pending_close_qty(intent.symbol, close_side)
+        if intent.strategy_id == FLATTENER_STRATEGY_ID or intent.reason.startswith(LOSS_EXIT_REASON_PREFIX):
+            return account
+        return min(account, self._strategy_closable(dataclasses.replace(intent, side=close_side)))
 
     @staticmethod
     def _close_capacity(net_qty: int, side: Side) -> int:
@@ -6211,7 +6219,7 @@ class OrderAdapter:
 
                 order_key = f"{intent.strategy_id}:{intent.intent_id}"
                 async with self._live_orders_lock:
-                    close_qty = self._force_flat_qty(intent.symbol, close_side)
+                    close_qty = self._force_flat_qty(intent, close_side)
                     if self._position_conflict_refuses(intent):
                         close_qty = 0
                     if close_qty > 0:

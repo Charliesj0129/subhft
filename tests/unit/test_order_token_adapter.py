@@ -241,7 +241,7 @@ async def test_force_flat_draws_on_the_safety_reserve_when_new_orders_are_exhaus
     assert live.boot_order_token_epoch() is True
     limit = SEQUENCE_CAPACITY - SAFETY_RESERVE
     live._custom_field_counter = limit
-    live.position_store = SimpleNamespace(net_qty_for_symbol=lambda symbol: 2, positions={})
+    live.position_store = SimpleNamespace(net_qty_for_symbol=lambda symbol, strategy_id=None: 2, positions={})
     flat = _intent(intent_id=7, intent_type=IntentType.FORCE_FLAT, price=0)
 
     ok = await live._dispatch_to_api(_cmd(flat, cmd_id=7))
@@ -253,7 +253,7 @@ async def test_force_flat_draws_on_the_safety_reserve_when_new_orders_are_exhaus
 @pytest.mark.asyncio
 async def test_force_flat_is_refused_when_the_epoch_cannot_be_persisted(live, tmp_path):
     _make_epoch_unpersistable(live, tmp_path)
-    live.position_store = SimpleNamespace(net_qty_for_symbol=lambda symbol: 2, positions={})
+    live.position_store = SimpleNamespace(net_qty_for_symbol=lambda symbol, strategy_id=None: 2, positions={})
     flat = _intent(intent_id=7, intent_type=IntentType.FORCE_FLAT, price=0)
 
     ok = await live._dispatch_to_api(_cmd(flat, cmd_id=7))

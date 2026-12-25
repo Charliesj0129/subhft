@@ -22,7 +22,7 @@ import pytest
 
 from hft_platform.core import timebase
 from hft_platform.execution import fill_dlq, proven_repair
-from hft_platform.execution.auto_recovery import RESULT_POSITION_CONFLICT, AttemptResult
+from hft_platform.execution.auto_recovery import RESULT_POSITION_CONFLICT, VERDICT_FAILURES, AttemptResult
 from hft_platform.execution.checkpoint import (
     PositionCheckpointWriter,
     checkpoint_applied_fills,
@@ -567,7 +567,7 @@ async def test_a_repair_does_not_lift_a_stop_a_person_must_release(world: World)
 async def test_a_book_loaded_from_the_broker_starts_a_new_list(world: World) -> None:
     await _trading(world)
     world.broker.positions[TMF] = 5
-    approve_broker_book()
+    approve_broker_book((TMF, sum(q for (_, s), q in world.quantities().items() if s == TMF), 5))
     assert (await world.restart()).armed
     log = world.store.applied_fill_log()
     assert log is not None and log.cut_ns == world.now_ns
@@ -860,3 +860,30 @@ def test_prove_accepts_only_a_list(world: World) -> None:
             broker={},
             now_ns=1,
         )
+
+
+@pytest.mark.asyncio
+async def test_an_unrelated_first_failure_does_not_end_the_wait_for_a_verdict(world: World) -> None:
+    await _trading(world)
+    world.deal(TMF, "Buy", 1, 20_010)
+    world.now_ns += 5 * SEC
+    world.boot_process()
+    coordinator = world.coordinator()
+    world.broker.list_error = RuntimeError("session not ready")
+    for number in range(1, VERDICT_FAILURES + 1):
+        assert coordinator.first_verdict_pending, number
+        assert not (await world.recover(coordinator)).armed
+    assert coordinator.first_verdict_pending is False, "a broker that never answers does not hold the latch off"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("side", "price", "counted"), [("Sell", 20_100, False), ("Sell", 19_900, True)])
+async def test_only_a_loss_from_before_the_day_roll_counts_in_todays_limit(
+    world: World, monkeypatch: pytest.MonkeyPatch, side: str, price: int, counted: bool
+) -> None:
+    await _trading(world)
+    world.deal(TMF, side, 1, price)
+    monkeypatch.setattr(DailyLoss, "daily_loss_boundary_ns", lambda _self: world.now_ns + SEC, raising=False)
+    before = world.loss.total
+    assert (await world.restart()).armed
+    assert (world.loss.total != before) is counted
