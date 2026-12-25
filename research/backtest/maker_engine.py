@@ -26,10 +26,12 @@ from research.backtest.cost_models import CostModel
 from research.backtest.fill_models import FillModel, QueuePosition
 from research.backtest.trade_pnl_projector import project_trade_pnl
 from research.backtest.types import BacktestResult
-from research.data_pipeline.reader import CK_PRICE_SCALE, GovernedReader, WindowRead
+from research.data_pipeline.reader import CK_PRICE_SCALE, GovernedReader, WindowRead, read_provenance
 
 if TYPE_CHECKING:
+    from research.backtest.compiled_maker import EventColumns
     from research.backtest.rolled_series import RolledSchedule
+    from research.data_pipeline.columnar import ColumnarRead
 
 logger = structlog.get_logger()
 
@@ -37,9 +39,25 @@ _ROOT = re.compile(r"^[A-Z]{2,4}$")
 _TZ_NAME = re.compile(r"^[A-Za-z_]+/[A-Za-z_]+$")
 
 # One part of a day on one contract: the contract and how to load its events.
-_Segment = tuple[str, Callable[[], "list[TickData]"]]
+_Segment = tuple[str, Callable[[], "list[TickData] | EventColumns"]]
 # One day of a series: its row label and its segments (two on a rolled delivery day).
 _SeriesDay = tuple[str, tuple[_Segment, ...]]
+
+
+MAKER_PATH_ENV = "HFT_RESEARCH_MAKER_PATH"
+_MAKER_PATHS = ("python", "columnar", "compiled")
+
+
+def maker_path() -> str:
+    """How a maker backtest is computed; every choice gives the same result and the same read evidence.
+
+    ``python`` (default) reads row tuples and runs the Python loop. ``columnar`` reads columns and runs the Python
+    loop. ``compiled`` reads columns and runs a compiled day loop where one exists, else the Python loop.
+    """
+    chosen = os.environ.get(MAKER_PATH_ENV, "").strip().lower() or _MAKER_PATHS[0]
+    if chosen not in _MAKER_PATHS:
+        raise ValueError(f"{MAKER_PATH_ENV} must be one of {', '.join(_MAKER_PATHS)}, got {chosen!r}")
+    return chosen
 
 
 class MissingSeriesData(ValueError):
@@ -152,7 +170,7 @@ class ClickHouseSource:
     then its day session.
     """
 
-    __slots__ = ("_host", "_port", "_user", "_password", "_reader", "_reads")
+    __slots__ = ("_host", "_port", "_user", "_password", "_reader", "_reads", "_columnar")
 
     def __init__(
         self,
@@ -161,6 +179,7 @@ class ClickHouseSource:
         password: str | None = None,
         *,
         reader: GovernedReader | None = None,
+        columnar: bool | None = None,
     ) -> None:
         self._host = host or os.environ.get("CLICKHOUSE_HOST", "localhost")
         self._port = port or int(os.environ.get("CLICKHOUSE_PORT", "8123"))
@@ -168,6 +187,7 @@ class ClickHouseSource:
         self._password = password or os.environ.get("CLICKHOUSE_PASSWORD", "")
         self._reader = reader
         self._reads: list[dict] = []
+        self._columnar = maker_path() != "python" if columnar is None else columnar
 
     @property
     def reads(self) -> tuple[dict, ...]:
@@ -191,13 +211,24 @@ class ClickHouseSource:
                 f"Original error: {exc}"
             ) from exc
 
-    def load_day(self, symbol: str, date: str) -> list[TickData]:
+    def load_day(self, symbol: str, date: str) -> list[TickData] | EventColumns:
         """Events of trading day ``date``: the night session before it, then its day session."""
-        return self._events(self._governed().read_trading_day(symbol, calendar_date.fromisoformat(date)))
+        day = calendar_date.fromisoformat(date)
+        if self._columnar:
+            return self.load_window(symbol, *self._governed().trading_day_window(day))
+        return self._events(self._governed().read_trading_day(symbol, day))
 
-    def load_window(self, symbol: str, start_ns: int, end_ns: int) -> list[TickData]:
+    def load_window(self, symbol: str, start_ns: int, end_ns: int) -> list[TickData] | EventColumns:
         """Events with ``start_ns <= exch_ts < end_ns``, in session and deduplicated."""
+        if self._columnar:
+            return self._event_columns(self._governed().read_window_columns(symbol, int(start_ns), int(end_ns)))
         return self._events(self._governed().read_window(symbol, int(start_ns), int(end_ns)))
+
+    def _event_columns(self, read: ColumnarRead) -> EventColumns:
+        from research.backtest.compiled_maker import EventColumns  # noqa: PLC0415 - compiles kernels on import
+
+        self._reads.append(read_provenance(read, rows_out=len(read.kept), content_sha256=read.rows_sha256()))
+        return EventColumns.from_read(read, CK_PRICE_SCALE)
 
     def _events(self, read: WindowRead) -> list[TickData]:
         self._reads.append(read.provenance())
@@ -279,6 +310,7 @@ class MakerEngine:
         "_mark_method",
         "_last_mid",
         "_last_avg_entry",
+        "_compiled",
     )
 
     def __init__(
@@ -289,6 +321,7 @@ class MakerEngine:
         latency_profile: LatencyProfile | None = None,
         mark_method: str = "last_mid",
         is_oos_split: float = DEFAULT_IS_OOS_SPLIT,
+        compiled: bool | None = None,
     ) -> None:
         if not 0.0 < is_oos_split < 1.0:
             raise ValueError(f"is_oos_split must be in (0, 1), got {is_oos_split}")
@@ -305,6 +338,7 @@ class MakerEngine:
         self._mark_method = mark_method
         self._last_mid: int = 0
         self._last_avg_entry: int = 0
+        self._compiled = maker_path() == "compiled" if compiled is None else compiled
 
     @property
     def engine_type(self) -> str:
@@ -611,7 +645,7 @@ class MakerEngine:
     def _run_day(
         self,
         strategy: MakerStrategy,
-        events: list[TickData],
+        events: list[TickData] | EventColumns,
     ) -> tuple[list[dict], int, int, int]:
         """Run strategy on one day of events.
 
@@ -626,6 +660,10 @@ class MakerEngine:
         of the day; ``last_avg_entry`` is the volume-weighted entry price of
         the FIFO residual at end of day (or ``last_mid`` if flat).
         """
+        if self._compiled:
+            done = self._run_compiled(strategy, events)
+            if done is not None:
+                return done
         buy_order: QueuePosition | None = None
         sell_order: QueuePosition | None = None
         position = 0
@@ -659,7 +697,8 @@ class MakerEngine:
             pending = remaining
 
         for event in events:
-            _apply_pending(event.exch_ts)  # D5: drain latency queue first
+            if pending:
+                _apply_pending(event.exch_ts)  # D5: drain latency queue first
 
             if not event.is_trade:
                 cur_bid = event.bid_price
@@ -756,6 +795,19 @@ class MakerEngine:
             last_avg_entry = self._compute_residual_avg_entry(fills)
 
         return fills, position, last_mid_scaled, last_avg_entry
+
+    def _run_compiled(
+        self, strategy: MakerStrategy, events: list[TickData] | EventColumns
+    ) -> tuple[list[dict], int, int, int] | None:
+        """The day through :mod:`research.backtest.compiled_maker`, or ``None`` when it has no equal for this run."""
+        from research.backtest import compiled_maker  # noqa: PLC0415 - compiles kernels on import
+
+        place_ns = self._latency.place_ns if self._latency else 0
+        done = compiled_maker.run_day(strategy, events, self._fill_model, place_ns=place_ns)
+        if done is None:
+            return None
+        fills, position, last_mid = done
+        return fills, position, last_mid, self._compute_residual_avg_entry(fills) if position else last_mid
 
     @staticmethod
     def _compute_residual_mtm(

@@ -24,7 +24,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -32,6 +32,9 @@ from numpy.typing import NDArray
 
 from research.backtest import rolled_series
 from research.data_pipeline import asof, dedup, filter_session_rows
+
+if TYPE_CHECKING:
+    from research.data_pipeline.columnar import ColumnarRead
 
 READER_ID = "governed_ck_reader_v1"
 CK_PRICE_SCALE = 1_000_000
@@ -107,22 +110,27 @@ class WindowRead:
         return asof.asof_index(times, np.asarray(queries, dtype=np.int64), max_age_ns=max_age_ns)
 
     def provenance(self) -> dict[str, Any]:
-        return {
-            "reader": READER_ID,
-            "symbol": self.symbol,
-            "start_ns": self.start_ns,
-            "end_ns": self.end_ns,
-            "rows_fetched": self.rows_fetched,
-            "rows_out": len(self.rows),
-            "rows_sha256": rows_sha256(self.rows),
-            "session_rule": SESSION_RULE,
-            "session_filtered_rows": self.session_filtered,
-            "dedup_rule": dedup.RULE_ID,
-            "dedup_context_ns": list(self.dedup_context) if self.dedup_context else None,
-            "tick_dedup": self.tick_dedup.to_payload(),
-            "bidask_removed": self.bidask_removed,
-            "bidask_depth_counts": {str(k): v for k, v in sorted(self.depth_counts.items())},
-        }
+        return read_provenance(self, rows_out=len(self.rows), content_sha256=rows_sha256(self.rows))
+
+
+def read_provenance(read: WindowRead | ColumnarRead, *, rows_out: int, content_sha256: str) -> dict[str, Any]:
+    """The evidence record of one read, the same for a row read and a columnar one."""
+    return {
+        "reader": READER_ID,
+        "symbol": read.symbol,
+        "start_ns": read.start_ns,
+        "end_ns": read.end_ns,
+        "rows_fetched": read.rows_fetched,
+        "rows_out": rows_out,
+        "rows_sha256": content_sha256,
+        "session_rule": SESSION_RULE,
+        "session_filtered_rows": read.session_filtered,
+        "dedup_rule": dedup.RULE_ID,
+        "dedup_context_ns": list(read.dedup_context) if read.dedup_context else None,
+        "tick_dedup": read.tick_dedup.to_payload(),
+        "bidask_removed": read.bidask_removed,
+        "bidask_depth_counts": {str(k): v for k, v in sorted(read.depth_counts.items())},
+    }
 
 
 _HASH_CHUNK_ROWS = 4096
@@ -185,11 +193,14 @@ class GovernedReader:
 
         return cls(connect=_open)
 
-    def _query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
+    def _connected(self) -> Any:
         if self._client is None:
             assert self._connect is not None
             self._client = self._connect()
-        return self._client.query(sql, parameters=parameters or {}, settings=QUERY_SETTINGS)
+        return self._client
+
+    def _query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
+        return self._connected().query(sql, parameters=parameters or {}, settings=QUERY_SETTINGS)
 
     def _get_calendar(self) -> rolled_series.SessionCalendar:
         if self._calendar is None:
@@ -232,13 +243,8 @@ class GovernedReader:
         rows a full-day read keeps in the same span. ``rows_fetched`` and
         ``session_filtered`` count the window; the dedup stats describe the context days.
         """
-        if not _SYMBOL.match(symbol):
-            raise ReaderError(f"not a contract symbol: {symbol!r}")
         start_ns, end_ns = int(start_ns), int(end_ns)
-        if end_ns <= start_ns:
-            raise ReaderError(f"empty window [{start_ns}, {end_ns})")
-        context_start = start_ns - start_ns % _UTC_DAY_NS
-        context_end = end_ns + (-end_ns) % _UTC_DAY_NS
+        context_start, context_end = _dedup_context(symbol, start_ns, end_ns)
         sessions = self._sessions(context_start, context_end)
         result = self._query(_WINDOW_SQL, {"symbol": symbol, "start_ns": context_start, "end_ns": context_end})
         fetched = [tuple(r) for r in result.result_rows]
@@ -260,6 +266,33 @@ class GovernedReader:
             bidask_removed=bidask_removed,
             depth_counts=dict(depth),
             dedup_context=(context_start, context_end),
+        )
+
+    def read_window_columns(self, symbol: str, start_ns: int, end_ns: int) -> ColumnarRead:
+        """:meth:`read_window` without a Python object per row: same query, rules, counts and content hash.
+
+        The client is asked for Arrow when it can answer in it; the settings are the row read's.
+        """
+        from research.data_pipeline import columnar  # noqa: PLC0415 - compiles kernels; row reads do not need it
+
+        start_ns, end_ns = int(start_ns), int(end_ns)
+        context = _dedup_context(symbol, start_ns, end_ns)
+        sessions = self._sessions(*context)
+        parameters = {"symbol": symbol, "start_ns": context[0], "end_ns": context[1]}
+        client = self._connected()
+        if hasattr(client, "query_arrow"):
+            columns = columnar.columns_from_arrow(
+                client.query_arrow(_WINDOW_SQL, parameters=parameters, settings=QUERY_SETTINGS)
+            )
+        else:
+            columns = columnar.columns_from_rows(self._query(_WINDOW_SQL, parameters).result_rows)
+        return columnar.govern(
+            columns,
+            symbol=symbol,
+            window=(start_ns, end_ns),
+            context=context,
+            sessions=sessions,
+            bidask_window_ns=BIDASK_DEDUP_WINDOW_NS,
         )
 
     def trading_day_window(self, trading_day: dt.date) -> tuple[int, int]:
@@ -307,6 +340,15 @@ class GovernedReader:
             return rolled_series.trading_days_of_slots(slots, self._get_calendar())
         except rolled_series.RollProtocolError as exc:
             raise ReaderError(str(exc)) from exc
+
+
+def _dedup_context(symbol: str, start_ns: int, end_ns: int) -> tuple[int, int]:
+    """The whole UTC days a window touches; refuses a bad symbol or an empty window."""
+    if not _SYMBOL.match(symbol):
+        raise ReaderError(f"not a contract symbol: {symbol!r}")
+    if end_ns <= start_ns:
+        raise ReaderError(f"empty window [{start_ns}, {end_ns})")
+    return start_ns - start_ns % _UTC_DAY_NS, end_ns + (-end_ns) % _UTC_DAY_NS
 
 
 def _taipei_date(ts_ns: int) -> dt.date:
