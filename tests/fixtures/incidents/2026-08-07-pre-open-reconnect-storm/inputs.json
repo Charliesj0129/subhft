@@ -1,0 +1,10 @@
+{
+  "facades": 4,
+  "timezone": "Asia/Taipei",
+  "gate_opens_local": "2026-08-07T14:45:00",
+  "timeline_seconds": 60,
+  "control_after_seconds": 960,
+  "record_observation_retained": "four facade_reconnect_triggered in one tick at 14:45:00.652-.654 (commit 21c9efb55 message); the storm data itself is not retained",
+  "retained_config": "facade count 4 and the 14:45 gate (900 s pre-open lead before the 15:00 night open) come from the record; degraded threshold and reconnect trigger use the code defaults of 10 s (the production environment values were not retained)",
+  "minimised": "one simulated tick per second over 60 s instead of the 20-minute storm; no tick data is fed, so every facade stays silent"
+}

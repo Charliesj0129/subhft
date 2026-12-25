@@ -1,0 +1,8 @@
+{
+  "symbol": "TMFI6",
+  "strategy_id": "R47_MAKER_TMF",
+  "action": "Buy",
+  "pending_seq": "000001",
+  "source": "commit 2add00a7c message: nested order-topic payload shape as shioaji delivers it; the 2026-09-04 THESHOW ACK",
+  "minimisation": "ACK reduced to the single nested payload shape with one pending fill registered before dispatch; no other orders"
+}

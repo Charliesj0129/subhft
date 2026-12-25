@@ -1,0 +1,10 @@
+{
+  "symbol": "TMFI6",
+  "strategy_id": "R47_MAKER_TMF",
+  "metadata_product_type": "",
+  "order_price_points": 40400,
+  "retained_facts": "record: TMFE6 absent from symbols.yaml so product_type is empty; a real futures price of about 404 million scaled units (40,400 points) was rejected by a 5,000 stock cap",
+  "minimised_inputs": [
+    "symbol changed from TMFE6 to TMFI6: on the parent of the fix TMFE6 still has its own per-symbol cap, so the recorded symbol cannot reach the fallback; TMFI6 has no per-symbol key and the same empty product type"
+  ]
+}

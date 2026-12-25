@@ -22,6 +22,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -38,6 +39,8 @@ SCENARIOS = REPO / "scripts" / "roadmap" / "incident_scenarios"
 FIXTURES = REPO / "tests" / "fixtures" / "incidents"
 RESULT_MARKER = "INCIDENT_REPLAY_RESULT "
 SCENARIO_TIMEOUT_S = 180
+DOCKER_IMAGE_PREFIX = "docker-image:"
+MAX_SCENARIO_TIMEOUT_S = 900
 
 KINDS = {"production_incident", "deploy_defect", "audit", "near_miss", "recurring_condition", "research_defect"}
 STATUSES = {"replay", "not_reconstructed"}
@@ -140,12 +143,27 @@ def _validate_reconstruction(label: str, record: dict[str, Any]) -> list[str]:
         problems.append(f"{label}: scenario {recon['scenario']} has no file")
     if recon.get("fixture") and not (FIXTURES / recon["fixture"]).is_dir():
         problems.append(f"{label}: fixture {recon['fixture']} is not a directory")
+    problems.extend(_validate_tree_paths(label, recon.get("tree_paths") or []))
+    limit = recon.get("timeout_s", SCENARIO_TIMEOUT_S)
+    if not isinstance(limit, int) or not 0 < limit <= MAX_SCENARIO_TIMEOUT_S:
+        problems.append(f"{label}: timeout_s must be an integer up to {MAX_SCENARIO_TIMEOUT_S}")
     problems.extend(_validate_ground_truth(label, record.get("ground_truth") or {}))
     evidence = record.get("evidence") or {}
     if evidence.get("retained") == "no":
         problems.append(f"{label}: replay is impossible when evidence.retained is no")
     if evidence.get("inputs") not in INPUT_CLASSES:
         problems.append(f"{label}: replay needs evidence.inputs from {sorted(INPUT_CLASSES)}")
+    return problems
+
+
+def _validate_tree_paths(label: str, paths: list[str]) -> list[str]:
+    """Extra files a replay may extract: single tracked files inside the repository, never secrets."""
+    problems = []
+    for raw in paths:
+        path = Path(raw)
+        secret = path.name.startswith(".env") or path.as_posix() == "config/settings.py"
+        if path.is_absolute() or ".." in path.parts or not path.suffix or secret:
+            problems.append(f"{label}: tree_paths entry {raw!r} is not an allowed repository file")
     return problems
 
 
@@ -170,13 +188,20 @@ def resolve_commit(ref: str) -> str | None:
     return result.stdout.decode().strip() if result.returncode == 0 else None
 
 
-def extract_tree(sha: str, destination: Path) -> Path:
-    """Extract src/ of one commit; returns the src directory."""
+def extract_tree(sha: str, destination: Path, extra_paths: tuple[str, ...] = ()) -> Path:
+    """Extract src/ and the named extra files of one commit; returns the src directory.
+
+    A fix that lives outside src/ (a rule file, a migration, an ops script) is only
+    replayable when the scenario can read that file as of the same commit. A path the
+    commit does not have is skipped, so the scenario sees it as absent.
+    """
     target = destination / sha
     src = target / "src"
-    if src.is_dir():
+    wanted = [] if src.is_dir() else ["src"]
+    wanted += [p for p in extra_paths if not (target / p).exists() and git("cat-file", "-e", f"{sha}:{p}").returncode == 0]
+    if not wanted:
         return src
-    archive = git("archive", "--format=tar", sha, "src")
+    archive = git("archive", "--format=tar", sha, "--", *wanted)
     if archive.returncode != 0:
         raise RuntimeError(f"git archive {sha} failed: {archive.stderr.decode().strip()}")
     target.mkdir(parents=True, exist_ok=True)
@@ -185,7 +210,9 @@ def extract_tree(sha: str, destination: Path) -> Path:
     return src
 
 
-def run_scenario(scenario: str, src: Path, fixture: str, workdir: Path) -> dict[str, Any]:
+def run_scenario(
+    scenario: str, src: Path, fixture: str, workdir: Path, timeout_s: int = SCENARIO_TIMEOUT_S
+) -> dict[str, Any]:
     """Run one scenario in its own interpreter against one source tree."""
     home = workdir / "home"
     cwd = workdir / "cwd"
@@ -204,7 +231,7 @@ def run_scenario(scenario: str, src: Path, fixture: str, workdir: Path) -> dict[
         env=env,
         capture_output=True,
         text=True,
-        timeout=SCENARIO_TIMEOUT_S,
+        timeout=timeout_s,
         check=False,
     )
     lines = [line for line in proc.stdout.splitlines() if line.startswith(RESULT_MARKER)]
@@ -235,6 +262,21 @@ def compare_fixed_side(truth: dict[str, Any], observed: dict[str, Any]) -> list[
     return mismatches
 
 
+def missing_tools(requirements: list[str]) -> list[str]:
+    """Local tools a scenario needs and this machine lacks: an executable name, or docker-image:<ref>."""
+    missing = []
+    for requirement in requirements:
+        if not requirement.startswith(DOCKER_IMAGE_PREFIX):
+            if not shutil.which(requirement):
+                missing.append(requirement)
+            continue
+        image = requirement.removeprefix(DOCKER_IMAGE_PREFIX)
+        inspect = ["docker", "image", "inspect", image]
+        if not shutil.which("docker") or subprocess.run(inspect, capture_output=True, check=False).returncode != 0:
+            missing.append(requirement)
+    return missing
+
+
 def provenance_problems(observed: dict[str, Any], src: Path) -> list[str]:
     info = observed.get("provenance", {})
     problems = []
@@ -254,13 +296,18 @@ def replay(record: dict[str, Any], trees: Path, workdir: Path) -> Outcome:
     parent_sha = resolve_commit(f"{recon['fix_commit']}^") if fix_sha else None
     if not parent_sha:
         return Outcome(incident_id, "pre_fix_tree_unavailable", f"cannot resolve {recon['fix_commit']}^ in this clone")
+    absent = missing_tools(recon.get("requires") or [])
+    if absent:
+        return Outcome(incident_id, "tool_unavailable", f"needs {', '.join(absent)}")
     truth = record["ground_truth"]
     try:
-        pre_src = extract_tree(parent_sha, trees)
-        fix_src = extract_tree(fix_sha, trees)
-        pre_obs = run_scenario(recon["scenario"], pre_src, recon["fixture"], workdir / "pre")
-        fix_obs = run_scenario(recon["scenario"], fix_src, recon["fixture"], workdir / "fix")
-        head_obs = run_scenario(recon["scenario"], REPO / "src", recon["fixture"], workdir / "head")
+        extra = tuple(recon.get("tree_paths") or ())
+        pre_src = extract_tree(parent_sha, trees, extra)
+        fix_src = extract_tree(fix_sha, trees, extra)
+        limit = recon.get("timeout_s", SCENARIO_TIMEOUT_S)
+        pre_obs = run_scenario(recon["scenario"], pre_src, recon["fixture"], workdir / "pre", limit)
+        fix_obs = run_scenario(recon["scenario"], fix_src, recon["fixture"], workdir / "fix", limit)
+        head_obs = run_scenario(recon["scenario"], REPO / "src", recon["fixture"], workdir / "head", limit)
     except (RuntimeError, subprocess.TimeoutExpired, KeyError) as error:
         return Outcome(incident_id, "scenario_error", str(error))
     mismatches = [f"{INCIDENT_SIDE}: {m}" for m in provenance_problems(pre_obs, pre_src)]

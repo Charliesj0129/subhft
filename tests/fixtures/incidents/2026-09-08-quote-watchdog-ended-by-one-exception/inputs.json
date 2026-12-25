@@ -1,0 +1,10 @@
+{
+  "source": "commit 118d2a180 message: transient 'Already mutably borrowed' from the shioaji 1.5.x Rust core during a reconnect",
+  "sdk_error": "Already mutably borrowed",
+  "error_on_watchdog_read": 1,
+  "interval_s": 0.001,
+  "quote_no_data_s": 1,
+  "last_quote_age_s": 3600,
+  "observe_timeout_s": 2,
+  "retained_config": "Retained: the error text and the single transient raise (commit message). Minimised: one facade stub instead of 74 symbols on a live engine; watchdog interval 5 s shortened to 1 ms; no-data threshold and quote age chosen so the gap is past the threshold from the first iteration; market-open grace, off-hours recovery gate and quote-version switching fixed to no-op values; broker callbacks absent; the error is injected on the first logged_in read so the stall is already present when it fires. Not reproduced: the reconnect that restarted the thread 70 ms later in the live incident."
+}
