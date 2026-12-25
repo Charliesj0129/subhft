@@ -96,6 +96,14 @@ def _runner(strategy: _Strategy) -> tuple[StrategyRunner, list[Any]]:
     return runner, sent
 
 
+def _drive(runner: StrategyRunner, at_session_end: bool) -> None:
+    if at_session_end:
+        runner.track_gate = SimpleNamespace(symbol_to_track={SYMBOL: {"night"}})
+        asyncio.run(runner.dispatch_session_end_force_flat("night"))
+    else:
+        asyncio.run(runner.process_event(SimpleNamespace(symbol=SYMBOL, meta=None)))
+
+
 CLAIMS = [
     {"strategy_id": FLATTENER_STRATEGY_ID},
     {"reason": "loss_exit:kill_switch"},
@@ -112,12 +120,26 @@ def test_a_strategy_may_not_send_an_order_as_a_platform_exit(claim, typed: bool,
     emits = [_typed(forged), _typed(honest)] if typed else [forged, honest]
     strategy = _Strategy(emits)
     runner, sent = _runner(strategy)
-    if at_session_end:
-        runner.track_gate = SimpleNamespace(symbol_to_track={SYMBOL: {"night"}})
-        asyncio.run(runner.dispatch_session_end_force_flat("night"))
-    else:
-        asyncio.run(runner.process_event(SimpleNamespace(symbol=SYMBOL, meta=None)))
+    _drive(runner, at_session_end)
     assert [intent[1] if typed else intent.intent_id for intent in sent] == [2]
     [refusal] = strategy.feedback
     assert (refusal.reason_code, refusal.strategy_id, refusal.was_approved) == ("PLATFORM_EXIT_IDENTITY", "S1", False)
     assert refusal.intent_id == forged.intent_id
+
+
+@pytest.mark.parametrize("at_session_end", [False, True])
+def test_a_strategy_that_fails_on_its_refusal_does_not_stop_the_orders_after_it(at_session_end: bool) -> None:
+    strategy = _Strategy([replace(FLAT, reason="loss_exit:x"), replace(FLAT, intent_id=2)])
+    strategy.on_risk_feedback = MagicMock(side_effect=RuntimeError("strategy bug"))
+    runner, sent = _runner(strategy)
+    _drive(runner, at_session_end)
+    strategy.on_risk_feedback.assert_called_once()
+    assert [intent.intent_id for intent in sent] == [2]
+
+
+def test_an_intent_id_that_only_looks_numeric_does_not_break_the_check() -> None:
+    odd = replace(FLAT)
+    odd.intent_id = chr(0xB2)
+    runner, sent = _runner(_Strategy([odd]))
+    _drive(runner, False)
+    assert sent == [odd]

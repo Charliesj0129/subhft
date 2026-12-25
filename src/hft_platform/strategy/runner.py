@@ -172,7 +172,7 @@ def _claims_platform_exit(intent: Any) -> bool:
     return (
         strategy_id == FLATTENER_STRATEGY_ID
         or str(reason).startswith(LOSS_EXIT_REASON_PREFIX)
-        or (str(intent_id).isdigit() and int(intent_id) >= PLATFORM_EXIT_INTENT_ID_BASE)
+        or (str(intent_id).isdecimal() and int(intent_id) >= PLATFORM_EXIT_INTENT_ID_BASE)
     )
 
 
@@ -590,18 +590,19 @@ class StrategyRunner:
             intent_id=intent_id,
             symbol=symbol,
         )
-        self._deliver_risk_feedback(
-            (strategy,),
-            RiskFeedback(
-                intent_id=intent_id,
-                strategy_id=strategy.strategy_id,
-                symbol=symbol,
-                reason_code="PLATFORM_EXIT_IDENTITY",
-                timestamp_ns=timebase.now_ns(),
-                side=_feedback_side(side),
-                was_approved=False,
-            ),
+        refusal = RiskFeedback(
+            intent_id=intent_id,
+            strategy_id=strategy.strategy_id,
+            symbol=symbol,
+            reason_code="PLATFORM_EXIT_IDENTITY",
+            timestamp_ns=timebase.now_ns(),
+            side=_feedback_side(side),
+            was_approved=False,
         )
+        try:
+            self._deliver_risk_feedback((strategy,), refusal)
+        except Exception:
+            logger.exception("platform_exit_claim_feedback_failed", strategy_id=strategy.strategy_id)
 
     async def _run_rejection_consumer(self) -> None:
         """Consume RiskFeedback from rejection queue and dispatch to strategies."""
