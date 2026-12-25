@@ -1,0 +1,54 @@
+# Locked rules of `python -m research bars`. The judge refuses to open held-out days while this file, the judge's
+# code or the cost profiles differ from origin/main, so a rule changes only through a reviewed pull request.
+# Never relax a number here to improve a result.
+
+windows:                      # TAIFEX session days, last day included
+  discovery: [2017-06-01, 2022-12-31]
+  heldout: [2023-01-01, 2026-12-24]
+  # Days after heldout are forward data. The tool never shows them.
+
+costs:
+  # Futures commission comes from config/research/cost_profiles.yaml (default profile). Tax is 0.002% per side.
+  futures_tax_rate: 0.00002
+  # Half the quoted spread. hist_ticks 2026-03..11: TXF median spread 4-6 points at 33,000-47,000.
+  futures_slippage_min_pts: 1.0
+  futures_slippage_rate: 0.00006
+  option_commission_pts: 0.5       # assumed, not checked with the broker
+  option_tax_rate: 0.001
+  option_slippage_rate: 0.015      # at least one tick
+
+discovery_gate:               # needed before held-out days may be opened
+  sharpe_min: 1.0
+  sharpe_double_cost_min: 0.5
+  each_half_sharpe_min: 0.0
+  sharpe_without_best_5_days_min: 0.0
+  active_days_min: 60
+
+heldout_gate:
+  sharpe_min: 1.5
+  sharpe_double_cost_min: 1.0
+  active_days_min: 30
+  family_error: 0.05          # shared by max_reads: each read must reach p < family_error / max_reads
+  max_reads: 40
+
+target_passes: 3
+lookahead_cuts: 12
+same_strategy_correlation: 0.9     # a near copy of an opened strategy is not a new hypothesis
+distinct_studies_to_close: 5       # effective (Li-Ji) number of failed studies that closes a mechanism
+
+# Strategies whose 2023+ results were seen on 2026-12-24, before this tool existed. They use up reads.
+prior_reads:
+  - three_alpha/A_night_reversal
+  - three_alpha/B_evening_momentum
+  - three_alpha/C_trend_filtered_overnight
+  - three_alpha/ABC_blend
+  - round2/S1_event_call_volume_breakout
+  - round2/S2_option_sentiment_settlement
+  - round2/S3_volume_volatility_cta
+  - round2/four_blend_v2
+  - round2/pair_0dte_strength
+  - round3/T1_rich_1130
+  - round3/T3_rich_1130_plus_evening
+  - variants418/S1_night_continuation
+  - variants418/S2_weekly_strangle
+  - variants418/S3_retail_fade
