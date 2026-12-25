@@ -437,3 +437,11 @@ reason = "Position keys always contain a colon, so one split gives two parts and
 [mutant."position-accounting:PositionStore._alias_recovery_key_for:CONST_INT:1f3e2d83ec"]
 status = "equivalent"
 reason = "load_recovery always stores the quantity, so the default is never used."
+
+[mutant."daily-loss-latch:DailyLossLimitValidator._evaluate_soft_limit:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "A soft-limit cooldown end of 1 ns and of 0 are both in the past for every epoch clock reading, and nothing tests the field for zero."
+
+[mutant."platform-reduce-only:PlatformDegradeController.reference_net_qty_after_fills:CMP_BOUNDARY:9b827864ef"]
+status = "equivalent"
+reason = "With a reference of 0 both branches clamp the result to 0."
