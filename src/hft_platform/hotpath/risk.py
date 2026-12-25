@@ -28,7 +28,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from hft_platform.hotpath._intrinsics import fence_acquire, fence_release, load_acquire, store_release
+from hft_platform.hotpath._intrinsics import BORROW, fence_acquire, fence_release, load_acquire, store_release
 from hft_platform.hotpath.layout import SIDE_BUY, SIDE_SELL
 
 K_SG_STATE = 0
@@ -135,7 +135,7 @@ def new_control(n_symbols: int) -> tuple[np.ndarray, np.ndarray]:
     return ctl, rk
 
 
-@njit(cache=True, nogil=True)
+@njit(**BORROW)
 def worst_fill_position(net, pending_buys, pending_sells):
     """Largest absolute position over all independently filling pending orders.
 
@@ -149,7 +149,7 @@ def worst_fill_position(net, pending_buys, pending_sells):
     return R_OK, max(abs(net + pending_buys), abs(net - pending_sells))
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def reduces(side, qty, net):
     if qty <= 0 or net == 0:
         return False
@@ -166,7 +166,7 @@ def reduces(side, qty, net):
     return qty <= magnitude or qty - magnitude < magnitude
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def check_storm_guard(ctl, exempt, now_mono):
     state = ctl[K_SG_STATE]
     if state < SG_NORMAL or state > SG_HALT:
@@ -183,7 +183,7 @@ def check_storm_guard(ctl, exempt, now_mono):
     return R_OK
 
 
-@njit(cache=True, nogil=True)
+@njit(**BORROW)
 def rk_write_row(rk, s, price_cap, max_notional, per_sym_notional, mult, exp_start, exp_end):
     """Seqlock writer for one rk row (single writer); RK_NET is not touched."""
     r = rk[s]
@@ -200,7 +200,7 @@ def rk_write_row(rk, s, price_cap, max_notional, per_sym_notional, mult, exp_sta
     store_release(r, RK_VER, ver + 2)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def rk_read_row(r):
     """Seqlock snapshot: (ok, valid, cap, max_notional, per_sym_notional, mult, exp_start, exp_end)."""
     for _ in range(RK_READ_ATTEMPTS):
@@ -220,7 +220,7 @@ def rk_read_row(r):
     return False, 0, 0, 0, 0, 0, 0, 0
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def check_notional(mult, max_notional, per_sym_notional, price, qty):
     if mult <= 0 or price > INT64_MAX // mult or price * mult > INT64_MAX // qty:
         return S_OVERFLOW, 0, 0
@@ -232,7 +232,7 @@ def check_notional(mult, max_notional, per_sym_notional, price, qty):
     return R_OK, 0, 0
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def check_daily_loss(ctl, now_wall):
     boundary = ((now_wall - RESET_OFFSET_NS) // DAY_NS) * DAY_NS + RESET_OFFSET_NS
     if boundary > ctl[K_DL_BOUNDARY]:
@@ -242,7 +242,7 @@ def check_daily_loss(ctl, now_wall):
     return R_OK
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def check_opening(
     ctl, cap, max_notional, per_sym_notional, mult, exp_start, exp_end, net, side, price, qty, now_wall, now_mono
 ):
@@ -276,7 +276,7 @@ def check_opening(
     return R_OK, 0, 0
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def risk_check_new(ctl, rk, s, side, price, qty, now_wall, now_mono):
     if ctl[K_TRADING_ENABLED] == 0:
         return R_DISABLED, 0, 0
@@ -376,7 +376,7 @@ DL_READ_ATTEMPTS = 3
 DL_CLAMP = 1 << 62
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def sg_reduces(side, qty, net):
     """StormGuard._intent_reduces_position: positive qty, opposite side, qty <= abs(net)."""
     if qty <= 0 or net == 0:
@@ -390,7 +390,7 @@ def sg_reduces(side, qty, net):
     return qty <= -net
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def reduces_with_pending(side, qty, net, pending_buys, pending_sells):
     """validators._reduces_with_pending: qty plus same-side pending must fit inside the position.
 
@@ -408,12 +408,12 @@ def reduces_with_pending(side, qty, net, pending_buys, pending_sells):
     return False
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def p5_boundary(now_wall):
     return ((now_wall - RESET_OFFSET_NS) // DAY_NS) * DAY_NS + RESET_OFFSET_NS
 
 
-@njit(cache=True, nogil=True)
+@njit(**BORROW)
 def p5_dl_write(
     ctl,
     mode,
@@ -456,7 +456,7 @@ def p5_dl_write(
     store_release(ctl, K_P5_DL_VER, ver + 2)
 
 
-@njit(cache=True, nogil=True)
+@njit(**BORROW)
 def p5_dl_fail_closed(ctl):
     """Mark the daily-loss block failed: every opening NEW rejects with R_DL_UNCERTAIN."""
     ver = ctl[K_P5_DL_VER]
@@ -468,7 +468,7 @@ def p5_dl_fail_closed(ctl):
     store_release(ctl, K_P5_DL_VER, ver + 2)
 
 
-@njit(cache=True, nogil=True)
+@njit(**BORROW)
 def p5_read_request(ctl):
     """Publisher side: (ok, seq, flags, until, day) of the kernel's latest daily-loss request."""
     seq = load_acquire(ctl, K_P5_KS_SEQ)
@@ -481,7 +481,7 @@ def p5_read_request(ctl):
     return True, seq, flags, until, day
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def p5_dl_snapshot(ctl):
     """Seqlock snapshot of the daily-loss block; ok is False when every attempt saw a write in progress."""
     for _ in range(DL_READ_ATTEMPTS):
@@ -526,7 +526,7 @@ def p5_dl_snapshot(ctl):
     return False, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def p5_dl_request(ctl, flags, until, day):
     """Kernel side: publish the shadow daily-loss state Python must adopt (single writer: the kernel).
 
@@ -539,7 +539,7 @@ def p5_dl_request(ctl, flags, until, day):
     store_release(ctl, K_P5_KS_SEQ, ctl[K_P5_KS_SEQ] + 1)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def p5_dl_view(ctl, snap, now_wall):
     """Effective daily-loss state at now: the published block, rolled if a boundary passed, plus the kernel shadow.
 
@@ -570,7 +570,7 @@ def p5_dl_view(ctl, snap, now_wall):
     return halt, soft, until, stale, total, eff_day
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def p5_dl_limits(soft, until, total, has_position, net, now_wall, hard, soft_thr, recovery, cooldown_ns):
     """Steps f-j of DailyLossLimitValidator.check: (code, aux0, aux1, new_halt, soft, until)."""
     if soft:
@@ -591,7 +591,7 @@ def p5_dl_limits(soft, until, total, has_position, net, now_wall, hard, soft_thr
     return R_OK, 0, 0, False, soft, until
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def p5_daily_loss(ctl, net, now_wall, now_mono):
     """DailyLossLimitValidator.check for an order that does not reduce: (code, aux0, aux1)."""
     snap = p5_dl_snapshot(ctl)
@@ -620,7 +620,7 @@ def p5_daily_loss(ctl, net, now_wall, now_mono):
     return code, aux0, aux1
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def p5_storm_guard(ctl, exempt, sgr, red, now_mono):
     """StormGuard.validate plus the engine's reduce recheck, for a NEW."""
     state = ctl[K_SG_STATE]
@@ -643,7 +643,7 @@ def p5_storm_guard(ctl, exempt, sgr, red, now_mono):
     return R_OK
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def p5_notional(ctl, mult, max_notional, per_sym_notional, price, qty):
     """MaxNotional then PerSymbolNotional for an order that does not reduce."""
     if mult <= 0:
@@ -659,7 +659,7 @@ def p5_notional(ctl, mult, max_notional, per_sym_notional, price, qty):
     return R_OK, 0, 0
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def p5_position(ctl, side, qty, net, pending_buys, pending_sells):
     """PositionLimitValidator with the pending quantities, including its reduce-only bypass."""
     if side == SIDE_BUY:
@@ -681,7 +681,7 @@ def p5_position(ctl, side, qty, net, pending_buys, pending_sells):
     return R_OK, 0, 0
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def p5_control_gate(ctl, now_mono):
     """Control-plane preconditions of a NEW: armed, fresh heartbeat, consistent config, exemption in sync."""
     if ctl[K_TRADING_ENABLED] == 0:
@@ -697,7 +697,7 @@ def p5_control_gate(ctl, now_mono):
     return R_OK
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def p5_decide_row(
     ctl,
     valid,
@@ -753,7 +753,7 @@ def p5_decide_row(
     return R_OK, 0, 0
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def risk_decide_new(ctl, rk, s, side, price, qty, now_wall, now_mono, pending_buys, pending_sells):
     """Exact kernel decision for one NEW (P5): the RiskEngine.evaluate verdict, never a slow code.
 
@@ -831,7 +831,7 @@ def risk_decide_new(ctl, rk, s, side, price, qty, now_wall, now_mono, pending_bu
     )
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def p5_post_approve_safety(ctl, rk, s, side, qty, pending_buys, pending_sells):
     """RiskEngine.create_command's HALT safety test: halt-exempt, or the command reduces with pending."""
     if ctl[K_HALT_EXEMPT] != 0:
