@@ -11,6 +11,7 @@ server converts it to the column's own type.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,12 +30,17 @@ _LOW_CARDINALITY_VERSION = 1
 _INDEX_IS_UINT16 = 1
 _HAS_ADDITIONAL_KEYS = 1 << 9
 _NEED_UPDATE_DICTIONARY = 1 << 10
+_thread = threading.local()
 _NUMBER_FIELDS = ("exch_ts", "ingest_ts", "seq_no", "price_scaled", "volume")
 
 
 @dataclass(frozen=True, slots=True)
 class NativeBlock:
-    """One serialized block; its length is the row count, like the row lists it replaces."""
+    """One serialized block; its length is the row count, like the row lists it replaces.
+
+    The payload is valid until the same thread builds its next block. The loader inserts
+    a block before it reads another file, so it never needs a second one.
+    """
 
     payload: memoryview
     rows: int
@@ -70,6 +76,18 @@ def _text(value: str) -> bytes:
     return _varint(len(encoded)) + encoded
 
 
+def _reusable_buffer(size: int) -> np.ndarray:
+    """Return this thread's block buffer, growing it when needed.
+
+    A full segment needs about 113 MB. Touching new pages for each one cost five times
+    more than decoding when memory was scarce, so the thread keeps its buffer.
+    """
+    held = getattr(_thread, "buffer", None)
+    if held is None or len(held) < size:
+        held = _thread.buffer = np.empty(size + size // 8, dtype=np.uint8)
+    return held[:size]
+
+
 class _Layout:
     """Column headers and reserved array space, in the order they are sent."""
 
@@ -86,7 +104,7 @@ class _Layout:
         self._size += np.dtype(dtype).itemsize * count
 
     def allocate(self) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-        buffer = np.empty(self._size, dtype=np.uint8)
+        buffer = _reusable_buffer(self._size)
         arrays = {}
         for offset, part in self._parts:
             if isinstance(part, bytes):

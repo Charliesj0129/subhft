@@ -351,6 +351,16 @@ def test_failed_publication_retries_only_unpublished_rows(tmp_path, make_writer,
     assert not _names(tmp_path / "wal", "*.tmp")
 
 
+def test_consecutive_blocks_on_one_thread_carry_their_own_rows(tmp_path):
+    sizes = (40, 3, 90)
+    parts = [_rows(size, seed) for seed, size in enumerate(sizes)]
+    for index, part in enumerate(parts):
+        (tmp_path / f"batch_{NOW + index}_1.walb").write_bytes(_image(part, str(index)))
+    client = Client()
+    _loader(tmp_path, client).process_files(force=True)
+    assert [row["seq_no"] for row in client.rows] == [row["seq_no"] for part in parts for row in part]
+
+
 def test_strict_order_and_claims_apply_to_segments(tmp_path):
     client = Client()
     loader = _loader(tmp_path, client)
