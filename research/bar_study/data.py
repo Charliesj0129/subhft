@@ -7,7 +7,6 @@ before to 13:45, so a night bar belongs to the day session that follows it. Pric
 from __future__ import annotations
 
 import io
-import re
 import subprocess
 from collections.abc import Callable
 from functools import cached_property
@@ -100,20 +99,18 @@ def build(query: Callable[[str], pd.DataFrame] = container_query, root: Path | N
     expiries.to_parquet(root / "expiries.parquet", index=False)
     marks.loc[marks.mark > 0, ["day", "series", "strike", "cp", "mark"]].to_parquet(root / "marks.parquet", index=False)
 
-    for series in expiries.series:
-        if not re.fullmatch(r"[0-9]{6}([WF][0-9])?", series):
-            raise ValueError(f"unexpected option series {series!r}")
+    # One query a year: series names start with their year, so the index is used and no query is large.
+    for year in sorted({series[:4] for series in expiries.series}):
         frame = query(
-            f"SELECT {_LOCAL_T} AS t, toInt32(extract(product, '[CP]([0-9]+)$')) AS strike, "
-            f"extract(product, '([CP])[0-9]+$') AS cp, {_PRICES}, volume FROM hft.hist_kbars FINAL "
-            # The prefix uses the index; TXO202612% alone would also match the weekly series of that month.
-            f"WHERE source = 'fubon' AND timeframe_min = 1 AND product LIKE 'TXO{series}%' "
-            f"AND match(product, '^TXO{series}[CP][0-9]+$') ORDER BY bar_ts, product"
+            f"SELECT {_LOCAL_T} AS t, extract(product, '^TXO([0-9]+([WF][0-9])?)[CP]') AS series, "
+            f"toInt32(extract(product, '[CP]([0-9]+)$')) AS strike, extract(product, '([CP])[0-9]+$') AS cp, "
+            f"{_PRICES}, volume FROM hft.hist_kbars FINAL "
+            f"WHERE source = 'fubon' AND timeframe_min = 1 AND product LIKE 'TXO{int(year)}%' ORDER BY bar_ts, product"
         )
-        if frame.empty:
-            continue
         frame["t"] = _local_minutes(frame.t)
-        frame.to_parquet(root / "options" / f"{series}.parquet", index=False)
+        for series, bars in frame.groupby("series"):
+            if series in set(expiries.series):
+                bars.drop(columns="series").to_parquet(root / "options" / f"{series}.parquet", index=False)
     return root
 
 
