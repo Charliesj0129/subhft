@@ -6,6 +6,7 @@ import asyncio
 import collections
 import json
 import os
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -87,8 +88,11 @@ def test_the_window_is_on_disk_before_it_replaces_the_old_one(tmp_path, monkeypa
     synced: list[tuple[int, bool]] = []
     real_fsync = os.fsync
 
+    writer = threading.current_thread()
+
     def fsync(descriptor: int) -> None:
-        synced.append((os.fstat(descriptor).st_size, path.exists()))
+        if threading.current_thread() is writer:
+            synced.append((os.fstat(descriptor).st_size, path.exists()))
         real_fsync(descriptor)
 
     monkeypatch.setattr(os, "fsync", fsync)
