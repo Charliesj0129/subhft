@@ -6,7 +6,7 @@ import os
 import tempfile
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from structlog import get_logger
 
@@ -25,6 +25,24 @@ _loads = jsonfast.loads
 
 
 _file_seq = itertools.count()
+
+_MARKET_DATA_TABLES = frozenset({"market_data", "hft.market_data"})
+
+
+def _batch_name(suffix: str) -> str:
+    return f"batch_{int(timebase.now_ns())}_{next(_file_seq)}{suffix}"
+
+
+def _segment_format_ready() -> bool:
+    """Compile the segment kernels before the first flush, or keep writing JSON."""
+    try:
+        from hft_platform.recorder import wal_segment
+
+        wal_segment.warm_up()
+        return True
+    except Exception as exc:
+        logger.error("wal_segment_format_unavailable_using_json", error=str(exc))
+        return False
 
 
 class _RetainedAfterFlushFailure:
@@ -325,6 +343,8 @@ class WALBatchWriter:
         self._dir_fsync_min_ms = float(os.getenv("HFT_WAL_DIR_FSYNC_MIN_MS", "0") or "0")
         self._last_dir_fsync_ts = 0.0
         self._fsync_state_lock = threading.Lock()
+        segment_requested = os.getenv("HFT_WAL_BINARY_MARKET_DATA", "0").strip().lower() in {"1", "true", "yes", "on"}
+        self._segment_enabled = segment_requested and _segment_format_ready()
         try:
             self._metrics = MetricsRegistry.get()
         except Exception as exc:
@@ -713,7 +733,6 @@ class WALBatchWriter:
         published: dict[tuple[str, str, int], int],
     ) -> None:
         """Actual write implementation. MUST be called with ``_write_lock`` held."""
-        dir_path = self._wal_dir
         current_bytes = 0
         current_lines: list[bytes] = []
         section_headers: list[tuple[int, str]] = []
@@ -763,39 +782,7 @@ class WALBatchWriter:
                     )
                     + b"\n"
                 )
-            ts = int(timebase.now_ns())
-            seq = next(_file_seq)
-            filename = f"{dir_path}/batch_{ts}_{seq}.jsonl"
-            fd, tmp_path = tempfile.mkstemp(suffix=".tmp", dir=dir_path)
-
-            try:
-                with os.fdopen(fd, "wb") as f:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-                    try:
-                        for line in current_lines:
-                            f.write(line)
-                        f.flush()
-                        self._maybe_fsync_file(f.fileno())
-                    finally:
-                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-                os.link(tmp_path, filename)
-                self._pending_dir_fsync = True
-
-                for key, count in current_counts.items():
-                    published[key] = published.get(key, 0) + count
-                os.unlink(tmp_path)
-                self._maybe_fsync_dir(dir_path)
-            finally:
-                if os.path.exists(tmp_path):
-                    try:
-                        os.unlink(tmp_path)
-                        if self._metrics:
-                            try:
-                                self._metrics.wal_orphan_tmp_cleaned_total.labels(location="wal_batch").inc()
-                            except Exception as exc:  # noqa: BLE001
-                                logger.debug("operation_fallback", error=str(exc))
-                    except OSError as exc:
-                        logger.warning("wal_orphan_tmp_unlink_failed", path=tmp_path, error=str(exc))
+            self._publish_batch_file(current_lines, _batch_name(".jsonl"), current_counts, published)
             file_count += 1
             current_lines = []
             section_headers = []
@@ -804,6 +791,8 @@ class WALBatchWriter:
 
         for table, rows in data.items():
             if not rows:
+                continue
+            if self._write_as_segments(table, ("row", table, 0), None, rows, len(rows), published):
                 continue
 
             # Write table header
@@ -842,6 +831,11 @@ class WALBatchWriter:
             for segment_index, (column_names, column_values, row_count) in enumerate(segments):
                 if row_count <= 0:
                     continue
+                source = ("columnar", table, segment_index)
+                names = column_names or None
+                values = column_values if column_names else column_values[0]
+                if self._write_as_segments(table, source, names, values, row_count, published):
+                    continue
                 header = _header(table, row_count)
                 header_bytes = len(header)
                 if current_bytes > 0 and current_bytes + header_bytes > self._file_max_bytes:
@@ -872,6 +866,88 @@ class WALBatchWriter:
 
         # Flush remaining
         _flush_file()
+
+    def _publish_batch_file(
+        self,
+        chunks: Iterable[bytes | memoryview],
+        name: str,
+        counts: dict[tuple[str, str, int], int],
+        published: dict[tuple[str, str, int], int],
+    ) -> None:
+        """Write and sync a private file, then expose it under its final name in one step."""
+        dir_path = self._wal_dir
+        fd, tmp_path = tempfile.mkstemp(suffix=".tmp", dir=dir_path)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                try:
+                    for chunk in chunks:
+                        f.write(chunk)
+                    f.flush()
+                    self._maybe_fsync_file(f.fileno())
+                finally:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            os.link(tmp_path, f"{dir_path}/{name}")
+            self._pending_dir_fsync = True
+
+            for key, count in counts.items():
+                published[key] = published.get(key, 0) + count
+            os.unlink(tmp_path)
+            self._maybe_fsync_dir(dir_path)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                    if self._metrics:
+                        try:
+                            self._metrics.wal_orphan_tmp_cleaned_total.labels(location="wal_batch").inc()
+                        except Exception as exc:  # noqa: BLE001
+                            logger.debug("operation_fallback", error=str(exc))
+                except OSError as exc:
+                    logger.warning("wal_orphan_tmp_unlink_failed", path=tmp_path, error=str(exc))
+
+    def _write_as_segments(
+        self,
+        table: str,
+        source: tuple[str, str, int],
+        names: list[str] | None,
+        values: list,
+        row_count: int,
+        published: dict[tuple[str, str, int], int],
+    ) -> bool:
+        """Write market data as binary segments; False leaves the rows to the JSON path.
+
+        Nothing is published before every row has been converted, so a refusal never
+        leaves part of the rows in both formats.
+        """
+        if not self._segment_enabled or table not in _MARKET_DATA_TABLES:
+            return False
+        from hft_platform.recorder import wal_segment
+
+        try:
+            if names is None:
+                columns = wal_segment.columns_from_rows(values)
+            else:
+                columns = wal_segment.columns_from_lists(names, values, row_count)
+        except wal_segment.SegmentUnsupported as exc:
+            logger.warning("wal_segment_unsupported_using_json", table=table, rows=row_count, reason=str(exc))
+            return False
+        for start in range(0, row_count, wal_segment.MAX_SEGMENT_ROWS):
+            part = columns.slice(start, min(start + wal_segment.MAX_SEGMENT_ROWS, row_count))
+            self._publish_segment(part, {source: len(part)}, published)
+        return True
+
+    def _publish_segment(
+        self,
+        columns: Any,
+        counts: dict[tuple[str, str, int], int],
+        published: dict[tuple[str, str, int], int],
+    ) -> None:
+        from hft_platform.recorder import wal_segment
+
+        name = _batch_name(wal_segment.SEGMENT_SUFFIX)
+        chunks = wal_segment.encode_segment(columns, f"{name}:{os.getpid()}")
+        self._publish_batch_file(chunks, name, counts, published)
 
     def _flush_timer_loop(self) -> None:
         """Background timer to flush on interval."""
