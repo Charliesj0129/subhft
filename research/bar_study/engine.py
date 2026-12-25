@@ -140,7 +140,7 @@ def _option(store: Store, name: str, trades: pd.DataFrame, days: np.ndarray, cos
     end = int(np.searchsorted(days, expiry.to_datetime64()))
     payoff = max(settle - strike, 0.0) if cp == "C" else max(strike - settle, 0.0)
     first = int(day.min())
-    marks = store.marks.get((series, strike, cp), pd.Series(dtype=float)).reindex(days[first : end + 1]).to_numpy(float)
+    marks = store.marks(series, strike, cp).reindex(days[first : end + 1]).to_numpy(float)
     value = float(price[0])
     held = 0.0
     slip = np.maximum(option_tick(price), costs["option_slippage_rate"] * price)

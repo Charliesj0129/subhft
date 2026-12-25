@@ -146,9 +146,15 @@ class Store:
         return frame.dropna(subset=["settle"]).reset_index(drop=True)
 
     @cached_property
-    def marks(self) -> dict[tuple[str, int, str], pd.Series]:
-        frame = pd.read_parquet(self.root / "marks.parquet")
-        return {key: g.set_index("day").mark for key, g in frame.groupby(["series", "strike", "cp"])}
+    def _marks(self) -> dict[str, pd.DataFrame]:
+        return dict(iter(pd.read_parquet(self.root / "marks.parquet").groupby("series")))
+
+    def marks(self, series: str, strike: int, cp: str) -> pd.Series:
+        """Closing value of one option by session day: the middle of the closing quotes, else the last trade."""
+        frame = self._marks.get(series)
+        if frame is None:
+            return pd.Series(dtype=float)
+        return frame[(frame.strike == strike) & (frame.cp == cp)].set_index("day").mark
 
     @cached_property
     def days(self) -> np.ndarray:
