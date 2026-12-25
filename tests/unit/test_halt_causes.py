@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -460,3 +463,61 @@ def test_a_cause_that_is_gone_is_not_released_twice(guard: StormGuard) -> None:
     causes = _causes()
     guard.attach_halt_causes(causes)
     assert causes.release("order_queue_full", 1, reason="x", actor="engine") is False
+
+
+@pytest.mark.parametrize("busy", ["sync", "release"])
+def test_a_trigger_is_on_disk_when_it_returns_even_while_the_supervisor_is_busy(guard, monkeypatch, busy: str) -> None:
+    causes = _causes()
+    guard.attach_halt_causes(causes)
+    guard.trigger_halt("recorder_data_loss")
+    _confirm("recorder_data_loss")
+    ready = causes.releasable({}, causes.sync(), lambda _ns: False)
+    seen: list[bool] = []
+
+    def trigger_now(*_args: Any, **_kwargs: Any) -> None:
+        thread = threading.Thread(target=guard.trigger_halt, args=(QUEUE,))
+        thread.start()
+        thread.join(5)
+        seen.append("order_queue_full" in halt_causes.stored())
+
+    if busy == "sync":
+        guard.trigger_halt("recorder_data_loss")
+        monkeypatch.setattr(halt_causes, "atomic_write_json", trigger_now)
+        causes.sync()
+    else:
+        monkeypatch.setattr(halt_causes.release_audit, "append", trigger_now)
+        name, last_ns, reason, actor = ready[0]
+        assert causes.release(name, last_ns, reason=reason, actor=actor)
+    assert seen[0] is True
+
+
+def test_a_new_trigger_voids_the_confirmation_on_disk(guard: StormGuard) -> None:
+    guard.attach_halt_causes(_causes())
+    guard.trigger_halt("recorder_data_loss")
+    _confirm("recorder_data_loss")
+    guard.trigger_halt("recorder_data_loss")
+    second = _causes()
+    StormGuard().attach_halt_causes(second)
+    assert _tick(second) == [], "a crash right after the trigger must not bring the old review back"
+
+
+def test_a_record_written_meanwhile_is_not_replaced(guard: StormGuard, monkeypatch) -> None:
+    causes = _causes()
+    guard.attach_halt_causes(causes)
+    write_text = halt_causes.Path.write_text
+
+    def synced_first(path, *args: Any, **kwargs: Any) -> int:
+        causes.sync()
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(halt_causes.Path, "write_text", synced_first)
+    guard.trigger_halt(QUEUE)
+    names = sorted(entry.name for entry in halt_causes.cause_dir().iterdir())
+    assert names == ["order_queue_full.json"]
+
+
+def test_the_crash_campaign_loses_no_cause() -> None:
+    script = Path(__file__).resolve().parents[2] / "scripts/roadmap/unit08_halt_crash_campaign.py"
+    done = subprocess.run([sys.executable, str(script), "--cases", "25"], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert "failed_cases=0" in done.stdout

@@ -80,5 +80,10 @@ longer ends a HALT with an open cause. `tests/unit/test_halt_causes.py` covers r
 causes, a new trigger during a release, damaged records and failed writes. Causes and policies are
 listed in the [HALT recovery runbook](../../runbooks/halt-recovery.md).
 
-No crash or power-loss campaign was run, so the persistence and release rows above keep their status.
+`.venv/bin/python scripts/roadmap/unit08_halt_crash_campaign.py --cases 10000 --seed 77 --directory /dev/shm`
+killed a writer with SIGKILL at random moments while a second thread synced, confirmed and released:
+10,405 causes had to survive and all did, with their reasons, in HALT. The first version of the store
+failed 41 of 1,000 such cases, because a trigger that met a running release returned before its record
+was written. The campaign uses StormGuard and the cause store, not a whole engine, and SIGKILL keeps
+the page cache, so losing power is untested. The persistence and release rows above keep their status.
 Halt-exempt strategies still pass a HALT outside a position conflict.

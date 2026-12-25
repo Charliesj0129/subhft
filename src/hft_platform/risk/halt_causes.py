@@ -58,6 +58,7 @@ DEFAULT_HEALTHY_TICKS = 10
 AUDIT_FILE = "audit.jsonl"
 _SUFFIX = ".json"
 _CONFIRMED_SUFFIX = ".confirmed"
+_PARTIAL_SUFFIX = ".partial"
 
 AUTO = "auto"
 DAY_ROLL = "day_roll"
@@ -266,24 +267,29 @@ class HaltCauses:
         }
 
     def write_new(self) -> None:
-        """Write records not on disk yet, without fsync. A failure is left for ``sync``."""
-        if not self._io.acquire(timeout=0):
-            return
+        """Write records not on disk yet, without fsync. A failure is left for ``sync``.
+
+        Never waits for ``sync`` or ``release``, and never skips because one runs: the
+        caller's HALT is on disk when this returns. A confirmation that is already there
+        was given before this trigger, so it goes.
+        """
+        with self._memory:
+            new = [(n, c, self._record(n, c)) for n, c in self._open.items() if not c.synced and c.generation]
         try:
-            with self._memory:
-                new = [(n, self._record(n, c)) for n, c in self._open.items() if not c.synced and c.generation]
-            for name, record in new:
+            for name, cause, record in new:
                 path = self._dir / f"{name}{_SUFFIX}"
                 if path.exists():
+                    path.with_suffix(_CONFIRMED_SUFFIX).unlink(missing_ok=True)
                     continue
                 self._dir.mkdir(parents=True, exist_ok=True)
-                partial = path.with_suffix(".partial")
+                partial = path.with_suffix(f".{uuid.uuid4().hex}{_PARTIAL_SUFFIX}")
                 partial.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
-                partial.replace(path)
+                with self._memory:
+                    if self._open.get(name) is cause and not path.exists():
+                        partial.replace(path)
+                partial.unlink(missing_ok=True)
         except OSError as exc:
             logger.error("halt_cause_write_failed", error=repr(exc))
-        finally:
-            self._io.release()
 
     def sync(self) -> dict[str, dict[str, Any]]:
         """Make every open record durable and return the operator's confirmations. Blocking IO."""
@@ -374,12 +380,17 @@ class HaltCauses:
             release_audit.append(
                 self._dir / AUDIT_FILE, event="release", actor=actor, reason=reason, removed=record, cause=name
             )
-            path.unlink(missing_ok=True)
-            path.with_suffix(_CONFIRMED_SUFFIX).unlink(missing_ok=True)
             with self._memory:
-                if self._open[name].last_ns != last_ns:
-                    self._open[name].synced = False
-                    return False
-                del self._open[name]
+                current = cause.last_ns == last_ns
+                if current:
+                    path.unlink(missing_ok=True)
+                    path.with_suffix(_CONFIRMED_SUFFIX).unlink(missing_ok=True)
+                    del self._open[name]
+            if not current:
+                why = "triggered again before the release took effect"
+                release_audit.append(
+                    self._dir / AUDIT_FILE, event="release_void", actor=actor, reason=why, removed=None, cause=name
+                )
+                return False
         logger.warning("halt_cause_released", cause=name, reason=reason, actor=actor)
         return True
