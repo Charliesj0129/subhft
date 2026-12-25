@@ -9,6 +9,9 @@ a varied book stream, the whole ingest-to-taken window and the host-noise eviden
   PICKUP  event committed to the event ring -> kernel thread starts on it (cross-core hand-off and polling)
   SERVICE kernel thread starts on the event -> done with it, the feature step after the command included
 
+A run whose command count is not two per event is invalid: it is printed and recorded, and another run is made. The engine
+quotes nothing while its wall clock is behind the last quote, so a backward clock step on the host causes it.
+
 gap_probe runs an empty TSC loop on each of the three CPUs before every run. An event arrives at a time the kernel
 thread does not choose, so the share of time a CPU is taken away is the share of events that find it gone: with a
 lost share above 1 percent no code on that CPU can hold a P99 of 1 us.
@@ -127,9 +130,17 @@ def main() -> int:
         consumer_spin=args.consumer_spin,
     )
     reports: list[dict[str, Any]] = []
-    for index in range(1, args.runs + 1):
+    index = valid = 0
+    while valid < args.runs and index < 2 * args.runs:
+        index += 1
         noise = [C.gap_probe(c, rate, 2.0) for c in cpus.pinned()]
-        result = O.run_once(run_args, cpus, tmpl, index)
+        try:
+            result = O.run_once(run_args, cpus, tmpl, index)
+        except RuntimeError as exc:
+            print(f"\nrun {index} INVALID, not counted: {exc}", flush=True)
+            reports.append({"run": index, "invalid": str(exc), "noise": noise})
+            continue
+        valid += 1
         w = result.pop("_samples")
         windows = {"ING": w["ING"], "T2O": w["ING"] - w["W1"] + w["W2"], "W1": w["W1"]}
         windows.update(kernel_windows(args.measured // 2))
@@ -137,7 +148,7 @@ def main() -> int:
         share = {name: round(100.0 * float((v > 1_000.0).mean()), 3) for name, v in windows.items()}
         uptime = C.environment()["uptime"]
         reports.append({**result, "stats": stats, "over_1us_pct": share, "noise": noise, "uptime": uptime})
-        print(f"\nrun {index}/{args.runs}  {uptime}\n" + C.table(list(stats.items())))
+        print(f"\nrun {index}, valid {valid}/{args.runs}  {uptime}\n" + C.table(list(stats.items())))
         print("share of samples over 1 us (pct):", share)
         for g in noise:
             print(f"empty loop on cpu {g['cpu']}: lost_pct {g['lost_pct']} gaps_per_s {g['gaps_per_s']}", flush=True)
@@ -145,7 +156,7 @@ def main() -> int:
         report = {"environment": C.environment(), "pinning": note, "command": " ".join(sys.argv), "runs": reports}
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)
-    return 0
+    return int(valid < args.runs)
 
 
 if __name__ == "__main__":
