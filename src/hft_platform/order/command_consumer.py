@@ -28,7 +28,8 @@ Failure policy (fail closed in the money direction):
 
 HALT predicate: ctl[K_SG_STATE] is SG_HALT or outside the known states (fail closed, as check_storm_guard), or
 the row's stamped CMD_SG_STATE is SG_HALT. It applies to OP_NEW only: cancels and other kinds are never blocked
-by HALT or by the deadline. The adapter re-checks HALT and the deadline again before its own SDK call.
+by HALT or by the deadline. A position conflict (p5_conflict_raised) aborts a NEW in the same way.
+The adapter re-checks HALT and the deadline again before its own SDK call.
 
 Order-window stamps (layout.py): take_checked writes CMD_VERDICT_TSC into out_row after the checks (nogil);
 step() writes CMD_GIL_TSC once take_checked has returned and the GIL is held again; _send writes CMD_SDK_TSC
@@ -81,7 +82,7 @@ from hft_platform.hotpath.layout import (
     SIDE_BUY,
 )
 from hft_platform.hotpath.ring import SpscRing
-from hft_platform.hotpath.risk import K_SG_STATE, SG_HALT, SG_NORMAL
+from hft_platform.hotpath.risk import K_POSITION_CONFLICT, K_SG_STATE, SG_HALT, SG_NORMAL, p5_conflict_raised
 from hft_platform.hotpath.window_recorder import WindowRecorder
 
 logger = structlog.get_logger(__name__)
@@ -89,6 +90,7 @@ logger = structlog.get_logger(__name__)
 INTRINSIC_ACQUIRE: Any = load_acquire
 INTRINSIC_TSC: Any = rdtsc
 INTRINSIC_RELAX: Any = cpu_relax
+CONFLICT_RAISED: Any = p5_conflict_raised
 
 V_IDLE = -1
 V_BAD_RING = -2
@@ -96,6 +98,7 @@ V_GO = 0
 V_ABORT_HALT = 1
 V_ABORT_DEADLINE = 2
 V_ABORT_GATE = 6
+V_ABORT_CONFLICT = 7
 
 ABORT_HALT = 1
 ABORT_DEADLINE = 2
@@ -135,7 +138,7 @@ def take_checked(
 
     Spins with cpu_relax for up to spin_ticks TSC ticks while the ring is empty (0 polls once). Returns V_IDLE
     when nothing was published, V_BAD_RING when the ring or out_row cannot hold a stamped row (the slot stays
-    published), otherwise the verdict for the row now in out_row: V_GO, V_ABORT_HALT or V_ABORT_DEADLINE. The
+    published), otherwise the verdict for the row now in out_row: V_GO or a V_ABORT_* code. The
     slot is released by take_cmd before the checks run; the checks read only the private copy and the control
     word. Only OP_NEW is checked; every other kind is V_GO. When out_row is wide enough, CMD_VERDICT_TSC is
     stamped into it once the verdict is known.
@@ -154,6 +157,8 @@ def take_checked(
     if out_row[CMD_KIND] == OP_NEW:
         if halt_raised(ctl, out_row):
             verdict = V_ABORT_HALT
+        elif CONFLICT_RAISED(ctl):
+            verdict = V_ABORT_CONFLICT
         else:
             deadline = out_row[CMD_DEADLINE_MONO]
             if deadline != 0 and clock_now(ctl, clk)[1] > deadline:
@@ -321,7 +326,7 @@ class CommandConsumer:
             raise ConsumerConfigError("busy idle requires a pinned consumer CPU")
         if ring.slots.shape[1] <= CMD_TAKE_TSC:
             raise ConsumerConfigError("command ring is too narrow for the take stamp")
-        if ctl.dtype != np.int64 or ctl.ndim != 1 or ctl.shape[0] <= K_SG_STATE:
+        if ctl.dtype != np.int64 or ctl.ndim != 1 or ctl.shape[0] <= K_POSITION_CONFLICT:
             raise ConsumerConfigError("ctl must be the kernel's int64 control word array")
         if clk.shape[0] < 1:
             raise ConsumerConfigError("clk must hold the kernel clock rate")
@@ -361,6 +366,7 @@ class CommandConsumer:
             ABORT_NOT_SENT: 0,
             ABORT_SHUTDOWN: 0,
             V_ABORT_GATE: 0,
+            V_ABORT_CONFLICT: 0,
         }
         self.other = 0
         self.outcome_unknown = 0
@@ -388,6 +394,7 @@ class CommandConsumer:
             "taken": self.taken,
             "dispatched": self.dispatched,
             "aborted_gate": self.aborted[V_ABORT_GATE],
+            "aborted_conflict": self.aborted[V_ABORT_CONFLICT],
             "aborted_halt": self.aborted[ABORT_HALT],
             "aborted_deadline": self.aborted[ABORT_DEADLINE],
             "aborted_build_failed": self.aborted[ABORT_BUILD_FAILED],

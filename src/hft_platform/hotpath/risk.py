@@ -21,6 +21,13 @@ both are the same even value; after RK_READ_ATTEMPTS failed snapshots the NEW
 is rejected with R_TORN_ROW (fail closed). RK_NET is outside the seqlock:
 the kernel thread is its only writer. A row written directly with RK_VER
 left at 0 (tests, scratch rigs) reads as a stable row.
+
+RK_CLOSE_ROOM is one signed word outside the seqlock: the lots a closing order may
+still use, positive for sells, negative for buys, 0 when nothing may close or the
+publisher does not know. RiskPublisher stores every row's room first and then
+ctl[K_CLOSE_ACK], the last kernel command that room already accounts for. The kernel
+reads them in the opposite order (p5_close_hold), so a room is never older than the
+ack it is used with.
 """
 
 from __future__ import annotations
@@ -60,7 +67,14 @@ K_CONFIG_STATE = 25
 K_EXEMPT_SYNC_FAULT = 26
 K_JOURNAL_FULL = 27
 K_INGRESS_FAULT = 28
+K_POSITION_CONFLICT = 29
+K_REDUCE_ONLY = 30
+K_CLOSE_ACK = 31
+K_LAST_NEW_CMD = 32
 K_WIDTH = 64
+
+SYNC_FAULT_EXEMPT = 1
+SYNC_FAULT_CONFLICT = 2
 
 RK_VALID = 0
 RK_PRICE_CAP = 1
@@ -71,6 +85,7 @@ RK_EXP_START = 5
 RK_EXP_END = 6
 RK_NET = 7
 RK_VER = 8
+RK_CLOSE_ROOM = 9
 RK_WIDTH = 16
 RK_READ_ATTEMPTS = 3
 
@@ -315,6 +330,10 @@ R_MULT_UNAVAILABLE = 39
 R_JOURNAL_FULL = 40
 R_CONFIG_RELOAD = 41
 R_EXEMPT_SYNC = 42
+R_POSITION_CONFLICT = 43
+R_CONFLICT_SYNC = 44
+R_CLOSE_LIMIT = 45
+R_REDUCE_ONLY = 46
 P5_REJECT_FIRST = 30
 P5_REJECT_LAST = 39
 SLOW_LAST = S_REDUCE_BYPASS
@@ -334,6 +353,10 @@ REASON_TEXT.update(
         R_JOURNAL_FULL: "HOTPATH_JOURNAL_FULL",
         R_CONFIG_RELOAD: "RISK_CONFIG_RELOAD_FAILED",
         R_EXEMPT_SYNC: "HOTPATH_HALT_EXEMPT_SYNC_FAILED",
+        R_POSITION_CONFLICT: "POSITION_CONFLICT",
+        R_CONFLICT_SYNC: "HOTPATH_POSITION_CONFLICT_SYNC_FAILED",
+        R_CLOSE_LIMIT: "PENDING_EXPOSURE_LIMIT",
+        R_REDUCE_ONLY: "platform_reduce_only",
     }
 )
 
@@ -683,7 +706,7 @@ def p5_position(ctl, side, qty, net, pending_buys, pending_sells):
 
 @njit(**BORROW, inline="always")
 def p5_control_gate(ctl, now_mono):
-    """Control-plane preconditions of a NEW: armed, fresh heartbeat, consistent config, exemption in sync."""
+    """Control-plane preconditions of a NEW: armed, fresh, consistent config, guard words in sync, no conflict."""
     if ctl[K_TRADING_ENABLED] == 0:
         return R_DISABLED
     published = ctl[K_PUBLISH_MONO]
@@ -692,9 +715,38 @@ def p5_control_gate(ctl, now_mono):
         return R_STALE_CONTROL
     if load_acquire(ctl, K_CONFIG_STATE) != 0:
         return R_CONFIG_RELOAD
-    if load_acquire(ctl, K_EXEMPT_SYNC_FAULT) != 0:
-        return R_EXEMPT_SYNC
+    fault = load_acquire(ctl, K_EXEMPT_SYNC_FAULT)
+    if fault != 0:
+        return R_CONFLICT_SYNC if fault == SYNC_FAULT_CONFLICT else R_EXEMPT_SYNC
+    if load_acquire(ctl, K_POSITION_CONFLICT) != 0:
+        return R_POSITION_CONFLICT
     return R_OK
+
+
+@njit(**BORROW, inline="always")
+def p5_conflict_raised(ctl):
+    """True when only cancels may leave: the books disagree, or the word that says so could not be written."""
+    return load_acquire(ctl, K_POSITION_CONFLICT) != 0 or load_acquire(ctl, K_EXEMPT_SYNC_FAULT) != 0
+
+
+@njit(**BORROW, inline="always")
+def p5_close_hold(ctl, r, side, qty):
+    """The account's closing limit, for a NEW every other check approved.
+
+    Platform reduce-only holds every strategy; HALT holds one that is not halt-exempt. A held order must
+    fit RK_CLOSE_ROOM, min(strategy closable, account closable) net of working closes, and no earlier
+    command of this kernel may be missing from that room. An unpublished room is 0 and refuses.
+    """
+    reduce_only = load_acquire(ctl, K_REDUCE_ONLY) != 0
+    if not reduce_only:
+        state = ctl[K_SG_STATE]
+        if (SG_NORMAL <= state < SG_HALT) or ctl[K_HALT_EXEMPT] != 0:
+            return R_OK
+    if load_acquire(ctl, K_CLOSE_ACK) >= ctl[K_LAST_NEW_CMD]:
+        room = load_acquire(r, RK_CLOSE_ROOM)
+        if qty > 0 and ((side == SIDE_SELL and qty <= room) or (side == SIDE_BUY and room < 0 and room + qty <= 0)):
+            return R_OK
+    return R_REDUCE_ONLY if reduce_only else R_CLOSE_LIMIT
 
 
 @njit(**BORROW, inline="always")
@@ -792,6 +844,15 @@ def risk_decide_new(ctl, rk, s, side, price, qty, now_wall, now_mono, pending_bu
       (new)            -> R_EXEMPT_SYNC while K_EXEMPT_SYNC_FAULT is set: a halt-exempt
                           revocation could not be written to K_HALT_EXEMPT, so no NEW is
                           decided until RiskPublisher re-reads the exemption set
+      (new)            -> R_POSITION_CONFLICT while K_POSITION_CONFLICT is set: the
+                          platform's and the broker's positions disagree, so nothing but
+                          a cancel may leave, in every state and for every strategy
+                          (StormGuard POSITION_CONFLICT); R_CONFLICT_SYNC when the word
+                          could not be written, until the next publish cycle
+      (new)            -> R_CLOSE_LIMIT (HALT) or R_REDUCE_ONLY (platform reduce-only)
+                          for an otherwise approved order that does not fit what the
+                          account can still close (p5_close_hold). RiskEngine.evaluate
+                          has no such check: SharedAdmission and OrderAdapter refuse it
       S_REDUCE_BYPASS  -> reduces_with_pending (validators._reduces_with_pending)
                           and sg_reduces (StormGuard._intent_reduces_position)
                           computed from the kernel net and the pending buy/sell
@@ -811,7 +872,7 @@ def risk_decide_new(ctl, rk, s, side, price, qty, now_wall, now_mono, pending_bu
     ok, valid, cap, max_notional, per_sym, mult, exp_start, exp_end = rk_read_row(r)
     if not ok:
         return R_TORN_ROW, 0, 0
-    return p5_decide_row(
+    code, aux0, aux1 = p5_decide_row(
         ctl,
         valid,
         cap,
@@ -829,6 +890,9 @@ def risk_decide_new(ctl, rk, s, side, price, qty, now_wall, now_mono, pending_bu
         pending_buys,
         pending_sells,
     )
+    if code == R_OK:
+        code = p5_close_hold(ctl, r, side, qty)
+    return code, aux0, aux1
 
 
 @njit(**BORROW, inline="always")
@@ -837,3 +901,15 @@ def p5_post_approve_safety(ctl, rk, s, side, qty, pending_buys, pending_sells):
     if ctl[K_HALT_EXEMPT] != 0:
         return True
     return reduces_with_pending(side, qty, rk[s, RK_NET], pending_buys, pending_sells)
+
+
+@njit(**BORROW, inline="always")
+def p5_post_approve_code(ctl, rk, s, side, qty, sg):
+    """Last look at an approved NEW before its row is published; sg is the state stamped into the row."""
+    if p5_conflict_raised(ctl):
+        return R_POSITION_CONFLICT
+    if sg != SG_HALT:
+        return R_OK
+    if not p5_post_approve_safety(ctl, rk, s, side, qty, 0, 0):
+        return R_HALT_POST_APPROVE
+    return p5_close_hold(ctl, rk[s], side, qty)

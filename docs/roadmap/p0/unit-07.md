@@ -344,3 +344,36 @@ cancels, timeouts, reconnects, FORCE_FLAT and 250 random order histories.
 The production status of the rows above stays as it is: the compiled hotpath kernel does not have
 this limit, and nothing was measured against a broker. The journal of an earlier boot is not
 replayed; a restart relies on boot recovery cancelling working orders first.
+
+## The compiled kernel stops on a position conflict and shares the account's lots (2026-12-25)
+
+This closes the gap named in the section above, in code and local tests only. No status changes.
+
+- Conflict: StormGuard writes `ctl[K_POSITION_CONFLICT]` under its own lock when the platform's and the
+  broker's positions disagree. Every NEW is then refused (43, `POSITION_CONFLICT`), in every state and
+  with a halt exemption too. If that write fails, NEW is refused (44) until the next good publish cycle.
+  The kernel looks again before it publishes a row, and the consumer and the dispatcher look again after.
+- Closing limit: under HALT (45) or platform reduce-only (46) a close must fit the smaller of the
+  strategy's and the account's room, net of working closes. The event loop computes the room and
+  `RiskPublisher` publishes it. A missing or old room is 0. The kernel sends no second close until the
+  published room counts the first one.
+- Python already refused all of this before the broker call on the path that is wired. The dispatcher
+  still drops every kernel NEW during HALT. The unwired `PreparedKernelSend` registration checked
+  neither rule and now checks both.
+
+Tests: `tests/unit/hotpath/test_hotpath_closing_limits.py`, including A +2 / B -1 / account +1 and 120
+random histories against StormGuard, OrderAdapter and SharedAdmission with a fake broker call.
+
+Latency on a shared WSL2 host, pinned to one CPU, 1,000,000 samples per run, three processes per side:
+
+| Decision | P50 before | P50 after | P99 before | P99 after |
+|---|---:|---:|---:|---:|
+| `risk_check_new` (`unit_07_kernel_check.py`, 20,000,000 grid cases) | 56.5-56.8 ns | 56.5-58.2 ns | 59-61 ns | 60-72 ns |
+| `risk_decide_new` (same timing loop, normal state) | 121-138 ns | 134-155 ns | 126-235 ns | 143-208 ns |
+
+`risk_check_new` is unchanged code, so its row shows the noise of the host. Two of its three runs after the
+change missed the 5,000 ns P99.99 ceiling (12,025 and 8,541 ns) and exited 1. `risk_decide_new`, the
+production decision, is about 14 ns slower at P50, almost all of it from the HALT / reduce-only test.
+
+Limits: reduce-only reaches the kernel on the next publish cycle (10 ms); until then only the Python
+path refuses. Nothing was measured against a broker or in production.

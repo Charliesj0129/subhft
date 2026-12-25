@@ -5063,6 +5063,7 @@ class OrderAdapter:
             and key in self._pending_fill_registered_at
             and not self.order_finished(key)
             and not self._is_recently_terminal(key)
+            and self._registered_send_allowed(intent)
         )
 
     def complete_kernel_send(self, cmd: OrderCommand, trade: Any) -> None:
@@ -5490,6 +5491,19 @@ class OrderAdapter:
         one at -1 may close two lots of its own, but the account only has one to give.
         """
         return int(intent.qty) <= min(self._strategy_closable(intent), self._account_closable(intent))
+
+    def close_room(self, symbol: str, strategy_id: str, side: Side) -> int:
+        """Lots a new closing order may still use while HALT or reduce-only holds; 0 when none. Loop only."""
+        probe = OrderIntent(0, strategy_id, symbol, IntentType.NEW, side, 0, 1)
+        return max(0, min(self._strategy_closable(probe), self._account_closable(probe)))
+
+    def _registered_send_allowed(self, intent: OrderIntent) -> bool:
+        """Recheck a NEW that is already registered as in flight, so its own lots count as working."""
+        if self._position_conflict_refuses(intent):
+            return False
+        controller = getattr(self, "platform_degrade_controller", None)
+        held = self._halt_holds_to_closing(intent) or getattr(controller, "reduce_only_active", False)
+        return not held or min(self._strategy_closable(intent), self._account_closable(intent)) >= 0
 
     def _strategy_closable(self, intent: OrderIntent) -> int:
         """Lots of the strategy's own position that its orders already sent leave to close."""

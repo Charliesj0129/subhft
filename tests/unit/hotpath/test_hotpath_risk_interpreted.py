@@ -46,7 +46,11 @@ def random_state(rng, wall, mono, bias):
     ctl[risk.K_DL_VALID_UNTIL] = pick(rng, [2**62, wall - 1, wall + 1], 2**62, bias)
     ctl[risk.K_DL_BOUNDARY] = pick(rng, [2**62, boundary - risk.DAY_NS, boundary], 2**62, bias)
     ctl[risk.K_CONFIG_STATE] = pick(rng, [0, 1], 0, bias)
-    ctl[risk.K_EXEMPT_SYNC_FAULT] = pick(rng, [0, 1], 0, bias)
+    ctl[risk.K_EXEMPT_SYNC_FAULT] = pick(rng, [0, 1, 2], 0, bias)
+    ctl[risk.K_POSITION_CONFLICT] = pick(rng, [0, 1], 0, bias)
+    ctl[risk.K_REDUCE_ONLY] = pick(rng, [0, 1], 0, bias)
+    ctl[risk.K_CLOSE_ACK] = pick(rng, [0, 5, 6])
+    ctl[risk.K_LAST_NEW_CMD] = pick(rng, [0, 5])
     ctl[risk.K_P5_DL_VER] = pick(rng, [0, 2, 4, 3], 2, bias)
     ctl[risk.K_P5_DL_MODE] = pick(rng, [0, 1, 2], 1, bias)
     ctl[risk.K_P5_DL_FLAGS] = int(rng.integers(0, 32))
@@ -77,6 +81,7 @@ def random_state(rng, wall, mono, bias):
         rk[s, risk.RK_EXP_START] = start
         rk[s, risk.RK_EXP_END] = start + pick(rng, [-5, 10**10])
         rk[s, risk.RK_NET] = pick(rng, [0, 1, -1, 2, -2, 3, -3, INT64_MAX - 1, INT64_MIN + 1, INT64_MIN])
+        rk[s, risk.RK_CLOSE_ROOM] = pick(rng, [0, 1, -1, 2, -2, 3, -3])
         rk[s, risk.RK_VER] = pick(rng, [0, 2, 5], 0, bias)
     return ctl, rk
 

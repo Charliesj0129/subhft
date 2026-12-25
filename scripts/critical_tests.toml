@@ -622,6 +622,7 @@ files = [
 reason = "Numba kernel tests. The first call of each cache=True njit kernel compiles on a fresh runner. At first measurement the 14 hotpath files took 252 core-seconds on a cold numba cache and 47 warm, and test_command_consumer_engine.py alone 194 cold (pytest -n 2, local, empty cache and bytecode directories). The compile lands on whichever file calls a kernel first, so no subset of the hotpath files avoids it. A shard holding any of them spends about 100 s of one worker compiling. Tests & Coverage still runs them."
 files = [
     "tests/unit/hotpath/test_hotpath_assembly_paths.py",
+    "tests/unit/hotpath/test_hotpath_closing_limits.py",
     "tests/unit/hotpath/test_hotpath_config_and_exemption_sink.py",
     "tests/unit/hotpath/test_hotpath_control_publisher_edges.py",
     "tests/unit/hotpath/test_hotpath_drain_feedback_order.py",

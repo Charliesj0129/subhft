@@ -43,6 +43,7 @@ from hft_platform.feed_adapter.normalizer import SymbolMetadata
 from hft_platform.hotpath import control as control_mod
 from hft_platform.hotpath import kernel as kernel_mod
 from hft_platform.hotpath import risk as hr
+from hft_platform.hotpath.close_limits import CloseLimits
 from hft_platform.hotpath.control import NEVER, RiskPublisher, UnsupportedRiskConfigError
 from hft_platform.hotpath.engine import HotPathEngine
 from hft_platform.hotpath.layout import (
@@ -169,6 +170,27 @@ class _Store:
 
     def __init__(self) -> None:
         self.positions: dict[str, Position] = {}
+
+
+class _EvaluatedRoom:
+    """What RiskEngine.evaluate lets a close use: the strategy's net less its pending same-side lots.
+
+    evaluate knows no account limit, so the parity cases publish the room at which the kernel must agree.
+    """
+
+    def __init__(self, rig) -> None:
+        self.rig = rig
+
+    def reduce_only(self) -> bool:
+        return False
+
+    def read(self, now_mono_ns: int, max_age_ns: int) -> CloseLimits:
+        buys, sells = getattr(self.rig, "pending", (0, 0))
+        rooms = {}
+        for sym in SYMBOLS:
+            net = self.rig.engine._current_strategy_symbol_net_position(sym, SID)
+            rooms[sym] = min(2**62, max(0, net - sells)) if net > 0 else max(-(2**62), min(0, net + buys))
+        return CloseLimits(now_mono_ns, int(self.rig.hp.ctl[hr.K_LAST_NEW_CMD]), rooms)
 
 
 class _NullAudit:
@@ -364,7 +386,7 @@ class Rig:
         self.engine = make_engine(config_path, self.sg, self.store)
         self.hp = make_hot_path()
         self.hp.ctl[hr.K_TRADING_ENABLED] = 1
-        self.pub = RiskPublisher(self.hp, self.engine, SID, max_age_ns=MAX_AGE_NS)
+        self.pub = RiskPublisher(self.hp, self.engine, SID, max_age_ns=MAX_AGE_NS, close_limits=_EvaluatedRoom(self))
         v = self.pub.v
         self.pb, self.mn, self.ps = v[PriceBandValidator], v[MaxNotionalValidator], v[PerSymbolNotionalValidator]
         self.pl, self.dl, self.ex = v[PositionLimitValidator], v[DailyLossLimitValidator], v[ExpiringContractValidator]

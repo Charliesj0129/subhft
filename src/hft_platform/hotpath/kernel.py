@@ -149,6 +149,7 @@ from hft_platform.hotpath.risk import (
     K_INGRESS_FAULT,
     K_INTENT_ID_BASE,
     K_JOURNAL_FULL,
+    K_LAST_NEW_CMD,
     K_MONO0,
     K_NOW_MONO,
     K_NOW_WALL,
@@ -159,14 +160,12 @@ from hft_platform.hotpath.risk import (
     K_WALL0,
     R_CMD_RING_FULL,
     R_FAULTED,
-    R_HALT_POST_APPROVE,
     R_JOURNAL_FULL,
     R_OK,
     RK_NET,
-    SG_HALT,
     SLOW_FIRST,
     SLOW_LAST,
-    p5_post_approve_safety,
+    p5_post_approve_code,
     risk_decide_new,
 )
 
@@ -472,6 +471,11 @@ def emit_intents_traced(
     cancels keep flowing. While the ledger journal reports full
     (ctl[K_JOURNAL_FULL], published by HotpathJournal.attach_full_flag) every
     NEW is rejected with R_JOURNAL_FULL the same way; cancels keep flowing.
+
+    An approved NEW is checked once more for a position conflict and a HALT raised
+    since its decision. Each published NEW leaves its id in ctl[K_LAST_NEW_CMD]: until
+    the dispatch side reports it settled (K_CLOSE_ACK), no closing order passes a
+    HALT or reduce-only (p5_close_hold), because the published room does not count it.
     """
     mid_x2 = books[s, BOOK_MID_X2]
     dprice = mid_x2 // 2 if mid_x2 > 0 else 0
@@ -554,8 +558,8 @@ def emit_intents_traced(
             cmd_id = ctl[K_CMD_ID_BASE] + g[G_CMD_ID]
             sg = ctl[K_SG_STATE]
             code = _new_fault_code(g, ctl)
-            if code == R_OK and sg == SG_HALT and not p5_post_approve_safety(ctl, rk, s, side, qty, 0, 0):
-                code = R_HALT_POST_APPROVE
+            if code == R_OK:
+                code = p5_post_approve_code(ctl, rk, s, side, qty, sg)
             if code == R_OK:
                 deadline = now_mono + cf[CF_TTL_NS]
                 if write_cmd_traced(
@@ -583,6 +587,7 @@ def emit_intents_traced(
                     r47_t0,
                     r47_t1,
                 ):
+                    ctl[K_LAST_NEW_CMD] = cmd_id
                     continue
                 code = R_CMD_RING_FULL
         g[G_REJECT] += 1
