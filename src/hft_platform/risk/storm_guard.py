@@ -1409,14 +1409,15 @@ class StormGuard:
     def waive_recovery_cooldowns(self) -> None:
         """Operator reset: let the next clean ``update()`` de-escalate at once.
 
-        Ages the HALT and STORM entry times to -inf and primes the consecutive-clear count. They are
-        ``time.monotonic()`` readings, which start near zero at boot, so no finite constant means "long
+        Ages the HALT and STORM entry times past their cooldowns and primes the consecutive-clear count.
+        They are ``time.monotonic()`` readings, which start near zero at boot, so no constant means "long
         ago": 0.0 left HALT standing for the rest of the cooldown on a host booted less than that ago.
         Every HALT hold still applies. Thread-safe.
         """
         with self._state_lock:
-            self._halt_entry_ts = float("-inf")
-            self._storm_entry_ts = float("-inf")
+            now = time.monotonic()
+            self._halt_entry_ts = now - 2 * self._halt_cooldown_s
+            self._storm_entry_ts = now - 2 * self._storm_cooldown_s
             self._de_escalate_count = self._de_escalate_threshold
 
     def validate(self, intent: OrderIntent) -> tuple[bool, str]:
