@@ -23,7 +23,10 @@ mechanisms:
     state: closed
     evidence: >-
       Short strangle at 11:30 to settlement. Only when dear against the morning's realised move 1.68 / 1.38, always
-      1.13 / 1.06. Its held-out days were read, so only forward days after 2026-12-24 can decide.
+      1.13 / 1.06, both with a settlement price estimated from the future. Put the settlement implied by the closing
+      option quotes into the same old script and "always" falls from 1.13 to 0.54 on discovery; this judge gives 0.19,
+      and the rest of that gap is not explained. "Only when dear" was not replayed exactly.
+      Its held-out days were read, so only forward days after 2026-12-24 can decide.
   - id: settlement_eve_long
     state: closed
     evidence: Long the night before settlement 1.11 / 0.74, 12 trades a year. Held-out days were read.
