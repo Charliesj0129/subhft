@@ -94,6 +94,10 @@ class AlphaSearchEngine:
 
         The workers share the feature arrays with this process. Threads were slower: the work is many short numpy
         calls that contend for the interpreter lock and for the address-space lock.
+
+        With ``pool_signals``, set ``OPENBLAS_NUM_THREADS=1`` before starting: every worker otherwise opens a full
+        BLAS thread pool for the correlations, which made 16 workers slower than one. That variable, unlike
+        ``workers``, does change the last digits of a correlation.
         """
         if workers < 1:
             raise ValueError(f"workers must be at least 1, got {workers}")
