@@ -548,6 +548,7 @@ class HotpathAssembly:
         self._last_shadow_reseed: float | None = None
         self._shadow_task: Any = None
         self._shadow_clock: Callable[[], float] = time.monotonic
+        self._close_feed: Any = None
 
     def bind_runtime(self, risk_engine: Any, position_store: Any, order_adapter: Any = None) -> None:
         self.risk_engine = risk_engine
@@ -647,6 +648,10 @@ class HotpathAssembly:
                 await asyncio.gather(*tuple(self._dispatch_tasks), return_exceptions=True)
             if self._stop.is_set() or stack is not self.stack:
                 return False
+            from hft_platform.hotpath.risk import K_LAST_NEW_CMD
+
+            if self._close_feed is not None:
+                self._close_feed.settle_through(int(stack.engine.ctl[K_LAST_NEW_CMD]))
             from hft_platform.hotpath.control import reset_fault
             from hft_platform.hotpath.ring import HEAD, TAIL
             from hft_platform.hotpath.snapshot import seed_strategy
@@ -1162,9 +1167,13 @@ class HotpathAssembly:
         if self.config.drive == "inline":
             kwargs.update(spin_ns=0, idle_sleep_ns=1_000_000)
         if self.risk_engine is not None and self.mode == MODE_ENFORCE:
+            feed = self._close_feed
 
             def on_abort(record: Any) -> None:
                 aborts(record)
+                loop = self._loop
+                if feed is not None and loop is not None:
+                    loop.call_soon_threadsafe(feed.settled, int(record.cmd_id))
                 self._kernel_release(symbols[record.sym], int(record.side), False)
 
             def on_other(fields: Any) -> None:
@@ -1214,6 +1223,11 @@ class HotpathAssembly:
         task = asyncio.create_task(self._dispatch_on_loop(command, generation))
         self._dispatch_tasks.add(task)
         task.add_done_callback(self._dispatch_done)
+        feed = self._close_feed
+        if feed is not None and generation >= feed.generation:
+            cmd_id = int(command.cmd_id)
+            feed.scheduled(cmd_id)
+            task.add_done_callback(lambda _task: feed.settled(cmd_id))
 
     def _dispatch_done(self, task: Any) -> None:
         self._dispatch_tasks.discard(task)
@@ -1223,7 +1237,14 @@ class HotpathAssembly:
             self._mismatch("dispatch_error")
 
     async def _dispatch_on_loop(self, command: Any, generation: int) -> None:
-        from hft_platform.hotpath.risk import K_INGRESS_FAULT, K_JOURNAL_FULL, K_SG_STATE, K_TRADING_ENABLED
+        from hft_platform.hotpath.risk import (
+            K_EXEMPT_SYNC_FAULT,
+            K_INGRESS_FAULT,
+            K_JOURNAL_FULL,
+            K_POSITION_CONFLICT,
+            K_SG_STATE,
+            K_TRADING_ENABLED,
+        )
 
         stack = self.stack
         if (
@@ -1233,6 +1254,8 @@ class HotpathAssembly:
             or generation != self.arm_generation
             or int(stack.engine.ctl[K_JOURNAL_FULL]) != 0
             or int(stack.engine.ctl[K_INGRESS_FAULT]) != 0
+            or int(stack.engine.ctl[K_POSITION_CONFLICT]) != 0
+            or int(stack.engine.ctl[K_EXEMPT_SYNC_FAULT]) != 0
             or int(stack.engine.ctl[K_TRADING_ENABLED]) != 1
             or not 0 <= int(stack.engine.ctl[K_SG_STATE]) < 3
         ):
@@ -1331,6 +1354,27 @@ class HotpathAssembly:
         self.journal = journal
         self._journal_epoch = epoch
 
+    def _new_close_feed(self, symbols: tuple[str, ...]) -> Any:
+        """The closing limits of the stack being built; None in shadow, which sends nothing.
+
+        Command ids restart with every engine. The new arm generation keeps a command the old consumer
+        still handed over during the teardown out of this feed.
+        """
+        if self.mode != MODE_ENFORCE or self.order_adapter is None:
+            return None
+        from hft_platform.hotpath.close_limits import CloseLimitFeed
+
+        with self.arming_lock:
+            self.arm_generation += 1
+        return CloseLimitFeed(
+            symbols,
+            self.strategy_id,
+            self.order_adapter,
+            lambda: getattr(self.risk_engine, "admission", None),
+            lambda: self._loop,
+            self.arm_generation,
+        )
+
     def _build_stack(self, symbols: tuple[str, ...]) -> None:
         engine: Any = None
         consumer: Any = None
@@ -1361,12 +1405,14 @@ class HotpathAssembly:
                 from hft_platform.hotpath.lockstep import LockstepComparator
 
                 engine.enable_decisions()
+                self._close_feed = self._new_close_feed(symbols)
                 publisher = RiskPublisher(
                     engine,
                     self.risk_engine,
                     self.strategy_id,
                     positions_from_fills=True,
                     shadow=self.mode == MODE_SHADOW,
+                    close_limits=self._close_feed,
                 )
                 publisher.publish()
                 ingress = OrderedIngress(engine)

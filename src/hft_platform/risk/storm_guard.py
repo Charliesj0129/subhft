@@ -26,6 +26,16 @@ __all__ = ["StormGuard", "StormGuardState", "RiskThresholds", "halt_reason_label
 _HALT_REASON_LABEL_CAP = 32
 _HALT_REASON_LABEL_MAX_LEN = 48
 _halt_reason_labels_seen: set[str] = set()
+_SINK_ERRORS = (ArithmeticError, AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError)
+
+
+def _call_conflict_sink(sink: Callable[[bool], None], conflict: bool, event: str) -> bool:
+    try:
+        sink(conflict)
+    except _SINK_ERRORS as exc:
+        logger.error(event, conflict=conflict, error=repr(exc))
+        return False
+    return True
 
 
 def halt_reason_label(reason: str) -> str:
@@ -188,6 +198,7 @@ class StormGuard:
         "_state_sink",
         "_state_subscribers",
         "_exempt_subscribers",
+        "_conflict_subscribers",
         "thresholds",
         "metrics",
         "last_state_change",
@@ -310,6 +321,7 @@ class StormGuard:
         self._state_sink: Callable[[int], None] | None = None
         self._state_subscribers: tuple[Callable[[int], None], ...] = ()
         self._exempt_subscribers: tuple[tuple[Any, Any], ...] = ()
+        self._conflict_subscribers: tuple[tuple[Callable[[bool], None], Callable[[bool], None]], ...] = ()
         self.thresholds = thresholds or RiskThresholds()
         # Before _apply_env_overrides: it publishes the latency inputs' armed
         # state, which needs the registry, and resizes the slow-order window.
@@ -1887,6 +1899,7 @@ class StormGuard:
         with self._state_lock:
             old = self._reconciliation_hold
             self._reconciliation_hold = hold
+            self._notify_position_conflict()
         if old != hold:
             logger.warning(
                 "stormguard_reconciliation_hold_changed",
@@ -1912,8 +1925,37 @@ class StormGuard:
             old = self._position_conflict_sources
             new = old | {source} if active else old - {source}
             self._position_conflict_sources = new
+            self._notify_position_conflict()
         if old != new:
             logger.warning("stormguard_position_conflict_changed", sources=sorted(new), current_state=self.state.name)
+
+    def add_position_conflict_sink(
+        self, sink: Callable[[bool], None], on_failure: Callable[[bool], None]
+    ) -> Callable[[], None]:
+        """Mirror ``position_conflict`` into an external control word, synchronously.
+
+        The sink runs under ``_state_lock`` with the current value, once here and on every
+        ``set_position_conflict`` and ``set_reconciliation_hold`` before they return, so a compiled
+        reader sees a conflict on its next decision. It must not block or take locks. A sink that
+        raises never undoes the change: it is logged and ``on_failure`` (same contract) runs so the
+        reader can refuse. Returns the function that removes the sink.
+        """
+        entry = (sink, on_failure)
+        with self._state_lock:
+            self._conflict_subscribers += (entry,)
+            self._notify_position_conflict()
+
+        def remove() -> None:
+            with self._state_lock:
+                self._conflict_subscribers = tuple(s for s in self._conflict_subscribers if s is not entry)
+
+        return remove
+
+    def _notify_position_conflict(self) -> None:
+        conflict = self.position_conflict
+        for sink, on_failure in self._conflict_subscribers:
+            if not _call_conflict_sink(sink, conflict, "position_conflict_sink_failed"):
+                _call_conflict_sink(on_failure, conflict, "position_conflict_failure_sink_failed")
 
     @property
     def position_conflict(self) -> bool:

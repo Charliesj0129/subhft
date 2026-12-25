@@ -178,6 +178,8 @@ class AdmissionBackend(Protocol):
 
     def account_working(self, account: str, symbol: str, side: str) -> int: ...
 
+    def frozen(self, account: str, symbol: str) -> bool: ...
+
 
 def engine_limit_provider(engine: Any) -> Callable[[str], int]:
     """Max position lots per strategy, read from the engine's live PositionLimitValidator."""
@@ -789,6 +791,29 @@ class SharedAdmission:
         """The order key "strategy_id:intent_id" the command reserved under, else None."""
         held = self._order_of.get(int(cmd_id))
         return held[0] if held is not None else None
+
+    def close_room(self, symbol: str, strategy_id: str, side: Side) -> int:
+        """Lots a reduce-only order on side may still use: the smaller of the strategy's and the account's.
+
+        Both are net of every reservation, so an order that is queued, sent, uncertain or partly filled
+        counts. 0 while admit would refuse every order: the journal cannot take a record, the account is not
+        known, or a ledger fault froze the symbol. Raises TypeError for a position that is not an int.
+        """
+        if not self._ready():
+            return 0
+        account, reason = self._derive_account()
+        if reason != OK or self._backend.frozen(account, symbol):
+            return 0
+        sign = 1 if side == Side.SELL else -1
+        name = "SELL" if side == Side.SELL else "BUY"
+        own = self._position_provider(symbol, strategy_id)
+        nets = [(own, self._backend.sums(account, strategy_id, symbol, name)[0])]
+        if self._account_position_provider is not None:
+            net = self._account_position_provider(symbol)
+            nets.append((net, self._backend.account_working(account, symbol, name)))
+        if any(type(net) is not int for net, _ in nets):
+            raise TypeError("position is not an integer")
+        return max(0, min(max(0, sign * net) - working for net, working in nets))
 
     def pending_quantities(self, symbol: str, strategy_id: str) -> tuple[int, int]:
         """Working (buys, sells) reserved for the pinned account."""
