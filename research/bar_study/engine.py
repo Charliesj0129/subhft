@@ -1,4 +1,4 @@
-"""Turns a strategy's trades into daily returns. Fills, costs, rolls and settlement are decided here, not by the strategy.
+"""Turns a strategy's trades into daily returns. Fills, costs, rolls and settlement are decided here.
 
 A strategy file defines ``trades(m)`` and returns a table with one row per trade:
 
@@ -24,7 +24,7 @@ from .data import PRODUCTS, Market, Store
 
 OPTION_POINT_VALUE = 50
 LATE_FILL = np.timedelta64(10, "m")
-EXPIRED_ORDER = np.timedelta64(12, "D")  # longer than the longest market holiday: the contract did not exist yet
+LONGER_THAN_ANY_HOLIDAY = np.timedelta64(12, "D")
 COLUMNS = ["t", "instrument", "qty"]
 
 
@@ -33,7 +33,9 @@ class StrategyError(ValueError):
 
 
 class Result(NamedTuple):
-    daily: pd.DataFrame  # index: session day; gross and cost, as a fraction of one TXF contract's value
+    """``daily`` has gross and cost per session day, as a fraction of the value of one TXF contract the day before."""
+
+    daily: pd.DataFrame
     orders: int
     unfilled: int
     late: int
@@ -62,7 +64,7 @@ def _fills(bars: pd.DataFrame, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     stamps = bars.t.to_numpy()
     ix = np.searchsorted(stamps, t)
     ok = ix < len(stamps)
-    ok[ok] = stamps[ix[ok]] - t[ok] <= EXPIRED_ORDER
+    ok[ok] = stamps[ix[ok]] - t[ok] <= LONGER_THAN_ANY_HOLIDAY
     return ix, ok
 
 
@@ -71,13 +73,16 @@ def option_tick(price: np.ndarray) -> np.ndarray:
 
 
 def _future(store: Store, product: str, trades: pd.DataFrame, days: np.ndarray, costs: dict[str, Any]) -> list[Any]:
+    """Daily gross and cost of the front-month series.
+
+    On a settlement day the series switches to the next month, so the next day is measured from that month's price at
+    the last minute both traded. Measuring it from the old month would book the calendar spread as profit.
+    """
     bars = store.futures(product)
     bars = bars[bars.day.isin(days)]
     profile = load_cost_profile(product)
     close = bars.groupby("day").close.last().reindex(days).ffill().to_numpy()
     settled = np.isin(days, store.expiries.expiry[store.expiries.series.str.len() == 6].to_numpy())
-    # On a settlement day the series switches to the next month: the reference of the next day is that month's price
-    # at the last minute both traded, or the calendar spread would be booked as profit.
     second = store.futures(f"{product}2!")
     second = second[second.day.isin(days[settled]) & (second.t.dt.hour * 60 + second.t.dt.minute < 13 * 60 + 30)]
     reference = close.copy()
@@ -101,13 +106,14 @@ def _future(store: Store, product: str, trades: pd.DataFrame, days: np.ndarray, 
     carry = np.r_[0.0, close[1:] - reference[:-1]]
     if np.isnan(carry[before != 0]).any():
         raise StrategyError(f"{product}: a position is held over a roll that has no second-month price")
-    close = np.nan_to_num(close)  # before the product was listed nothing is held
+    close = np.nan_to_num(close)
     gross = np.where(before != 0, before * carry, 0.0) + traded * close - np.bincount(day, qty * price, n)
     cost = np.bincount(day, np.abs(qty) * per_side(price), n) + 2 * np.abs(held) * settled * per_side(close)
     return [gross * profile.point_value_nwd, cost * profile.point_value_nwd, int((~ok).sum()), late]
 
 
 def _option(store: Store, name: str, trades: pd.DataFrame, days: np.ndarray, costs: dict[str, Any]) -> list[Any]:
+    """Daily gross and cost of one option; a series that settles after the last day is left out, not half judged."""
     try:
         _, series, cp, strike_text = name.split(":")
         strike = int(strike_text)
@@ -130,7 +136,6 @@ def _option(store: Store, name: str, trades: pd.DataFrame, days: np.ndarray, cos
     date = stamp.dt.normalize().to_numpy() + (stamp.dt.hour >= 14).to_numpy() * np.timedelta64(1, "D")
     day = np.searchsorted(days, date)
     if day.max() >= n or expiry > days[-1]:
-        # The position would settle outside the window: leave the series out instead of judging half of it.
         return [gross, cost, len(trades), 0]
     end = int(np.searchsorted(days, expiry.to_datetime64()))
     payoff = max(settle - strike, 0.0) if cp == "C" else max(strike - settle, 0.0)

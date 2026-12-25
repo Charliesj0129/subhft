@@ -18,9 +18,9 @@ import pandas as pd
 from hft_platform.alpha.evidence import data_root
 
 PRODUCTS = ("TXF", "MXF", "TMF")
-SCALE = 1_000_000  # research ClickHouse scale
+CLICKHOUSE_PRICE_SCALE = 1_000_000
 _LOCAL_T = "toDateTime(intDiv(bar_ts, 1000000000) + 28800, 'UTC')"
-_PRICES = ", ".join(f"{c}_scaled / {SCALE} AS {c}" for c in ("open", "high", "low", "close"))
+_PRICES = ", ".join(f"{c}_scaled / {CLICKHOUSE_PRICE_SCALE} AS {c}" for c in ("open", "high", "low", "close"))
 SETTLE_MIN_QUOTE = 10.0
 SETTLE_MAX_DISAGREEMENT = 10.0
 
@@ -68,7 +68,10 @@ def _local_minutes(t: pd.Series) -> pd.Series:
 
 
 def build(query: Callable[[str], pd.DataFrame] = container_query, root: Path | None = None) -> Path:
-    """Export the bars from ClickHouse (read only) into parquet files under the data root."""
+    """Export the bars from ClickHouse (read only) into parquet files under the data root.
+
+    Options are read one year at a time: a series name starts with its year, so each query uses the index.
+    """
     root = root or store_root()
     (root / "options").mkdir(parents=True, exist_ok=True)
     fut = {}
@@ -87,8 +90,10 @@ def build(query: Callable[[str], pd.DataFrame] = container_query, root: Path | N
 
     marks = query(
         "SELECT report_day AS day, toString(contract_month) AS series, strike_points AS strike, "
-        f"toString(call_put) AS cp, close_scaled / {SCALE} AS close, best_bid_scaled / {SCALE} AS bid, "
-        f"best_ask_scaled / {SCALE} AS ask FROM hft.hist_opt_daily FINAL WHERE session = 'day' ORDER BY day"
+        f"toString(call_put) AS cp, close_scaled / {CLICKHOUSE_PRICE_SCALE} AS close, "
+        f"best_bid_scaled / {CLICKHOUSE_PRICE_SCALE} AS bid, "
+        f"best_ask_scaled / {CLICKHOUSE_PRICE_SCALE} AS ask "
+        "FROM hft.hist_opt_daily FINAL WHERE session = 'day' ORDER BY day"
     )
     marks["day"] = pd.to_datetime(marks.day).astype("datetime64[ns]")
     marks["mark"] = np.where((marks.bid > 0) & (marks.ask > marks.bid), (marks.bid + marks.ask) / 2, marks.close)
@@ -99,7 +104,6 @@ def build(query: Callable[[str], pd.DataFrame] = container_query, root: Path | N
     expiries.to_parquet(root / "expiries.parquet", index=False)
     marks.loc[marks.mark > 0, ["day", "series", "strike", "cp", "mark"]].to_parquet(root / "marks.parquet", index=False)
 
-    # One query a year: series names start with their year, so the index is used and no query is large.
     for year in sorted({series[:4] for series in expiries.series}):
         frame = query(
             f"SELECT {_LOCAL_T} AS t, extract(product, '^TXO([0-9]+([WF][0-9])?)[CP]') AS series, "

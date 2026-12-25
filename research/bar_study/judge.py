@@ -76,9 +76,6 @@ def judge_changes() -> list[str]:
     return sorted({*diff.stdout.split(), *new.stdout.split()})
 
 
-# --- ledger ------------------------------------------------------------------
-
-
 class Ledger:
     """Append-only record under the evidence root. Each line carries the hash of the one before it."""
 
@@ -99,7 +96,8 @@ class Ledger:
             yield row
 
     def append(self, **row: Any) -> None:
-        self.rows()  # refuse to extend an edited ledger
+        """Extend the record; an edited one is refused."""
+        self.rows()
         self.root.mkdir(parents=True, exist_ok=True)
         lines = self.path.read_text().splitlines() if self.path.exists() else []
         previous = hashlib.sha256(lines[-1].encode()).hexdigest() if lines else ""
@@ -115,9 +113,6 @@ class Ledger:
     def daily(self, study: str) -> pd.Series:
         frame = pd.read_csv(self.root / "studies" / study / "daily.csv", index_col="day", parse_dates=True)
         return frame.net
-
-
-# --- measurement -------------------------------------------------------------
 
 
 def sharpe(values: pd.Series) -> float:
@@ -179,9 +174,6 @@ def check_lookahead(path: Path, store: Store, trades: pd.DataFrame, cuts: int) -
             )
 
 
-# --- commands ----------------------------------------------------------------
-
-
 def study(path: Path, mechanism: str, store: Store, ledger: Ledger) -> dict[str, Any]:
     """Judge a strategy on discovery days and record it as a trial, whatever the result."""
     rules = load_rules()
@@ -209,7 +201,7 @@ def study(path: Path, mechanism: str, store: Store, ledger: Ledger) -> dict[str,
 
 
 def open_heldout(name: str, store: Store, ledger: Ledger) -> dict[str, Any]:
-    """Read the held-out days once for one study that passed the discovery gate."""
+    """Read the held-out days once for a study that passed. The read is recorded first, so a crash still costs it."""
     rules = load_rules()
     changed = judge_changes()
     if changed:
@@ -226,7 +218,6 @@ def open_heldout(name: str, store: Store, ledger: Ledger) -> dict[str, Any]:
     if reads_left(rules, rows) < 1:
         raise Refused("the held-out budget is spent; only forward data can decide now")
 
-    # Recorded before anything is read: a crash still costs the read.
     ledger.append(event="open", study=name, mechanism=studied[name]["mechanism"])
     evidence.record_exploratory_holdout_access(holdout_key="bar_study/2023-01..2026-12", alpha_id=name, run_id=None)
     span = window(rules, "heldout")
