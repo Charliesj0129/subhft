@@ -113,3 +113,62 @@ def test_a_strategy_without_fills_has_realized_nothing(clock, loss, allowed) -> 
     validator = DailyLossLimitValidator({"global_defaults": {"max_daily_loss": 10}})
     validator.update_unrealized(-loss)
     assert _check(validator)[0] is allowed
+
+
+def test_the_stop_is_released_at_05_00_taipei_and_not_a_nanosecond_earlier(clock) -> None:
+    opening_ns = (NOW_NS // DAY_NS) * DAY_NS + 21 * 3_600 * 1_000_000_000
+    clock["ns"] = opening_ns - DAY_NS
+    validator = _validator()
+    validator.update_unrealized(0, complete=True)
+    validator.update_unrealized(-6_000, complete=True)
+    assert validator.halt_triggered is True
+    clock["ns"] = opening_ns - 1
+    validator.update_unrealized(0, complete=True)
+    assert validator.halt_triggered is True
+    clock["ns"] = opening_ns
+    validator.update_unrealized(0, complete=True)
+    assert validator.halt_triggered is False
+
+
+def _latched_soft(clock, monkeypatch, position: int) -> DailyLossLimitValidator:
+    monkeypatch.setattr(DailyLossLimitValidator, "_current_position", lambda _self, _symbol, _strategy: position)
+    validator = _validator()
+    validator._position_provider = object()
+    validator.record_pnl("S", -2_000)
+    assert _check(validator)[0] is False
+    return validator
+
+
+def test_the_soft_limit_holds_while_the_loss_equals_the_recovery_threshold(clock, monkeypatch) -> None:
+    validator = _latched_soft(clock, monkeypatch, position=1)
+    clock["ns"] += validator._soft_limit_cooldown_ns
+    validator.record_pnl("S", 1_999)
+    assert _check(validator)[1].startswith("SOFT_LIMIT: loss=1")
+    validator.record_pnl("S", 1)
+    assert _check(validator) == (True, "OK")
+
+
+@pytest.mark.parametrize(
+    ("position", "loss_left", "reason"), [(1, 0, "OK"), (0, 1_500, "SOFT_LIMIT_FLAT_COOLDOWN_BYPASS")]
+)
+def test_the_soft_limit_cooldown_ends_exactly_when_it_says(clock, monkeypatch, position, loss_left, reason) -> None:
+    validator = _latched_soft(clock, monkeypatch, position)
+    validator.record_pnl("S", 2_000 - loss_left)
+    clock["ns"] += validator._soft_limit_cooldown_ns - 1
+    assert _check(validator)[0] is False
+    clock["ns"] += 1
+    assert _check(validator) == (True, reason)
+
+
+@pytest.mark.parametrize(("late_ns", "allowed"), [(0, False), (1, True)])
+def test_the_last_marked_total_is_judged_up_to_the_end_of_the_grace(clock, monkeypatch, late_ns, allowed) -> None:
+    mono = {"ns": 10**12}
+    monkeypatch.setattr(timebase, "monotonic_ns", lambda: mono["ns"])
+    validator = _validator(soft=4_000)
+    validator.update_unrealized(0, complete=True)
+    validator.update_unrealized(-4_500, complete=True)
+    validator.record_pnl("S", 4_500)
+    age = DailyLossLimitValidator._STALE_GRACE_NS + late_ns
+    clock["ns"] += age
+    mono["ns"] += age
+    assert _check(validator)[0] is allowed

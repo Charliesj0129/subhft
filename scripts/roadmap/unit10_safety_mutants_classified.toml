@@ -10,6 +10,10 @@ reason = "The accumulator was just cleared, so the stored total equals the live 
 status = "equivalent"
 reason = "This branch runs only inside update_unrealized(complete=True), whose own release step then finds it pending and clears it with the latch already clear."
 
+[mutant."daily-loss-latch:DailyLossLimitValidator._maybe_reset:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "A soft-limit cooldown end of 1 ns and of 0 are both in the past for every epoch clock reading, and nothing tests the field for zero."
+
 [mutant."daily-loss-latch:DailyLossLimitValidator._maybe_reset:CONST_INT:c50673804d"]
 status = "equivalent"
 reason = "This branch runs only inside update_unrealized(complete=True), which overwrites the figure, and the total derived from it, before anything reads them."
