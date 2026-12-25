@@ -211,9 +211,13 @@ CLEARS_HELDOUT = {
 @pytest.mark.parametrize(
     ("measured", "reason", "sentence"),
     [
-        ({"sharpe": 1.4321}, "not_significant", "only new data can decide"),
-        ({"p_value": 0.0123}, "not_significant", "only new data can decide"),
-        ({"sharpe": 1.4321, "sharpe_double_cost": -0.4321, "active_days": 3.0}, "not_significant", "tell it from luck"),
+        ({"sharpe": 1.4321}, "too_weak", "only new data can decide"),
+        ({"p_value": 0.0123}, "too_weak", "only new data can decide"),
+        (
+            {"sharpe": 1.4321, "sharpe_double_cost": -0.4321, "active_days": 3.0},
+            "too_weak",
+            "below the Sharpe floor or within",
+        ),
         ({"sharpe_double_cost": -0.4321}, "cost", "does not survive doubled costs"),
         ({"active_days": 3.0}, "too_few_days", "too few held-out days to judge"),
     ],

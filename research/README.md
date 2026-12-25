@@ -35,8 +35,8 @@ in `config/research/bar_study/program.yaml`. The numbers in `config/research/bar
 while the judge differs from `origin/main`. This stops accidents and shortcuts, not an account that sets out to read the
 files. As a goal for an agent, use "`python -m research bars status` exits 0", not a Sharpe ratio: a target the data cannot meet
 never ends, and invites opening the held-out days too early. A PASS is a candidate for forward testing, not a Gate A-F verdict.
-A held-out FAIL names its kind and no number: `not_significant` (cannot be told from luck, which does not prove it is
-worthless; only new data can decide), `cost` (does not survive doubled costs) or `too_few_days` (too few to judge).
+A held-out FAIL names its kind and no number: `too_weak` (below the Sharpe floor or within what luck gives, which does not
+prove it is worthless; only new data can decide), `cost` (does not survive doubled costs) or `too_few_days` (too few to judge).
 
 A governed run needs `HFT_RESEARCH_EVIDENCE_ROOT` (absolute, outside this
 repository) and a clean tree; see handbook section 5.

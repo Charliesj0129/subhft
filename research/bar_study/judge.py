@@ -40,7 +40,7 @@ JUDGE_PATHS = (
 )
 YEAR = 250
 FAIL_REASONS = {
-    "not_significant": "the held-out days cannot tell it from luck, which does not prove it is worthless; "
+    "too_weak": "on the held-out days it is below the Sharpe floor or within what luck gives; not proof it is worthless, "
     "only new data can decide",
     "cost": "it does not survive doubled costs",
     "too_few_days": "it trades on too few held-out days to judge",
@@ -174,10 +174,10 @@ def failed_gates(m: dict[str, float], gate: dict[str, float], *, p_max: float | 
 
 
 def fail_reason(failed: list[str]) -> str:
-    """The key of :data:`FAIL_REASONS` for a failed held-out read; failing to beat luck comes before the others."""
+    """The key of :data:`FAIL_REASONS` for a failed held-out read; a result too weak comes before the others."""
     gates = {line.split()[0] for line in failed}
     if gates & {"sharpe", "p_value"}:
-        return "not_significant"
+        return "too_weak"
     return "cost" if "sharpe_double_cost" in gates else "too_few_days"
 
 
