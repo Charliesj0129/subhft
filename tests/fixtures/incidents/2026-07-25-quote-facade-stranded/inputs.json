@@ -1,0 +1,16 @@
+{
+  "clock_start": "2026-07-27T13:50:00+08:00",
+  "refresh_interval_s": 3600,
+  "check_interval_s": 3600,
+  "relogin_poll_s": 60,
+  "relogin_backoff_s": 60,
+  "failing_logins": 1,
+  "login_error": "Session error: login rejected, code: 451, detail: Too Many Connections",
+  "wakes_after_failure": 10,
+  "wake_cap": 500,
+  "retained_config": "Login-error text is the broker message quoted in commit 1897e57db (code: 451, Too Many Connections). Refresh interval (3600 s), check interval, relogin backoff and poll are the code defaults at the parent and fix commits. Only the 24 h stranding and the 74 symbols are not reproduced; the 74 symbols live in the lost facade state.",
+  "inferred_inputs": [
+    "clock_start: Monday 2026-07-27 13:50 Taipei. Chosen so the preventive refresh branch is reachable (inferred input, not counted); the record has no timestamp for the 07-25 failure. The preventive refresh falls at 14:50, outside the TAIFEX day and night sessions, so the refresh branch runs. The 07-25 timestamp is not in the record.",
+    "failing_logins=1: the record says one failed refresh, so one failed re-login is the recorded trigger, not an inference."
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "order_event": {
+    "contract": {
+      "code": "TMFI6",
+      "security_type": "FUT"
+    },
+    "order": {
+      "action": "Buy",
+      "id": "inferred-1",
+      "ordno": "inferred-ord-1",
+      "seqno": "1",
+      "quantity": 1,
+      "price": 37478
+    },
+    "status": {
+      "id": "inferred-1",
+      "status": "PendingSubmit"
+    },
+    "operation": {
+      "op_type": "New",
+      "op_code": "00",
+      "op_msg": ""
+    }
+  },
+  "source": "commit c34b46de2 message names the mechanism (OrderEventDict is a mapping, not a dict; nested order block) and the drop points; the field values are inferred",
+  "minimisation": "the payload field values are chosen; the mapping-protocol type and the nested shape are the recorded mechanism"
+}

@@ -1,0 +1,11 @@
+{
+  "symbol": "TMFI6",
+  "strategy_id": "R47_MAKER_TMF",
+  "flat_position": 0,
+  "drawdown_bps": -150,
+  "control_latency_us": 50000,
+  "retained_facts": "record: STORM held 8 h 29 min on THESHOW 2026-09-08 across 2,346 STORMGUARD_STORM_BLOCKED rejections with portfolio_drawdown_pct frozen; the drawdown value itself is not recorded",
+  "minimised_inputs": [
+    "one constant drawdown reading past the storm threshold; no fills; a flat strategy"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "configured_symbol": "TMFE6",
+  "front_month_symbol": "TMFI6",
+  "alias_map": {},
+  "source": "commit 2634aee72 message: strategies.yaml pins TMFE6 (May 2026 expiry); feed publishes TMFI6; the live universe declares no R1/R2/C0/C1 aliases so the alias map stays empty",
+  "minimisation": "the broker client is a fake with an empty alias map and the strategy rebind hook is a stub that records its invocation; the connect sequence and the hook gating are the real code"
+}

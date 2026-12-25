@@ -1,0 +1,31 @@
+{
+  "strategy_id": "R47_MAKER_TMF",
+  "symbol": "TMFI6",
+  "limits": {
+    "global_defaults": {
+      "max_daily_loss": 500000000
+    },
+    "intraday_pnl": {
+      "scope": "global",
+      "soft_limit_ntd": 500,
+      "hard_limit_ntd": 5000,
+      "peak_drawdown_pct": 0.4,
+      "soft_recovery_ntd": 300,
+      "drawdown_recovery_pct": 0.2,
+      "soft_limit_cooldown_s": 60,
+      "peak_drawdown_min_peak_ntd": 3500,
+      "price_scale": 10000,
+      "point_value": 10
+    }
+  },
+  "realized_loss_ntd": 670,
+  "latched_probe_loss_ntd": 6000,
+  "cycles": 12,
+  "cycle_seconds": 65,
+  "clean_ticks_per_cycle": 6,
+  "restart_max_attempts": 10,
+  "restart_service": "order",
+  "restart_component": "OrderAdapter",
+  "retained": "670 NTD realized loss, soft 500 / hard 5000 NTD limits, TMF point value 10, 65 s cycle, restart budget 10 (record INC-20260821 and fix commit 35d84a88e message)",
+  "minimised": "12 cycles (the count that exhausts the budget in the record) instead of the 25 to 26 observed; one realized loss fed as NTD x price_scale, no fills replayed"
+}

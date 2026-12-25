@@ -1,0 +1,12 @@
+{
+  "mismatch": {
+    "symbol": "TMFI6",
+    "checkpoint_qty": -4,
+    "broker_qty": 0,
+    "action": "halt"
+  },
+  "source": "dual",
+  "order_mode": "sim",
+  "retained": "checkpoint -4 vs broker 0 on TMFI6, source dual, recovery halt on boot 1; boot sequence order from the record and fix commit b819ebe95",
+  "minimised": "collaborators (broker, ClickHouse, audit writer, recorder, md, strategies) are inert stubs; only the recovery result and the checkpoint writer are observed; one boot instead of two"
+}

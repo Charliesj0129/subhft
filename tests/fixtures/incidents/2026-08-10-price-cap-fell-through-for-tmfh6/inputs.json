@@ -1,0 +1,9 @@
+{
+  "symbol": "TMFH6",
+  "strategy_id": "R47_MAKER_TMF",
+  "market_level_points": 45033,
+  "retained_facts": "record and fix commit e4e33abca: TMFH6 was the live front month, matched none of the six expired per-symbol caps, and TAIEX traded at 45,033",
+  "minimised_inputs": [
+    "the order flow is reduced to probing the validator for the highest price it admits"
+  ]
+}

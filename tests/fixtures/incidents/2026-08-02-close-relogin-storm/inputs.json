@@ -1,0 +1,41 @@
+{
+  "retained_config": {
+    "note": "Minimised: the fix commit 7478b543d gives the 05:00 night close, the 05:05 end of the env night leg, the 13:35 end of the env day leg, the 13:45 day close, four facades and the 10 s thresholds. Env start times (08:45, 15:00) are not in the record; they do not change any instant below because only end times and the calendar matter there. Broker logs are not retained, so the 60 s degradation is chosen to exceed the 10 s trigger.",
+    "HFT_FACADE_DEGRADED_THRESHOLD_S": 10,
+    "HFT_FACADE_RECONNECT_TRIGGER_S": 10,
+    "HFT_FACADE_RECONNECT_PRE_OPEN_LEAD_S": 900,
+    "HFT_RECONNECT_HOURS": "08:45-13:35",
+    "HFT_RECONNECT_HOURS_2": "15:00-05:05",
+    "timezone": "Asia/Taipei",
+    "market": "XTAI futures; night session closes 05:00, day session closes 13:45",
+    "facades": 4,
+    "degraded_for_s": 60
+  },
+  "instants": [
+    {
+      "local": "2026-08-04T10:00:00",
+      "label": "Tue 10:00",
+      "after_close": false
+    },
+    {
+      "local": "2026-08-04T05:00:20",
+      "label": "Tue 05:00:20",
+      "after_close": true
+    },
+    {
+      "local": "2026-08-04T05:04:59",
+      "label": "Tue 05:04:59",
+      "after_close": true
+    },
+    {
+      "local": "2026-08-04T05:05:01",
+      "label": "Tue 05:05:01",
+      "after_close": true
+    },
+    {
+      "local": "2026-08-04T13:44:59",
+      "label": "Tue 13:44:59",
+      "after_close": false
+    }
+  ]
+}
