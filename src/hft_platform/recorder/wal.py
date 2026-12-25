@@ -71,7 +71,7 @@ class WALWriter:
         self._disk_min_mb = float(os.getenv("HFT_WAL_DISK_MIN_MB", "500"))
         self._disk_full = False
         self._disk_check_interval_s = 60.0
-        self._last_disk_check_ts = 0.0
+        self._last_disk_check_ts = float("-inf")
         self._disk_full_count = 0
         self._disk_pressure_policy = os.getenv("HFT_WAL_DISK_PRESSURE_POLICY", "halt").strip().lower()
         self._fsync_file_enabled = os.getenv("HFT_WAL_FILE_FSYNC", "1").lower() not in {"0", "false", "no", "off"}
@@ -336,7 +336,7 @@ class WALBatchWriter:
         self._disk_min_mb = float(os.getenv("HFT_WAL_DISK_MIN_MB", "500"))
         self._disk_full = False
         self._disk_check_interval_s = 60.0
-        self._last_disk_check_ts = 0.0
+        self._last_disk_check_ts = float("-inf")
         self._disk_full_count = 0
         self._disk_pressure_policy = os.getenv("HFT_WAL_DISK_PRESSURE_POLICY", "halt").strip().lower()
         self._fsync_file_enabled = os.getenv("HFT_WAL_FILE_FSYNC", "1").lower() not in {"0", "false", "no", "off"}

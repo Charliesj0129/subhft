@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from hft_platform.recorder.wal import WALWriter, _loads
+from hft_platform.recorder.wal import WALBatchWriter, WALWriter, _loads
 
 
 @pytest.fixture(autouse=True)
@@ -161,3 +161,11 @@ def test_disk_check_interval_caching(tmp_path: Path, wal_writer: WALWriter) -> N
         result2 = wal_writer._check_disk_space()
         assert result2 is True
         assert patched_statvfs.call_count == 1, "statvfs should not be called again within the check interval"
+
+
+@pytest.mark.parametrize("writer_type", [WALWriter, WALBatchWriter])
+def test_first_disk_check_happens_on_a_host_booted_seconds_ago(tmp_path: Path, writer_type: type) -> None:
+    writer = writer_type(str(tmp_path))
+    full = MagicMock(f_bavail=0, f_frsize=4096)
+    with patch("hft_platform.recorder.wal.time.monotonic", return_value=5.0), patch("os.statvfs", return_value=full):
+        assert writer._check_disk_space() is False
