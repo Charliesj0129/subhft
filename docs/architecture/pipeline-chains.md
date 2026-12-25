@@ -559,7 +559,7 @@ SIGHUP (env wins). Metrics: `order_broker_silence_seconds`,
   `AutoRecoveryCoordinator` (`execution/auto_recovery.py`) calls
   `release_boot_recovery_hold` after cancelling working orders, seeing two
   identical quiet broker snapshots, and seeding `PositionStore` from the broker.
-  Runbook: `docs/runbooks/halt-recovery.md` ("Restart: automatic recovery")
+  Runbook: `docs/runbooks/README.md#halt-and-re-arm`
 
 ### Who Calls StormGuard?
 

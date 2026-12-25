@@ -7,7 +7,7 @@
 # docker-compose.production.yml are not touched and none of them references this
 # file, so a plain `docker compose build` never builds it. The research, wal-loader,
 # monitor and bot images keep using the Dockerfile. Rollback is "use the existing
-# image"; see docs/runbooks/py314t-engine-image.md.
+# image"; see docs/runbooks/README.md#runtime.
 #
 # Reproducibility contract (same shape as the Dockerfile):
 #   * base image       the SAME digest-pinned python:3.12-slim-bookworm the Dockerfile

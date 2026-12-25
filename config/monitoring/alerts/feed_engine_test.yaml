@@ -88,7 +88,7 @@ tests:
                 universe size > HFT_MAX_SUBSCRIPTIONS preflight ceiling. Check
                 recent config/symbols.yaml diffs and ensure HFT_MAX_SUBSCRIPTIONS
                 >= len(symbols).
-              runbook_url: "docs/runbooks/SymbolConfigReloadFailed.md"
+              runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   - interval: 1m
     name: symbol-reload stays quiet while every reload is ok
@@ -122,7 +122,7 @@ tests:
             exp_annotations:
               summary: "Quote pool holds zero subscriptions during trading hours"
               description: "Every quote connection reports subscribed_count=0 while the market is open — the engine is connected but receiving nothing. FeedState=CONNECTED does not catch this."
-              runbook_url: "docs/runbooks/feed-reconnect.md"
+              runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - interval: 1m
     name: quote pool with one subscribed connection stays quiet
@@ -162,7 +162,7 @@ tests:
             exp_annotations:
               summary: "A quote facade has delivered no data for >5m during trading hours"
               description: "Per-connection liveness. FeedGapCritical only sees rate(feed_events_total), which stays healthy while any facade still ticks, and hft_quote_conn_subscribed_count holds len(subscribed_codes) from the last successful subscribe, which simply persists across a logout — so it stays at 74 even for a dead facade. This gauge is the only signal that catches a facade which is logged in but silent. Measured 2026-07-22..26: healthy facades sit at p95 < 1s during trading hours, so 300s has no observed false-positive. It is only as good as its publisher — see QuotePoolMetricsPublisherStalled."
-              runbook_url: "docs/runbooks/feed-reconnect.md"
+              runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - interval: 1m
     name: quote facade stays quiet when the silence ends before 5m or sits at the threshold
@@ -199,7 +199,7 @@ tests:
             exp_annotations:
               summary: "Per-connection quote metrics are no longer being published"
               description: "QuoteConnectionPool.update_metrics() is the sole writer of hft_quote_conn_{logged_in,last_data_age_s,subscribed_count,state}. If it stops, those gauges freeze at their last value rather than going stale-absent, so a frozen last_data_age_s below 300 silently disables QuoteFacadeDataStalled — the detector fails exactly the way the 2026-07-25 facade did. This rule watches the detector itself."
-              runbook_url: "docs/runbooks/feed-reconnect.md"
+              runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - interval: 1m
     name: quote pool metrics publisher stays quiet while publishing and when it resumes before 5m
@@ -241,7 +241,7 @@ tests:
             exp_annotations:
               summary: "Shioaji session refresh thread is dead"
               description: "The preventive session-refresh thread exited. It owns re-login after a failed refresh, so once it is gone the facade cannot recover on its own. Deliberately NOT gated on market_trading_hours_active: the thread dying while the market is shut is exactly the case that stranded a facade for 24h on 2026-07-25, and it must be fixed before the next open."
-              runbook_url: "docs/runbooks/feed-reconnect.md"
+              runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - interval: 1m
     name: session-refresh thread stays quiet when it is revived within the window
@@ -275,7 +275,7 @@ tests:
             exp_annotations:
               summary: "Shioaji crash precursor signature detected"
               description: "Detected known crash signature none_subscribe in quote_event path in the last 10m."
-              runbook_url: "docs/runbooks/ShioajiCrashSignatureDetected.md"
+              runbook_url: "docs/runbooks/README.md#runtime"
 
   # The same four conditions that fire above, with market_trading_hours_active == 0: QuotePoolFullyUnsubscribed (2m),
   # QuoteFacadeDataStalled (5m), QuotePoolMetricsPublisherStalled (6m) and ShioajiCrashSignatureDetected (0s). 6m is the first
@@ -573,7 +573,7 @@ tests:
             exp_annotations:
               summary: "Market Data Gap Detected"
               description: "No feed events for >5s during uptime."
-              runbook_url: "docs/runbooks/FeedGapCritical.md"
+              runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - interval: 15s
     name: feed gap stays quiet while quotes flow without trades, and outside trading hours
@@ -628,7 +628,7 @@ tests:
             exp_annotations:
               summary: "Shioaji quote watchdog thread down"
               description: "quote_watchdog liveness gauge has been 0 for >1m."
-              runbook_url: "docs/runbooks/ShioajiWatchdogThreadDown.md"
+              runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - interval: 1m
     name: quote watchdog down stays quiet when the market is closed

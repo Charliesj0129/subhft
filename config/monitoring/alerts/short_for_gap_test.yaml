@@ -50,7 +50,7 @@ tests:
               severity: "critical"
             exp_annotations:
               description: "No feed events for >5s during uptime."
-              runbook_url: "docs/runbooks/FeedGapCritical.md"
+              runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
               summary: "Market Data Gap Detected"
 
   - interval: 5s
@@ -88,7 +88,7 @@ tests:
               severity: "critical"
               strategy: "r47"
             exp_annotations:
-              description: "The durable record for this quarantine has not been confirmed, so a restart would silently re-arm the strategy. Do NOT restart the engine until this clears. See docs/runbooks/strategy-quarantine.md."
+              description: "The durable record for this quarantine has not been confirmed, so a restart would silently re-arm the strategy. Do NOT restart the engine until this clears. See docs/runbooks/README.md#halt-and-re-arm."
               summary: "Strategy quarantine r47 is held in memory only"
 
   - interval: 5s
@@ -107,7 +107,7 @@ tests:
               severity: "critical"
             exp_annotations:
               description: "WAL disk pressure at CRITICAL or HALT level. Data may be dropped."
-              runbook_url: "docs/runbooks/WALDiskPressureCritical.md"
+              runbook_url: "docs/runbooks/README.md#recorder-and-disk"
               summary: "WAL disk pressure critical"
 
   - interval: 5s
