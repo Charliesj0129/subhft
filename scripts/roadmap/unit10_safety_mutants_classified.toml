@@ -122,15 +122,7 @@ reason = "Changes only a log line or the count printed in it."
 status = "equivalent"
 reason = "On equality it assigns the value already stored."
 
-[mutant."platform-reduce-only:PlatformDegradeController._enter_reduce_only_locally:ARITH:c4b9110c56"]
-status = "equivalent"
-reason = "Changes only a log line, how often it is logged, or the count printed in it."
-
 [mutant."platform-reduce-only:PlatformDegradeController._enter_reduce_only_locally:CMP_BOUNDARY:99284ce77f"]
-status = "equivalent"
-reason = "Changes only a log line, how often it is logged, or the count printed in it."
-
-[mutant."platform-reduce-only:PlatformDegradeController._enter_reduce_only_locally:CMP_NEGATE:c80a447128"]
 status = "equivalent"
 reason = "Changes only a log line, how often it is logged, or the count printed in it."
 

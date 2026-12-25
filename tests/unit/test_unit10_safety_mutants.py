@@ -7,6 +7,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -191,3 +192,14 @@ def test_the_committed_manifest_and_classifications_match_the_source() -> None:
     assert set(runner.load_classified()) <= known
     for target in manifest.targets:
         assert all((ROOT / test.split("::")[0]).exists() for test in target.tests), target.name
+
+
+@pytest.mark.parametrize("stop_at_failure", [True, False])
+def test_verification_runs_past_a_failing_test_and_a_mutant_run_stops_at_it(stop_at_failure) -> None:
+    session = runner._Session(None, None, stop_at_failure=stop_at_failure)
+    session.pytest_sessionstart(SimpleNamespace(shouldstop=False))
+    session.pytest_runtest_logreport(
+        SimpleNamespace(nodeid="t.py::a", when="call", duration=0.0, failed=True, skipped=False, longrepr="boom")
+    )
+    assert bool(session._session.shouldstop) is stop_at_failure
+    assert session.failures == ["t.py::a"]

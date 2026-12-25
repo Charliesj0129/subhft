@@ -455,9 +455,12 @@ class _ReachRecorder:
 
 
 class _Session:
-    """Pytest plugin: selects the reaching tests, stops at the first call failure, keeps the verdict."""
+    """Pytest plugin: selects the tests, keeps the verdict and, unless told not to, stops at the first call failure."""
 
-    def __init__(self, selected: frozenset[str] | None, recorder: _ReachRecorder | None) -> None:
+    def __init__(
+        self, selected: frozenset[str] | None, recorder: _ReachRecorder | None, *, stop_at_failure: bool = True
+    ) -> None:
+        self._stop_at_failure = stop_at_failure
         self._selected = selected
         self._recorder = recorder
         self._session: Any = None
@@ -494,7 +497,7 @@ class _Session:
             self.timed_out = True
         elif report.failed:
             self.killer = report.nodeid
-        if self.killer or (report.failed and self._recorder is not None):
+        if self._stop_at_failure and (self.killer or (report.failed and self._recorder is not None)):
             self._session.shouldstop = "decided"
 
 
@@ -556,7 +559,7 @@ def reach_child(target_name: str, out: Path) -> int:
 def verify_child(selection: Path) -> int:
     """Rerun the killing tests unmutated; print each one that fails."""
     nodeids = json.loads(selection.read_text(encoding="utf-8"))
-    session = _Session(frozenset(nodeids), None)
+    session = _Session(frozenset(nodeids), None, stop_at_failure=False)
     failed = set(nodeids)
     result = _pytest(sorted({nodeid.split("::")[0] for nodeid in nodeids}), session)
     failed -= set(session.seconds) - set(session.failures)
