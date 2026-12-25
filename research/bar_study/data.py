@@ -6,9 +6,12 @@ before to 13:45, so a night bar belongs to the day session that follows it. Pric
 
 from __future__ import annotations
 
+import io
+import re
+import subprocess
+from collections.abc import Callable
 from functools import cached_property
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -51,18 +54,31 @@ def session_days(t: pd.Series, days: np.ndarray) -> np.ndarray:
     return np.where(ix < len(days), days[np.minimum(ix, len(days) - 1)], np.datetime64("NaT"))
 
 
-def build(client: Any, root: Path | None = None) -> Path:
+def container_query(sql: str) -> pd.DataFrame:
+    """Read-only query through the client inside the local ClickHouse container, which needs no password here."""
+    command = ["docker", "exec", "clickhouse", "clickhouse-client", "--readonly=1", "-q", f"{sql} FORMAT Parquet"]
+    done = subprocess.run(command, capture_output=True, check=False)
+    if done.returncode:
+        raise FileNotFoundError(f"ClickHouse query failed: {done.stderr.decode(errors='replace').strip()[:500]}")
+    return pd.read_parquet(io.BytesIO(done.stdout))
+
+
+def _local_minutes(t: pd.Series) -> pd.Series:
+    stamps = pd.to_datetime(t)
+    return (stamps.dt.tz_localize(None) if stamps.dt.tz is not None else stamps).astype("datetime64[ns]")
+
+
+def build(query: Callable[[str], pd.DataFrame] = container_query, root: Path | None = None) -> Path:
     """Export the bars from ClickHouse (read only) into parquet files under the data root."""
     root = root or store_root()
     (root / "options").mkdir(parents=True, exist_ok=True)
     fut = {}
     for product in (*PRODUCTS, *(f"{p}2!" for p in PRODUCTS)):
-        frame = client.query_df(
+        frame = query(
             f"SELECT {_LOCAL_T} AS t, toString(session) AS session, {_PRICES}, volume FROM hft.hist_kbars FINAL "
-            "WHERE source = 'fubon' AND timeframe_min = 1 AND product = {p:String} ORDER BY bar_ts",
-            parameters={"p": product},
+            f"WHERE source = 'fubon' AND timeframe_min = 1 AND product = '{product}' ORDER BY bar_ts"
         )
-        frame["t"] = pd.to_datetime(frame.t).dt.tz_localize(None).astype("datetime64[ns]")
+        frame["t"] = _local_minutes(frame.t)
         fut[product] = frame
     txf = fut["TXF"]
     days = np.sort(txf.t[txf.session == "day"].dt.normalize().unique())
@@ -70,7 +86,7 @@ def build(client: Any, root: Path | None = None) -> Path:
         frame["day"] = session_days(frame.t, days)
         frame.dropna(subset=["day"]).drop(columns="session").to_parquet(root / f"{product}.parquet", index=False)
 
-    marks = client.query_df(
+    marks = query(
         "SELECT report_day AS day, toString(contract_month) AS series, strike_points AS strike, "
         f"toString(call_put) AS cp, close_scaled / {SCALE} AS close, best_bid_scaled / {SCALE} AS bid, "
         f"best_ask_scaled / {SCALE} AS ask FROM hft.hist_opt_daily FINAL WHERE session = 'day' ORDER BY day"
@@ -85,17 +101,18 @@ def build(client: Any, root: Path | None = None) -> Path:
     marks.loc[marks.mark > 0, ["day", "series", "strike", "cp", "mark"]].to_parquet(root / "marks.parquet", index=False)
 
     for series in expiries.series:
-        frame = client.query_df(
+        if not re.fullmatch(r"[0-9]{6}([WF][0-9])?", series):
+            raise ValueError(f"unexpected option series {series!r}")
+        frame = query(
             f"SELECT {_LOCAL_T} AS t, toInt32(extract(product, '[CP]([0-9]+)$')) AS strike, "
             f"extract(product, '([CP])[0-9]+$') AS cp, {_PRICES}, volume FROM hft.hist_kbars FINAL "
-            "WHERE source = 'fubon' AND timeframe_min = 1 AND product LIKE {p:String} AND match(product, {exact:String}) "
-            "ORDER BY bar_ts, product",
             # The prefix uses the index; TXO202612% alone would also match the weekly series of that month.
-            parameters={"p": f"TXO{series}%", "exact": f"^TXO{series}[CP][0-9]+$"},
+            f"WHERE source = 'fubon' AND timeframe_min = 1 AND product LIKE 'TXO{series}%' "
+            f"AND match(product, '^TXO{series}[CP][0-9]+$') ORDER BY bar_ts, product"
         )
         if frame.empty:
             continue
-        frame["t"] = pd.to_datetime(frame.t).dt.tz_localize(None).astype("datetime64[ns]")
+        frame["t"] = _local_minutes(frame.t)
         frame.to_parquet(root / "options" / f"{series}.parquet", index=False)
     return root
 

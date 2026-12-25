@@ -24,12 +24,6 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def _build() -> None:
-    from research.data_pipeline.hist_ingest.store import HistStore
-
-    print(f"bar store written to {build(HistStore.from_env(dry_run=True).client)}")
-
-
 def _print_study(row: dict[str, Any]) -> None:
     m = row["measured"]
     print(f"study {row['study']} ({row['mechanism']}), discovery days, costs taken off")
@@ -56,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         if args.command == "build":
-            _build()
+            print(f"bar store written to {build()}")
         elif args.command == "study":
             _print_study(judge.study(args.file, args.mechanism, Store(), judge.Ledger()))
         elif args.command == "open":
