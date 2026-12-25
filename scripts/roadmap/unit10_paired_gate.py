@@ -24,12 +24,14 @@ from typing import Any
 from unit10_paired_cases import CASES
 from unit10_paired_stats import (
     TOLERANCE,
+    changes,
     disjoint_groups,
     interval,
     is_regression,
     median,
     pair_value,
     performance,
+    replicate_spread,
     smallest_detectable,
 )
 
@@ -179,11 +181,11 @@ def collect(args: argparse.Namespace) -> int:
     return 0
 
 
-def load(directory: Path) -> tuple[list[float], dict[str, list[list[float]]], list[str]]:
+def load(directories: list[Path]) -> tuple[list[float], dict[str, list[list[float]]], list[str]]:
     """levels, per benchmark the replicate values of every level, and the benchmarks that failed."""
-    files = sorted(directory.glob("replicate_*.json"))
+    files = [path for directory in directories for path in sorted(directory.glob("replicate_*.json"))]
     if not files:
-        raise ValueError(f"no replicates in {directory}")
+        raise ValueError(f"no replicates in {' '.join(map(str, directories))}")
     levels: list[float] = []
     values: dict[str, list[list[float]]] = {}
     failed: set[str] = set()
@@ -206,8 +208,12 @@ def report(args: argparse.Namespace) -> int:
         raise ValueError("the first level must be 0, the identical-code comparison")
     print(f"group={args.group} replicates per comparison; fail when the 95% interval reaches past +{TOLERANCE:.0%}")
     columns = " ".join(f"caught_{level:g}%" for level in levels[1:])
-    print(f"benchmark | comparisons | false_alarms | half_width_med% | half_width_max% | {columns} | detects_from%")
+    print(
+        f"benchmark | comparisons | false_alarms | half_width_med% | half_width_max% | {columns} | "
+        "detects_from% | replicate_sd% | above_zero_rule"
+    )
     totals = [0] * len(levels)
+    above_zero = [0] * len(levels)
     comparisons = 0
     for case in sorted(values):
         results = [performance(disjoint_groups(per_level, args.group)) for per_level in values[case]]
@@ -218,12 +224,16 @@ def report(args: argparse.Namespace) -> int:
         caught = " ".join(f"{item.flagged}/{item.comparisons}" for item in results[1:])
         estimates = " ".join(f"{item.median_estimate * 100:+.2f}" for item in results)
         detects = smallest_detectable(disjoint_groups(values[case][0], args.group))
+        weaker = [changes(disjoint_groups(per_level, args.group)) for per_level in values[case]]
+        above_zero = [total + count for total, count in zip(above_zero, weaker, strict=True)]
         print(
             f"{case} | {null.comparisons} | {null.flagged} | {null.median_half_width * 100:.2f} | "
-            f"{null.max_half_width * 100:.2f} | {caught} | {detects * 100:.2f} | estimates {estimates}"
+            f"{null.max_half_width * 100:.2f} | {caught} | {detects * 100:.2f} | "
+            f"{replicate_spread(values[case][0]) * 100:.2f} | {' '.join(map(str, weaker))} | estimates {estimates}"
         )
-    summary = " ".join(f"{level:g}%:{count}/{comparisons}" for level, count in zip(levels, totals, strict=True))
-    print(f"flagged over all benchmarks: {summary}")
+    for label, counts in (("flagged", totals), ("whole interval above zero", above_zero)):
+        summary = " ".join(f"{level:g}%:{count}/{comparisons}" for level, count in zip(levels, counts, strict=True))
+        print(f"{label}, over all benchmarks: {summary}")
     if failed:
         print(f"benchmarks that failed to run: {' '.join(failed)}")
     return 0
@@ -246,9 +256,12 @@ def compare(args: argparse.Namespace) -> int:
         result_interval = interval(collected[case])
         verdict = is_regression(result_interval)
         failures += verdict
+        label = "ok"
+        if verdict:
+            label = "REGRESSION" if result_interval.low > TOLERANCE else "NOT SHOWN within tolerance"
         print(
             f"paired gate: {case}: {result_interval.estimate:+.2%} "
-            f"[{result_interval.low:+.2%}, {result_interval.high:+.2%}] {'REGRESSION' if verdict else 'ok'}"
+            f"[{result_interval.low:+.2%}, {result_interval.high:+.2%}] {label}"
         )
     print(f"paired gate: compared {len(args.cases)}, not shown within {TOLERANCE:.0%}: {failures}")
     return int(bool(failures))
@@ -263,12 +276,12 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--cases", nargs="+", default=sorted(CASES), choices=sorted(CASES))
     run.add_argument("--cpu", type=int, default=2)
     run.add_argument("--seed", type=int, default=1225)
-    run.add_argument("--pairs", type=int, default=20, help="block pairs per benchmark and replicate")
+    run.add_argument("--pairs", type=int, default=30, help="block pairs per benchmark and replicate")
     run.add_argument("--block-ms", type=float, default=2.0)
     run.add_argument("--warmup", type=int, default=3, help="untimed blocks per benchmark and side")
-    run.add_argument("--case-seconds", type=float, default=1.0, help="limits the pairs of slow benchmarks")
+    run.add_argument("--case-seconds", type=float, default=1.5, help="limits the pairs of slow benchmarks")
     command = commands.add_parser("compare", parents=[run])
-    command.add_argument("--replicates", type=int, default=10)
+    command.add_argument("--replicates", type=int, default=8)
     command.set_defaults(function=compare)
     command = commands.add_parser("collect", parents=[run])
     command.add_argument("--replicates", type=int, required=True)
@@ -277,7 +290,7 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--budget-s", type=float, default=0.0, help="start no replicate that would pass this")
     command.set_defaults(function=collect)
     command = commands.add_parser("report")
-    command.add_argument("--data", type=Path, required=True)
+    command.add_argument("--data", type=Path, nargs="+", required=True)
     command.add_argument("--group", type=int, required=True)
     command.set_defaults(function=report)
     return result

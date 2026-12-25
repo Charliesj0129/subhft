@@ -98,6 +98,15 @@ def test_smallest_detectable_grows_with_the_noise() -> None:
         stats.smallest_detectable([_replicates(0.0, 0.002, 10)])
 
 
+def test_weaker_rule_and_replicate_spread() -> None:
+    quiet = _replicates(0.0, 0.002, 200)
+    slower = _replicates(0.02, 0.002, 200)
+
+    assert stats.changes(stats.disjoint_groups(slower, 10)) == 20
+    assert stats.changes(stats.disjoint_groups(quiet, 10)) <= 3
+    assert stats.replicate_spread(quiet) == pytest.approx(0.002, rel=0.3)
+
+
 def test_disjoint_groups_drop_the_remainder_and_empty_input_is_refused() -> None:
     assert stats.disjoint_groups([1, 2, 3, 4, 5], 2) == [[1, 2], [3, 4]]
     with pytest.raises(ValueError, match="positive"):
@@ -171,7 +180,7 @@ def test_report_refuses_replicates_with_different_levels(tmp_path: Path) -> None
     _write_replicate(tmp_path, 1, 0.0, [0.0, 1.0])
 
     with pytest.raises(ValueError, match="different levels"):
-        gate.load(tmp_path)
+        gate.load([tmp_path])
 
 
 @pytest.mark.parametrize(

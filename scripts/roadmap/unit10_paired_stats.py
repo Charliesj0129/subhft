@@ -92,6 +92,10 @@ class Performance:
     max_half_width: float
 
 
+def changes(groups: Sequence[Sequence[float]]) -> int:
+    return sum(is_change(interval(group)) for group in groups)
+
+
 def performance(groups: Sequence[Sequence[float]], tolerance: float = TOLERANCE) -> Performance:
     results = [interval(group) for group in groups]
     if not results:
@@ -103,6 +107,17 @@ def performance(groups: Sequence[Sequence[float]], tolerance: float = TOLERANCE)
         median([result.half_width for result in results]),
         max(result.half_width for result in results),
     )
+
+
+def is_change(result: Interval) -> bool:
+    """The weaker rule reported beside the gate's: the whole interval is above no change."""
+    return result.low > 0
+
+
+def replicate_spread(replicates: Sequence[float]) -> float:
+    """Standard deviation of one replicate, as a fraction, from the median absolute deviation."""
+    middle = median(replicates)
+    return math.expm1(1.4826 * median([abs(value - middle) for value in replicates]))
 
 
 def smallest_detectable(null_groups: Sequence[Sequence[float]], power_quantile: float = 0.05) -> float:
