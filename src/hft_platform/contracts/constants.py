@@ -10,6 +10,14 @@ FLATTENER_STRATEGY_ID: str = "__flattener__"
 LOSS_EXIT_REASON_PREFIX: str = "loss_exit:"
 
 PLATFORM_EXIT_INTENT_ID_BASE: int = 1_900_000_000
+PLATFORM_EXIT_INTENT_ID_END: int = 1 << 31
+
+KERNEL_IDEMPOTENCY_KEY_PREFIX: str = "hp-"
+
+
+def is_platform_exit_intent_id(intent_id: int) -> bool:
+    """Whether an intent id lies in the range only the platform's exits use; the kernel's ids start above it."""
+    return PLATFORM_EXIT_INTENT_ID_BASE <= intent_id < PLATFORM_EXIT_INTENT_ID_END
 
 
 def is_platform_exit_identity(strategy_id: str, intent_id: int, reason: str) -> bool:
@@ -19,4 +27,4 @@ def is_platform_exit_identity(strategy_id: str, intent_id: int, reason: str) -> 
     """
     if strategy_id == FLATTENER_STRATEGY_ID:
         return True
-    return reason.startswith(LOSS_EXIT_REASON_PREFIX) and intent_id >= PLATFORM_EXIT_INTENT_ID_BASE
+    return reason.startswith(LOSS_EXIT_REASON_PREFIX) and is_platform_exit_intent_id(intent_id)

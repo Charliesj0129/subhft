@@ -141,7 +141,7 @@ class GatewayPolicy:
             if intent_type == int(IntentType.CANCEL) and self._halt_cancel:
                 return True, "OK"
             # Bug 22: reducing orders (cover / partial exit) always allowed in HALT
-            if self._reduces_position(symbol, strategy_id, side, qty):
+            if intent_type == int(IntentType.NEW) and self._reduces_position(symbol, strategy_id, side, qty):
                 return True, "HALT_REDUCE_ONLY"
             return False, "HALT"
 

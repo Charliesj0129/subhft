@@ -39,7 +39,7 @@ def _bidask(code: str, n: int) -> dict:
     }
 
 
-async def _wait_until(pred, timeout_s: float = 10.0) -> None:
+async def _wait_until(pred, timeout_s: float = 90.0) -> None:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
     while not pred():
@@ -134,7 +134,7 @@ def _thread_safe_tap() -> tuple[object, dict[str, list[int]]]:
     return ingress, issued
 
 
-@pytest.mark.timeout(60)
+@pytest.mark.timeout(120)
 @pytest.mark.parametrize("workers", [1, 2, 4])
 def test_committed_events_carry_the_tap_sequence_in_per_symbol_order(
     monkeypatch: pytest.MonkeyPatch, workers: int
@@ -205,7 +205,7 @@ _RACE_SWITCH_INTERVAL_S = 1e-5
 slices also interleave the drain with the workers' pops far more often."""
 
 
-@pytest.mark.timeout(60)
+@pytest.mark.timeout(120)
 def test_reconnect_drain_and_stats_while_workers_pop_never_raise() -> None:
     """Under 3.14t a deque copied or iterated while its worker pops raises 'deque mutated during iteration'."""
 

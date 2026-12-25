@@ -148,7 +148,7 @@ def _root_from_code(code: str) -> str:
     live 1.7.9 contract tree on 2026-10-28: 732/732 sampled monthly codes
     matched their group's root.
     """
-    if len(code) >= 4 and code[-2] in _MONTH_LETTERS and code[-1].isdigit():
+    if len(code) >= 4 and code[-2] in _MONTH_LETTERS and code[-1].isdecimal():
         return code[:-2]
     return ""
 

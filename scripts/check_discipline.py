@@ -1476,7 +1476,31 @@ def check_thread_loop_guard(tree: ast.Module, path: Path) -> list[Violation]:
 
 
 
+def check_isdigit(tree: ast.Module, path: Path) -> list[Violation]:
+    """HFT-D005: ``str.isdigit()``, which is true for characters ``int()`` cannot read, such as a superscript two."""
+    if _is_test_file(path):
+        return []
+    return [
+        Violation(
+            file=str(path),
+            line=node.lineno,
+            severity=Severity.CRITICAL,
+            rule_id="HFT-D005",
+            message=(
+                "isdigit() is true for characters that int() raises on, such as a superscript two, so the check passes "
+                "and the conversion crashes. Use isdecimal()"
+            ),
+        )
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "isdigit"
+        and not node.args
+    ]
+
+
 ALL_CHECKS = [
+    check_isdigit,
     check_silent_except,
     check_pytest_in_sys_modules,
     check_architecture_boundaries,
@@ -1615,6 +1639,7 @@ _BLOCKING_RULES = frozenset({
     "HFT-O001",
     "HFT-T001",
     "HFT-D004",
+    "HFT-D005",
 })
 
 

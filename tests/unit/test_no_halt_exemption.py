@@ -105,16 +105,17 @@ def _drive(runner: StrategyRunner, at_session_end: bool) -> None:
 
 
 CLAIMS = [
-    {"strategy_id": FLATTENER_STRATEGY_ID},
-    {"reason": "loss_exit:kill_switch"},
-    {"intent_id": PLATFORM_EXIT_INTENT_ID_BASE},
+    ({"strategy_id": FLATTENER_STRATEGY_ID}, "PLATFORM_EXIT_IDENTITY"),
+    ({"reason": "loss_exit:kill_switch"}, "PLATFORM_EXIT_IDENTITY"),
+    ({"intent_id": PLATFORM_EXIT_INTENT_ID_BASE}, "PLATFORM_EXIT_IDENTITY"),
+    ({"strategy_id": "S2"}, "FOREIGN_STRATEGY_ID"),
 ]
 
 
-@pytest.mark.parametrize("claim", CLAIMS)
+@pytest.mark.parametrize(("claim", "reason"), CLAIMS)
 @pytest.mark.parametrize("typed", [False, True])
 @pytest.mark.parametrize("at_session_end", [False, True])
-def test_a_strategy_may_not_send_an_order_as_a_platform_exit(claim, typed: bool, at_session_end: bool) -> None:
+def test_a_strategy_sends_only_as_itself(claim, reason: str, typed: bool, at_session_end: bool) -> None:
     forged = replace(FLAT, **claim)
     honest = replace(FLAT, intent_id=2)
     emits = [_typed(forged), _typed(honest)] if typed else [forged, honest]
@@ -123,7 +124,7 @@ def test_a_strategy_may_not_send_an_order_as_a_platform_exit(claim, typed: bool,
     _drive(runner, at_session_end)
     assert [intent[1] if typed else intent.intent_id for intent in sent] == [2]
     [refusal] = strategy.feedback
-    assert (refusal.reason_code, refusal.strategy_id, refusal.was_approved) == ("PLATFORM_EXIT_IDENTITY", "S1", False)
+    assert (refusal.reason_code, refusal.strategy_id, refusal.was_approved) == (reason, "S1", False)
     assert refusal.intent_id == forged.intent_id
 
 

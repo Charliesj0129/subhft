@@ -23,6 +23,15 @@ def test_risk_thresholds_include_instrumented_throughput():
     assert not probe.thresholds_met(100, 1000, 5001, 10_000_000)
 
 
+@pytest.mark.parametrize(
+    ("kernel", "control", "host"), [(950, 1000, True), (1500, 1000, True), (1501, 1000, False), (0, 1000, False)]
+)
+def test_a_missed_tail_is_the_hosts_only_when_other_code_is_interrupted_as_often(kernel, control, host):
+    from scripts.roadmap import unit_07_kernel_check as probe
+
+    assert probe.host_sets_the_tail(kernel, control) is host
+
+
 @pytest.mark.parametrize("invalid", ["missing", "duplicate", "totals", "partial", "complete"])
 def test_branch_evidence_includes_all_domains(tmp_path, invalid, monkeypatch, capsys):
     from scripts.roadmap import unit10_branch_check as check

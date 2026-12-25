@@ -282,7 +282,7 @@ strategy.handle_event() → List[OrderIntent]
 ### OrderAdapter 10-Step Pipeline
 
 ```
-1. HALT state check         → block NEW unless exempt
+1. HALT state check         → pass CANCEL, FORCE_FLAT and a NEW that only closes; refuse the rest
 2. Idempotency dedup        → skip CANCEL/FORCE_FLAT
 3. Per-symbol rate limit    → HARD → DLQ
 4. Per-strategy circuit CB  → block if open
@@ -533,7 +533,7 @@ reduce a position is refused with
       backpressure_blocks()     silence >= 1 s ? -> (False, "BROKER_BACKPRESSURE")
   ...
   OrderAdapter._api_worker()
-    HALT re-check
+    HALT re-check (same rule; a kernel NEW is refused too)
     _backpressure_blocks()      same predicate, for commands queued
                                 before the stall began
       -> _reject_before_dispatch(BROKER_BACKPRESSURE)   refusal, not DLQ

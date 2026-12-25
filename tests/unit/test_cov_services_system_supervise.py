@@ -29,6 +29,9 @@ class _Service:
     async def run(self) -> None:
         await asyncio.sleep(0)
 
+    def leaves_during_halt(self, _intent) -> bool:
+        return False
+
 
 class _Guard:
     def __init__(self, state=StormGuardState.NORMAL) -> None:
@@ -797,7 +800,7 @@ class TestHaltDrain:
     @pytest.mark.asyncio
     async def test_a_full_intent_channel_loses_a_safety_envelope_loudly(self, build, monkeypatch, module_log_sink):
         logs = module_log_sink(system_module)
-        envelope = SimpleNamespace(kind="cancel")
+        envelope = SimpleNamespace(intent=SimpleNamespace(intent_type=IntentType.CANCEL))
         channel = SimpleNamespace(
             qsize=lambda: 0,
             drain_nowait=lambda: [envelope],
@@ -814,8 +817,8 @@ class TestHaltDrain:
 
     @pytest.mark.asyncio
     async def test_a_closing_envelope_survives_and_the_rest_is_drained(self, build, monkeypatch):
-        keep = SimpleNamespace(kind="force_flat")
-        drop = SimpleNamespace(kind="new")
+        keep = SimpleNamespace(intent=SimpleNamespace(intent_type=IntentType.FORCE_FLAT))
+        drop = SimpleNamespace(intent=SimpleNamespace(intent_type=IntentType.NEW))
         drained: list = []
         queue = _ScriptedQueue()
         kinds = {id(keep): ("R47", IntentType.FORCE_FLAT), id(drop): ("R47", IntentType.NEW)}
@@ -851,7 +854,7 @@ class TestHaltDrain:
             async def execute(self, cmd) -> None:
                 executed.append(cmd)
 
-            async def drain_and_cancel(self) -> int:
+            async def drain_and_cancel(self, **_options) -> int:
                 return 0
 
         cmd = SimpleNamespace(cmd_id=9, intent=_risk_item(IntentType.CANCEL))
@@ -873,7 +876,7 @@ class TestHaltDrain:
             def execute(self, cmd):
                 raise RuntimeError("adapter closed")
 
-            async def drain_and_cancel(self) -> int:
+            async def drain_and_cancel(self, **_options) -> int:
                 return 0
 
         cmd = SimpleNamespace(cmd_id=9, intent=_risk_item(IntentType.FORCE_FLAT))
@@ -888,7 +891,7 @@ class TestHaltDrain:
     @pytest.mark.asyncio
     async def test_the_adapter_is_stopped_for_the_halt_and_restarted_when_it_clears(self, build, monkeypatch):
         class _Adapter(_Service):
-            async def drain_and_cancel(self) -> int:
+            async def drain_and_cancel(self, **_options) -> int:
                 return 0
 
         halted = build(storm_guard=_Guard(state=StormGuardState.HALT), order_adapter=_Adapter())

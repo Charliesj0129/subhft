@@ -376,8 +376,11 @@ CRITICAL_WORKERS ?= auto
 critical-tests-check: ## Every unit test file in a money-safety domain is critical or deferred with a reason (scripts/critical_tests.toml)
 	$(PY) scripts/critical_tests.py check
 
+# Critical tests run in a shuffled order here and in file order in the unit job, so a test that needs another first fails.
+TEST_SHUFFLE_SEED ?= 1
+
 test-critical: critical-tests-check ## Fast critical unit tests without coverage; fails closed on zero tests: make test-critical CRITICAL_SHARD=2/5 CRITICAL_WORKERS=2
-	$(PY) scripts/critical_tests.py run --shard $(CRITICAL_SHARD) --workers $(CRITICAL_WORKERS)
+	HFT_TEST_SHUFFLE_SEED=$(TEST_SHUFFLE_SEED) $(PY) scripts/critical_tests.py run --shard $(CRITICAL_SHARD) --workers $(CRITICAL_WORKERS)
 
 coverage-branch-gate: ## Enforce minimum coverage threshold from latest unit-test run
 	uv run coverage report --fail-under=70
@@ -444,6 +447,7 @@ security-audit: ## Dependency security scan with pip-audit fallback to pip check
 .PHONY: bandit
 bandit: ## Code security scan, the same command as the CI Security Scan job
 	uv run bandit -r src/hft_platform/ -c pyproject.toml -ll -q
+	$(PY) scripts/check_bandit_scripts.py
 
 latency-audit: ## Validate alpha scorecards declare latency profile + pass Gate D 80% tolerance
 	uv run python -m hft_platform.alpha.latency_audit --strict

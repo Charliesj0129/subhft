@@ -206,7 +206,7 @@ def extract_file_ts(fname: str) -> int:
                 return int(parts[1])
         parts = base.rsplit("_", 2)
 
-        if len(parts) == 3 and parts[-1].isdigit() and parts[-2].isdigit() and int(parts[-2]) >= 10**17:
+        if len(parts) == 3 and parts[-1].isdecimal() and parts[-2].isdecimal() and int(parts[-2]) >= 10**17:
             return int(parts[-2])
         ts_str = parts[-1]
         return int(ts_str)
@@ -259,7 +259,7 @@ def parse_table_from_filename(fname: str) -> str:
     stem = os.path.splitext(fname)[0]
     parts = stem.split("_")
     for index, part in enumerate(parts[:-1]):
-        if part.isdigit() and int(part) >= 10**17:
+        if part.isdecimal() and int(part) >= 10**17:
             stem = "_".join(parts[: index + 1])
             break
     for audit_table in _AUDIT_TABLES:

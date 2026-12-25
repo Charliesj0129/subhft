@@ -1530,7 +1530,7 @@ class StormGuard:
         if self.state == StormGuardState.HALT:
             if intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT):
                 return True, "OK"
-            if self._intent_reduces_position(intent):
+            if intent.intent_type == IntentType.NEW and self._intent_reduces_position(intent):
                 return True, "HALT_REDUCE_ONLY"
             return False, "STORMGUARD_HALT"
         if self.state == StormGuardState.STORM:

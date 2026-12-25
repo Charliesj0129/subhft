@@ -89,3 +89,21 @@ the page cache, so losing power is untested. The persistence and release rows ab
 No strategy is exempt from HALT or STORM (owner decision, 2026-12-26). The platform's own exits
 (flattener, loss exit) close the account's net; `StrategyRunner` refuses a strategy's order that
 carries their identity and reports `PLATFORM_EXIT_IDENTITY` to the strategy.
+
+## What leaves during HALT, checked on every route (2026-12-26)
+
+`tests/unit/test_order_exit_invariants.py` compares each route an order can take (worker, direct send, the queue
+drains, typed and untyped) with the rules: during HALT a cancel, a FORCE_FLAT and a NEW that fits what its
+strategy and the account can still close leave, and nothing else. Four defects it reproduced are fixed:
+
+- A close passed every gate and was then dropped by the API worker, the supervisor's drains and
+  `drain_and_cancel`. It is sent now, and a close sent during HALT is not cancelled by the next supervisor tick
+  while it still fits. Orders that were working before HALT are cancelled as before.
+- An AMEND was judged by the side it declared. The order it reprices decides now, also under STORM, reduce-only
+  and broker back-pressure. HALT reprices nothing.
+- A strategy could send an order under another strategy's name. The runner refuses it (`FOREIGN_STRATEGY_ID`).
+- A kernel order's id fell in the range of the platform's exits, so the kill switch and the operator's flatten did
+  not cancel it. The range ends at 2**31 now, and each kernel build starts above the ids of the one before.
+
+A NEW the kernel queued before HALT is dropped, as the kernel sends nothing during HALT. A dropped NEW releases
+its strategy's pending slot on every route. No broker was involved.

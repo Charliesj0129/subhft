@@ -502,11 +502,12 @@ async def test_new_order_still_rejected_by_rate_limiter(tmp_path):
 
 @pytest.mark.asyncio
 async def test_api_worker_skips_new_orders_during_halt(tmp_path):
-    """_api_worker must skip NEW orders when StormGuard is HALT (I-4 fix)."""
+    """_api_worker must skip NEW orders that close nothing when StormGuard is HALT (I-4 fix)."""
     adapter = _make_adapter(tmp_path)
     adapter.running = True
 
     mock_sg = MagicMock()
+    mock_sg._intent_reduces_position.return_value = False
     mock_sg.state = StormGuardState.HALT
     adapter._storm_guard = mock_sg
 

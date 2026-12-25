@@ -99,7 +99,7 @@ def numeric_literals(expr: str) -> list[tuple[int, int, float]]:
     found: list[tuple[int, int, float]] = []
     resume = 0
     for index in selector_free_indices(expr):
-        starts_number = expr[index].isdigit() or expr[index] == "."
+        starts_number = expr[index].isdecimal() or expr[index] == "."
         previous_is_name = index > 0 and expr[index - 1] in NO_NUMBER_BEFORE
         if index < resume or not starts_number or previous_is_name:
             continue

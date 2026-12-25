@@ -101,7 +101,7 @@ def cause_dir() -> Path:
 def healthy_ticks_from_env() -> int:
     """``HFT_HALT_AUTO_RELEASE_HEALTHY_TICKS``; anything but a positive integer is the default."""
     raw = os.getenv(HEALTHY_TICKS_ENV, "").strip()
-    return int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else DEFAULT_HEALTHY_TICKS
+    return int(raw) if raw.isascii() and raw.isdecimal() and int(raw) > 0 else DEFAULT_HEALTHY_TICKS
 
 
 def policy_of(cause: str) -> str:

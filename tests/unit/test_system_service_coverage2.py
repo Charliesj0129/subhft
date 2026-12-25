@@ -683,13 +683,8 @@ class TestSuperviseHaltRiskQueueDrain:
         sys_obj.storm_guard.state = StormGuardState.HALT
 
         # Put a CANCEL intent and a NEW intent
-        cancel_intent = MagicMock()
-        cancel_intent.intent_type = IntentType.CANCEL
-        cancel_intent.strategy_id = "strat1"
-
-        new_intent = MagicMock()
-        new_intent.intent_type = IntentType.NEW
-        new_intent.strategy_id = "strat2"
+        cancel_intent = SimpleNamespace(intent_type=IntentType.CANCEL, strategy_id="strat1")
+        new_intent = SimpleNamespace(intent_type=IntentType.NEW, strategy_id="strat2")
 
         await sys_obj.risk_queue.put(cancel_intent)
         await sys_obj.risk_queue.put(new_intent)
@@ -819,8 +814,8 @@ class TestSuperviseHaltIntentChannelDrain:
 
         # Set up intent_channel with function-based mocks (not side_effect iterators)
         ic = MagicMock()
-        cancel_envelope = MagicMock()
-        new_envelope = MagicMock()
+        cancel_envelope = MagicMock(intent=SimpleNamespace(intent_type=IntentType.CANCEL))
+        new_envelope = MagicMock(intent=SimpleNamespace(intent_type=IntentType.NEW))
 
         _drain_calls = 0
 

@@ -17,6 +17,7 @@ from hft_platform.contracts.strategy import (
     typed_intent_side,
     typed_intent_strategy_id,
     typed_intent_symbol,
+    typed_intent_type,
 )
 from hft_platform.core import timebase
 from hft_platform.core.pricing import PriceCodec
@@ -1773,6 +1774,15 @@ class HFTSystem:
         # latch, restart.
         self.storm_guard.set_kill_switch_hold(True)
 
+    def _leaves_during_halt(self, item: object) -> bool:
+        """Whether the HALT drains keep a queued intent, envelope or command: a cancel or an order that only closes."""
+        intent = getattr(item, "intent", None)
+        if intent is None:
+            intent = getattr(item, "payload", item)
+        if typed_intent_type(intent) in (IntentType.CANCEL, IntentType.FORCE_FLAT):
+            return True
+        return self.order_adapter.leaves_during_halt(intent) is True
+
     def _release_halt_drained(self, item: object, reason: str = "HALT_DRAINED") -> None:
         """Tell the owning strategy that a drained intent/command was dropped.
 
@@ -3207,10 +3217,7 @@ class HFTSystem:
                     try:
                         item = self.risk_queue.get_nowait()
                         self.risk_queue.task_done()
-                        _itype = getattr(item, "intent_type", None)
-                        # Preserve: CANCEL/FORCE_FLAT (always safe)
-                        _is_safety = _itype in (IntentType.CANCEL, IntentType.FORCE_FLAT)
-                        if _is_safety:
+                        if self._leaves_during_halt(item):
                             _requeue.append(item)
                         else:
                             risk_drained += 1
@@ -3240,9 +3247,7 @@ class HFTSystem:
                     _ic_requeue: list = []
                     _all_envelopes = self.intent_channel.drain_nowait()
                     for envelope in _all_envelopes:
-                        _itype = self.intent_channel.envelope_intent_type(envelope)
-                        _is_safety = _itype in (IntentType.CANCEL, IntentType.FORCE_FLAT)
-                        if _is_safety:
+                        if self._leaves_during_halt(envelope):
                             _ic_requeue.append(envelope)
                         else:
                             _ic_drained += 1
@@ -3268,10 +3273,7 @@ class HFTSystem:
                     try:
                         cmd = self.order_queue.get_nowait()
                         self.order_queue.task_done()
-                        _intent = getattr(cmd, "intent", None)
-                        _itype = getattr(_intent, "intent_type", None) if _intent else None
-                        _is_safety = _itype in (IntentType.CANCEL, IntentType.FORCE_FLAT)
-                        if _is_safety:
+                        if self._leaves_during_halt(cmd):
                             _cmd_requeue.append(cmd)
                         else:
                             drained_count += 1
@@ -3306,7 +3308,7 @@ class HFTSystem:
                 self._set_service_running(self.order_adapter, False)
                 # H6: Cancel in-flight orders already dispatched to broker
                 try:
-                    _drain_task = asyncio.create_task(self.order_adapter.drain_and_cancel())
+                    _drain_task = asyncio.create_task(self.order_adapter.drain_and_cancel(keep_halt_closes=True))
                     _bg = getattr(self.order_adapter, "_background_tasks", None)
                     if _bg is not None:
                         _bg.add(_drain_task)

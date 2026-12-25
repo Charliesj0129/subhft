@@ -6,7 +6,7 @@ import asyncio
 import os
 import time
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import structlog
@@ -349,6 +349,7 @@ async def test_drain_reports_a_safety_command_that_cannot_be_dispatched(adapter)
 
     adapter.execute = execute
     adapter._dispatch_to_api = dispatch
+    adapter._handle_dispatch_exception = AsyncMock()
     await adapter.order_queue.put(_command(1, IntentType.CANCEL))
     await adapter._api_queue.put(_command(2, IntentType.CANCEL))
 

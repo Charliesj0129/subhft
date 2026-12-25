@@ -140,7 +140,7 @@ def busy_pids(target: Path, proc: Path = Path("/proc")) -> list[int]:
     prefix = str(target) + os.sep
     out = []
     for entry in proc.iterdir() if proc.is_dir() else []:
-        if not entry.name.isdigit():
+        if not entry.name.isdecimal():
             continue
         links = [entry / "cwd"]
         try:

@@ -14,11 +14,14 @@ for candidate in (SRC, ROOT):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-from tests import fast_yaml, named_files, numba_cache_switch
+from tests import fast_yaml, named_files, numba_cache_switch, run_guards
 
 fast_yaml.install()
 numba_cache_switch.install()
 pytest_configure = named_files.pytest_configure
+pytest_collection_modifyitems = run_guards.shuffle_items
+pytest_sessionstart = run_guards.remember_state_files
+pytest_sessionfinish = run_guards.report_leaked_state_files
 pytest_ignore_collect = named_files.pytest_ignore_collect
 
 # ---------------------------------------------------------------------------
@@ -249,6 +252,7 @@ def _isolate_execution_state_paths(tmp_path, monkeypatch):
     # The durable stops: a latch left in the checkout would halt every later
     # test that runs a supervise tick or a boot.
     monkeypatch.setenv("HFT_KILL_SWITCH_PATH", str(base / "kill_switch"))
+    monkeypatch.setenv("HFT_FILL_DLQ_PERSIST_PATH", str(base / "fill_dlq.jsonl"))
     monkeypatch.setenv("HFT_MANUAL_LATCH_DIR", str(base / "manual_latches"))
     monkeypatch.setenv("HFT_HALT_CAUSE_DIR", str(base / "halt_causes"))
     monkeypatch.setenv("HFT_DAILY_LOSS_STATE_PATH", str(base / "daily_loss_state.json"))

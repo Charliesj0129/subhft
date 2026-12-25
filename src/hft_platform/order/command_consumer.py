@@ -56,6 +56,7 @@ import numpy as np
 import structlog
 from numba import njit
 
+from hft_platform.contracts.constants import KERNEL_IDEMPOTENCY_KEY_PREFIX
 from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, OrderIntent, Side, StormGuardState
 from hft_platform.hotpath._intrinsics import cpu_relax, load_acquire, rdtsc, read_tsc
 from hft_platform.hotpath.dispatch_control import DC_WIDTH, dispatch_control_allows
@@ -112,7 +113,7 @@ FEEDBACK_BACKLOG_MAX = 4096
 CALIBRATION_NS = 2_000_000
 NS_PER_S = 1_000_000_000
 STOP_TIMEOUT_NS = 5 * NS_PER_S
-HP_KEY_PREFIX = "hp-"
+HP_KEY_PREFIX = KERNEL_IDEMPOTENCY_KEY_PREFIX
 
 
 @njit(cache=True, nogil=True, inline="always")

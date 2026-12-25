@@ -56,7 +56,11 @@ from dataclasses import dataclass
 
 from structlog import get_logger
 
-from hft_platform.contracts.constants import LOSS_EXIT_REASON_PREFIX, PLATFORM_EXIT_INTENT_ID_BASE
+from hft_platform.contracts.constants import (
+    LOSS_EXIT_REASON_PREFIX,
+    PLATFORM_EXIT_INTENT_ID_BASE,
+    is_platform_exit_intent_id,
+)
 from hft_platform.contracts.strategy import TIF, IntentType, OrderIntent, Side
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.risk.expiry import DEFAULT_EXPIRY_CUTOFF_MINUTE, expiry_window_ns
@@ -87,7 +91,7 @@ UNPRICED_LOG_INTERVAL_NS = 60 * 1_000_000_000
 def is_platform_exit(order_key: str) -> bool:
     """Whether an order key (``strategy_id:intent_id``) names one of these exits."""
     _, _, tail = order_key.rpartition(":")
-    return tail.isdigit() and int(tail) >= INTENT_ID_BASE
+    return tail.isdecimal() and is_platform_exit_intent_id(int(tail))
 
 
 @dataclass(slots=True, frozen=True)

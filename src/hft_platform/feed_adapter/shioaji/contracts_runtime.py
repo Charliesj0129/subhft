@@ -749,7 +749,7 @@ class ContractsRuntime:
             # Direct product-group lookup for month codes (e.g. TMFE6 → Futures.TMF.TMFE6)
             # Shioaji organises contracts under product groups; top-level iteration
             # may miss them if the container isn't dict-like at the root.
-            if len(raw_code) >= 5 and raw_code[-1].isdigit() and raw_code[-2].isalpha():
+            if len(raw_code) >= 5 and raw_code[-1].isdecimal() and raw_code[-2].isalpha():
                 root = raw_code[:-2]
                 root_group = contract_member(self._client.api.Contracts.Futures, root)
                 if root_group is not None:
@@ -805,7 +805,7 @@ class ContractsRuntime:
                 "K": "11",
                 "L": "12",
             }
-            if year_digit.isdigit() and month_code in month_map:
+            if year_digit.isdecimal() and month_code in month_map:
                 root = code[:-2]
                 year = self._resolve_year_from_digit(int(year_digit))
                 alt = f"{root}{year}{month_map[month_code]}"

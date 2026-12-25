@@ -116,6 +116,11 @@ ci = true
 via = "harness-check"
 tests = ["tests/unit/test_suppressions_and_commit_msg.py"]
 
+[gate.bandit]
+script = "scripts/check_bandit_scripts.py"
+ci = true
+tests = ["tests/unit/test_check_bandit_scripts.py"]
+
 [gate.comment-ratchet-check]
 script = "scripts/check_comment_ratchet.py"
 ci = true

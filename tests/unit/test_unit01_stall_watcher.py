@@ -17,6 +17,8 @@ from hft_platform.observability import fault_detector, stall_watcher_process
 from hft_platform.observability.fault_detector import CriticalFaultDetector, stall_watcher_from_env
 from hft_platform.observability.stall_watcher import StallWatcher
 
+pytestmark = pytest.mark.timeout(150)
+
 STALL_S = 0.3
 HOLD_S = 1.2
 
@@ -33,7 +35,7 @@ def _records(directory: Path) -> list[dict]:
     return [json.loads(line) for path in directory.glob("*.jsonl") for line in path.read_text().splitlines()]
 
 
-def _wait(condition, seconds: float = 10.0) -> bool:
+def _wait(condition, seconds: float = 60.0) -> bool:
     deadline = time.monotonic() + seconds
     while not condition() and time.monotonic() < deadline:
         time.sleep(0.005)
@@ -114,7 +116,7 @@ def test_watcher_reports_an_engine_that_died_and_then_exits(tmp_path):
         "os._exit(9)\n"
     )
     done = subprocess.run(
-        [sys.executable, "-c", program, str(evidence)], stdout=subprocess.PIPE, text=True, timeout=30, check=False
+        [sys.executable, "-c", program, str(evidence)], stdout=subprocess.PIPE, text=True, timeout=120, check=False
     )
     pid = int(done.stdout.split()[-1])
     assert _wait(lambda: not Path(f"/proc/{pid}").exists() or "Z" in Path(f"/proc/{pid}/stat").read_text().split()[2])

@@ -67,7 +67,7 @@ logger = get_logger("config.symbols.expansion")
 
 
 def _default_exchange_for_code(code: str) -> str:
-    if code.isdigit():
+    if code.isdecimal():
         return "TSE"
     return "FUT"
 

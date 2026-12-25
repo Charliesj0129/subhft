@@ -162,18 +162,21 @@ def _stamp_intent_session_phase(intent: Any, phase: Any) -> None:
         pass
 
 
-def _claims_platform_exit(intent: Any) -> bool:
-    """Whether a strategy's intent carries any mark of the platform's own exits.
+def _identity_refusal(strategy_id_of_sender: str, intent: Any) -> str:
+    """Why a strategy may not send this intent under the name it carries; empty when it may.
 
-    Those close the account's net, other strategies' lots included, so only the platform may send them.
+    The platform's own exits close the account's net, and another strategy's name spends that strategy's
+    lots and limits, so a strategy sends only as itself.
     """
     intent_id, strategy_id, _symbol, _side = _typed_intent_identity(intent)
     reason = intent[12] if isinstance(intent, tuple) and len(intent) > 12 else getattr(intent, "reason", "")
-    return (
+    if (
         strategy_id == FLATTENER_STRATEGY_ID
         or str(reason).startswith(LOSS_EXIT_REASON_PREFIX)
         or (str(intent_id).isdecimal() and int(intent_id) >= PLATFORM_EXIT_INTENT_ID_BASE)
-    )
+    ):
+        return "PLATFORM_EXIT_IDENTITY"
+    return "" if strategy_id == strategy_id_of_sender else "FOREIGN_STRATEGY_ID"
 
 
 class StrategyRunner:
@@ -359,7 +362,7 @@ class StrategyRunner:
 
         # Circuit breaker: 3-state FSM (normal → degraded → halted) per strategy
         _threshold_env = os.getenv("HFT_STRATEGY_CIRCUIT_THRESHOLD", "10")
-        self._circuit_threshold: int = int(_threshold_env) if _threshold_env.isdigit() else 10
+        self._circuit_threshold: int = int(_threshold_env) if _threshold_env.isdecimal() else 10
         self._circuit_recovery_threshold: int = max(1, self._circuit_threshold // 2)
         _cooldown_s = float(os.getenv("HFT_STRATEGY_CIRCUIT_COOLDOWN_S", "60"))
         self._circuit_cooldown_ns: int = max(1_000_000_000, int(_cooldown_s * 1_000_000_000))
@@ -377,7 +380,7 @@ class StrategyRunner:
         _timeout_ms = float(os.getenv("HFT_STRATEGY_TIMEOUT_MS", "50"))
         self._timeout_ns: int = int(_timeout_ms * 1_000_000)
         _strikes = os.getenv("HFT_STRATEGY_TIMEOUT_STRIKES", "3")
-        self._timeout_strikes_limit: int = int(_strikes) if _strikes.isdigit() else 3
+        self._timeout_strikes_limit: int = int(_strikes) if _strikes.isdecimal() else 3
         _recover_s = float(os.getenv("HFT_STRATEGY_TIMEOUT_RECOVER_S", "60"))
         self._timeout_recover_ns: int = int(_recover_s * 1_000_000_000)
         self._timeout_consecutive: dict[str, int] = {}
@@ -581,10 +584,11 @@ class StrategyRunner:
         if hotpath is not None:
             hotpath.on_risk_feedback(feedback)
 
-    def _refuse_platform_exit_claim(self, strategy: Any, intent: Any) -> None:
+    def _refuse_identity(self, strategy: Any, intent: Any, reason: str) -> None:
         intent_id, claimed, symbol, side = _typed_intent_identity(intent)
         logger.error(
-            "strategy_intent_claims_platform_exit",
+            "strategy_intent_identity_refused",
+            reason=reason,
             strategy_id=strategy.strategy_id,
             claimed_strategy_id=claimed,
             intent_id=intent_id,
@@ -594,7 +598,7 @@ class StrategyRunner:
             intent_id=intent_id,
             strategy_id=strategy.strategy_id,
             symbol=symbol,
-            reason_code="PLATFORM_EXIT_IDENTITY",
+            reason_code=reason,
             timestamp_ns=timebase.now_ns(),
             side=_feedback_side(side),
             was_approved=False,
@@ -602,7 +606,7 @@ class StrategyRunner:
         try:
             self._deliver_risk_feedback((strategy,), refusal)
         except Exception:
-            logger.exception("platform_exit_claim_feedback_failed", strategy_id=strategy.strategy_id)
+            logger.exception("identity_refusal_feedback_failed", strategy_id=strategy.strategy_id)
 
     async def _run_rejection_consumer(self) -> None:
         """Consume RiskFeedback from rejection queue and dispatch to strategies."""
@@ -1551,8 +1555,9 @@ class StrategyRunner:
                 _d7_submitted = 0
                 _d7_dropped = 0
                 for intent in intents:
-                    if _claims_platform_exit(intent):
-                        self._refuse_platform_exit_claim(strategy, intent)
+                    identity_refusal = _identity_refusal(strategy.strategy_id, intent)
+                    if identity_refusal:
+                        self._refuse_identity(strategy, intent, identity_refusal)
                         continue
                     # Populate decision prices from LOB L1 data
                     if self._lob_l1_source is not None:
@@ -1772,8 +1777,9 @@ class StrategyRunner:
                 continue
 
             for intent in intents:
-                if _claims_platform_exit(intent):
-                    self._refuse_platform_exit_claim(strategy, intent)
+                identity_refusal = _identity_refusal(strategy.strategy_id, intent)
+                if identity_refusal:
+                    self._refuse_identity(strategy, intent, identity_refusal)
                     continue
                 # Tag decision_price for TCA (mirror process_event:1444-1465).
                 if self._lob_l1_source is not None and isinstance(intent, OrderIntent):

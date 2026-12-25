@@ -319,6 +319,7 @@ files = [
     "tests/unit/test_order_circuit_breaker_coverage.py",
     "tests/unit/test_order_coverage_gaps.py",
     "tests/unit/test_order_drain.py",
+    "tests/unit/test_order_exit_invariants.py",
     "tests/unit/test_order_gateway_missing_product_type.py",
     "tests/unit/test_order_id_map_helper.py",
     "tests/unit/test_order_id_map_threading_lock.py",

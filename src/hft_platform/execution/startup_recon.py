@@ -489,7 +489,7 @@ class StartupPositionVerifier:
         from datetime import datetime as _dt
         from zoneinfo import ZoneInfo
 
-        if not ckpt_td or len(ckpt_td) != 8 or not ckpt_td.isdigit():
+        if not ckpt_td or len(ckpt_td) != 8 or not ckpt_td.isdecimal():
             return False
         if ckpt_td == current_td:
             return True

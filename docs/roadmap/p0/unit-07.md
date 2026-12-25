@@ -366,7 +366,12 @@ Latency on a shared WSL2 host, pinned to one CPU, 1,000,000 samples per run, thr
 | `risk_decide_new` (same timing loop, normal state) | 121-138 ns | 134-155 ns | 126-235 ns | 143-208 ns |
 
 `risk_check_new` is unchanged code, so its row shows the noise of the host. Two of its three runs after the
-change missed the 5,000 ns P99.99 ceiling (12,025 and 8,541 ns) and exited 1. `risk_decide_new`, the
+change missed the 5,000 ns P99.99 ceiling (12,025 and 8,541 ns) and exited 1. Measured again on 2026-12-26:
+ten pinned runs gave 8,076-10,876 ns, and eleven later ones on a quieter host 254-3,639 ns, from the same code.
+The host interrupts any code for more than 5 us about 1,000 times a second (kernel loop 800-1,100, the same loop
+without the kernel 1,000-2,400). The kernel loop lasts about 0.09 s, so about 100 of its million samples are hit, and
+P99.99 is the 100th slowest: it flips between runs. P99.99 cannot be judged on this host. The script now measures
+that control itself and exits 2 (inconclusive) when only the tail misses and the host interrupts both alike. `risk_decide_new`, the
 production decision, is about 14 ns slower at P50, almost all of it from the HALT / reduce-only test.
 
 Limits: reduce-only reaches the kernel on the next publish cycle (10 ms); until then only the Python
