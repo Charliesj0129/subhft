@@ -276,8 +276,8 @@ def test_the_allocator_writes_its_heartbeat_from_a_background_thread(state_path,
     real = order_token.touch_heartbeat
 
     def spy(epoch_path: str) -> None:
-        real(epoch_path)
         writers.append(threading.get_ident())
+        real(epoch_path)
         if len(writers) >= 2:
             written.set()
 
