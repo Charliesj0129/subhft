@@ -380,9 +380,7 @@ class StormGuard:
         self._kill_switch_hold: bool = False
         self._manual_latch_hold: bool = False
         self._boot_recovery_hold: bool = False
-        # Who currently says the platform's positions and the broker's disagree.
         self._position_conflict_sources: frozenset[str] = frozenset()
-        # Why this HALT may not end yet; attached by HFTSystem at boot.
         self._halt_causes: HaltCauses | None = None
         # P0-I4: engine loop reference; bound by HFTSystem.run() via ``bind_loop``.
         # When ``None``, ``_fire_halt_callback`` falls back to a best-effort
@@ -895,8 +893,6 @@ class StormGuard:
                     )
                     current_state = self.state
                     return current_state
-                # An open cause: this fault has not ended on its own terms yet
-                # (risk/halt_causes.py), whatever the market looks like.
                 if self.state == StormGuardState.HALT and self._halt_causes is not None and self._halt_causes.is_open():
                     self._de_escalate_count = 0
                     logger.debug("stormguard_deescalation_blocked_open_cause", target_state=new_state.name)
@@ -1419,7 +1415,6 @@ class StormGuard:
             self._halt_reason = reason
             causes = self._halt_causes
             if causes is not None and opens_cause:
-                # Under the lock, so no update() can leave HALT before the cause is open.
                 causes.note(reason)
             # H1: notify in-flight dispatches of the transition.
             for ticket in self._inflight_dispatch_tickets.values():
@@ -2057,7 +2052,6 @@ class StormGuard:
         """
         with self._state_lock:
             self._boot_recovery_hold = True
-        # No cause of its own: every boot runs the recovery again, hold included.
         self._enter_halt(reason, opens_cause=False)
         logger.warning("stormguard_boot_recovery_hold_engaged", reason=reason)
 

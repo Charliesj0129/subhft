@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from defusedxml import ElementTree as SafeET
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "check_coverage_domains.py"
@@ -138,6 +139,7 @@ CRITICAL_FILES = (
     "risk/admission_journal.py",
     "risk/kill_switch.py",
     "risk/manual_latches.py",
+    "risk/halt_causes.py",
     "risk/latch_record.py",
     "ops/release_audit.py",
     "gateway/dedup_snapshot.py",
@@ -153,7 +155,7 @@ CRITICAL_FILES = (
 def _full_report(path, rates, prefix=""):
     import xml.etree.ElementTree as ET
 
-    tree = ET.parse(_coverage_xml(path, rates))
+    tree = SafeET.parse(_coverage_xml(path, rates))
     for filename in CRITICAL_FILES:
         domain = prefix + filename.split("/")[0]
         package = tree.find(f"./packages/package[@name='{domain}']")
@@ -176,13 +178,11 @@ def _full_report(path, rates, prefix=""):
 @pytest.mark.parametrize("filename", CRITICAL_FILES)
 @pytest.mark.parametrize("fault", ["missing", "line", "branch", "no_instrumentation"])
 def test_critical_file_cannot_hide_behind_domain_averages(tmp_path, filename, fault):
-    import xml.etree.ElementTree as ET
-
     gate = _load_module()
     path = _full_report(
         tmp_path / "coverage.xml", {**gate.PACKAGE_FLOORS, "core": 100, "ops": 100, "observability": 100}
     )
-    tree = ET.parse(path)
+    tree = SafeET.parse(path)
     module = tree.find(f".//class[@filename='{filename}']")
     line = module.find("./lines/line")
     if fault == "missing":

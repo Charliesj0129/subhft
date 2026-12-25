@@ -62,8 +62,12 @@ from structlog import get_logger
 
 from hft_platform.contracts.constants import MANUAL_STRATEGY_ID
 from hft_platform.contracts.execution import require_open_orders
-from hft_platform.execution.reconciliation import ReconciliationService, _extract_positions_error
-from hft_platform.risk import manual_latches
+from hft_platform.execution.reconciliation import (
+    ReconciliationService,
+    _extract_positions_error,
+    latch_position_conflict,
+    record_approved_adoption,
+)
 
 logger = get_logger("auto_recovery")
 
@@ -103,7 +107,6 @@ RESULTS = (
 _NON_COMPARABLE_ORDER_MODES = frozenset({"sim", "simulation", "paper"})
 _FALSE_WORDS = frozenset({"0", "false", "no", "off"})
 BOOT_HALT_REASON = "BOOT_RECOVERY: restart"
-#: Consecutive attempts that may find the books different before a person is asked.
 CONFLICT_ATTEMPTS = 3
 
 
@@ -507,11 +510,7 @@ class AutoRecoveryCoordinator:
             for p in entries
         ]
         try:
-            approved = await self._run_blocking(
-                lambda: manual_latches.record_adoption(
-                    manual_latches.RECONCILIATION_MISMATCH, local=local, broker=broker
-                )
-            )
+            approved = await self._run_blocking(lambda: record_approved_adoption(local, broker))
         except (OSError, RuntimeError) as exc:
             return f"adoption could not be audited: {exc!r}"
         if approved:
@@ -525,14 +524,7 @@ class AutoRecoveryCoordinator:
         ]
         if self._conflicts >= CONFLICT_ATTEMPTS:
             try:
-                await self._run_blocking(
-                    lambda: manual_latches.activate(
-                        manual_latches.RECONCILIATION_MISMATCH,
-                        f"RECOVERY_POSITION_CONFLICT: {[b['symbol'] for b in books][:3]}",
-                        actor="engine:auto_recovery",
-                        evidence={"positions": books, "local_lots": local},
-                    )
-                )
+                await self._run_blocking(lambda: latch_position_conflict(books, local))
             except (OSError, RuntimeError) as exc:
                 logger.error("auto_recovery_conflict_latch_failed", error=repr(exc))
         return f"platform and broker positions differ: {books}"

@@ -17,6 +17,7 @@ from hft_platform.risk.storm_guard import StormGuard
 from hft_platform.services.system import HFTSystem
 
 QUEUE = "order_queue_full_persistent"
+FOREIGN = '{"cause": "x", "reason": "r", "generation": "g", "timestamp_ns": 1, "last_ns": 1}'
 TICKS = 3
 
 
@@ -223,7 +224,7 @@ def test_a_daily_loss_ends_at_the_day_roll_and_not_by_confirmation(guard: StormG
     assert _tick(causes, rolled=True) == ["daily_loss"]
 
 
-@pytest.mark.parametrize("content", ["", "not json", "[]", '{"cause": "component_crash"}', '{"cause": "x"}'])
+@pytest.mark.parametrize("content", ["", "not json", "[]", '{"cause": "component_crash"}', FOREIGN])
 def test_a_damaged_record_halts_and_needs_a_person_whatever_its_name(guard: StormGuard, content: str) -> None:
     directory = halt_causes.cause_dir()
     directory.mkdir(parents=True)

@@ -135,9 +135,6 @@ class StartupPositionVerifier:
         #: ``checkpoint_identity()`` of the running engine, set by bootstrap.
         #: A checkpoint stamped with a different identity is not restored.
         self.identity: Dict[str, str] | None = None
-        #: Set by ``services/system.py`` when automatic restart recovery owns the boot: a
-        #: quantity the broker disputes is restored as the checkpoint has it, and the
-        #: coordinator holds HALT until the books agree or an operator decides.
         self.keep_local_on_mismatch: bool = False
 
         if blocking is not None:
@@ -325,7 +322,6 @@ class StartupPositionVerifier:
         ckpt_positions: Dict[str, Dict[str, Any]] = {}
         ckpt_valid = False
         ckpt_aggregates: tuple[int, int] | None = None
-        #: The checkpoint cannot be read, or an outdated one still records lots.
         ckpt_unproven = False
         self._ckpt_total_rpnl = None
 

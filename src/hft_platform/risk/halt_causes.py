@@ -8,7 +8,8 @@ process, and StormGuard cannot leave HALT while one is open.
 How a cause may end is decided by this module and never by the file:
 
 ``auto``
-    Named below. The cooldown since it was last triggered has passed and its
+    Named in ``_CAUSES`` below; adding one there is a decision for the platform's
+    owner. The cooldown since it was last triggered has passed and its
     probe then answered healthy on consecutive supervisor ticks. A cause without
     a probe, or whose probe raises, is never healthy. A restart starts over.
 ``day_roll``
@@ -65,11 +66,8 @@ MANUAL = "manual"
 
 DAILY_LOSS = "daily_loss"
 STORE_UNREADABLE = "store_unreadable"
-#: The probe that answers for every ``reconciled`` cause.
 POSITIONS_RECONCILED = "positions_reconciled"
 
-#: (start of the trigger_halt reason, cause, how it may end). Only a cause named here as
-#: ``auto`` can end without a person; adding one is a decision for the platform's owner.
 _CAUSES: tuple[tuple[str, str, str], ...] = (
     ("order_queue_full_persistent", "order_queue_full", AUTO),
     ("risk_queue_full_persistent", "risk_queue_full", AUTO),
@@ -337,7 +335,6 @@ class HaltCauses:
         for name, cause in causes:
             policy = effective_policy(name, cause)
             confirmed = confirmations.get(name)
-            # A trigger after the review is one the operator has not seen.
             reviewed = confirmed is not None and int(confirmed.get("timestamp_ns", 0)) >= cause.last_ns
             if policy == DAY_ROLL:
                 if day_rolled(cause.last_ns):

@@ -329,7 +329,6 @@ class HFTSystem:
     # Durable manual latches present at the last supervise tick (name -> reason).
     # Replaced, never mutated, so the class-level default is never shared state.
     _manual_latches_active: Mapping[str, str] = MappingProxyType({})
-    #: Token of the latch whose approved adoption this process already started.
     _adoption_started: str = ""
     # The daily-loss manual latch was written for the stop now latched.
     _daily_loss_latch_published: bool = False
@@ -417,7 +416,6 @@ class HFTSystem:
             self.storm_guard.trigger_halt(f"MANUAL_LATCH: {summary}")
             logger.critical("Manual latch present - HALT", latches=dict(latches))
         self.storm_guard.set_manual_latch_hold(bool(latches))
-        # "unreadable" stands for a latch directory nobody could read at boot.
         self.storm_guard.set_position_conflict(
             "latch", manual_latches.RECONCILIATION_MISMATCH in latches or "unreadable" in latches
         )
@@ -679,13 +677,10 @@ class HFTSystem:
         if kill:
             intents.extend(controller.cancel_intents(self._resting_orders(), now_ns, trigger=TRIGGER_KILL_SWITCH))
         elif operator_symbols or intents:
-            # A FORCE_FLAT leaves out what resting closes may still take, so those have
-            # to be cancelled or the next retry finds nothing left to send.
             closing = operator_symbols | {intent.symbol for intent in intents}
             resting = [o for o in self._resting_orders() if o[2] in closing]
             intents.extend(controller.cancel_intents(resting, now_ns))
         if getattr(getattr(self, "storm_guard", None), "position_conflict", False) is True:
-            # The books disagree: a close sized on either one may open a position.
             intents = [intent for intent in intents if intent.intent_type == IntentType.CANCEL]
         # With the gateway on, RiskEngine.run() is never started and nothing
         # reads risk_queue: the exits must enter where the gateway listens.
@@ -1266,8 +1261,6 @@ class HFTSystem:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("deferred_task_schedule_failed", error=str(exc))
 
-        # Every cause the last process was halted for is open again, before anything here
-        # can add one or dispatch: a restart is not evidence that a fault ended.
         self._attach_halt_causes()
 
         # Check for fills lost during startup race (before loop was assigned)

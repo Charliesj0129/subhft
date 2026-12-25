@@ -273,6 +273,7 @@ functions = [
     "StormGuard._transition",
     "StormGuard.trigger_storm",
     "StormGuard.trigger_halt",
+    "StormGuard._enter_halt",
     "StormGuard.validate",
     "StormGuard.broker_silence_ns",
     "StormGuard.backpressure_blocks",

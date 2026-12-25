@@ -113,6 +113,21 @@ _NON_COMPARABLE_ORDER_MODES = frozenset({"sim", "simulation", "paper"})
 _UNOWNED_STRATEGY_IDS = frozenset({"*", MANUAL_STRATEGY_ID, "UNKNOWN"})
 
 
+def record_approved_adoption(local: list[dict[str, Any]], broker: dict[str, int]) -> bool:
+    """Audit and use up a person's approval to load the broker's book; False without one. Blocking IO."""
+    return manual_latches.record_adoption(manual_latches.RECONCILIATION_MISMATCH, local=local, broker=broker)
+
+
+def latch_position_conflict(books: list[dict[str, Any]], local: list[dict[str, Any]]) -> None:
+    """Set the mismatch latch for a difference boot recovery found, with both books. Blocking IO."""
+    manual_latches.activate(
+        manual_latches.RECONCILIATION_MISMATCH,
+        f"RECOVERY_POSITION_CONFLICT: {[b['symbol'] for b in books][:3]}",
+        actor="engine:auto_recovery",
+        evidence={"positions": books, "local_lots": local},
+    )
+
+
 class ReconciliationService:
     def __init__(
         self,
@@ -217,12 +232,9 @@ class ReconciliationService:
         self._broker_zero_streak: int = 0
         self._consecutive_failures: int = 0
         self._halt_triggered: bool = False
-        #: A mismatch raised the HALT. Separate, because a HALT for an unreachable broker
-        #: must not stand in for the latch of a mismatch found once it answers.
         self._mismatch_halted: bool = False
         self._answered_mono_ns: int = 0
         self._not_comparable_only: bool = False
-        #: The latch this process still has to write; the hold stays until it is on disk.
         self._unwritten_latch: tuple[str, dict[str, Any]] | None = None
         self._confirmation_wait_logged: bool = False
         self._critical_drift_streak: int = 0
@@ -828,8 +840,6 @@ class ReconciliationService:
                 # 8. Check for critical discrepancies and trigger HALT if needed
                 critical = [d for d in discrepancies if d.is_critical]
                 if critical:
-                    # Not debounced, unlike the HALT: until the next sample says otherwise,
-                    # an order sized on either book may be on the wrong side of flat.
                     self.storm_guard.set_position_conflict("sample", True)
                     self._last_noncritical_drift_signature = {}
                     self._noncritical_drift_streak = 0
@@ -911,8 +921,6 @@ class ReconciliationService:
                 self._verified_mono_ns = 0
                 self._auto_correct_streak = 0
                 self._auto_correct_signature = ()
-                # The account cannot confirm paper positions, now or later. Everything it
-                # can say agrees, so an operator's confirmation is the evidence there is.
                 await self._count_toward_release(sampled_latch)
             else:
                 # Drift resolved -- stop asserting the reason so auto-recovery
@@ -942,8 +950,6 @@ class ReconciliationService:
                 self._auto_correct_signature = ()
                 self.storm_guard.set_position_conflict("sample", False)
                 if self._halt_triggered and self._unwritten_latch is None:
-                    # The latch on disk holds HALT from here, until an operator confirms
-                    # it. This hold ends only once that file is known to be written.
                     self.storm_guard.set_reconciliation_hold(False)
                     self._halt_triggered = self._mismatch_halted = False
                 await self._verified(sampled_latch)
@@ -1314,5 +1320,4 @@ class ReconciliationService:
             logger.error("reconciliation_latch_write_failed", error=str(exc))
             return
         self._unwritten_latch = None
-        # Ahead of the supervisor's next read of the latch directory.
         self.storm_guard.set_position_conflict("latch", True)

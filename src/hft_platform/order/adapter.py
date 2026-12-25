@@ -6117,8 +6117,6 @@ class OrderAdapter:
 
                 order_key = f"{intent.strategy_id}:{intent.intent_id}"
                 async with self._live_orders_lock:
-                    # Counted and registered with no await between: closes already sent can
-                    # still fill, and closing the whole net on top of them would cross flat.
                     close_qty = self._force_flat_qty(intent.symbol, close_side)
                     if self._position_conflict_refuses(intent):
                         close_qty = 0

@@ -338,11 +338,11 @@ reason = "In this branch the target is above the current state and at most STORM
 status = "equivalent"
 reason = "In this branch the target is below the current state, so from WARM it is never WARM."
 
-[mutant."storm-guard:StormGuard.trigger_halt:CONST_BOOL:2f701770a2"]
+[mutant."storm-guard:StormGuard._enter_halt:CONST_BOOL:2f701770a2"]
 status = "equivalent"
 reason = "The value is always overwritten by _transition before it is read."
 
-[mutant."storm-guard:StormGuard.trigger_halt:CMP_NEGATE:5136d9254a"]
+[mutant."storm-guard:StormGuard._enter_halt:CMP_NEGATE:5136d9254a"]
 status = "equivalent"
 reason = "It only stamps the STORM entry while going to HALT; that stamp is read only in STORM, and leaving HALT resets it."
 

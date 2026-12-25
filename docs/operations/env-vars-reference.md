@@ -299,6 +299,7 @@ Shadow deployment note:
 | `HFT_RECORDER_DATA_LOSS_BOOT_GRACE_S` | `60` | 開機後此秒數內暫不 latch `recorder_data_loss`（2026-06-18 boot-latch 事故：開機瞬態 DATA_LOSS 誤觸永久 reduce-only/HALT） | `0` = 停用（回到立即 latch）；真實 data loss 超過窗口仍會 latch |
 | `HFT_MANUAL_LATCH_DIR` | `.state/manual_latches` | 需人工解除的 latch（`daily_loss`、`reconciliation_mismatch`）各存成一個 JSON 檔，另有 `audit.jsonl`；見 `docs/runbooks/halt-recovery.md` | 必須指向重啟後仍保留的路徑，否則 latch 會隨容器消失 |
 | `HFT_HALT_CAUSE_DIR` | `.state/halt_causes` | 每個未解除的 HALT 原因各存成一個 JSON 檔，另有 `audit.jsonl`；重啟後全部恢復（`risk/halt_causes.py`） | 必須指向重啟後仍保留的路徑，否則 HALT 原因會隨容器消失 |
+| `HFT_STORMGUARD_HALT_COOLDOWN_S` | `60` | HALT 原因最後一次觸發後，開始計算健康檢查前（以及 HALT 降級前）的冷卻秒數 | 過短可能造成 flapping |
 | `HFT_HALT_AUTO_RELEASE_HEALTHY_TICKS` | `10` | 可自動解除的 HALT 原因在冷卻後需連續幾次健康檢查（約每秒一次）；非正整數用預設值 | 見 `docs/runbooks/halt-recovery.md` |
 | `HFT_AUTO_RECOVERY_ENABLED` | `1` | 未設定或 `1` = 啟用 HALT/order outcome 的自動恢復協調器（`execution/auto_recovery.py`，`HFT_ORDER_MODE=disabled` 時不啟動）；`0`/`false`/`no`/`off` = 回到舊的人工 latch | 見 `docs/runbooks/halt-recovery.md` |
 | `HFT_AUTO_RECOVERY_QUIESCENCE_MS` | `2000` | 自動恢復前要求的靜默窗口（ms），最小 `100`；格式錯或過小會記 `auto_recovery_config_invalid` 並用預設值 | 應高於實測 submit-ack P99（約 700 ms） |

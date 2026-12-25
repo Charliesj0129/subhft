@@ -113,6 +113,8 @@ def main(fixture_dir):
     latch_dir = Path(tempfile.mkdtemp(prefix="latch-"))
     env = {
         "HFT_KILL_SWITCH_PATH": str(latch_dir / "kill_switch"),
+        "HFT_HALT_CAUSE_DIR": str(latch_dir / "halt_causes"),
+        "HFT_PENDING_LEDGER": "off",
         "HFT_STARTUP_RECON_ENABLED": "1",
         "HFT_CHECKPOINT_ENABLED": "1",
         "HFT_PNL_EXPORTER_ENABLED": "0",
