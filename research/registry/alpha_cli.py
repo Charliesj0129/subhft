@@ -114,6 +114,7 @@ def cmd_alpha_search(args: argparse.Namespace) -> None:
         features=features,
         returns=returns,
         random_seed=int(args.seed),
+        workers=int(getattr(args, "workers", 1)),
     )
 
     if mode == "random":

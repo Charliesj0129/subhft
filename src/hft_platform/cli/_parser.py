@@ -464,6 +464,7 @@ def build_parser() -> argparse.ArgumentParser:
     alpha_search.add_argument("--population", type=int, default=40, help="Genetic search population")
     alpha_search.add_argument("--generations", type=int, default=10, help="Genetic search generations")
     alpha_search.add_argument("--seed", type=int, default=42, help="Random seed")
+    alpha_search.add_argument("--workers", type=int, default=1, help="Processes scoring expressions; same results")
     alpha_search.add_argument("--top", type=int, default=10, help="Top-N results in output")
     alpha_search.add_argument("--save-results", help="Optional path to persist result artifacts")
     alpha_search.add_argument("--out", help="Optional JSON output path")
