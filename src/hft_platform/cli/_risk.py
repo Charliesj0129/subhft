@@ -5,7 +5,7 @@ import sys
 
 from structlog import get_logger
 
-from hft_platform.risk import kill_switch, manual_latches
+from hft_platform.risk import halt_causes, kill_switch, manual_latches
 
 logger = get_logger(__name__)
 
@@ -60,6 +60,18 @@ def cmd_risk_status(args):
 
 
 def _print_latches() -> None:
+    _print_manual_latches()
+    causes = halt_causes.stored()
+    if not causes:
+        print("Halt causes: none")
+        return
+    print(f"Halt causes ({halt_causes.cause_dir()}):")
+    for name, cause in sorted(causes.items()):
+        policy = halt_causes.effective_policy(name, cause)
+        print(f"  {name}: {cause.reason}  ends={policy}  token={cause.token or '?'}")
+
+
+def _print_manual_latches() -> None:
     latches = manual_latches.active()
     if not latches:
         print("Manual latches: none")
@@ -72,6 +84,20 @@ def _print_latches() -> None:
 
 def cmd_risk_latches(args):
     _print_latches()
+
+
+def _confirm_cause(args) -> None:
+    """Confirm one halt cause; the running engine is what releases it."""
+    try:
+        confirmed = halt_causes.confirm(args.latch, token=args.token, reason=args.reason, actor=_actor())
+    except ValueError as exc:
+        print(f"Refused: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    if not confirmed:
+        print(f"No latch or halt cause {args.latch} found (hft risk latches)", file=sys.stderr)
+        raise SystemExit(1)
+    print(f"Halt cause {args.latch} CONFIRMED (audit: {halt_causes.cause_dir() / halt_causes.AUDIT_FILE})")
+    print("The engine releases it on its next supervise tick; any other open cause still holds HALT.")
 
 
 def _confirm_mismatch(args) -> None:
@@ -95,7 +121,10 @@ def _confirm_mismatch(args) -> None:
 
 
 def cmd_risk_rearm(args):
-    """Release or confirm one durable manual latch. The engine sees it on its next supervise tick."""
+    """Release or confirm one durable stop. The engine sees it on its next supervise tick."""
+    if args.latch not in manual_latches.LATCH_NAMES:
+        _confirm_cause(args)
+        return
     if args.latch == manual_latches.RECONCILIATION_MISMATCH:
         _confirm_mismatch(args)
         return

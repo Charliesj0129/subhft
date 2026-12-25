@@ -250,6 +250,7 @@ def _isolate_execution_state_paths(tmp_path, monkeypatch):
     # test that runs a supervise tick or a boot.
     monkeypatch.setenv("HFT_KILL_SWITCH_PATH", str(base / "kill_switch"))
     monkeypatch.setenv("HFT_MANUAL_LATCH_DIR", str(base / "manual_latches"))
+    monkeypatch.setenv("HFT_HALT_CAUSE_DIR", str(base / "halt_causes"))
     monkeypatch.setenv("HFT_DAILY_LOSS_STATE_PATH", str(base / "daily_loss_state.json"))
 
 

@@ -442,14 +442,12 @@ class TestRearmCli:
         assert manual_latches.active() == {}
         assert "RELEASED" in capsys.readouterr().out
 
-    def test_parser_accepts_only_known_latches(self) -> None:
+    def test_rearm_takes_a_name_and_requires_a_token(self) -> None:
         from hft_platform.cli._parser import build_parser
 
         parser = build_parser()
         args = parser.parse_args(["risk", "rearm", "reconciliation_mismatch", "--token", "t", "--reason", "x"])
         assert args.latch == "reconciliation_mismatch"
-        with pytest.raises(SystemExit):
-            parser.parse_args(["risk", "rearm", "crash_loop", "--token", "t", "--reason", "x"])
         with pytest.raises(SystemExit):
             parser.parse_args(["risk", "rearm", "daily_loss", "--reason", "no token"])
 

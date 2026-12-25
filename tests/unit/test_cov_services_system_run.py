@@ -72,6 +72,9 @@ class _Guard:
     def set_position_conflict(self, source: str, active: bool) -> None:
         return None
 
+    def attach_halt_causes(self, causes) -> None:
+        return None
+
     def update(self, **kwargs) -> None:
         return None
 

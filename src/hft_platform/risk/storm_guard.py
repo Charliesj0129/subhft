@@ -15,6 +15,7 @@ from hft_platform.contracts.strategy import IntentType, OrderIntent, Side, Storm
 from hft_platform.core import timebase
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.risk.drift_burst_detector import DriftBurstDetector
+from hft_platform.risk.halt_causes import HaltCauses
 
 logger = get_logger("risk.storm_guard")
 
@@ -248,6 +249,7 @@ class StormGuard:
         "_manual_latch_hold",
         "_boot_recovery_hold",
         "_position_conflict_sources",
+        "_halt_causes",
         # P0-I4: engine loop reference bound via ``bind_loop()`` by HFTSystem.run().
         # Used by ``_fire_halt_callback`` to dispatch coroutine halt callbacks from
         # non-asyncio threads (e.g. bootstrap lease-refresh daemon).
@@ -380,6 +382,8 @@ class StormGuard:
         self._boot_recovery_hold: bool = False
         # Who currently says the platform's positions and the broker's disagree.
         self._position_conflict_sources: frozenset[str] = frozenset()
+        # Why this HALT may not end yet; attached by HFTSystem at boot.
+        self._halt_causes: HaltCauses | None = None
         # P0-I4: engine loop reference; bound by HFTSystem.run() via ``bind_loop``.
         # When ``None``, ``_fire_halt_callback`` falls back to a best-effort
         # ``asyncio.get_running_loop()`` lookup (safe on the loop thread itself).
@@ -891,6 +895,13 @@ class StormGuard:
                     )
                     current_state = self.state
                     return current_state
+                # An open cause: this fault has not ended on its own terms yet
+                # (risk/halt_causes.py), whatever the market looks like.
+                if self.state == StormGuardState.HALT and self._halt_causes is not None and self._halt_causes.is_open():
+                    self._de_escalate_count = 0
+                    logger.debug("stormguard_deescalation_blocked_open_cause", target_state=new_state.name)
+                    current_state = self.state
+                    return current_state
                 if self.state == StormGuardState.HALT and self._boot_recovery_hold:
                     self._de_escalate_count = 0
                     logger.debug(
@@ -1390,7 +1401,13 @@ class StormGuard:
         ``_state_lock``. Callers blocked in ``await broker.place_order()`` will
         observe ``halted=True`` when they call ``end_dispatch`` and can emit a
         defensive cancel for the order that completed during the HALT window.
+
+        The reason opens a cause that holds HALT until it is released on its own terms
+        (``risk/halt_causes.py``).
         """
+        self._enter_halt(reason, opens_cause=True)
+
+    def _enter_halt(self, reason: str, *, opens_cause: bool) -> None:
         fire_callback = False
         with self._state_lock:
             now = time.monotonic()
@@ -1400,14 +1417,39 @@ class StormGuard:
             self._de_escalate_count = 0
             _, fire_callback = self._transition(StormGuardState.HALT, reason)
             self._halt_reason = reason
+            causes = self._halt_causes
+            if causes is not None and opens_cause:
+                # Under the lock, so no update() can leave HALT before the cause is open.
+                causes.note(reason)
             # H1: notify in-flight dispatches of the transition.
             for ticket in self._inflight_dispatch_tickets.values():
                 ticket["halted"] = True
 
         if fire_callback:
             self._fire_halt_callback()
+        if causes is not None:
+            causes.write_new()
 
         self._emit_pending_transition()
+
+    def attach_halt_causes(self, causes: HaltCauses) -> None:
+        """Hold HALT on the open causes in *causes*, those an earlier process left included.
+
+        Boot only. A HALT entered before this call is given its cause here.
+        """
+        restored = causes.restore()
+        with self._state_lock:
+            if self.state == StormGuardState.HALT and self._halt_reason:
+                causes.note(self._halt_reason)
+            self._halt_causes = causes
+        causes.write_new()
+        if restored:
+            self.trigger_halt(f"HALT_CAUSES_RESTORED: {', '.join(restored)}")
+
+    @property
+    def halt_causes(self) -> HaltCauses | None:
+        """The open causes HALT is held on, or None when none were attached (read-only)."""
+        return self._halt_causes
 
     def waive_recovery_cooldowns(self) -> None:
         """Operator reset: let the next clean ``update()`` de-escalate at once.
@@ -1913,6 +1955,8 @@ class StormGuard:
             )
             if held
         ]
+        if self._halt_causes is not None:
+            holds.extend(self._halt_causes.reasons())
         reason = self._halt_reason or self._target_state_reason
         if holds:
             return f"{reason} (held by {'+'.join(holds)})"
@@ -2013,7 +2057,8 @@ class StormGuard:
         """
         with self._state_lock:
             self._boot_recovery_hold = True
-        self.trigger_halt(reason)
+        # No cause of its own: every boot runs the recovery again, hold included.
+        self._enter_halt(reason, opens_cause=False)
         logger.warning("stormguard_boot_recovery_hold_engaged", reason=reason)
 
     def release_boot_recovery_hold(self) -> None:

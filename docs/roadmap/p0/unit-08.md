@@ -70,3 +70,15 @@ The probe now rejects three false successes reproduced with fault injection
 (all declined, missing reservation, failed send marker). No broker was involved.
 These checks leave both zero-defect targets open. They do not cover every
 cooldown, failure during a system crash, or every dispatch path.
+
+## HALT causes are durable and end one by one (2026-12-25)
+
+Every `trigger_halt` reason opens a cause on disk, except those whose own durable record already
+holds HALT. A restart restores all of them. Only the causes named in `risk/halt_causes.py` end
+without a person, after the cooldown and consecutive healthy checks; the generic cooldown alone no
+longer ends a HALT with an open cause. `tests/unit/test_halt_causes.py` covers restart, several
+causes, a new trigger during a release, damaged records and failed writes. Causes and policies are
+listed in the [HALT recovery runbook](../../runbooks/halt-recovery.md).
+
+No crash or power-loss campaign was run, so the persistence and release rows above keep their status.
+Halt-exempt strategies still pass a HALT outside a position conflict.

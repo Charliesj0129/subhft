@@ -172,9 +172,9 @@ the order path enabled recovers on its own
    boot-recovery hold (`engage_boot_recovery_halt`, reason
    `BOOT_RECOVERY: restart`). NEW is blocked; cancels and reduce-only orders
    pass.
-2. `StartupPositionVerifier.recover()` loads the checkpoint as before, but a
-   checkpoint/broker quantity mismatch is restored at the broker quantity
-   (`action: broker_truth`) instead of latching the kill switch. Its
+2. `StartupPositionVerifier.recover()` loads the checkpoint as before. On a
+   checkpoint/broker quantity mismatch it keeps the checkpoint quantity
+   (`action: kept_local_conflict`) and does not latch the kill switch. Its
    remaining refusals (account attribution, settlement unproven, broker
    unavailable) no longer latch either: the coordinator resolves them.
 3. After exec_router starts, the coordinator lists the broker's working orders
@@ -182,10 +182,12 @@ the order path enabled recovers on its own
    positions until two identical snapshots with no working order are at least
    `HFT_AUTO_RECOVERY_QUIESCENCE_MS` (default 2000 ms, above the measured
    submit-ack P99 of about 700 ms) apart.
-4. It seeds `PositionStore` from the broker positions: an agreeing symbol is
-   untouched; a disagreeing one is reloaded at the broker quantity, owned by the
-   single strategy that held it or else by `MANUAL`, with the `-1`
-   unknown-basis sentinel unless the lot kept its side and did not grow.
+4. It compares `PositionStore` with the broker positions. When they agree it
+   goes on. When they differ, nothing is replaced: the attempt ends
+   `position_conflict`, only cancels are sent, and after 3 such attempts in a row
+   (time for a late fill to arrive) the `reconciliation_mismatch` latch is set
+   with both books as evidence. The broker's quantities are loaded only after a
+   person approved it (Step 4, `--adopt-broker`).
 5. One more snapshot one window later must equal the last, the raw exec queue
    must be empty, no fill may have been applied meanwhile, and the store must
    equal the broker. Then strategies exposing `seed_local_pos` receive their
@@ -201,7 +203,7 @@ to `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS`, default 60000 ms). Watch:
 | `auto_recovery_state` | 0 not run, 1 recovering, 2 armed, 3 retrying after a failure |
 | `auto_recovery_boot_hold` | 1 while the boot hold blocks new orders |
 | `auto_recovery_consecutive_failures` | failed attempts since the last success |
-| `auto_recovery_attempts_total{result}` | `armed`, `mock_in_live`, `open_orders_unsupported`, `broker_query_failed`, `not_quiescent`, `exec_backlog`, `fill_during_seed`, `verify_mismatch`, `strategy_seed_failed`, `internal_error` |
+| `auto_recovery_attempts_total{result}` | `armed`, `mock_in_live`, `open_orders_unsupported`, `broker_query_failed`, `not_quiescent`, `exec_backlog`, `fill_during_seed`, `verify_mismatch`, `position_conflict`, `strategy_seed_failed`, `internal_error` |
 | `auto_recovery_cancels_total` | cancels issued for working orders found at restart |
 
 Two results never clear by retrying alone: `mock_in_live` (no SDK session
@@ -261,13 +263,16 @@ Unconfirmed against a live response: `orig_lots` is read as the lots held (`trad
 order rests, and recovery cancels working orders before it reads positions), and `convert_symbol` is the only
 product-to-contract mapping; a product it rejects keeps HALT.
 
-Since 2026-10-24 only the kill switch and the data-loss re-arm need a person.
-The two latches end on their own:
+The checkpoint can be up to 60 s old, so a crash shortly after a fill can also end
+in `position_conflict`. Late fills are the only difference the engine resolves on
+its own; it does not yet prove one from the broker's deal list.
+
+The two latches end like this:
 
 | Latch | Ends when | Log line |
 |---|---|---|
 | `daily_loss` | the first 05:00 Taipei roll after it was written, once the daily-loss validator has released its stop for the new day (it does so only on a complete valuation) | `daily_loss_latch_released_at_day_roll` |
-| `reconciliation_mismatch` | `HFT_RECON_LATCH_RELEASE_AFTER_CLEAN` (default 2) consecutive trusted reconciliations with no discrepancy | `reconciliation_latch_released` |
+| `reconciliation_mismatch` | a person confirmed it (Step 4) **and** `HFT_RECON_LATCH_RELEASE_AFTER_CLEAN` (default 2) consecutive trusted reconciliations found no discrepancy | `reconciliation_latch_released` |
 
 Both write the same audit line as an operator release, with actor
 `engine:day_roll` or `engine:reconciliation`.
@@ -298,9 +303,10 @@ these kill-switch orders off with the rest of the automatic exit.
 ### Step 4: Release a durable stop by hand
 
 ```bash
-hft risk status                      # kill switch + manual latches, each with its token
+hft risk status                      # kill switch, latches and halt causes, each with its token
 hft risk rearm daily_loss --token <token> --reason "<why it is safe>"
-hft risk rearm reconciliation_mismatch --token <token> --reason "<why it is safe>"
+hft risk rearm reconciliation_mismatch --token <token> --reason "<why it is safe>" [--adopt-broker]
+hft risk rearm <halt cause> --token <token> --reason "<why it is safe>"
 hft risk resume --token <token> --reason "<why it is safe>"   # operator kill switch
 ```
 
@@ -315,11 +321,37 @@ the directory on every supervise tick, so a release takes effect without a
 restart: HALT then de-escalates through the normal StormGuard cooldown. Watch
 `manual_latch_active{latch=...}` go to 0.
 
-The two latches end on their own (see Step 3); release one by hand only to
-end it early. `daily_loss` holds HALT until both the latch is gone and the
+For `reconciliation_mismatch`, `rearm` is a confirmation, not a release: the
+engine still waits for clean reconciliations. `--adopt-broker` also approves
+replacing the platform's positions with the broker's; compare both books first.
+Correcting the books does not resume trading by itself: any other open cause
+still holds HALT.
+
+`daily_loss` ends on its own (see Step 3). `daily_loss` holds HALT until both the latch is gone and the
 05:00 Taipei roll has cleared the day's stop; releasing it the same day does
 not resume trading. While it is present, `loss_exit` keeps closing open
 positions.
+
+#### Halt causes
+
+Every reason StormGuard is halted for is one file in `.state/halt_causes/`
+(`HFT_HALT_CAUSE_DIR`, `src/hft_platform/risk/halt_causes.py`), written before
+the HALT call returns. HALT lasts until the last one is released, each release is
+a line in `audit.jsonl` there, and a restart restores them all with the cooldown
+and the healthy checks starting over. `hft risk latches` prints how each ends:
+
+| `ends=` | Causes | Released when |
+|---|---|---|
+| `auto` | `order_queue_full`, `risk_queue_full`, `event_bus_overflow`, `raw_queue_drops`, `md_worker_crash`, `reconciliation_unavailable`, `component_crash` | `HFT_STORMGUARD_HALT_COOLDOWN_S` passed since the last trigger, then `HFT_HALT_AUTO_RELEASE_HEALTHY_TICKS` (default 10) consecutive supervisor ticks found the fault gone |
+| `day_roll` | `daily_loss` | the 05:00 roll, once the validator released its stop; `rearm` is refused |
+| `reconciled` | `fills_lost`, `fills_delayed` | a person confirmed **and** positions are reconciled |
+| `manual` | `recorder_data_loss`, `other_*` (crash loop, lost session lease, any reason not listed here), any damaged record | a person confirmed |
+
+A confirmation counts only for triggers before it; after a new trigger, confirm
+again. A feed gap or latency alone raises STORM, not HALT, so it has no cause here.
+`store_unreadable` means the directory cannot be listed: repair it, then
+restart; it has no token. Deleting files there by hand does not release a running
+engine and leaves no audit line.
 
 ### Step 5: Clear Manual Re-Arm Lock
 

@@ -3,7 +3,7 @@ import collections
 import gc
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import Any, Dict, Optional
 
@@ -29,7 +29,7 @@ from hft_platform.ops.flatten_gate import FlattenGate, FlattenStatus
 from hft_platform.ops.manual_rearm import ManualRearmGate
 from hft_platform.ops.platform_degrade import get_shared_platform_degrade_controller
 from hft_platform.order.broker_worker import DEFAULT_CLOSE_TIMEOUT_NS
-from hft_platform.risk import daily_loss_state, kill_switch, manual_latches
+from hft_platform.risk import daily_loss_state, halt_causes, kill_switch, manual_latches
 from hft_platform.risk.admission import MODE_ENFORCE, SharedAdmission, pending_ledger_mode
 from hft_platform.risk.admission_journal import AdmissionJournal
 from hft_platform.risk.expiry import DEFAULT_EXPIRY_CUTOFF_MINUTE
@@ -490,6 +490,75 @@ class HFTSystem:
         elif coordinator.escalate("POSITION_ADOPTION_APPROVED"):
             logger.warning("broker_position_adoption_started", actor=approved["actor"])
             self._adoption_started = approved["token"]
+
+    def _attach_halt_causes(self) -> None:
+        cooldown_s = os.getenv("HFT_STORMGUARD_HALT_COOLDOWN_S", "60")
+        causes = halt_causes.HaltCauses(cooldown_ns=int(float(cooldown_s) * 1_000_000_000))
+        self.storm_guard.attach_halt_causes(causes)
+        if causes.is_open():
+            logger.critical(
+                "halt_causes_restored_at_boot", causes=causes.reasons(), release="hft risk latches; hft risk rearm"
+            )
+
+    async def _sync_halt_causes(self) -> None:
+        """Supervise-tick half of ``risk/halt_causes.py``: make them durable, end those that may."""
+        causes = getattr(self.storm_guard, "halt_causes", None)
+        if not isinstance(causes, halt_causes.HaltCauses) or not causes.is_open():
+            return
+        try:
+            confirmations = await asyncio.to_thread(causes.sync)
+            for name, last_ns, reason, actor in causes.releasable(
+                self._halt_cause_probes(), confirmations, self._daily_loss_day_rolled
+            ):
+                await asyncio.to_thread(causes.release, name, last_ns, reason=reason, actor=actor)
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.error("halt_cause_sync_failed", error=repr(exc), consequence="HALT is held; retried next tick")
+
+    def _daily_loss_day_rolled(self, triggered_ns: int) -> bool:
+        """The stop of an earlier trading day, which the validator has released for this one."""
+        validator = self._daily_loss_validator()
+        if validator is None or validator.halt_triggered:
+            return False
+        return triggered_ns < int(validator.export_state()["boundary_ns"])
+
+    def _halt_cause_probes(self) -> dict[str, Callable[[], bool]]:
+        """For each cause that may end on its own, whether its fault is gone right now.
+
+        Every probe reads the counter or queue whose limit raised the HALT.
+        """
+
+        def roomy(queue: Any) -> bool:
+            limit = int(getattr(queue, "maxsize", 0) or 0)
+            return queue is not None and (limit <= 0 or queue.qsize() * 2 <= limit)
+
+        def intents_flow() -> bool:
+            queue = self.intent_channel if self.gateway_service is not None else self.risk_queue
+            return roomy(queue) and self.strategy_runner._queue_full_consecutive == 0
+
+        def shards_alive() -> bool:
+            shards = getattr(self.md_service, "_md_shards", None)
+            return shards is None or shards.healthy() is True
+
+        return {
+            "order_queue_full": lambda: roomy(self.order_queue),
+            "risk_queue_full": intents_flow,
+            "event_bus_overflow": lambda: self.bus._overflow_count == 0,
+            "raw_queue_drops": lambda: roomy(self.raw_queue) and self.md_service._raw_consecutive_drops == 0,
+            "md_worker_crash": shards_alive,
+            "reconciliation_unavailable": lambda: self.recon_service.answered_recently(),
+            "component_crash": self._supervised_services_run,
+            halt_causes.POSITIONS_RECONCILED: lambda: self.recon_service.positions_reconciled(),
+        }
+
+    def _supervised_services_run(self) -> bool:
+        """No supervised task is down, except the two HALT itself stops cleanly."""
+        for name, _component, _factory in self._iter_supervised_services():
+            task = self.tasks.get(name)
+            if task is None or not task.done():
+                continue
+            if name not in ("order", "exec_gateway") or task.cancelled() or task.exception() is not None:
+                return False
+        return True
 
     @staticmethod
     async def _latch_unproven_recovery(source: str, mismatches: Any) -> None:
@@ -1196,6 +1265,10 @@ class HFTSystem:
                 self._deferred_tasks.append(self.loop.create_task(coro))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("deferred_task_schedule_failed", error=str(exc))
+
+        # Every cause the last process was halted for is open again, before anything here
+        # can add one or dispatch: a restart is not evidence that a fault ended.
+        self._attach_halt_causes()
 
         # Check for fills lost during startup race (before loop was assigned)
         if self._exec_startup_overflow_lost:
@@ -2940,6 +3013,8 @@ class HFTSystem:
                 # gauge is rewritten every tick; a first write that failed would
                 # otherwise leave it at 0 while the hold is still set.
                 self.storm_guard.set_kill_switch_hold(True)
+
+            await self._sync_halt_causes()
 
             t_gateway = self.tasks.get("exec_gateway")
             # Check Health for all critical services

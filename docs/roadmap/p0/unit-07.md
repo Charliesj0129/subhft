@@ -148,7 +148,7 @@ independent enumeration of all fill quantities. This finite test does not
 establish the 100% production metric or cover concurrent state transitions.
 On 2026-12-13 the standalone `.venv/bin/python scripts/roadmap/unit_07_pending_probe.py`
 still exited 1. Calling `RiskEngine.evaluate` twice in isolation grants both
-orders. The boot-only pending ledger setting still defaults to `off`.
+orders. The boot-only pending ledger setting defaults to `enforce` since 2026-12-25.
 
 With `HFT_PENDING_LEDGER=enforce`, the gateway-off bootstrap regression
 `tests/unit/test_roadmap_07_default_assembly.py` now queues only the first
@@ -332,3 +332,15 @@ The recorded local passes apply only to this workload and CPU placement.
 The earlier concurrent runs missed both throughput and P99.99. These
 observations cannot isolate the cause of the difference or establish
 production service performance.
+
+## Closing orders share the account's lots (2026-12-25)
+
+`HFT_PENDING_LEDGER` now defaults to `enforce`. During HALT or reduce-only, a close may use at
+most the smaller of what the strategy and what the account still hold after the closes already
+working. The counter-example (strategy A +2, B -1, account +1, A sends two sells) is refused at the
+second sell. `tests/unit/test_halt_close_account_limit.py` covers it with partial fills, unconfirmed
+cancels, timeouts, reconnects, FORCE_FLAT and 250 random order histories.
+
+The production status of the rows above stays as it is: the compiled hotpath kernel does not have
+this limit, and nothing was measured against a broker. The journal of an earlier boot is not
+replayed; a restart relies on boot recovery cancelling working orders first.

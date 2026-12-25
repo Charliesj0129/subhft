@@ -191,6 +191,21 @@ async def test_recovery_asks_a_person_instead_of_replacing_the_local_lot(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_a_conflict_that_cannot_be_latched_still_blocks_and_does_not_arm(monkeypatch) -> None:
+    guard, store = StormGuard(), PositionStore()
+    store.load_recovery("ACC", SYMBOL, net_qty=1, avg_price_scaled=5, strategy_id="r47")
+    coordinator = _coordinator(FakeBroker(), store, guard, FakeTime())
+
+    def full(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(manual_latches, "activate", full)
+    for _ in range(CONFLICT_ATTEMPTS):
+        assert (await coordinator.run_attempt()).result == RESULT_POSITION_CONFLICT
+    assert guard.position_conflict and guard.boot_recovery_hold
+
+
+@pytest.mark.asyncio
 async def test_a_late_fill_that_settles_the_books_needs_no_person() -> None:
     guard, store = StormGuard(), PositionStore()
     coordinator = _coordinator(FakeBroker(positions={SYMBOL: 1}), store, guard, FakeTime())
@@ -286,3 +301,8 @@ async def test_graceful_reset_keeps_the_record_while_the_books_disagree(guard: S
     guard.set_position_conflict("latch", True)
     assert list(await system.graceful_reset()) == ["refused"]
     assert system.position_store._recovery_positions
+
+
+def test_an_absent_latch_cannot_be_confirmed() -> None:
+    name = manual_latches.RECONCILIATION_MISMATCH
+    assert manual_latches.confirm(name, token="x", reason="reviewed", actor="cli:op") is False

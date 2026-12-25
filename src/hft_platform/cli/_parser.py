@@ -6,7 +6,6 @@ import argparse
 import os
 
 from hft_platform.cli_args.research_pipeline import add_common_research_pipeline_args
-from hft_platform.risk import manual_latches
 
 from ._alpha import (
     cmd_alpha_ab_compare,
@@ -410,11 +409,11 @@ def build_parser() -> argparse.ArgumentParser:
     risk_status_cmd = risk_sub.add_parser("status", help="Check kill switch status")
     risk_status_cmd.set_defaults(func=cmd_risk_status)
 
-    risk_latches = risk_sub.add_parser("latches", help="List durable manual latches (daily loss, reconciliation)")
+    risk_latches = risk_sub.add_parser("latches", help="List durable latches and every open halt cause")
     risk_latches.set_defaults(func=cmd_risk_latches)
 
-    risk_rearm = risk_sub.add_parser("rearm", help="Release or confirm one durable manual latch (audited)")
-    risk_rearm.add_argument("latch", choices=sorted(manual_latches.LATCH_NAMES))
+    risk_rearm = risk_sub.add_parser("rearm", help="Release or confirm one durable latch or halt cause (audited)")
+    risk_rearm.add_argument("latch", help="A latch or halt cause named by `hft risk latches`")
     risk_rearm.add_argument("--token", required=True, help="Token printed by `hft risk latches`")
     risk_rearm.add_argument("--reason", required=True, help="Why it is safe to resume")
     risk_rearm.add_argument(

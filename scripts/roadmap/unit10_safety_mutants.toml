@@ -7,7 +7,7 @@ attrs = ["metrics", "_emit_trace", "_emit_reject_metric", "_audit_risk_decision"
 
 [not_mutated]
 strings = "String literals, f-strings and docstrings. Reason codes are checked by the tests that compare them, not by this inventory."
-pending_ledger = "risk/admission.py, risk/pending_exposure.py and the ledger journal: built only under HFT_PENDING_LEDGER=enforce, which is off by default."
+pending_ledger = "risk/admission.py, risk/pending_exposure.py and the ledger journal: on by default since 2026-12-25 and not yet mutated; test_halt_close_account_limit.py covers the account limit."
 hotpath_kernel = "hotpath/: a compiled mirror of the Python path, compared with it by the shadow checks."
 dispatch_body = "The rest of OrderAdapter._dispatch_to_api, the API worker and the router loops: broker I/O and bookkeeping around the refusals and dedup checks that are in scope."
 loss_exit = "risk/loss_exit.py and risk/halt_flattener.py: they close positions after a stop. The stop itself is in scope."

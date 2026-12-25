@@ -217,6 +217,11 @@ class ReconciliationService:
         self._broker_zero_streak: int = 0
         self._consecutive_failures: int = 0
         self._halt_triggered: bool = False
+        #: A mismatch raised the HALT. Separate, because a HALT for an unreachable broker
+        #: must not stand in for the latch of a mismatch found once it answers.
+        self._mismatch_halted: bool = False
+        self._answered_mono_ns: int = 0
+        self._not_comparable_only: bool = False
         #: The latch this process still has to write; the hold stays until it is on disk.
         self._unwritten_latch: tuple[str, dict[str, Any]] | None = None
         self._confirmation_wait_logged: bool = False
@@ -238,6 +243,26 @@ class ReconciliationService:
     def positions_verified_mono_ns(self) -> int:
         """``time.monotonic_ns()`` of the last sync that confirmed every position; 0 if the last one did not."""
         return self._verified_mono_ns
+
+    def _max_age_ns(self) -> int:
+        return int(max(15, 3 * self.check_interval_s) * 1_000_000_000)
+
+    def answered_recently(self) -> bool:
+        """The broker's positions were read and could be used within the last few intervals."""
+        return (
+            self._consecutive_failures == 0
+            and self._answered_mono_ns > 0
+            and time.monotonic_ns() - self._answered_mono_ns <= self._max_age_ns()
+        )
+
+    def positions_reconciled(self) -> bool:
+        """The last sync, a recent one, found no difference it could judge.
+
+        Under a paper order path the account cannot confirm local lots, so this says only
+        that it contradicts none of them.
+        """
+        verified = self._verified_mono_ns > 0 or self._not_comparable_only
+        return verified and self.answered_recently()
 
     def _not_verified(self) -> None:
         self._clean_sync_streak = 0
@@ -743,6 +768,8 @@ class ReconciliationService:
                         ),
                     )
             self._set_not_comparable(bool(_sim_unverifiable))
+            self._answered_mono_ns = time.monotonic_ns()
+            self._not_comparable_only = bool(_sim_unverifiable) and not discrepancies
 
             discrepancies_before_resolution = discrepancies
 
@@ -832,7 +859,7 @@ class ReconciliationService:
                         # direction; only CLEARING requires a trusted one.
                         self._drift_reduce_only = True
                         await self.platform_degrade_controller.enter_reduce_only_async(reason="reconciliation_drift")
-                    if self._halt_triggered:
+                    if self._mismatch_halted:
                         # Already in HALT — do not re-trigger (prevents
                         # resetting StormGuard's de-escalation counters).
                         logger.warning(
@@ -841,7 +868,7 @@ class ReconciliationService:
                             symbols=[d.symbol for d in critical],
                         )
                     elif self._critical_drift_streak >= self._critical_drift_debounce:
-                        self._halt_triggered = True
+                        self._halt_triggered = self._mismatch_halted = True
                         await self._trigger_halt(critical)
                     else:
                         logger.warning(
@@ -918,7 +945,7 @@ class ReconciliationService:
                     # The latch on disk holds HALT from here, until an operator confirms
                     # it. This hold ends only once that file is known to be written.
                     self.storm_guard.set_reconciliation_hold(False)
-                    self._halt_triggered = False
+                    self._halt_triggered = self._mismatch_halted = False
                 await self._verified(sampled_latch)
                 if sync_log_due:
                     logger.info(

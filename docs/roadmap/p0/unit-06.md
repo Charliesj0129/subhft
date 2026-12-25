@@ -65,3 +65,14 @@ compliance, phantom resolution, or zero position and cash drift. Acceptance
 requires authoritative snapshots aligned to the ledger cut, pre-open and
 post-close records, and reconciliation outcomes including unresolved items.
 No broker connection was made.
+
+## Books that disagree are kept, not replaced (2026-12-25)
+
+A broker/platform position difference no longer lets boot recovery load the broker's quantity.
+HALT holds, only cancels are sent, both books are written to the `reconciliation_mismatch` latch, and
+a person confirms before that latch can end; loading the broker's quantities needs a separate approval
+(`--adopt-broker`). See `tests/unit/test_position_conflict.py` and the
+[HALT recovery runbook](../../runbooks/halt-recovery.md).
+
+可證明差異自動修復成功率 stays open: only a late fill and a settled contract are resolved without a
+person. No repair from the broker's deal list exists.

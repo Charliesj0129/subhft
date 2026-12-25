@@ -307,7 +307,7 @@ strategy.handle_event() → List[OrderIntent]
 | Variable | Default | Controls |
 |----------|---------|---------|
 | `HFT_GATEWAY_ENABLED` | `0` | Route through 7-step gateway |
-| `HFT_PENDING_LEDGER` | `off` | Boot-only; `enforce` binds `SharedAdmission` (pending-exposure reservation before queueing, gateway `ExposureStore` age release disabled, startup refused with more than one configured trading account) |
+| `HFT_PENDING_LEDGER` | `enforce` | Boot-only; `enforce` binds `SharedAdmission` (pending-exposure reservation before queueing, gateway `ExposureStore` age release disabled, startup refused with more than one configured trading account) |
 | `HFT_STRATEGY_TIMEOUT_MS` | `50` | Max handler execution time |
 | `HFT_MAX_INTENTS_PER_EVENT` | `20` | Intent flood cap |
 | `HFT_STALE_EVENT_THRESHOLD_MS` | `500` | Skip stale events |
