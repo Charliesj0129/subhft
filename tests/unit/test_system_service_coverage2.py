@@ -1781,10 +1781,6 @@ class TestGracefulResetStormGuard:
 
         # Simulate StormGuard in STORM state
         sys_obj.storm_guard.state = StormGuardState.STORM
-        sys_obj.storm_guard._halt_entry_ts = 100.0
-        sys_obj.storm_guard._storm_entry_ts = 50.0
-        sys_obj.storm_guard._de_escalate_count = 0
-        sys_obj.storm_guard._de_escalate_threshold = 5
 
         sys_obj.platform_degrade_controller.reduce_only_active = False
         sys_obj.recon_service = None
@@ -1792,6 +1788,7 @@ class TestGracefulResetStormGuard:
         results = await sys_obj.graceful_reset(reason="test_reset")
 
         assert "reset from STORM" in results["storm_guard"]
+        sys_obj.storm_guard.waive_recovery_cooldowns.assert_called_once_with()
         sys_obj.storm_guard.update.assert_called_once_with(latency_us=0, feed_gap_s=0.0)
 
     @pytest.mark.asyncio

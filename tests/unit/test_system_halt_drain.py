@@ -429,3 +429,50 @@ class TestStaleEventCounterReset:
         runner.reset_stale_counter()
 
         assert runner._stale_event_skip_total == 0
+
+
+@pytest.mark.parametrize("uptime_s", [5.0, 59.0, 3600.0])
+@pytest.mark.parametrize("state", [StormGuardState.HALT, StormGuardState.STORM])
+@pytest.mark.asyncio
+async def test_graceful_reset_clears_storm_guard_however_recently_the_host_booted(
+    uptime_s: float, state: StormGuardState
+) -> None:
+    """time.monotonic() starts near zero at boot; a reset must not wait out the cooldown there."""
+    from hft_platform.risk.storm_guard import StormGuard
+    from hft_platform.services.system import HFTSystem
+
+    system = MagicMock()
+    system.checkpoint_writer = None
+    system.recon_service = None
+    system.platform_degrade_controller.reduce_only_active = False
+    with patch("hft_platform.risk.storm_guard.time.monotonic", return_value=uptime_s):
+        with patch("hft_platform.risk.storm_guard.MetricsRegistry.get", return_value=MagicMock()):
+            system.storm_guard = StormGuard()
+        if state == StormGuardState.HALT:
+            system.storm_guard.trigger_halt("test_halt")
+        else:
+            system.storm_guard.update(feed_gap_s=2.0)
+        assert system.storm_guard.state == state
+
+        await HFTSystem.graceful_reset(system, reason="test_reset")
+
+    assert system.storm_guard.state == StormGuardState.NORMAL
+
+
+@pytest.mark.asyncio
+async def test_graceful_reset_leaves_a_held_halt_in_place() -> None:
+    from hft_platform.risk.storm_guard import StormGuard
+    from hft_platform.services.system import HFTSystem
+
+    system = MagicMock()
+    system.checkpoint_writer = None
+    system.recon_service = None
+    system.platform_degrade_controller.reduce_only_active = False
+    with patch("hft_platform.risk.storm_guard.MetricsRegistry.get", return_value=MagicMock()):
+        system.storm_guard = StormGuard()
+    system.storm_guard.set_kill_switch_hold(True)
+    system.storm_guard.trigger_halt("test_halt")
+
+    await HFTSystem.graceful_reset(system, reason="test_reset")
+
+    assert system.storm_guard.state == StormGuardState.HALT
