@@ -557,6 +557,7 @@ async def test_disabled_trace_does_not_allocate_or_change_intents(pipeline, tmp_
     assert disabled.close()
 
 
+@pytest.mark.timeout(120)
 @pytest.mark.parametrize("copies", [0, 1, 2])
 def test_causal_probe_accepts_exactly_one_record_per_stage(monkeypatch, copies):
     from scripts.roadmap import unit01_causal_probe

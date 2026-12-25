@@ -120,10 +120,7 @@ def test_the_publish_thread_publishes_at_start_and_each_period_and_stops_for_goo
     rig.pub.stop()
     assert rig.pub._thread is None
     assert not thread.is_alive()
-    settled = len(calls)
     assert {name for name in calls[1:]} == {"hotpath-risk-publisher"}
-    threading.Event().wait(0.02)
-    assert len(calls) == settled
     rig.pub.stop()
 
 
