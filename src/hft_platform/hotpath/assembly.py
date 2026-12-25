@@ -411,13 +411,19 @@ def cleanup_stale_journal_rings(directory: str, name: str, epoch: int) -> int:
     return removed
 
 
+_last_id_base = 0
+
+
 def kernel_id_base(now_ns: int) -> int:
     """First id of one engine build, so ids of an earlier build are never used again.
 
     An id names an order (``strategy_id:intent_id``) and its idempotency key. A build gets 2**20 ids for every
-    second since the build before it, and every id stays below 2**53 and above the platform exits' range.
+    second since the build before it, and every id stays below 2**53 and above the platform exits' range. A
+    build in the same second as the one before, or after the clock stepped back, takes the next free range.
     """
-    return (1 << 48) + ((now_ns // 1_000_000_000) << 20)
+    global _last_id_base
+    _last_id_base = max((1 << 48) + ((now_ns // 1_000_000_000) << 20), _last_id_base + (1 << 20))
+    return _last_id_base
 
 
 def _default_engine(symbols: Sequence[str], scales: Sequence[int], params: Mapping[str, Any]) -> Any:

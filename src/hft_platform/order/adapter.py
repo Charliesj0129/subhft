@@ -517,7 +517,7 @@ class OrderAdapter:
         # closing side, which is the opposite of ``intent.side``, so the side
         # is stored explicitly rather than re-derived at release time.
         self._live_order_intents: Dict[str, tuple[OrderIntent, Side]] = {}
-        self._halt_close_keys: set[str] = set()
+        self._halt_close_keys: dict[str, int] = {}
         self._unproven_orders: Dict[str, _UnprovenOrder] = {}
         self._fills_due: Dict[str, tuple[str, Side, int, float]] = {}
         self._capacity_refusal_ledger = RefusalReleaseLedger()
@@ -3358,15 +3358,15 @@ class OrderAdapter:
             arrival_price=arrival,
         )
 
-    async def submit_intent(self, intent: OrderIntent) -> None:
-        """Public async submission API for platform-owned flatteners.
+    async def submit_intent(self, intent: OrderIntent) -> bool:
+        """Public async submission API for platform-owned flatteners. False when nothing was sent.
 
         Only CANCEL and FORCE_FLAT intents are allowed — these are safety-critical
         operations that intentionally bypass risk evaluation.
         """
         if intent.intent_type not in (IntentType.CANCEL, IntentType.FORCE_FLAT):
             raise ValueError(f"submit_intent only accepts CANCEL/FORCE_FLAT, got {intent.intent_type!r}")
-        await self.execute(self._intent_to_command(intent))
+        return bool(await self.execute(self._intent_to_command(intent)))
 
     async def run(self) -> None:
         self.running = True
@@ -3950,35 +3950,80 @@ class OrderAdapter:
         return keep_halt_closes and not stale and self.leaves_during_halt(intent)
 
     def _drop_drained(self, cmd: OrderCommand) -> None:
-        """Release everything a queued command held, its strategy's pending slot included: it never left."""
-        intent = getattr(cmd, "intent", None)
-        if intent is None:
-            return
-        self._resolve_not_sent(cmd, "drained")
-        if intent.intent_type == IntentType.NEW:
-            self._send_dispatch_rejection(intent, "drained")
+        """Release everything a queued command held, its strategy's pending slot included: it never left.
 
-    async def _dispatch_drained(self, cmd: OrderCommand) -> None:
-        """Send a command taken from the API queue, and settle its reservations as the worker would."""
+        What a repeat of a live order seems to hold belongs to the live order, so that stays.
+        """
+        if getattr(cmd, "intent", None) is not None and self.release_unsent(cmd, "drained"):
+            self._release_slot_feedback(cmd.intent, "drained")
+
+    def release_unsent(self, cmd: OrderCommand, reason: str) -> bool:
+        """Release the reservations of a command dropped unsent; False for a repeat of a live order."""
+        if self._refuse_live_duplicate(cmd.intent):
+            self._admission_release(cmd)
+            return False
+        self._resolve_not_sent(cmd, reason)
+        return True
+
+    async def _dispatch_direct(self, cmd: OrderCommand) -> bool:
+        """Send a command without the worker, and settle its reservations as the worker would."""
         key = cmd.intent.idempotency_key
         try:
             sent = await self._dispatch_to_api(cmd)
         except Exception:
-            logger.exception("halt_drain_api_safety_cmd_dispatch_failed", cmd_id=cmd.cmd_id)
+            logger.exception("direct_dispatch_failed", cmd_id=cmd.cmd_id)
             self._admission_release(cmd)
             await self._handle_dispatch_exception(intent=cmd.intent, cmd_id=cmd.cmd_id)
-            return
+            return False
         if not sent:
             self._admission_release(cmd)
-            return
+            return False
         self._dedup_commit(key, True, "dispatched", cmd.cmd_id)
         if self._gateway_dedup is not None:
             self._gateway_dedup.commit(key, True, "dispatched", cmd.cmd_id)
+        return True
 
     def _halt_close_stays(self, order_key: str) -> bool:
         """Whether a close sent during HALT may keep working: it must still fit what may be closed."""
         tracked = self._live_order_intents.get(order_key)
-        return order_key in self._halt_close_keys and tracked is not None and self._registered_send_allowed(tracked[0])
+        this_halt = self._halt_close_keys.get(order_key) == getattr(self._storm_guard, "halt_episode", 0)
+        return this_halt and tracked is not None and self._registered_send_allowed(tracked[0])
+
+    async def cancel_all_for_symbols(self, symbols: Iterable[str], timeout_s: float = 5.0) -> int:
+        """Cancel the resting orders on *symbols* and wait until they ended or the time is up.
+
+        For the flattener: a FORCE_FLAT leaves out the lots of closes that may still trade, so it has nothing to
+        send until those ended. The platform's own exits stay. Returns how many orders are still live.
+        """
+        wanted = set(symbols)
+        deadline = time.monotonic() + timeout_s
+        asked: set[str] = set()
+        while True:
+            live: list[tuple[str, Any]] = []
+            async with self._live_orders_lock:
+                for key, trade in self.live_orders.items():
+                    tracked = self._live_order_intents.get(key)
+                    if trade is _TERMINAL_BEFORE_REGISTERED or tracked is None or tracked[0].symbol not in wanted:
+                        continue
+                    intent = tracked[0]
+                    if not is_platform_exit_identity(intent.strategy_id, int(intent.intent_id), intent.reason):
+                        live.append((key, trade))
+            left = deadline - time.monotonic()
+            if not live or left <= 0:
+                if live:
+                    logger.warning("cancel_for_symbols_incomplete", order_keys=[key for key, _ in live])
+                return len(live)
+            for key, trade in live:
+                if key in asked or trade is _PENDING_SENTINEL:
+                    continue
+                asked.add(key)
+                try:
+                    await asyncio.wait_for(
+                        self._run_blocking_call(self.client.cancel_order, trade, _track_broker=True), timeout=left
+                    )
+                except Exception:
+                    logger.exception("cancel_for_symbols_failed", order_key=key)
+            await asyncio.sleep(0.02)
 
     async def drain_and_cancel(self, timeout_s: float = 5.0, *, keep_halt_closes: bool = False) -> int:  # precision-ok
         """Drain pending orders and cancel all live orders.
@@ -3988,7 +4033,7 @@ class OrderAdapter:
         every tick of a HALT, so without that every close would be cancelled within a second.
         """
         cancelled = 0
-        self._halt_close_keys.intersection_update(self.live_orders)
+        self._halt_close_keys = {key: halt for key, halt in self._halt_close_keys.items() if key in self.live_orders}
         order_safety: list[OrderCommand] = []
         while not self.order_queue.empty():
             try:
@@ -4034,7 +4079,7 @@ class OrderAdapter:
         # Dispatch safety commands directly via _dispatch_to_api (bypasses stopped _api_worker)
         for cmd in _api_safety:
             try:
-                _task = asyncio.create_task(self._dispatch_drained(cmd))
+                _task = asyncio.create_task(self._dispatch_direct(cmd))
                 self._background_tasks.add(_task)
                 _task.add_done_callback(self._background_tasks.discard)
                 logger.info(
@@ -4839,12 +4884,7 @@ class OrderAdapter:
         # Bug 24 (2026-04-17): reducing cover orders also bypass (mirrors Bug 21/22
         # reduce-only bypass at validator / Gateway layers — adapter is the last gate
         # and must remain consistent under HALT, else cover orders stranded in DLQ).
-        _halt_allows = (
-            intent.intent_type == IntentType.CANCEL
-            or intent.intent_type == IntentType.FORCE_FLAT
-            or (intent.intent_type == IntentType.NEW and self._intent_reduces_position(intent))
-        )
-        if _is_halt and not _halt_allows:
+        if _is_halt and not self.leaves_during_halt(intent):
             if self._refuse_live_duplicate(intent):
                 return False
             await self._reject_before_dispatch(
@@ -4982,13 +5022,7 @@ class OrderAdapter:
             if not self.running:
                 if cmd.created_ns:
                     self._record_queue_latency(cmd)
-                try:
-                    ok = await self._dispatch_to_api(cmd)
-                    if ok:
-                        self._dedup_commit(intent.idempotency_key, True, "OK", cmd.cmd_id)
-                except Exception:
-                    return False
-                return ok
+                return await self._dispatch_direct(cmd)
             # Dedup remains in 'reserved' state until _api_worker resolves it
             # (commit on dispatch success, release on failure/skip).
             return True if await self._enqueue_api(cmd) else DispatchOutcome.NOT_SENT
@@ -5999,7 +6033,7 @@ class OrderAdapter:
                         self._live_orders_inserted_at[order_key] = time.monotonic()
                         self._track_live_order_intent(order_key, intent, intent.side)
                         if self._halt_holds_to_closing(intent):
-                            self._halt_close_keys.add(order_key)
+                            self._halt_close_keys[order_key] = getattr(self._storm_guard, "halt_episode", 0)
                 if not still_allowed:
                     self.metrics.order_reject_total.inc()
                     self._emit_trace(
@@ -6988,7 +7022,7 @@ class OrderAdapter:
                             "STORMGUARD_HALT_SKIP",
                         )
                         self._release_gateway_exposure(item)
-                        self._send_dispatch_rejection(item.intent, "dispatch_halt_skip")
+                        self._release_slot_feedback(item.intent, "dispatch_halt_skip")
                         try:
                             self._api_inflight.remove(item)
                         except ValueError:

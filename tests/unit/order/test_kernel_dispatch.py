@@ -640,7 +640,7 @@ def test_gate_inventory_covers_adapter_preflight_conditions() -> None:
     methods = {node.name: node for node in owner.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
     inventory = {
         "_order_mode_refusal": "order_mode",
-        "_intent_reduces_position": "halt",
+        "leaves_during_halt": "halt",
         "_position_conflict_refuses": "halt",
         "_live_order_capacity_reached": "capacity",
         "_platform_degrade_allows": "degrade",
@@ -657,7 +657,7 @@ def test_gate_inventory_covers_adapter_preflight_conditions() -> None:
     }
     bookkeeping = {
         "_dedup_commit",
-        "_dispatch_to_api",
+        "_dispatch_direct",
         "_emit_trace",
         "_enqueue_api",
         "_record_local_reject",

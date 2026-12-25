@@ -1477,7 +1477,7 @@ def check_thread_loop_guard(tree: ast.Module, path: Path) -> list[Violation]:
 
 
 def check_isdigit(tree: ast.Module, path: Path) -> list[Violation]:
-    """HFT-D005: ``str.isdigit()``, which is true for characters ``int()`` cannot read, such as a superscript two."""
+    """HFT-D005: ``str.isdigit()`` and ``isnumeric()``, which are true for characters ``int()`` cannot read, such as a superscript two."""
     if _is_test_file(path):
         return []
     return [
@@ -1487,15 +1487,12 @@ def check_isdigit(tree: ast.Module, path: Path) -> list[Violation]:
             severity=Severity.CRITICAL,
             rule_id="HFT-D005",
             message=(
-                "isdigit() is true for characters that int() raises on, such as a superscript two, so the check passes "
+                "isdigit() and isnumeric() are true for characters that int() raises on, such as a superscript two, so the check passes "
                 "and the conversion crashes. Use isdecimal()"
             ),
         )
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "isdigit"
-        and not node.args
+        if isinstance(node, ast.Attribute) and node.attr in {"isdigit", "isnumeric"}
     ]
 
 

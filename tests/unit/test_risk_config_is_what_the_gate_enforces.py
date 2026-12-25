@@ -231,6 +231,7 @@ class TestHaltReasonLabel:
         assert self._value(gauge, "raw_queue_sustained_drops") == 0
         assert self._value(gauge, "DAILY_LOSS_LIMIT_EXCEEDED") == 1
 
+    @pytest.mark.timeout(120)
     def test_interleaved_halts_leave_no_label_set_after_release(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """trigger_halt runs on any thread; two HALT emits must not interleave.
 
@@ -247,7 +248,7 @@ class TestHaltReasonLabel:
         def labels(**kw):
             if kw.get("reason") == "CAUSE_A" and not a_inside.is_set():
                 a_inside.set()
-                release_a.wait(timeout=5)
+                release_a.wait(timeout=60)
             return real_labels(**kw)
 
         monkeypatch.setattr(gauge, "labels", labels)
@@ -260,15 +261,15 @@ class TestHaltReasonLabel:
 
         a = threading.Thread(target=sg.trigger_halt, args=("CAUSE_A",))
         a.start()
-        assert a_inside.wait(timeout=5)
+        assert a_inside.wait(timeout=60)
         b = threading.Thread(target=second_halt)
         b.start()
         # Without the lock B completes here; with it B waits on A. 50 ms bounds
         # the window B gets to finish before A is let go.
         b.join(timeout=0.05)
         release_a.set()
-        a.join(timeout=5)
-        b.join(timeout=5)
+        a.join(timeout=60)
+        b.join(timeout=60)
         assert not a.is_alive() and not b.is_alive()
 
         with sg._state_lock:

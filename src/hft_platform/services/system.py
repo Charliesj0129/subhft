@@ -11,6 +11,7 @@ from structlog import get_logger
 
 from hft_platform.contracts.strategy import (
     IntentType,
+    OrderCommand,
     RiskFeedback,
     Side,
     typed_intent_id,
@@ -1775,12 +1776,18 @@ class HFTSystem:
         self.storm_guard.set_kill_switch_hold(True)
 
     def _leaves_during_halt(self, item: object) -> bool:
-        """Whether the HALT drains keep a queued intent, envelope or command: a cancel or an order that only closes."""
+        """Whether the HALT drains keep a queued intent, envelope or command.
+
+        A cancel or a FORCE_FLAT stays, and so does an order that only closes, until its deadline.
+        """
         intent = getattr(item, "intent", None)
         if intent is None:
             intent = getattr(item, "payload", item)
         if typed_intent_type(intent) in (IntentType.CANCEL, IntentType.FORCE_FLAT):
             return True
+        deadline_ns = getattr(item, "deadline_ns", 0)
+        if type(deadline_ns) is int and 0 < deadline_ns < time.monotonic_ns():
+            return False
         return self.order_adapter.leaves_during_halt(intent) is True
 
     def _release_halt_drained(self, item: object, reason: str = "HALT_DRAINED") -> None:
@@ -1791,16 +1798,19 @@ class HFTSystem:
         slot forever: 2026-09-29 two drained reduce-only SELLs left
         ``pending_sell=2`` and ``can_sell`` False for 79 h, until a restart.
         ``side`` is mandatory in the feedback; without it ``on_risk_feedback``
-        refuses to release (Bug 9).
+        refuses to release (Bug 9). Only a NEW took a slot. A command also gives back its reservations; a
+        repeat of a live order owns nothing, so it gives no feedback.
         """
-        queue = getattr(self.strategy_runner, "_rejection_queue", None)
-        if queue is None:
-            return
         # OrderCommand / IntentEnvelope wrap the intent; a typed envelope wraps
         # the typed tuple as ``payload``.
         intent = getattr(item, "intent", None)
         if intent is None:
             intent = getattr(item, "payload", item)
+        if isinstance(item, OrderCommand) and self.order_adapter.release_unsent(item, "halt_drained") is False:
+            return
+        queue = getattr(self.strategy_runner, "_rejection_queue", None)
+        if queue is None or typed_intent_type(intent) != IntentType.NEW:
+            return
         side = typed_intent_side(intent)
         strategy_id = typed_intent_strategy_id(intent)
         if side is None or not strategy_id:

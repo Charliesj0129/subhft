@@ -7,6 +7,7 @@ import ast
 import json
 import sys
 from pathlib import Path
+from typing import TypeGuard
 
 TEST_FUNCTION_NODE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef)
 FIXED_SLEEP_BASELINE = Path("scripts/fixed_sleep_baseline.json")
@@ -174,8 +175,23 @@ def _collect_violations(py_file: Path, node: ast.FunctionDef | ast.AsyncFunction
     return violations
 
 
-def _positive_constant(node: ast.AST) -> bool:
-    return isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and node.value > 0
+def _is_zero(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and node.value == 0
+
+
+def _is_sleep(node: ast.AST) -> TypeGuard[ast.Call]:
+    if not isinstance(node, ast.Call) or len(node.args) != 1 or _is_zero(node.args[0]):
+        return False
+    return (isinstance(node.func, ast.Name) and node.func.id == "sleep") or (
+        isinstance(node.func, ast.Attribute) and node.func.attr == "sleep"
+    )
+
+
+def _is_check(node: ast.AST) -> bool:
+    """An assert, or a mock's ``assert_*`` method."""
+    return isinstance(node, ast.Assert) or (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr.startswith("assert_")
+    )
 
 
 def _child_nodes_outside_loops(node: ast.AST) -> list[ast.AST]:
@@ -191,22 +207,29 @@ def _child_nodes_outside_loops(node: ast.AST) -> list[ast.AST]:
 def fixed_sleeps_before_an_assert(tree: ast.Module) -> list[int]:
     """Lines where a test sleeps a fixed time and then asserts: on a loaded host the time is too short.
 
-    A sleep in a polling loop is left out, and so is one in a nested function or a lambda, which plays the slow side.
+    A sleep in a polling loop is left out. A nested function counts when it checks something itself or is the
+    body that the test passes to ``asyncio.run``; any other one, like a lambda, plays the slow side.
     """
-    lines: list[int] = []
+    lines: set[int] = set()
     for test in _iter_collectable_test_nodes(tree):
-        nodes = _child_nodes_outside_loops(test)
-        last_assert = max((node.lineno for node in ast.walk(test) if isinstance(node, ast.Assert)), default=0)
-        lines.extend(
-            node.lineno
-            for node in nodes
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "sleep"
-            and len(node.args) == 1
-            and _positive_constant(node.args[0])
-            and node.lineno < last_assert
-        )
+        last_check = max((node.lineno for node in ast.walk(test) if _is_check(node)), default=0)
+        lines.update(n.lineno for n in _child_nodes_outside_loops(test) if _is_sleep(n) and n.lineno < last_check)
+        run_bodies = {
+            call.args[0].func.id
+            for call in ast.walk(test)
+            if isinstance(call, ast.Call)
+            and call.args
+            and isinstance(call.args[0], ast.Call)
+            and isinstance(call.args[0].func, ast.Name)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr in {"run", "run_until_complete"}
+        }
+        for inner in ast.walk(test):
+            if inner is test or not isinstance(inner, TEST_FUNCTION_NODE_TYPES):
+                continue
+            own_check = max((node.lineno for node in ast.walk(inner) if _is_check(node)), default=0)
+            limit = last_check if inner.name in run_bodies else own_check
+            lines.update(n.lineno for n in _child_nodes_outside_loops(inner) if _is_sleep(n) and n.lineno < limit)
     return sorted(lines)
 
 

@@ -33,8 +33,8 @@ def state_files(directory: Path) -> dict[str, tuple[int, int]]:
 
 
 def leaked(before: dict[str, tuple[int, int]], after: dict[str, tuple[int, int]]) -> list[str]:
-    """Files that are new or changed."""
-    return sorted(name for name, seen in after.items() if before.get(name) != seen)
+    """Files that are new, changed or gone."""
+    return sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
 
 
 def _is_worker(config: pytest.Config) -> bool:
@@ -53,7 +53,7 @@ def report_leaked_state_files(session: pytest.Session, exitstatus: int) -> None:
     names = leaked(_before, state_files(STATE_DIR))
     if not names:
         return
-    print(f"\nERROR: this run wrote state files into {STATE_DIR}: {', '.join(names)}")
+    print(f"\nERROR: this run wrote or removed state files in {STATE_DIR}: {', '.join(names)}")
     print("A test must send them to its tmp_path: see _isolate_execution_state_paths in tests/conftest.py.")
     if exitstatus == pytest.ExitCode.OK:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED

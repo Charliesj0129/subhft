@@ -92,7 +92,8 @@ class PositionFlattener:
         """Cancel pending orders, then close every position.
 
         A failed submit is retried once; a symbol whose retry succeeds counts as partly
-        closed. A symbol whose intent could not even be built sent nothing and failed.
+        closed. A symbol whose intent could not even be built sent nothing and failed, and so did one the
+        adapter refused; that one is not sent again, because a send that timed out may have reached the broker.
         """
         result = FlattenResult()
 
@@ -125,14 +126,19 @@ class PositionFlattener:
                             qty=close_qty,
                             timestamp_ns=timebase.now_ns(),
                         )
-                        await self._submit_intent(intent)
-                        result.submitted += 1
+                        if await self._submit_intent(intent):
+                            result.submitted += 1
+                        else:
+                            logger.error("flatten_symbol_not_sent", symbol=symbol)
+                            result.failed += 1
+                            result.failed_symbols.append(symbol)
                     except Exception as e:
                         logger.error("flatten_symbol_failed", symbol=symbol, error=str(e))
                         try:
                             if intent is None:
                                 raise RuntimeError("flatten intent could not be built") from e
-                            await self._submit_intent(intent)
+                            if not await self._submit_intent(intent):
+                                raise RuntimeError("flatten intent was not sent") from e
                             result.partially_closed += 1
                         except Exception:
                             result.failed += 1
@@ -154,10 +160,10 @@ class PositionFlattener:
         elif hasattr(adapter, "cancel_all"):
             await adapter.cancel_all()
 
-    async def _submit_intent(self, intent: OrderIntent) -> None:
-        """Submit a FORCE_FLAT intent through the order adapter."""
+    async def _submit_intent(self, intent: OrderIntent) -> bool:
+        """Submit a FORCE_FLAT intent through the order adapter; False when the adapter says it sent nothing."""
         adapter = self._order_adapter
         if hasattr(adapter, "submit_intent"):
-            await adapter.submit_intent(intent)
+            return await adapter.submit_intent(intent) is not False
         else:
             raise RuntimeError("OrderAdapter has no submit_intent method")

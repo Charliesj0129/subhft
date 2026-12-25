@@ -24,7 +24,10 @@ BASELINE = Path("scripts/bandit_baseline.json")
 def scan(roots: list[str]) -> list[dict[str, Any]]:
     command = [sys.executable, "-m", "bandit", "-r", *roots, "-c", "pyproject.toml", "-ll", "-q", "-f", "json"]
     done = subprocess.run(command, capture_output=True, text=True, check=False)
-    findings: list[dict[str, Any]] = json.loads(done.stdout)["results"]
+    report = json.loads(done.stdout)
+    if report["errors"]:
+        raise OSError(f"files bandit could not read: {report['errors']}")
+    findings: list[dict[str, Any]] = report["results"]
     return findings
 
 
@@ -34,6 +37,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", nargs="+", default=["scripts", "tests"])
     parser.add_argument("--baseline", type=Path, default=BASELINE)
     args = parser.parse_args(argv)
+    missing = [root for root in args.root if not Path(root).exists()]
+    if missing:
+        print(f"no such directory: {missing}", file=sys.stderr)
+        return 2
     try:
         findings = scan(args.root)
     except (json.JSONDecodeError, KeyError, OSError) as error:

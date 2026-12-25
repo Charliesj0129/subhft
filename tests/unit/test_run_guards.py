@@ -43,6 +43,16 @@ def test_a_state_file_that_was_there_before_is_no_leak_until_it_changes(state_di
     assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
 
 
+def test_a_state_file_that_a_run_removed_fails_it(state_dir) -> None:
+    state_dir.mkdir()
+    (state_dir / "kill_switch.json").write_text("1")
+    session = _session()
+    run_guards.remember_state_files(session)
+    (state_dir / "kill_switch.json").unlink()
+    run_guards.report_leaked_state_files(session, pytest.ExitCode.OK)
+    assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
+
+
 def test_an_xdist_worker_leaves_the_check_to_the_controller(state_dir) -> None:
     session = _session()
     session.config.workerinput = {}

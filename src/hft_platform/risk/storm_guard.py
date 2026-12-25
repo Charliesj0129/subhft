@@ -206,6 +206,7 @@ class StormGuard:
         "_storm_cooldown_s",
         "_halt_cooldown_s",
         "_halt_entry_ts",
+        "halt_episode",
         # P4 (2026-04-28): WARM de-escalation cooldown. Previously the
         # ``cooldown_ok`` branch in ``update()`` fell through to ``True`` for
         # WARM, so WARM->NORMAL was gated only by ``_de_escalate_threshold``
@@ -331,6 +332,7 @@ class StormGuard:
         self._storm_cooldown_s: float = float(os.getenv("HFT_STORMGUARD_STORM_COOLDOWN_S", "30"))  # precision-time
         self._halt_cooldown_s: float = float(os.getenv("HFT_STORMGUARD_HALT_COOLDOWN_S", "60"))  # precision-time
         self._halt_entry_ts: float = 0.0  # precision-time
+        self.halt_episode: int = 0
         # P4 (2026-04-28): WARM cooldown — see __slots__ comment for context.
         # Default 30s mirrors the storm cooldown so the misleading legacy log
         # message ("cooldown_s=30.0") becomes truthful for WARM by default.
@@ -1156,6 +1158,8 @@ class StormGuard:
         old_state = self.state
         old_name = old_state.name if isinstance(old_state, StormGuardState) else "INVALID"
         old_state_int = int(old_state) if isinstance(old_state, StormGuardState) else -1
+        if new_state == StormGuardState.HALT and old_state != StormGuardState.HALT:
+            self.halt_episode += 1
         self.state = new_state
         self.last_state_change = time.monotonic()
         for subscriber in self._state_subscribers:
@@ -1412,14 +1416,15 @@ class StormGuard:
                 self._storm_entry_ts = now
             self._halt_entry_ts = now
             self._de_escalate_count = 0
-            _, fire_callback = self._transition(StormGuardState.HALT, reason)
+            old_state, fire_callback = self._transition(StormGuardState.HALT, reason)
             self._halt_reason = reason
             causes = self._halt_causes
             if causes is not None and opens_cause:
                 causes.note(reason)
             # H1: notify in-flight dispatches of the transition.
-            for ticket in self._inflight_dispatch_tickets.values():
-                ticket["halted"] = True
+            if old_state != StormGuardState.HALT:
+                for ticket in self._inflight_dispatch_tickets.values():
+                    ticket["halted"] = True
 
         if fire_callback:
             self._fire_halt_callback()

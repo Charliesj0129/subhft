@@ -23,3 +23,9 @@ def test_a_new_finding_fails_until_it_is_counted_and_one_more_fails_again(tmp_pa
 def test_no_report_from_bandit_is_not_a_pass(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(check.subprocess, "run", lambda *_a, **_k: check.argparse.Namespace(stdout=""))
     assert check.main(["--root", str(tmp_path)]) == 2
+
+
+def test_a_file_or_directory_bandit_cannot_read_is_not_a_pass(tmp_path) -> None:
+    (tmp_path / "broken.py").write_text("def (:\n")
+    assert check.main(["--root", str(tmp_path)]) == 2
+    assert check.main(["--root", str(tmp_path / "gone")]) == 2

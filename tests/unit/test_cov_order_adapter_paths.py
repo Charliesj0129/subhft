@@ -358,7 +358,7 @@ async def test_drain_reports_a_safety_command_that_cannot_be_dispatched(adapter)
         await asyncio.gather(*adapter._background_tasks)
 
     events = {entry["event"] for entry in logs}
-    assert {"order_drain_safety_cmd_failed", "halt_drain_api_safety_cmd_dispatch_failed"} <= events
+    assert {"order_drain_safety_cmd_failed", "direct_dispatch_failed"} <= events
 
 
 class _RacingQueue(asyncio.Queue):

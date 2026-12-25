@@ -195,7 +195,7 @@ def test_only_a_sent_order_commits_its_key_as_approved(adapter, refused, monkeyp
     adapter.running = False
     cmd = _cmd(_intent(idempotency_key="k"), created_ns=5 if sent else 0)
     assert _run(adapter, cmd, prepare_only=False) is sent
-    assert [call.args for call in commit.call_args_list] == ([("k", True, "OK", 7)] if sent else [])
+    assert [call.args for call in commit.call_args_list] == ([("k", True, "dispatched", 7)] if sent else [])
     assert latency.called is sent
 
 

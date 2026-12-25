@@ -107,3 +107,14 @@ strategy and the account can still close leave, and nothing else. Four defects i
 
 A NEW the kernel queued before HALT is dropped, as the kernel sends nothing during HALT. A dropped NEW releases
 its strategy's pending slot on every route. No broker was involved.
+
+An independent review of that change found eight more defects, none of which let an opening order leave. Fixed, each
+with a test in the same file:
+
+- A close resting during HALT left the platform's flattener nothing to send, and it reported success.
+  `cancel_all_for_symbols` now ends the resting orders first (up to 5 s), and a close that was not sent counts as failed.
+- A close that outlived its HALT stays only for that HALT; the next one cancels it.
+- The supervisor no longer sends a close past its deadline, and gives back the reservations of what it drops.
+- A repeat of a live order, or an AMEND, that is dropped releases no slot, because it holds none.
+- A direct send that raises ends as the worker's does: the slot is free, the lots count as unconfirmed.
+- A second cause during HALT does not recall a close being sent.

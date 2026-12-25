@@ -3,6 +3,8 @@ from __future__ import annotations
 import ast
 import json
 
+import pytest
+
 from scripts.check_test_quality_patterns import fixed_sleeps_before_an_assert, main
 
 
@@ -182,9 +184,23 @@ def test_x():
     while not done():
         time.sleep(0.01)
     asyncio.sleep(0)
-    time.sleep(pause)
     assert done()
     time.sleep(1)
 """
     assert fixed_sleeps_before_an_assert(ast.parse(source)) == []
     assert fixed_sleeps_before_an_assert(ast.parse(FIXED_SLEEP)) == [4]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    async def run():\n        await asyncio.sleep(0.1)\n        assert x\n    asyncio.run(run())\n",
+        "    async def run():\n        await asyncio.sleep(0.1)\n    asyncio.run(run())\n    assert x\n",
+        "    sleep(0.1)\n    assert x\n",
+        "    time.sleep(0.1)\n    mock.assert_called_once()\n",
+        "    delay = 0.1\n    time.sleep(delay)\n    assert x\n",
+    ],
+    ids=["checked in a nested body", "nested body, checked after", "bare name", "mock check", "named delay"],
+)
+def test_checker_sees_every_form_of_a_fixed_sleep(body: str) -> None:
+    assert len(fixed_sleeps_before_an_assert(ast.parse("def test_x():\n" + body))) == 1

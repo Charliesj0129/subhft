@@ -23,6 +23,7 @@ from hft_platform.contracts.constants import (
 )
 from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, OrderIntent, Side, StormGuardState
 from hft_platform.hotpath import assembly
+from hft_platform.ops.position_flattener import PositionFlattener
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.risk.loss_exit import LossExitController, is_platform_exit
 from hft_platform.risk.storm_guard import StormGuard
@@ -263,7 +264,7 @@ def test_a_drained_close_settles_its_gateway_entry(config, broker: str) -> None:
         outcome = {"sends": {"return_value": True}, "refuses": {"return_value": False}}
         adapter._dispatch_to_api = AsyncMock(**outcome.get(broker, {"side_effect": RuntimeError("down")}))
         cmd = _cmd(IntentType.NEW, Side.SELL, 1)
-        await adapter._dispatch_drained(cmd)
+        await adapter._dispatch_direct(cmd)
         assert adapter._gateway_dedup.commit.call_count == int(broker == "sends")
         assert adapter._admission_release.call_count == int(broker != "sends")
         assert adapter._handle_dispatch_exception.await_count == int(broker == "raises")
@@ -329,3 +330,144 @@ def test_a_rebuilt_kernel_starts_above_every_id_the_last_one_used(monkeypatch) -
     first, second = built
     assert set(first) == {"intent_id_base", "cmd_id_base"}
     assert all(second[name] - first[name] == 1 << 20 for name in first)
+
+
+def _confirm_cancels(adapter: OrderAdapter) -> list[object]:
+    """Let the broker confirm every cancel the way its callback does; returns the trades it was asked to cancel."""
+    asked: list[object] = []
+    loop = asyncio.get_running_loop()
+
+    def cancel(trade: object) -> None:
+        asked.append(trade)
+        key = next(key for key, live in adapter.live_orders.items() if live is trade)
+        strategy, _, number = key.partition(":")
+        loop.call_soon_threadsafe(lambda: loop.create_task(adapter.on_terminal_state(strategy, number)))
+
+    adapter.client.cancel_order.side_effect = cancel
+    return asked
+
+
+def test_the_flattener_closes_past_a_close_that_rests_during_halt(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.HALT, {"A": 1})
+        asked = _confirm_cancels(adapter)
+        await adapter.execute(_cmd(IntentType.NEW, Side.SELL, 1))
+        result = await PositionFlattener(adapter.position_store, adapter).flatten_all()
+        assert (len(asked), adapter._call_api.await_count, result.submitted, result.failed) == (1, 2, 1, 0)
+
+    asyncio.run(run())
+
+
+def test_the_flattener_reports_a_close_it_could_not_send(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.HALT, {"A": 1})
+        await adapter.execute(_cmd(IntentType.NEW, Side.SELL, 1))
+        assert await adapter.cancel_all_for_symbols([SYMBOL], timeout_s=0.05) == 1
+        assert await adapter.cancel_all_for_symbols(["OTHER"], timeout_s=0.05) == 0
+        with patch.object(OrderAdapter, "cancel_all_for_symbols", AsyncMock(return_value=1)):
+            result = await PositionFlattener(adapter.position_store, adapter).flatten_all()
+        assert (adapter._call_api.await_count, result.submitted, result.failed_symbols) == (1, 0, [SYMBOL])
+
+    asyncio.run(run())
+
+
+def test_a_close_that_outlives_its_halt_is_cancelled_at_the_next_one(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 1})
+        guard = adapter._storm_guard
+        guard.trigger_halt("first")
+        await adapter.execute(_cmd(IntentType.NEW, Side.SELL, 1))
+        guard.trigger_halt("another cause of the same HALT")
+        await adapter.drain_and_cancel(keep_halt_closes=True)
+        assert adapter.client.cancel_order.call_count == 0
+        guard.state = StormGuardState.NORMAL
+        guard.trigger_halt("second")
+        await adapter.drain_and_cancel(keep_halt_closes=True)
+        assert adapter.client.cancel_order.call_count == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("before, cancels", [(StormGuardState.HALT, 0), (StormGuardState.NORMAL, 1)])
+def test_only_entering_halt_recalls_a_send_in_flight(config, before: StormGuardState, cancels: int) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, before, {"A": 1})
+
+        async def place(*_a: object, **_k: object) -> dict[str, str]:
+            adapter._storm_guard.trigger_halt("raised during the send")
+            return {"seq_no": "S1"}
+
+        adapter._call_api = AsyncMock(side_effect=place)
+        await adapter.execute(_cmd(IntentType.NEW, Side.SELL, 1))
+        await _settle(adapter)
+        assert adapter.client.cancel_order.call_count == cancels
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("route", ["direct", "api_drain", "order_drain"])
+def test_a_direct_send_that_raises_frees_its_slot_and_stays_unconfirmed(config, route: str) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.HALT, {"A": 1})
+        adapter._admission = MagicMock()
+        adapter._broker_codec.encode_price_type.side_effect = ValueError("unknown price type")
+        cmd = _cmd(IntentType.NEW, Side.SELL, 1)
+        await _send(adapter, cmd, route)
+        assert (list(adapter.live_orders), adapter._rejection_sink.qsize()) == ([], 1)
+        assert adapter.close_room(SYMBOL, "A", Side.SELL) == 0
+        adapter._admission.release.assert_called_with(cmd)
+
+    asyncio.run(run())
+
+
+def test_a_drained_repeat_of_a_live_order_leaves_the_live_orders_slot_alone(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 1})
+        await adapter.execute(_cmd(IntentType.NEW, Side.SELL, 1))
+        adapter.order_queue.put_nowait(_cmd(IntentType.NEW, Side.SELL, 1))
+        await adapter.drain_and_cancel()
+        assert adapter._rejection_sink.qsize() == 0
+
+    asyncio.run(run())
+
+
+def test_an_amend_dropped_by_the_worker_releases_no_slot(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.HALT, {"A": 1})
+        adapter.running = True
+        adapter._api_queue.put_nowait(_cmd(IntentType.AMEND, Side.SELL, 1, target="9"))
+        worker = asyncio.create_task(adapter._api_worker())
+        async with asyncio.timeout(30):
+            while not adapter._api_queue.empty() or adapter._api_pending or adapter._api_inflight:
+                await asyncio.sleep(0)
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+        assert (adapter._rejection_sink.qsize(), adapter._call_api.await_count) == (0, 0)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind, told", [(IntentType.NEW, 1), (IntentType.AMEND, 0)])
+def test_the_supervisor_gives_back_what_a_dropped_command_held(config, kind: IntentType, told: int) -> None:
+    adapter = _adapter(config, StormGuardState.HALT, {"A": 1})
+    adapter._admission = MagicMock()
+    queue: asyncio.Queue = asyncio.Queue()
+    system = SimpleNamespace(strategy_runner=SimpleNamespace(_rejection_queue=queue), order_adapter=adapter)
+    cmd = _cmd(kind, Side.BUY, 1, target="9")
+    HFTSystem._release_halt_drained(system, cmd)
+    adapter._admission.release.assert_called_with(cmd)
+    assert queue.qsize() == told
+
+
+def test_the_supervisor_drops_a_close_past_its_deadline(config) -> None:
+    system = SimpleNamespace(order_adapter=_adapter(config, StormGuardState.HALT, {"A": 1}))
+    close = _cmd(IntentType.NEW, Side.SELL, 1)
+    assert HFTSystem._leaves_during_halt(system, close)
+    assert not HFTSystem._leaves_during_halt(system, dataclasses.replace(close, deadline_ns=1))
+
+
+def test_kernel_builds_in_the_same_second_share_no_id() -> None:
+    now_ns = 1_790_000_000 * 10**9
+    first = assembly.kernel_id_base(now_ns)
+    assert assembly.kernel_id_base(now_ns + 1) >= first + 2**20
+    assert assembly.kernel_id_base(now_ns - 5 * 10**9) >= first + 2**21

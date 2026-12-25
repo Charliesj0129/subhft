@@ -27,6 +27,8 @@ CASES = [
     ("risk/a.py", "from decimal import Decimal\nD = Decimal('1')\n", "HFT-P005", "scaled x10000"),
     ("risk/a.py", "from prometheus_client import Counter\nC = Counter('a', 'b')\n", "HFT-O001", "MetricsRegistry"),
     ("risk/a.py", "def f(x):\n    return int(x) if x.isdigit() else 0\n", "HFT-D005", "isdecimal()"),
+    ("risk/a.py", "def f(x):\n    return x.isnumeric() or all(map(str.isdecimal, x))\n", "HFT-D005", "isdecimal()"),
+    ("risk/a.py", "def f(x):\n    return all(map(str.isdigit, x))\n", "HFT-D005", "isdecimal()"),
 ]
 
 
