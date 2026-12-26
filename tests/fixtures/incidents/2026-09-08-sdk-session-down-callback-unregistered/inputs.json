@@ -1,0 +1,8 @@
+{
+  "symbol_count": 6,
+  "failed_sessions": 6,
+  "sdk_stderr_lines": 57,
+  "window_s": 90,
+  "source": "commit b1e9c889e message: 2026-09-07 window, six broker sessions failing to connect, 57 SDK stderr lines",
+  "minimisation": "one transport failure delivered by the SDK fake to whatever session-down handler the platform registered; no quote traffic"
+}

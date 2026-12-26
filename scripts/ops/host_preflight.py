@@ -358,7 +358,7 @@ def run_preflight(
 
 def parse_target(value: str) -> Tuple[str, int]:
     host, sep, port_text = value.rpartition(":")
-    if not sep or not host or not port_text.isdigit() or not 0 < int(port_text) <= 65535:
+    if not sep or not host or not port_text.isdecimal() or not 0 < int(port_text) <= 65535:
         raise ValueError("--target must be HOST:PORT with a port of 1-65535, got %r" % value)
     return host, int(port_text)
 

@@ -346,7 +346,8 @@ class TestExposureStoreRelease:
 
 
 class TestExposureStoreExpire:
-    def test_expire_stale_orders(self):
+    def test_expire_stale_orders(self, monkeypatch):
+        monkeypatch.setenv("HFT_PENDING_LEDGER", "off")  # under enforce only broker evidence releases
         store = ExposureStore()
         key = _make_key()
         intent = _make_intent(price=100, qty=1)

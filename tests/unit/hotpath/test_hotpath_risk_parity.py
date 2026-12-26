@@ -41,8 +41,8 @@ from hft_platform.core.pricing import SymbolMetadataPriceScaleProvider
 from hft_platform.execution.positions import Position
 from hft_platform.feed_adapter.normalizer import SymbolMetadata
 from hft_platform.hotpath import control as control_mod
-from hft_platform.hotpath import kernel as kernel_mod
 from hft_platform.hotpath import risk as hr
+from hft_platform.hotpath.close_limits import CloseLimits
 from hft_platform.hotpath.control import NEVER, RiskPublisher, UnsupportedRiskConfigError
 from hft_platform.hotpath.engine import HotPathEngine
 from hft_platform.hotpath.layout import (
@@ -59,7 +59,7 @@ from hft_platform.hotpath.layout import (
     OP_REJECT,
     OP_SLOW_INTENT,
 )
-from hft_platform.hotpath.r47 import CF_TTL_NS, G_CMD_ID, IB_KIND, IB_PRICE, IB_QTY, IB_SIDE, IBK_NEW
+from hft_platform.hotpath.r47 import CF_TTL_NS, G_CMD_ID
 from hft_platform.hotpath.ring import TAIL
 from hft_platform.recorder import audit as audit_mod
 from hft_platform.risk import engine as risk_engine_mod
@@ -73,6 +73,7 @@ from hft_platform.risk.validators import (
     PositionLimitValidator,
     PriceBandValidator,
 )
+from tests.unit.hotpath._r47_lockstep import emit_new
 
 pytestmark = pytest.mark.timeout(func_only=True)
 
@@ -171,6 +172,27 @@ class _Store:
         self.positions: dict[str, Position] = {}
 
 
+class _EvaluatedRoom:
+    """What RiskEngine.evaluate lets a close use: the strategy's net less its pending same-side lots.
+
+    evaluate knows no account limit, so the parity cases publish the room at which the kernel must agree.
+    """
+
+    def __init__(self, rig) -> None:
+        self.rig = rig
+
+    def reduce_only(self) -> bool:
+        return False
+
+    def read(self, now_mono_ns: int, max_age_ns: int) -> CloseLimits:
+        buys, sells = getattr(self.rig, "pending", (0, 0))
+        rooms = {}
+        for sym in SYMBOLS:
+            net = self.rig.engine._current_strategy_symbol_net_position(sym, SID)
+            rooms[sym] = min(2**62, max(0, net - sells)) if net > 0 else max(-(2**62), min(0, net + buys))
+        return CloseLimits(now_mono_ns, int(self.rig.hp.ctl[hr.K_LAST_NEW_CMD]), rooms)
+
+
 class _NullAudit:
     def log_risk_decision(self, _row) -> None:
         return None
@@ -205,7 +227,6 @@ class Case:
     net: int = 0
     net_split: int = 0
     sg_state: int = 0
-    exempt: bool = False
     hold: bool = False
     bp_thr_us: int = 1_000_000
     bp_silence: int | None = None
@@ -364,7 +385,7 @@ class Rig:
         self.engine = make_engine(config_path, self.sg, self.store)
         self.hp = make_hot_path()
         self.hp.ctl[hr.K_TRADING_ENABLED] = 1
-        self.pub = RiskPublisher(self.hp, self.engine, SID, max_age_ns=MAX_AGE_NS)
+        self.pub = RiskPublisher(self.hp, self.engine, SID, max_age_ns=MAX_AGE_NS, close_limits=_EvaluatedRoom(self))
         v = self.pub.v
         self.pb, self.mn, self.ps = v[PriceBandValidator], v[MaxNotionalValidator], v[PerSymbolNotionalValidator]
         self.pl, self.dl, self.ex = v[PositionLimitValidator], v[DailyLossLimitValidator], v[ExpiringContractValidator]
@@ -451,7 +472,6 @@ class Rig:
                 "mark_pending": dl._mark_pending,
                 "sg_state": int(self.sg.state),
                 "sg_daily_loss_hold": self.sg.daily_loss_hold,
-                "sg_halt_exempt": self.sg._halt_exempt_strategies,
                 "cmd_id": self.engine._monotonic_cmd_id,
             }
         )
@@ -463,7 +483,6 @@ class Rig:
         eval_wall = c.wall
         self.clock.wall, self.clock.mono = eval_wall, MONO_BASE + c.delta
         self.sg.state = StormGuardState(c.sg_state)
-        self.sg._halt_exempt_strategies = frozenset({SID}) if c.exempt else frozenset()
         self.sg._daily_loss_hold = c.hold
         self.sg.thresholds.broker_backpressure_silence_us = c.bp_thr_us
         pub_silence = None if c.bp_silence is None else c.bp_silence - c.delta
@@ -543,30 +562,11 @@ class Rig:
         return out
 
     def emit(self, sym_idx: int, case: Case, wall: int, mono: int):
-        ib = self.r47["ib"]
-        ib[0, IB_KIND], ib[0, IB_SIDE], ib[0, IB_PRICE], ib[0, IB_QTY] = IBK_NEW, case.side, case.price, case.qty
-        cur = self.cmds.cursors
-        kernel_mod.emit_intents(
-            1,
-            ib,
-            self.books,
-            self.r47["st"],
-            self.r47["g"],
-            self.cf,
-            self.hp.ctl,
-            self.hp.rk,
-            self.cmds.slots,
-            cur,
-            self.cmds.mask,
-            sym_idx,
-            wall,
-            mono,
-            0,
-        )
+        emit_new(self.hp, sym_idx, case.side, case.price, case.qty, wall, mono)
         head, tail = self.cmds.head(), self.cmds.tail()
         assert head - tail == 1, f"emit_intents wrote {head - tail} records"
         row = self.cmds.slots[tail & self.cmds.mask].copy()
-        cur[TAIL] = head
+        self.cmds.cursors[TAIL] = head
         return row
 
     def check(self, case: Case, via: str = "direct") -> Outcome:
@@ -678,7 +678,6 @@ def case_strategy(rig: Rig, *, qtys=(1, 2)):
         net=st.integers(-3, 3),
         net_split=st.sampled_from((0, 1, -1, 2)),
         sg_state=st.sampled_from((0, 1, 2, 3)),
-        exempt=_flag(1),
         hold=_flag(2),
         bp_thr_us=st.sampled_from((1_000_000, 1_000_000, 500_000, 0)),
         bp_silence=st.sampled_from(BP_SILENCES),
@@ -701,7 +700,6 @@ def steady_strategy(rig: Rig):
         net=st.integers(-3, 3),
         net_split=st.sampled_from((0, 1, -1, 2)),
         sg_state=st.sampled_from((0, 1)),
-        exempt=_flag(1),
         hold=st.just(False),
         bp_silence=st.just(None),
         wall=st.just(GENERIC_WALL),
@@ -733,9 +731,8 @@ def edge_cases(rig: Rig, *, qtys=(1, 2)) -> list[Case]:
     for sg in (0, 1, 2, 3):
         for net in range(-3, 4):
             for side in (0, 1):
-                for exempt in (False, True):
-                    for silence in (None, 999_999_999, 1_000_000_000):
-                        add(Case(sg_state=sg, net=net, side=side, exempt=exempt, bp_silence=silence))
+                for silence in (None, 999_999_999, 1_000_000_000):
+                    add(Case(sg_state=sg, net=net, side=side, bp_silence=silence))
     for thr_us in (0, 500_000):
         for silence in BP_SILENCES:
             for net in (-1, 0, 1):
@@ -802,7 +799,7 @@ REJECT_CODES_ALWAYS = {
     hr.R_POSITION_LIMIT,
     hr.R_EXPIRY,
 }
-SLOW_CODES_ALWAYS = {hr.S_EXEMPT, hr.S_DAILY_LOSS, hr.S_STALE_CONTROL, hr.S_REDUCE_BYPASS}
+SLOW_CODES_ALWAYS = {hr.S_DAILY_LOSS, hr.S_STALE_CONTROL, hr.S_REDUCE_BYPASS}
 
 
 def test_kernel_matches_python_on_comparator_edge_table(rig):
@@ -1047,7 +1044,11 @@ def test_kernel_defers_to_python_when_stormguard_hold_outlives_the_latch(rig):
 
 
 def _fresh_publisher(rig: Rig, **kw) -> tuple[HotPathEngine, RiskPublisher]:
-    """A second engine over the rig's RiskEngine, so a test never disturbs the rig's own ctl/rk/feedback state."""
+    """A second engine over the rig's RiskEngine, so a test never disturbs the rig's own ctl/rk/feedback state.
+
+    The publisher takes over the guard's state when it is built: a HALT the test before left would disarm it.
+    """
+    rig.reset_python_state(Case())
     hp = make_hot_path()
     hp.ctl[hr.K_TRADING_ENABLED] = 1
     return hp, RiskPublisher(hp, rig.engine, SID, max_age_ns=MAX_AGE_NS, **kw)
@@ -1060,6 +1061,7 @@ def _kernel_code(hp: HotPathEngine, rig: Rig, case: Case) -> int:
 
 def test_reducing_order_that_only_a_bypass_approves_is_approved_by_emit_intents_in_kernel(rig):
     """risk_check_new still hands these to Python (S_REDUCE_BYPASS); emit_intents decides them exactly (P5)."""
+    rig.check(Case())
     lots = int(rig.pl._max_position_cache[SID])
     expiry_sym, (expiry_start, _end) = next((s, w) for s, w in rig.windows.items() if w[0] < NEVER)
     scenarios = {

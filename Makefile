@@ -151,6 +151,10 @@ discipline: ## Run AST-based discipline enforcement (HFT-* rules in scripts/chec
 	@$(BRIEF) uv run python scripts/check_discipline.py --ci
 	@$(BRIEF) uv run pytest --no-cov -q -p no:cacheprovider tests/unit/test_discipline_module_metrics.py tests/unit/test_discipline_thread_loops.py
 
+.PHONY: mutation-safety
+mutation-safety: ## Nightly-style, about 2 h: mutate the safety-critical code in scripts/roadmap/unit10_safety_mutants.toml; fails on any unclassified survivor
+	PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -B scripts/roadmap/unit10_safety_mutants.py $(ARGS)
+
 discipline-strict: ## Run discipline enforcement in strict mode (warnings block too)
 	uv run python scripts/check_discipline.py --ci --strict
 
@@ -372,8 +376,11 @@ CRITICAL_WORKERS ?= auto
 critical-tests-check: ## Every unit test file in a money-safety domain is critical or deferred with a reason (scripts/critical_tests.toml)
 	$(PY) scripts/critical_tests.py check
 
+# Critical tests run in a shuffled order here and in file order in the unit job, so a test that needs another first fails.
+TEST_SHUFFLE_SEED ?= 1
+
 test-critical: critical-tests-check ## Fast critical unit tests without coverage; fails closed on zero tests: make test-critical CRITICAL_SHARD=2/5 CRITICAL_WORKERS=2
-	$(PY) scripts/critical_tests.py run --shard $(CRITICAL_SHARD) --workers $(CRITICAL_WORKERS)
+	HFT_TEST_SHUFFLE_SEED=$(TEST_SHUFFLE_SEED) $(PY) scripts/critical_tests.py run --shard $(CRITICAL_SHARD) --workers $(CRITICAL_WORKERS)
 
 coverage-branch-gate: ## Enforce minimum coverage threshold from latest unit-test run
 	uv run coverage report --fail-under=70
@@ -384,7 +391,15 @@ coverage-domain: ## Enforce per-package coverage floors (risk/order/execution/ga
 coverage-markdown: ## Print coverage summary in markdown-friendly text
 	uv run coverage report
 
-test-integration-ci: ## Run integration tests in CI mode (excluding slow markers)
+# Whole-system scenarios outside tests/unit and tests/integration. tests/unit/test_ci_runs_every_test_folder.py fails
+# when a folder with tests is run by no target of ci.yml and has no reason there.
+SCENARIO_TESTS := tests/blackbox tests/chaos tests/e2e tests/load tests/regression tests/spec tests/stress tests/system tests/test_execution_flow.py tests/test_failure_drills.py tests/test_recorder_pipeline.py tests/test_risk_order.py tests/test_strategy_sdk.py
+
+.PHONY: test-scenarios
+test-scenarios: ## Whole-system scenarios: crash, disk full, disconnect, load, contracts
+	uv run pytest $(SCENARIO_TESTS) -q --tb=short -m "not slow" --no-cov -n auto --dist worksteal
+
+test-integration-ci: test-scenarios ## Run integration tests in CI mode (excluding slow markers)
 	uv run pytest tests/integration -v --tb=short -m "not slow" --no-cov
 
 .PHONY: q-hat-check
@@ -440,6 +455,7 @@ security-audit: ## Dependency security scan with pip-audit fallback to pip check
 .PHONY: bandit
 bandit: ## Code security scan, the same command as the CI Security Scan job
 	uv run bandit -r src/hft_platform/ -c pyproject.toml -ll -q
+	$(PY) scripts/check_bandit_scripts.py
 
 latency-audit: ## Validate alpha scorecards declare latency profile + pass Gate D 80% tolerance
 	uv run python -m hft_platform.alpha.latency_audit --strict

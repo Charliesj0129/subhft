@@ -34,7 +34,7 @@ class TestWALWriterInit:
 class TestCheckDiskSpace:
     def test_sufficient_space(self, tmp_path):
         w = WALWriter(str(tmp_path / "wal"))
-        w._last_disk_check_ts = 0  # force check
+        w._last_disk_check_ts = float("-inf")  # force check
         result = w._check_disk_space()
         assert result is True
 
@@ -47,14 +47,14 @@ class TestCheckDiskSpace:
 
     def test_oserror_fail_open(self, tmp_path):
         w = WALWriter(str(tmp_path / "wal"))
-        w._last_disk_check_ts = 0
+        w._last_disk_check_ts = float("-inf")
         with patch("os.statvfs", side_effect=OSError("no stat")):
             result = w._check_disk_space()
             assert result is True  # fail open
 
     def test_low_space_activates_breaker(self, tmp_path):
         w = WALWriter(str(tmp_path / "wal"))
-        w._last_disk_check_ts = 0
+        w._last_disk_check_ts = float("-inf")
         w._disk_min_mb = 999999999  # impossibly high
         result = w._check_disk_space()
         assert result is False
@@ -62,7 +62,7 @@ class TestCheckDiskSpace:
 
     def test_recovery_deactivates_breaker(self, tmp_path):
         w = WALWriter(str(tmp_path / "wal"))
-        w._last_disk_check_ts = 0
+        w._last_disk_check_ts = float("-inf")
         w._disk_full = True
         w._disk_min_mb = 0  # any space is enough
         result = w._check_disk_space()

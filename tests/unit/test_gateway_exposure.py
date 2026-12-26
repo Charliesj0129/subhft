@@ -532,8 +532,9 @@ def test_release_by_order_unknown_key_returns_zero():
     assert store.release_by_order("nonexistent") == 0
 
 
-def test_expire_stale_orders_releases_old_reservations():
+def test_expire_stale_orders_releases_old_reservations(monkeypatch):
     """Age-based release does not prove that an order is closed."""
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "off")
     store = ExposureStore(global_max_notional=0)
     key = _key()
     intent = _make_intent_with_key(price=1_000_000, qty=1, idempotency_key="old-ord")
@@ -549,8 +550,9 @@ def test_expire_stale_orders_releases_old_reservations():
     assert store.get_global_notional() == 0
 
 
-def test_expire_stale_orders_clears_old_order_tracking():
+def test_expire_stale_orders_clears_old_order_tracking(monkeypatch):
     """An aged reservation is removed from both exposure and tracking."""
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "off")
     store = ExposureStore(global_max_notional=0)
     key = _key()
     intent = _make_intent_with_key(price=1_000_000, qty=1, idempotency_key="old-ord")

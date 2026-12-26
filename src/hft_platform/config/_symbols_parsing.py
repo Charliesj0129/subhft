@@ -186,7 +186,7 @@ def parse_filter_token(token: str, filters: FilterSpec, result: SymbolBuildResul
 
     if op_found == "=" and value.lower().startswith("top"):
         num = value[3:]
-        if num.isdigit():
+        if num.isdecimal():
             filters.top_n[key] = int(num)
             return True
 

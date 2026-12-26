@@ -1,8 +1,8 @@
 # Pending exposure ledger core
 
 `src/hft_platform/risk/pending_exposure.py` is the synchronous, single-owner
-ledger behind `SharedAdmission` when `HFT_PENDING_LEDGER=enforce`. The default
-is `off`. The Python order path uses reservations, external position observations
+ledger behind `SharedAdmission` when `HFT_PENDING_LEDGER=enforce`. This is
+the default; `off` disables it. The Python order path uses reservations, external position observations
 and cumulative fills. The standalone core supports additional operations below.
 See `tests/unit/test_pending_exposure.py` for core behavior and
 `tests/unit/test_admission_release_adapter.py` for the adapter boundary.

@@ -257,13 +257,14 @@ async def test_a_late_force_flat_trade_is_never_cancelled(tmp_config):
     broker = _LateBroker(_TRADE)
     adapter = _adapter(tmp_config, place_order=broker)
     adapter._platform_net_position_for_symbol = MagicMock(return_value=1)
+    adapter.position_store = MagicMock(net_qty_for_symbol=MagicMock(return_value=1), positions={})
 
     await _timed_out_then_answered(adapter, broker, intent_type=IntentType.FORCE_FLAT)
-    await _until(lambda: _rows(adapter, "late_result"))
-    await asyncio.sleep(0.05)
+    await _until(lambda: _rows(adapter, "phantom_bound"))
 
     adapter.client.cancel_order.assert_not_called()
-    assert _rows(adapter, "phantom_bound") == []
+    assert _outcomes(adapter) == ["bound_force_flat"]
+    assert adapter.live_orders[_KEY] == _TRADE
 
 
 @pytest.mark.asyncio

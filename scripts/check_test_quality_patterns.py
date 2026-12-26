@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import sys
 from pathlib import Path
+from typing import TypeGuard
 
 TEST_FUNCTION_NODE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef)
+FIXED_SLEEP_BASELINE = Path("scripts/fixed_sleep_baseline.json")
 REGISTRY_CLASS = "MetricsRegistry"
 REGISTRY_HELPER = Path("tests/metrics_registry.py")
 REGISTRY_BYPASS = (
@@ -172,7 +175,85 @@ def _collect_violations(py_file: Path, node: ast.FunctionDef | ast.AsyncFunction
     return violations
 
 
-def main() -> int:
+def _is_zero(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and node.value == 0
+
+
+def _is_sleep(node: ast.AST) -> TypeGuard[ast.Call]:
+    if not isinstance(node, ast.Call) or len(node.args) != 1 or _is_zero(node.args[0]):
+        return False
+    return (isinstance(node.func, ast.Name) and node.func.id == "sleep") or (
+        isinstance(node.func, ast.Attribute) and node.func.attr == "sleep"
+    )
+
+
+def _is_check(node: ast.AST) -> bool:
+    """An assert, or a mock's ``assert_*`` method."""
+    return isinstance(node, ast.Assert) or (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr.startswith("assert_")
+    )
+
+
+def _child_nodes_outside_loops(node: ast.AST) -> list[ast.AST]:
+    found: list[ast.AST] = []
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.While, ast.For, ast.AsyncFor, ast.Lambda, *TEST_FUNCTION_NODE_TYPES)):
+            continue
+        found.append(child)
+        found.extend(_child_nodes_outside_loops(child))
+    return found
+
+
+def fixed_sleeps_before_an_assert(tree: ast.Module) -> list[int]:
+    """Lines where a test sleeps a fixed time and then asserts: on a loaded host the time is too short.
+
+    A sleep in a polling loop is left out. A nested function counts when it checks something itself or is the
+    body that the test passes to ``asyncio.run``; any other one, like a lambda, plays the slow side.
+    """
+    lines: set[int] = set()
+    for test in _iter_collectable_test_nodes(tree):
+        last_check = max((node.lineno for node in ast.walk(test) if _is_check(node)), default=0)
+        lines.update(n.lineno for n in _child_nodes_outside_loops(test) if _is_sleep(n) and n.lineno < last_check)
+        run_bodies = {
+            call.args[0].func.id
+            for call in ast.walk(test)
+            if isinstance(call, ast.Call)
+            and call.args
+            and isinstance(call.args[0], ast.Call)
+            and isinstance(call.args[0].func, ast.Name)
+            and isinstance(call.func, ast.Attribute)
+            and call.func.attr in {"run", "run_until_complete"}
+        }
+        for inner in ast.walk(test):
+            if inner is test or not isinstance(inner, TEST_FUNCTION_NODE_TYPES):
+                continue
+            own_check = max((node.lineno for node in ast.walk(inner) if _is_check(node)), default=0)
+            limit = last_check if inner.name in run_bodies else own_check
+            lines.update(n.lineno for n in _child_nodes_outside_loops(inner) if _is_sleep(n) and n.lineno < limit)
+    return sorted(lines)
+
+
+def _collect_new_fixed_sleeps(tests_dir: Path, update: bool) -> list[str]:
+    current: dict[str, list[int]] = {}
+    for py_file in sorted(tests_dir.rglob("test*.py")):
+        text = py_file.read_text(encoding="utf-8")
+        lines = fixed_sleeps_before_an_assert(ast.parse(text)) if "sleep(" in text else []
+        if lines:
+            current[py_file.as_posix()] = lines
+    if update:
+        counts = {name: len(lines) for name, lines in current.items()}
+        FIXED_SLEEP_BASELINE.write_text(json.dumps(counts, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        return []
+    allowed = json.loads(FIXED_SLEEP_BASELINE.read_text(encoding="utf-8")) if FIXED_SLEEP_BASELINE.exists() else {}
+    return [
+        f"  {name}:{','.join(map(str, lines))} {len(lines)} fixed sleep(s) before an assert, "
+        f"{allowed.get(name, 0)} allowed; wait for the condition in a loop with a long deadline"
+        for name, lines in current.items()
+        if len(lines) > allowed.get(name, 0)
+    ]
+
+
+def main(update_baseline: bool = False) -> int:
     tests_dir = Path("tests")
     if not tests_dir.is_dir():
         print("tests/ directory not found")
@@ -196,6 +277,8 @@ def main() -> int:
         if REGISTRY_CLASS in text:
             violations.extend(_collect_metrics_registry_bypasses(py_file, ast.parse(text)))
 
+    violations.extend(_collect_new_fixed_sleeps(tests_dir, update_baseline))
+
     if violations:
         print("Weak test quality patterns found:")
         for line in violations:
@@ -209,7 +292,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    argparse.ArgumentParser(
+    parser = argparse.ArgumentParser(
         description="Detect weak test assertion patterns. Exit 0 pass, 1 findings, 2 usage."
-    ).parse_args()
-    sys.exit(main())
+    )
+    parser.add_argument("--update-baseline", action="store_true", help="lower the counts of fixed sleeps")
+    sys.exit(main(parser.parse_args().update_baseline))

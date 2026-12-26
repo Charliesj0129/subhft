@@ -63,3 +63,17 @@ def test_configure_keeps_its_other_arguments_while_the_cache_stays_off(positiona
     config = structlog.get_config()
     assert config["processors"] == [tag]
     assert config["cache_logger_on_first_use"] is False
+
+
+def test_undoing_a_patched_level_method_does_not_hide_the_logger_from_capture_logs() -> None:
+    spied: list[str] = []
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(module_logger, "warning", spied.append)
+        module_logger.warning("seen_by_the_spy")
+    configure_logging()
+
+    with structlog.testing.capture_logs() as logs:
+        module_logger.warning("seen_by_capture_logs")
+
+    assert spied == ["seen_by_the_spy"]
+    assert [entry["event"] for entry in logs] == ["seen_by_capture_logs"]

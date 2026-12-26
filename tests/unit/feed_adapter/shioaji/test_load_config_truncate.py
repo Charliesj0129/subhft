@@ -125,23 +125,14 @@ def test_load_config_per_client_ceiling_env_override(tmp_path, monkeypatch):
     config_path = tmp_path / "symbols.yaml"
     config_path.write_text(yaml.dump({"symbols": _make_symbols(700)}))
 
-    # Env override is consumed at limits-module import time. Reload the
-    # module so the new value takes effect for this test only.
     monkeypatch.setenv("HFT_MAX_SUBSCRIPTIONS", "800")
-    import importlib
-
+    from hft_platform.feed_adapter.shioaji import client as _client_mod
     from hft_platform.feed_adapter.shioaji import limits as _limits_mod
 
-    importlib.reload(_limits_mod)
-    assert _limits_mod.DEFAULT_MAX_SUBSCRIPTIONS_PER_CLIENT == 800
-
-    # Re-import client module so it re-binds to the reloaded default. The
-    # client constructor reads the constant via the imported name; reloading
-    # the limits module is sufficient because the client reads the per-client
-    # default lazily at __init__ via the module-level constant.
-    from hft_platform.feed_adapter.shioaji import client as _client_mod
-
-    importlib.reload(_client_mod)
+    # The limit is read when the module is imported; reloading it would leave 800 behind for every later test.
+    ceiling = _limits_mod._resolve_default_max_subscriptions_per_client()
+    assert ceiling == 800
+    monkeypatch.setattr(_client_mod, "DEFAULT_MAX_SUBSCRIPTIONS_PER_CLIENT", ceiling)
     new_client = _client_mod.ShioajiClient(config_path=str(config_path))
     assert new_client.MAX_SUBSCRIPTIONS_PER_CLIENT == 800
     assert len(new_client.symbols) == 700

@@ -3,7 +3,7 @@
 Builds the same rig as tests/unit/hotpath/test_hotpath_slowcode_parity.py (real RiskEngine with a
 pending provider, real StormGuard, RiskPublisher, compiled kernel arrays, one injected clock),
 draws random states from the same dimensions as the unit fuzz (prices around every limit edge,
-StormGuard state, halt-exempt, back-pressure, daily-loss state incl. stale marks, soft/hard limits,
+StormGuard state, back-pressure, daily-loss state incl. stale marks, soft/hard limits,
 boundary crossings, expiry windows, net position, pending buys/sells), and compares the kernel
 decision with RiskEngine.evaluate on every case.
 
@@ -26,6 +26,7 @@ import logging
 import multiprocessing as mp
 import random
 import sys
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -91,7 +92,6 @@ def _draw(rnd: random.Random, base, rig, fresh: bool):
         net=rnd.randint(-3, 3),
         net_split=rnd.choice((0, 1, -1, 2)),
         sg_state=rnd.choice((0, 1, 2, 3)),
-        exempt=flag(1),
         hold=flag(2),
         bp_thr_us=rnd.choice((1_000_000, 1_000_000, 500_000, 0)),
         bp_silence=rnd.choice(base.BP_SILENCES),
@@ -160,7 +160,7 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--seed", type=int, default=20261207)
     ap.add_argument("--config", default="prod", choices=("prod", "base", "prod_tuned"))
-    ap.add_argument("--tmp", default="/tmp/kernel_slowcode_parity")
+    ap.add_argument("--tmp", default=str(Path(tempfile.gettempdir()) / "kernel_slowcode_parity"))
     ns = ap.parse_args()
     per = [ns.cases // ns.workers + (1 if w < ns.cases % ns.workers else 0) for w in range(ns.workers)]
     stale = [ns.stale_cases // ns.workers for _ in range(ns.workers)]

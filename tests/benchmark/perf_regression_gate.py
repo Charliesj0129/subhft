@@ -51,8 +51,10 @@ from research.registry.schemas import AlphaManifest
 
 
 class _NoopStrategy(BaseStrategy):
+    calls = 0
+
     def on_tick(self, event):  # pragma: no cover - microbench hook
-        return None
+        self.calls += 1
 
 
 class _DummyAlpha:
@@ -102,23 +104,15 @@ class _DummyLoop:
         self.count += 1
 
 
-class _NoopAPIQueue:
-    __slots__ = ()
-
-    def put_nowait(self, item) -> None:  # pragma: no cover - microbench hook
-        return None
-
-
 class _NoopOrderAdapter:
-    __slots__ = ("_api_queue", "_typed_count", "_supports_typed_command_ingress")
+    """Accepts every command the gateway dispatches and counts it."""
 
     def __init__(self) -> None:
-        self._api_queue = _NoopAPIQueue()
-        self._typed_count = 0
-        self._supports_typed_command_ingress = True
+        self.dispatched = 0
 
-    def submit_typed_command_nowait(self, frame) -> None:  # pragma: no cover - microbench hook
-        self._typed_count += 1
+    async def execute(self, cmd) -> bool:  # pragma: no cover - microbench hook
+        self.dispatched += 1
+        return True
 
 
 class _StormGuardStub:
@@ -165,14 +159,21 @@ async def _run_recorder_batcher_add(n: int) -> None:
         await batcher.add(row)
 
 
+def _require_measured_path(name: str, reached: int, expected: int) -> None:
+    """Fail the gate when a benchmark timed an early exit (skip, rejection) instead of the path it names."""
+    if reached != expected:
+        raise RuntimeError(f"{name}: {reached} of {expected} iterations reached the measured path")
+
+
 def bench_strategy_noop(n: int = 50_000) -> float:
     risk_q = asyncio.Queue()
     with patch("hft_platform.strategy.runner.StrategyRegistry") as mock_reg:
         mock_reg.return_value.instantiate.return_value = []
         runner = StrategyRunner(MagicMock(), risk_q, config_path="dummy")
-    runner.register(_NoopStrategy("noop", symbols=["2330"]))
+    strategy = _NoopStrategy("noop", symbols=["2330"])
+    runner.register(strategy)
     evt = TickEvent(
-        meta=MetaData(seq=1, topic="tick", source_ts=1, local_ts=1),
+        meta=MetaData(seq=1, topic="tick", source_ts=0, local_ts=0),
         symbol="2330",
         price=10000,
         volume=1,
@@ -185,6 +186,7 @@ def bench_strategy_noop(n: int = 50_000) -> float:
     t0 = time.perf_counter()
     asyncio.run(_run_strategy_loop(runner, evt, n))
     t1 = time.perf_counter()
+    _require_measured_path("strategy_noop", strategy.calls, n)
     return (t1 - t0) / n * 1e6
 
 
@@ -285,6 +287,14 @@ async def _run_real_ck_columnar_once(rows: int = 2000) -> float:
             t0 = time.perf_counter()
             await writer.write_columnar("hft.market_data", cols, data, rows)
             t1 = time.perf_counter()
+            stored = 0
+            if writer.connected:
+                stored = writer.ch_client.query(
+                    "SELECT count() FROM hft.market_data WHERE exch_ts >= %(a)s AND exch_ts < %(b)s "
+                    "AND startsWith(symbol, 'CK_PERF_')",
+                    parameters={"a": now_ns, "b": now_ns + rows},
+                ).result_rows[0][0]
+            _require_measured_path("recorder_ck_columnar_write", stored, rows)
         finally:
             await writer.shutdown()
     return (t1 - t0) * 1e3
@@ -481,14 +491,18 @@ async def _bench_gateway_process_envelope(kind: str, n: int = 10_000) -> float:
     with TemporaryDirectory() as td:
         risk_engine = _make_risk_engine_for_bench(td)
         order_adapter = _NoopOrderAdapter()
+        with patch.dict(os.environ, {"HFT_GATEWAY_STARTUP_HOLDOFF_S": "0"}):
+            policy = GatewayPolicy()
+        with patch.dict(os.environ, {"HFT_EXPOSURE_MAX_ORDERS": str(n)}):
+            exposure_store = ExposureStore()
         svc = GatewayService(
             channel=channel,
             risk_engine=risk_engine,
             order_adapter=order_adapter,
-            exposure_store=ExposureStore(),
+            exposure_store=exposure_store,
             dedup_store=IdempotencyStore(persist_enabled=False),
             storm_guard=_StormGuardStub(),
-            policy=GatewayPolicy(),
+            policy=policy,
         )
         t0 = time.perf_counter()
         if kind == "typed":
@@ -520,6 +534,7 @@ async def _bench_gateway_process_envelope(kind: str, n: int = 10_000) -> float:
                 env = IntentEnvelope(intent=intent, enqueued_ns=0, ack_token=str(i))
                 await svc._process_envelope(env)
         t1 = time.perf_counter()
+    _require_measured_path(f"gateway_process_envelope_{kind}", order_adapter.dispatched, n)
     return (t1 - t0) / n * 1e6
 
 

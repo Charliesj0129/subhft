@@ -16,7 +16,9 @@ Limits:
 
 * A call that holds the GIL stops every Python thread, this one included. Such a
   pause is reported when the GIL is released, not while it lasts. The detector
-  sees it as its own missed checks.
+  sees it as its own missed checks. ``HFT_FAULT_WATCHER_ENABLED=1`` adds a process
+  that reads this thread's heartbeat and reports the pause while it lasts, in the
+  evidence file and on stderr. The counters still move only once the GIL is free.
 * Silence is not a fault until it has lasted a while. For the feed the honest
   quantity is the delay after the silence threshold is crossed. The time since
   the last tick is not a detection delay.
@@ -57,6 +59,7 @@ from hft_platform.observability.metrics import (
     EXEC_RECORDER_FALLBACK_TOPICS,
     MetricsRegistry,
 )
+from hft_platform.observability.stall_watcher import StallWatcher
 
 logger = get_logger("observability.fault_detector")
 
@@ -65,6 +68,7 @@ CHECK_INTERVAL_S = 0.02
 LOOP_STALL_S = 0.05
 DEFAULT_EVIDENCE_DIR = "outputs/fault_detections"
 EVIDENCE_MAX_BYTES = 10_000_000
+WATCHER_CHECK_EVERY = 50
 UNTRACED_FAULTS = frozenset({"trace_writer_failure"})
 TRACE_WRITE_BLOCKED_S = 1.0
 ORDER_SESSION_ERRORS = 3
@@ -193,6 +197,10 @@ class EvidenceLog:
         self.lost = 0
         self.written = 0
 
+    @property
+    def directory(self) -> Path:
+        return self._directory
+
     def write(self, detection: FaultDetection, bound_ms: float) -> None:
         record = {
             "wall_ns": time.time_ns(),
@@ -233,6 +241,7 @@ class CriticalFaultDetector:
         clock: Callable[[], float] = time.monotonic,
         on_fault: Callable[[FaultDetection], None] | None = None,
         evidence: EvidenceLog | None = None,
+        watcher: StallWatcher | None = None,
     ) -> None:
         unknown = set(probes) - set(CRITICAL_FAULTS)
         if unknown:
@@ -242,6 +251,8 @@ class CriticalFaultDetector:
         self._clock = clock
         self._on_fault = on_fault
         self._evidence = evidence
+        self.watcher = watcher
+        self._watcher_checks = 0
         self._active: dict[str, dict[str, float]] = {fault: {} for fault in self._probes}
         self._last_ok = dict.fromkeys(self._probes, clock())
         self._last_check = clock()
@@ -260,6 +271,12 @@ class CriticalFaultDetector:
         self._last_check = self._clock()
         self._last_ok = dict.fromkeys(self._probes, self._last_check)
         self._stop.clear()
+        if self.watcher is not None:
+            try:
+                self.watcher.start()
+            except Exception as exc:
+                logger.error("stall_watcher_unavailable", error_type=type(exc).__name__, error=str(exc))
+                self.watcher = None
         self._thread = threading.Thread(target=self._run, name="critical-fault-detector", daemon=True)
         self._thread.start()
         with metric_write:
@@ -272,6 +289,8 @@ class CriticalFaultDetector:
         thread, self._thread = self._thread, None
         if thread is not None:
             thread.join(timeout=1.0)
+            if self.watcher is not None:
+                self.watcher.stop()
             with metric_write:
                 self._metrics.critical_fault_detector_running.set(0)
 
@@ -293,6 +312,7 @@ class CriticalFaultDetector:
     def check_once(self) -> list[FaultDetection]:
         """Check every fault. Counters and gauges move first; slower logging follows once all probes ran."""
         started = self._clock()
+        self._beat()
         with metric_write:
             self._metrics.critical_fault_check_gap_ms.observe((started - self._last_check) * 1000.0)
         self._last_check = started
@@ -315,7 +335,17 @@ class CriticalFaultDetector:
             self._last_ok[fault] = probe_started
         for detection in fresh:
             self._publish(detection)
+            self._beat()
         return fresh
+
+    def _beat(self) -> None:
+        """Tell the watcher process that Python threads run, and notice now and then if it is gone."""
+        if self.watcher is None or self._stop.is_set():
+            return
+        self.watcher.beat()
+        self._watcher_checks += 1
+        if self._watcher_checks % WATCHER_CHECK_EVERY == 0:
+            self.watcher.check()
 
     def _update(self, fault: str, subjects: Subjects, known: dict[str, float]) -> list[FaultDetection]:
         now = self._clock()
@@ -570,6 +600,14 @@ def evidence_log_from_env() -> EvidenceLog | None:
     return EvidenceLog(directory)
 
 
+def stall_watcher_from_env(stall_s: float) -> StallWatcher | None:
+    """``HFT_FAULT_WATCHER_ENABLED``; off unless set. It shares the evidence directory and the stall limit."""
+    if os.getenv("HFT_FAULT_WATCHER_ENABLED", "0").strip().lower() not in {"1", "true", "yes", "on"}:
+        return None
+    evidence = evidence_log_from_env()
+    return StallWatcher(stall_s, None if evidence is None else evidence.directory, EVIDENCE_MAX_BYTES)
+
+
 def build_fault_detector(
     system: Any, loop: asyncio.AbstractEventLoop, on_fault: Callable[[FaultDetection], None] | None = None
 ) -> CriticalFaultDetector | None:
@@ -581,10 +619,11 @@ def build_fault_detector(
     if getattr(system, "order_mode", "sim") != "disabled":
         clients["order"] = system.order_client
     trading_hours = metrics.market_trading_hours_active
+    stall_s = _env_seconds("HFT_FAULT_LOOP_STALL_MS", LOOP_STALL_S)
     session_down = metrics.shioaji_session_down_total
     return CriticalFaultDetector(
         {
-            "event_loop_stall": LoopStallProbe(loop, _env_seconds("HFT_FAULT_LOOP_STALL_MS", LOOP_STALL_S)),
+            "event_loop_stall": LoopStallProbe(loop, stall_s),
             "critical_task_dead": task_probe(system),
             "critical_thread_dead": merged_probe(
                 thread_probe(), hotpath_probe(getattr(system, "hotpath_assembly", None))
@@ -599,4 +638,5 @@ def build_fault_detector(
         interval_s=_env_seconds("HFT_FAULT_CHECK_INTERVAL_MS", CHECK_INTERVAL_S),
         on_fault=on_fault,
         evidence=evidence_log_from_env(),
+        watcher=stall_watcher_from_env(stall_s),
     )

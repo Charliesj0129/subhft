@@ -1,0 +1,8 @@
+{
+  "symbol": "TMFI6",
+  "start_position_lots": -5,
+  "max_position_lots": 1,
+  "walk_steps": 8,
+  "source": "commit 1f82b5661 message (live 2026-09-04: TMFI6 -5 vs max_position_lots=1, BUY 1 cover rejected as abs(-4) > 1)",
+  "minimisation": "59-minute live stuck sequence reduced to a walk of up to 8 cover intents with each approved cover applied as a fill"
+}

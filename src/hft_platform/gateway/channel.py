@@ -208,7 +208,7 @@ class LocalIntentChannel:
         """Non-blocking drain: remove and return all pending envelopes.
 
         Used by HALT supervisor to clear the channel while preserving
-        safety orders (CANCEL/FORCE_FLAT) and halt-exempt strategies.
+        safety orders (CANCEL/FORCE_FLAT).
         Caller is responsible for re-submitting items that should be kept.
         """
         items: list[IntentEnvelope | TypedIntentEnvelope] = []

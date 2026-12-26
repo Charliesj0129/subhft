@@ -1,0 +1,20 @@
+{
+  "note": "Minimised: the record gives the recorder column list (mapper.py fill record) and the DLQ batch from 2026-08-21; the fill itself is not retained, so one synthetic fill on the same symbol family is used. The timestamp 1787296273288433680 is the one in the retained DLQ file name. The migration history is the real files of each tree.",
+  "symbol_metadata_yaml": "symbols:\n  - code: TXFR1\n    exchange: FUT\n    tags: [futures]\n    point_value: 200\n    tick_size: 1.0\n",
+  "fill": {
+    "fill_id": "incident-replay-fill-1",
+    "order_id": "incident-replay-order-1",
+    "client_order_id": "replay:1",
+    "strategy_id": "replay",
+    "symbol": "TXFR1",
+    "side": "BUY",
+    "qty": 1,
+    "price": 220000000,
+    "fee": 10000,
+    "tax": 1000,
+    "ingest_ts_ns": 1787296273288433700,
+    "match_ts_ns": 1787296273288433700,
+    "decision_price": 220000000,
+    "arrival_price": 220000000
+  }
+}

@@ -746,7 +746,6 @@ def test_deadletter_read_all_skips_unreadable_files(tmp_path):
         "metadata": {},
         "retry_count": 0,
         "trace_id": "",
-        "halt_exempt_blocked": False,
     }
     valid_file = tmp_path / "dlq_200.jsonl"
     valid_file.write_text(json.dumps(valid_entry) + "\n")

@@ -198,6 +198,11 @@ class TestEffectiveThresholdsAreLogged:
 
 
 class TestHaltReasonLabel:
+    @pytest.fixture(autouse=True)
+    def _no_labels_seen_yet(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The process keeps a limited number of labels; other tests in it must not use them up."""
+        monkeypatch.setattr(storm_guard_mod, "_halt_reason_labels_seen", set())
+
     def _guard(self) -> tuple[StormGuard, Gauge]:
         with patch("hft_platform.risk.storm_guard.MetricsRegistry.get", return_value=MagicMock()):
             sg = StormGuard()
@@ -277,15 +282,13 @@ class TestHaltReasonLabel:
         assert self._value(gauge, "CAUSE_A") == 0
         assert self._value(gauge, "CAUSE_B") == 0
 
-    def test_detail_after_the_colon_is_not_a_label(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(storm_guard_mod, "_halt_reason_labels_seen", set())
+    def test_detail_after_the_colon_is_not_a_label(self) -> None:
         assert halt_reason_label("RECONCILIATION_MISMATCH: 2 critical discrepancies (['TMFK6'])") == (
             "RECONCILIATION_MISMATCH"
         )
         assert halt_reason_label("") == "unspecified"
 
-    def test_label_cardinality_is_capped(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(storm_guard_mod, "_halt_reason_labels_seen", set())
+    def test_label_cardinality_is_capped(self) -> None:
         cap = storm_guard_mod._HALT_REASON_LABEL_CAP
         labels = {halt_reason_label(f"cause_{i}") for i in range(cap + 10)}
         assert len(labels) == cap + 1

@@ -876,8 +876,8 @@ groups:
 
   # The durable stops (risk/kill_switch.py, risk/manual_latches.py). Each holds
   # HALT across restarts; StormGuardHalt says trading stopped, these say why.
-  # Only the kill switch needs a person; the latches end on evidence the engine
-  # checks (the 05:00 roll, two clean reconciliations).
+  # The kill switch and a position mismatch need a person; the daily loss ends at
+  # the 05:00 roll.
   - alert: KillSwitchActive
     expr: kill_switch_active == 1
     for: 0s
@@ -905,7 +905,7 @@ groups:
         severity: critical
     annotations:
         summary: "Durable latch {{ $labels.latch }} is set"
-        description: "HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch after two clean reconciliations. `hft risk rearm {{ $labels.latch }}` releases it early; a restart does not."
+        description: "HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch once a person confirmed it with `hft risk rearm` and two reconciliations were clean. A restart releases neither."
         runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
 
   - alert: HighRejectRate

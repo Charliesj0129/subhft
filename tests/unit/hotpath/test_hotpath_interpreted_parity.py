@@ -40,6 +40,7 @@ def _load_interpreted():
             module.cpu_relax = lambda: None
             module.fence_acquire = lambda: None
             module.fence_release = lambda: None
+            module.prefetch = lambda a, i, write: None
     finally:
         numba.config.DISABLE_JIT = old_jit
         for short, name in zip(names, qualified, strict=True):
@@ -206,7 +207,6 @@ def test_interpreted_ring_operations_match_compiled(prepared, interpreted):
         ("halt", risk.R_STORM_HALT),
         ("storm", risk.R_STORM_BLOCKED),
         ("backpressure", risk.R_BACKPRESSURE),
-        ("exempt", risk.S_EXEMPT),
         ("price", risk.R_PRICE_ZERO),
         ("qty", risk.R_QTY_ZERO),
         ("cap", risk.R_PRICE_CAP),
@@ -229,10 +229,8 @@ def test_interpreted_risk_decisions_match_compiled(prepared, interpreted, scenar
         ctl[risk.K_PUBLISH_MAX_AGE] = 0
     if scenario == "unresolved":
         rk[0, risk.RK_VALID] = 0
-    if scenario in ("halt", "exempt"):
+    if scenario == "halt":
         ctl[risk.K_SG_STATE] = risk.SG_HALT
-    if scenario == "exempt":
-        ctl[risk.K_HALT_EXEMPT] = 1
     if scenario == "storm":
         ctl[risk.K_SG_STATE] = risk.SG_STORM
     if scenario == "backpressure":

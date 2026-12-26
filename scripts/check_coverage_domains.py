@@ -72,6 +72,7 @@ CRITICAL_FILES = frozenset(
         "core/settlement.py",
         "core/write_all.py",
         "risk/admission_journal.py",
+        "risk/halt_causes.py",
         "risk/kill_switch.py",
         "risk/manual_latches.py",
         "risk/latch_record.py",
@@ -82,6 +83,7 @@ CRITICAL_FILES = frozenset(
         "execution/normalizer.py",
         "execution/auto_recovery.py",
         "execution/fill_validation.py",
+        "execution/proven_repair.py",
         "observability/metric_write.py",
     }
 )

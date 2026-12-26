@@ -1,6 +1,11 @@
 from __future__ import annotations
 
-from scripts.check_test_quality_patterns import main
+import ast
+import json
+
+import pytest
+
+from scripts.check_test_quality_patterns import fixed_sleeps_before_an_assert, main
 
 
 def _write_test_file(tmp_path, contents: str) -> None:
@@ -154,3 +159,48 @@ def test_checker_allows_an_asyncio_event_wait(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     assert main() == 0
+
+
+FIXED_SLEEP = "import time\n\ndef test_x():\n    time.sleep(0.05)\n    assert done()\n"
+
+
+def test_checker_rejects_one_fixed_sleep_more_than_the_file_may_have(tmp_path, monkeypatch, capsys):
+    _write_test_file(tmp_path, FIXED_SLEEP)
+    (tmp_path / "scripts").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    assert main() == 1
+    assert "1 fixed sleep(s) before an assert, 0 allowed" in capsys.readouterr().out
+    assert main(update_baseline=True) == 0
+    assert list(json.loads((tmp_path / "scripts/fixed_sleep_baseline.json").read_text()).values()) == [1]
+    assert main() == 0
+
+
+def test_checker_counts_only_sleeps_that_stand_in_for_a_condition():
+    source = """
+def test_x():
+    def slow_broker():
+        time.sleep(0.1)
+    while not done():
+        time.sleep(0.01)
+    asyncio.sleep(0)
+    assert done()
+    time.sleep(1)
+"""
+    assert fixed_sleeps_before_an_assert(ast.parse(source)) == []
+    assert fixed_sleeps_before_an_assert(ast.parse(FIXED_SLEEP)) == [4]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    async def run():\n        await asyncio.sleep(0.1)\n        assert x\n    asyncio.run(run())\n",
+        "    async def run():\n        await asyncio.sleep(0.1)\n    asyncio.run(run())\n    assert x\n",
+        "    sleep(0.1)\n    assert x\n",
+        "    time.sleep(0.1)\n    mock.assert_called_once()\n",
+        "    delay = 0.1\n    time.sleep(delay)\n    assert x\n",
+    ],
+    ids=["checked in a nested body", "nested body, checked after", "bare name", "mock check", "named delay"],
+)
+def test_checker_sees_every_form_of_a_fixed_sleep(body: str) -> None:
+    assert len(fixed_sleeps_before_an_assert(ast.parse("def test_x():\n" + body))) == 1

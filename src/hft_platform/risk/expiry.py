@@ -44,7 +44,7 @@ def parse_cutoff_minute(value: object, default: int = DEFAULT_EXPIRY_CUTOFF_MINU
     if not isinstance(value, str):
         return default
     hh, sep, mm = value.strip().partition(":")
-    if not sep or not hh.isdigit() or not mm.isdigit():
+    if not sep or not hh.isdecimal() or not mm.isdecimal():
         return default
     hour, minute = int(hh), int(mm)
     if not (0 <= hour < 24 and 0 <= minute < 60):

@@ -180,7 +180,7 @@ def _extract_code_from_topic(topic: str) -> str | None:
             low = tok.lower()
             if low in {"tick", "bidask", "stk", "fop", "quote", "quotes", "l1", "v1"}:
                 continue
-            if any(ch.isdigit() for ch in tok) or tok.isalpha():
+            if any(ch.isdecimal() for ch in tok) or tok.isalpha():
                 code = tok
                 break
     if code is None:
@@ -190,7 +190,7 @@ def _extract_code_from_topic(topic: str) -> str | None:
             low = token.lower()
             if low in {"tick", "bidask", "stk", "fop", "quote", "quotes", "l1", "v1"}:
                 continue
-            if any(ch.isdigit() for ch in token) or token.isalpha():
+            if any(ch.isdecimal() for ch in token) or token.isalpha():
                 code = token
                 break
         if code is None:

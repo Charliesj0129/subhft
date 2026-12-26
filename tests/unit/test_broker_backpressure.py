@@ -280,13 +280,6 @@ def test_backpressure_lets_a_position_reducing_order_through() -> None:
     assert guard.validate(_intent(side=Side.BUY)) == (False, "BROKER_BACKPRESSURE")
 
 
-def test_backpressure_lets_a_halt_exempt_strategy_through() -> None:
-    guard = StormGuard(halt_exempt_strategies=frozenset({"EXEMPT"}))
-    guard.set_broker_stall_provider(lambda: 5 * S)
-
-    assert guard.validate(_intent(strategy_id="EXEMPT"))[0] is True
-
-
 def test_backpressure_threshold_zero_disarms_it() -> None:
     guard = _guard([30 * S], broker_backpressure_silence_us=0)
 

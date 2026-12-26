@@ -452,7 +452,7 @@ async def test_legacy_halt_preserves_pending_for_duplicate_live_order(adapter):
     live = _intent("live")
     _register_live(adapter, live)
     adapter._dedup_store = IdempotencyStore(persist_enabled=False)
-    adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT, is_halt_exempt=lambda _: False)
+    adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT)
     for _ in range(2):
         assert await adapter.execute(_command(live)) is False
     assert adapter._rejection_sink.empty()
@@ -480,7 +480,6 @@ async def test_worker_local_refusal_completes_gateway_reservation_before_next_ne
     adapter._gateway_exposure = exposure
     adapter._storm_guard = SimpleNamespace(
         state=StormGuardState.HALT if reason == "halt" else StormGuardState.NORMAL,
-        is_halt_exempt=lambda _: False,
     )
     adapter._backpressure_blocks = lambda _: reason == "backpressure"
     adapter._dispatch_to_api = AsyncMock()

@@ -108,7 +108,7 @@ def _capture_refusals(adapter) -> list:
     """
     refusals: list = []
 
-    def _record(intent, reason, error_message="", halt_exempt_blocked=False):
+    def _record(intent, reason, error_message=""):
         refusals.append((reason, error_message))
 
     adapter._record_local_reject = _record  # type: ignore[method-assign]

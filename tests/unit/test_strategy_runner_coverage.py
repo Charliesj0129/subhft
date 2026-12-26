@@ -643,7 +643,7 @@ class TestProcessEventEdgeCases:
         """Lines 1222-1229: too many intents are capped."""
         runner, _, rq = runner_factory()
         strat = _FakeStrategy("strat_flood")
-        intents = [SimpleNamespace(intent_type=0, symbol="TSMC") for _ in range(30)]
+        intents = [SimpleNamespace(intent_type=0, symbol="TSMC", strategy_id="strat_flood") for _ in range(30)]
         strat._return_value = intents
         runner.register(strat)
         runner._typed_intent_fastpath = False

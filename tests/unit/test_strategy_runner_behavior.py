@@ -318,7 +318,7 @@ async def test_process_event_basic(runner_factory):
 async def test_process_event_with_intents(runner_factory):
     runner, _, rq = runner_factory()
     strat = _make_strategy()
-    intent = SimpleNamespace(intent_type=1)
+    intent = SimpleNamespace(intent_type=1, strategy_id=strat.strategy_id)
     strat._return_value = [intent]
     runner.register(strat)
     runner._typed_intent_fastpath = False
@@ -331,7 +331,7 @@ async def test_process_event_with_intents(runner_factory):
 async def test_process_event_typed_intent_fastpath(runner_factory):
     runner, _, rq = runner_factory()
     strat = _make_strategy()
-    typed_intent = ("typed_intent_v1", 1, "s1", "TSMC", 1, 1, 1000000, 1, 0, "", 0, 0, "", "", "", 0)
+    typed_intent = ("typed_intent_v1", 1, "strat_a", "TSMC", 1, 1, 1000000, 1, 0, "", 0, 0, "", "", "", 0)
     strat._return_value = [typed_intent]
     runner.register(strat)
     runner._typed_intent_fastpath = True
@@ -345,7 +345,7 @@ async def test_process_event_typed_intent_fastpath(runner_factory):
 async def test_process_event_typed_intent_fastpath_survives_track_gate_open(runner_factory):
     runner, _, _ = runner_factory()
     strat = _make_strategy()
-    typed_intent = ("typed_intent_v1", 1, "s1", "TSMC", 1, 1, 1000000, 1, 0, "", 0, 0, "", "", "", 0)
+    typed_intent = ("typed_intent_v1", 1, "strat_a", "TSMC", 1, 1, 1000000, 1, 0, "", 0, 0, "", "", "", 0)
     strat._return_value = [typed_intent]
     runner.register(strat)
     runner._typed_intent_fastpath = True
@@ -365,7 +365,7 @@ async def test_process_event_typed_intent_fastpath_survives_track_gate_open(runn
 async def test_process_event_typed_new_intent_blocked_in_close_only_without_crashing(runner_factory):
     runner, _, _ = runner_factory()
     strat = _make_strategy()
-    typed_intent = ("typed_intent_v1", 1, "s1", "TSMC", 1, 1, 1000000, 1, 0, "", 0, 0, "", "", "", 0)
+    typed_intent = ("typed_intent_v1", 1, "strat_a", "TSMC", 1, 1, 1000000, 1, 0, "", 0, 0, "", "", "", 0)
     strat._return_value = [typed_intent]
     runner.register(strat)
     runner._typed_intent_fastpath = True

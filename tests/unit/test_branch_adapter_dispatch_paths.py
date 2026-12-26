@@ -108,7 +108,9 @@ class _StubCodec:
 
 
 def _store(net_by_symbol: dict[str, int]) -> SimpleNamespace:
-    return SimpleNamespace(net_qty_for_symbol=lambda symbol: net_by_symbol.get(symbol, 0), positions={})
+    return SimpleNamespace(
+        net_qty_for_symbol=lambda symbol, strategy_id=None: net_by_symbol.get(symbol, 0), positions={}
+    )
 
 
 @pytest.fixture

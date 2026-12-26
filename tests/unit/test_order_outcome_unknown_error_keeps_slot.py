@@ -246,7 +246,7 @@ async def test_order_outcome_unknown_error_is_counted_as_a_failure_when_the_inte
     assert place_order.call_count == 1
     adapter.metrics.order_outcome_unknown_total.labels.assert_called_with(op="place_order")
     adapter.metrics.order_reject_total.inc.assert_called_once()
-    assert adapter.get_phantom_candidates() == frozenset()
+    assert len(adapter.get_phantom_candidates()) == 1, "it may exist, so its lots are not free to be sent again"
 
 
 @pytest.mark.asyncio

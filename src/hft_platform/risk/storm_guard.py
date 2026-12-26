@@ -15,6 +15,7 @@ from hft_platform.contracts.strategy import IntentType, OrderIntent, Side, Storm
 from hft_platform.core import timebase
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.risk.drift_burst_detector import DriftBurstDetector
+from hft_platform.risk.halt_causes import HaltCauses
 
 logger = get_logger("risk.storm_guard")
 
@@ -25,6 +26,16 @@ __all__ = ["StormGuard", "StormGuardState", "RiskThresholds", "halt_reason_label
 _HALT_REASON_LABEL_CAP = 32
 _HALT_REASON_LABEL_MAX_LEN = 48
 _halt_reason_labels_seen: set[str] = set()
+_SINK_ERRORS = (ArithmeticError, AttributeError, LookupError, OSError, RuntimeError, TypeError, ValueError)
+
+
+def _call_conflict_sink(sink: Callable[[bool], None], conflict: bool, event: str) -> bool:
+    try:
+        sink(conflict)
+    except _SINK_ERRORS as exc:
+        logger.error(event, conflict=conflict, error=repr(exc))
+        return False
+    return True
 
 
 def halt_reason_label(reason: str) -> str:
@@ -186,7 +197,7 @@ class StormGuard:
         "state",
         "_state_sink",
         "_state_subscribers",
-        "_exempt_subscribers",
+        "_conflict_subscribers",
         "thresholds",
         "metrics",
         "last_state_change",
@@ -195,6 +206,7 @@ class StormGuard:
         "_storm_cooldown_s",
         "_halt_cooldown_s",
         "_halt_entry_ts",
+        "halt_episode",
         # P4 (2026-04-28): WARM de-escalation cooldown. Previously the
         # ``cooldown_ok`` branch in ``update()`` fell through to ``True`` for
         # WARM, so WARM->NORMAL was gated only by ``_de_escalate_threshold``
@@ -216,9 +228,6 @@ class StormGuard:
         "_drift_burst_detector",
         "_state_lock",
         "_session_active",
-        "_halt_exempt_strategies",
-        "_halt_exempt_sink",
-        "_halt_exempt_failure_sink",
         "_position_provider",
         "_target_state_reason",
         "_feature_failure_active",
@@ -247,6 +256,8 @@ class StormGuard:
         # operator, by removing the latch file. A restart cannot.
         "_manual_latch_hold",
         "_boot_recovery_hold",
+        "_position_conflict_sources",
+        "_halt_causes",
         # P0-I4: engine loop reference bound via ``bind_loop()`` by HFTSystem.run().
         # Used by ``_fire_halt_callback`` to dispatch coroutine halt callbacks from
         # non-asyncio threads (e.g. bootstrap lease-refresh daemon).
@@ -296,7 +307,6 @@ class StormGuard:
         thresholds: RiskThresholds | None = None,
         on_halt_callback: Callable[[], Any] | None = None,
         drift_burst_detector: DriftBurstDetector | None = None,
-        halt_exempt_strategies: frozenset[str] | None = None,
         position_provider: Callable[[str, str], int] | None = None,
     ):
         self.state = StormGuardState.NORMAL
@@ -306,7 +316,7 @@ class StormGuard:
         self._transition_seq = 0
         self._state_sink: Callable[[int], None] | None = None
         self._state_subscribers: tuple[Callable[[int], None], ...] = ()
-        self._exempt_subscribers: tuple[tuple[Any, Any], ...] = ()
+        self._conflict_subscribers: tuple[tuple[Callable[[bool], None], Callable[[bool], None]], ...] = ()
         self.thresholds = thresholds or RiskThresholds()
         # Before _apply_env_overrides: it publishes the latency inputs' armed
         # state, which needs the registry, and resizes the slow-order window.
@@ -322,6 +332,7 @@ class StormGuard:
         self._storm_cooldown_s: float = float(os.getenv("HFT_STORMGUARD_STORM_COOLDOWN_S", "30"))  # precision-time
         self._halt_cooldown_s: float = float(os.getenv("HFT_STORMGUARD_HALT_COOLDOWN_S", "60"))  # precision-time
         self._halt_entry_ts: float = 0.0  # precision-time
+        self.halt_episode: int = 0
         # P4 (2026-04-28): WARM cooldown — see __slots__ comment for context.
         # Default 30s mirrors the storm cooldown so the misleading legacy log
         # message ("cooldown_s=30.0") becomes truthful for WARM by default.
@@ -340,13 +351,8 @@ class StormGuard:
         self._drift_burst_detector = drift_burst_detector
         self._state_lock = threading.Lock()
         self._session_active: bool = True  # default: active (safe)
-        # Per-strategy HALT exemption: named strategies may bypass HALT/STORM blocking.
-        # All other risk checks (position limits, exposure, etc.) still apply.
-        env_exempt = os.getenv("HFT_STORMGUARD_HALT_EXEMPT_STRATEGIES", "")
-        env_set = frozenset(s.strip() for s in env_exempt.split(",") if s.strip()) if env_exempt else frozenset()
-        self._halt_exempt_strategies: frozenset[str] = halt_exempt_strategies or env_set
-        self._halt_exempt_sink: Callable[[str], None] | None = None
-        self._halt_exempt_failure_sink: Callable[[str], None] | None = None
+        if os.getenv("HFT_STORMGUARD_HALT_EXEMPT_STRATEGIES", "").strip():
+            logger.error("halt_exempt_strategies_ignored", detail="no strategy may trade through HALT or STORM")
         # Bug 21 (2026-04-17): allow reducing orders through HALT/STORM even when
         # strategy is not on exempt list. Prevents deadlock where strategy stuck
         # with open position can't cover because StormGuard is blocking.
@@ -377,6 +383,8 @@ class StormGuard:
         self._kill_switch_hold: bool = False
         self._manual_latch_hold: bool = False
         self._boot_recovery_hold: bool = False
+        self._position_conflict_sources: frozenset[str] = frozenset()
+        self._halt_causes: HaltCauses | None = None
         # P0-I4: engine loop reference; bound by HFTSystem.run() via ``bind_loop``.
         # When ``None``, ``_fire_halt_callback`` falls back to a best-effort
         # ``asyncio.get_running_loop()`` lookup (safe on the loop thread itself).
@@ -888,6 +896,11 @@ class StormGuard:
                     )
                     current_state = self.state
                     return current_state
+                if self.state == StormGuardState.HALT and self._halt_causes is not None and self._halt_causes.is_open():
+                    self._de_escalate_count = 0
+                    logger.debug("stormguard_deescalation_blocked_open_cause", target_state=new_state.name)
+                    current_state = self.state
+                    return current_state
                 if self.state == StormGuardState.HALT and self._boot_recovery_hold:
                     self._de_escalate_count = 0
                     logger.debug(
@@ -1145,6 +1158,8 @@ class StormGuard:
         old_state = self.state
         old_name = old_state.name if isinstance(old_state, StormGuardState) else "INVALID"
         old_state_int = int(old_state) if isinstance(old_state, StormGuardState) else -1
+        if new_state == StormGuardState.HALT and old_state != StormGuardState.HALT:
+            self.halt_episode += 1
         self.state = new_state
         self.last_state_change = time.monotonic()
         for subscriber in self._state_subscribers:
@@ -1387,7 +1402,13 @@ class StormGuard:
         ``_state_lock``. Callers blocked in ``await broker.place_order()`` will
         observe ``halted=True`` when they call ``end_dispatch`` and can emit a
         defensive cancel for the order that completed during the HALT window.
+
+        The reason opens a cause that holds HALT until it is released on its own terms
+        (``risk/halt_causes.py``).
         """
+        self._enter_halt(reason, opens_cause=True)
+
+    def _enter_halt(self, reason: str, *, opens_cause: bool) -> None:
         fire_callback = False
         with self._state_lock:
             now = time.monotonic()
@@ -1395,16 +1416,55 @@ class StormGuard:
                 self._storm_entry_ts = now
             self._halt_entry_ts = now
             self._de_escalate_count = 0
-            _, fire_callback = self._transition(StormGuardState.HALT, reason)
+            old_state, fire_callback = self._transition(StormGuardState.HALT, reason)
             self._halt_reason = reason
+            causes = self._halt_causes
+            if causes is not None and opens_cause:
+                causes.note(reason)
             # H1: notify in-flight dispatches of the transition.
-            for ticket in self._inflight_dispatch_tickets.values():
-                ticket["halted"] = True
+            if old_state != StormGuardState.HALT:
+                for ticket in self._inflight_dispatch_tickets.values():
+                    ticket["halted"] = True
 
         if fire_callback:
             self._fire_halt_callback()
+        if causes is not None:
+            causes.write_new()
 
         self._emit_pending_transition()
+
+    def attach_halt_causes(self, causes: HaltCauses) -> None:
+        """Hold HALT on the open causes in *causes*, those an earlier process left included.
+
+        Boot only. A HALT entered before this call is given its cause here.
+        """
+        restored = causes.restore()
+        with self._state_lock:
+            if self.state == StormGuardState.HALT and self._halt_reason:
+                causes.note(self._halt_reason)
+            self._halt_causes = causes
+        causes.write_new()
+        if restored:
+            self.trigger_halt(f"HALT_CAUSES_RESTORED: {', '.join(restored)}")
+
+    @property
+    def halt_causes(self) -> HaltCauses | None:
+        """The open causes HALT is held on, or None when none were attached (read-only)."""
+        return self._halt_causes
+
+    def waive_recovery_cooldowns(self) -> None:
+        """Operator reset: let the next clean ``update()`` de-escalate at once.
+
+        Ages the HALT and STORM entry times past their cooldowns and primes the consecutive-clear count.
+        They are ``time.monotonic()`` readings, which start near zero at boot, so no constant means "long
+        ago": 0.0 left HALT standing for the rest of the cooldown on a host booted less than that ago.
+        Every HALT hold still applies. Thread-safe.
+        """
+        with self._state_lock:
+            now = time.monotonic()
+            self._halt_entry_ts = now - 2 * self._halt_cooldown_s
+            self._storm_entry_ts = now - 2 * self._storm_cooldown_s
+            self._de_escalate_count = self._de_escalate_threshold
 
     def validate(self, intent: OrderIntent) -> tuple[bool, str]:
         """RiskEngine's StormGuard gate: the state policy, then broker back-pressure.
@@ -1443,9 +1503,9 @@ class StormGuard:
     def backpressure_blocks(self, intent: OrderIntent) -> bool:
         """True iff ``intent`` must wait for the broker to answer before it may go.
 
-        Same exemptions as STORM: only NEW and AMEND are held, and not when
-        they reduce the position or the strategy is HALT-exempt. Stateless:
-        it reads the silence now, so the first answer releases it.
+        As in STORM, only NEW and AMEND are held, and not when they reduce the
+        position. Stateless: it reads the silence now, so the first answer
+        releases it.
         """
         threshold_us = self.thresholds.broker_backpressure_silence_us
         if threshold_us <= 0:
@@ -1453,8 +1513,6 @@ class StormGuard:
         if intent.intent_type not in (IntentType.NEW, IntentType.AMEND):
             return False
         if self.broker_silence_ns() < threshold_us * 1000:
-            return False
-        if intent.strategy_id in self._halt_exempt_strategies:
             return False
         if self._intent_reduces_position(intent):
             return False
@@ -1472,35 +1530,18 @@ class StormGuard:
         run the validation and the downstream queue-put under one lock
         acquisition, closing the race between the state read and the put.
         """
+        if self.position_conflict and intent.intent_type != IntentType.CANCEL:
+            return False, "POSITION_CONFLICT"
         if self.state == StormGuardState.HALT:
             if intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT):
                 return True, "OK"
-            if self._intent_reduces_position(intent):
+            if intent.intent_type == IntentType.NEW and self._intent_reduces_position(intent):
                 return True, "HALT_REDUCE_ONLY"
-            if intent.strategy_id in self._halt_exempt_strategies:
-                logger.warning(
-                    "stormguard_halt_exempt_bypass",
-                    strategy_id=intent.strategy_id,
-                    intent_type=intent.intent_type.name,
-                    symbol=intent.symbol,
-                )
-                try:
-                    self.metrics.stormguard_halt_exempt_bypass_total.inc()
-                except Exception:
-                    pass
-                return True, "HALT_EXEMPT"
             return False, "STORMGUARD_HALT"
         if self.state == StormGuardState.STORM:
             if intent.intent_type in (IntentType.NEW, IntentType.AMEND):
                 if self._intent_reduces_position(intent):
                     return True, "STORM_REDUCE_ONLY"
-                if intent.strategy_id in self._halt_exempt_strategies:
-                    logger.warning(
-                        "stormguard_storm_exempt_bypass",
-                        strategy_id=intent.strategy_id,
-                        symbol=intent.symbol,
-                    )
-                    return True, "STORM_EXEMPT"
                 return False, "STORMGUARD_STORM_BLOCKED"
         elif self.state != StormGuardState.NORMAL and self.state != StormGuardState.WARM:
             if intent.intent_type not in (IntentType.CANCEL, IntentType.FORCE_FLAT):
@@ -1723,101 +1764,6 @@ class StormGuard:
             self._norm_failure_active = False
         logger.info("normalizer_recovered_flag_cleared")
 
-    def is_halt_exempt(self, strategy_id: str) -> bool:
-        """Public API: check if a strategy is halt-exempt."""
-        return strategy_id in self._halt_exempt_strategies
-
-    def set_halt_exempt_sink(
-        self,
-        sink: Callable[[str], None] | None,
-        on_failure: Callable[[str], None] | None = None,
-    ) -> None:
-        """Mirror every halt-exemption revocation into an external control word, synchronously.
-
-        The sink is called with the revoked strategy id under ``_state_lock`` from
-        ``revoke_halt_exemption``, after the exemption set changed and before the
-        revocation returns, so a compiled reader sees it on its next decision.
-        It must not block or take locks. A sink that raises never aborts the
-        revocation: the failure is logged and ``on_failure`` (same contract, same
-        thread) is called so the reader can fail closed; if that raises too it is
-        logged and the revocation still completes.
-        """
-        with self._state_lock:
-            self._halt_exempt_sink = sink
-            self._halt_exempt_failure_sink = on_failure
-
-    def _notify_halt_exempt_revoked(self, strategy_id: str) -> None:
-        for subscriber, failure_sink in self._exempt_subscribers:
-            try:
-                subscriber(strategy_id)
-            except Exception:
-                logger.exception("halt_exempt_subscriber_failed")
-                if failure_sink is not None:
-                    try:
-                        failure_sink(strategy_id)
-                    except Exception:
-                        logger.exception("halt_exempt_subscriber_failure_sink_failed")
-        sink = self._halt_exempt_sink
-        if sink is None:
-            return
-        try:
-            sink(strategy_id)
-        except Exception as exc:
-            logger.error("halt_exempt_sink_failed", strategy_id=strategy_id, error=repr(exc))
-            failure = self._halt_exempt_failure_sink
-            if failure is None:
-                return
-            try:
-                failure(strategy_id)
-            except Exception as failure_exc:
-                logger.error("halt_exempt_failure_sink_failed", strategy_id=strategy_id, error=repr(failure_exc))
-
-    def add_halt_exempt_sink(self, sink: Any, on_failure: Any = None) -> Callable[[], None]:
-        entry = (sink, on_failure)
-        with self._state_lock:
-            self._exempt_subscribers += (entry,)
-
-        def remove() -> None:
-            with self._state_lock:
-                self._exempt_subscribers = tuple(s for s in self._exempt_subscribers if s is not entry)
-
-        return remove
-
-    def revoke_halt_exemption(self, strategy_id: str) -> bool:
-        """Runtime kill switch: revoke halt-exempt status for a strategy.
-
-        Thread-safe. Uses frozenset replacement under lock; the halt-exempt sink
-        (set_halt_exempt_sink) has run before this returns.
-        """
-        with self._state_lock:
-            if strategy_id in self._halt_exempt_strategies:
-                self._halt_exempt_strategies = self._halt_exempt_strategies - {strategy_id}
-                self._notify_halt_exempt_revoked(strategy_id)
-                logger.warning("halt_exempt_revoked", strategy_id=strategy_id)
-                return True
-            return False
-
-    _MAX_HALT_EXEMPT_STRATEGIES = 50
-
-    def grant_halt_exemption(self, strategy_id: str) -> bool:
-        """Runtime grant: add halt-exempt status (audit logged).
-
-        Thread-safe. Uses frozenset replacement under lock.
-        Returns False if cardinality limit (_MAX_HALT_EXEMPT_STRATEGIES) reached.
-        """
-        with self._state_lock:
-            if len(self._halt_exempt_strategies) >= self._MAX_HALT_EXEMPT_STRATEGIES:
-                logger.warning(
-                    "halt_exempt_grant_rejected_cardinality",
-                    strategy_id=strategy_id,
-                    current=len(self._halt_exempt_strategies),
-                    limit=self._MAX_HALT_EXEMPT_STRATEGIES,
-                )
-                return False
-            self._halt_exempt_strategies = self._halt_exempt_strategies | {strategy_id}
-            logger.warning("halt_exempt_granted", strategy_id=strategy_id)
-            return True
-
     def is_safe(self) -> bool:
         return self.state < StormGuardState.HALT
 
@@ -1831,6 +1777,7 @@ class StormGuard:
         with self._state_lock:
             old = self._reconciliation_hold
             self._reconciliation_hold = hold
+            self._notify_position_conflict()
         if old != hold:
             logger.warning(
                 "stormguard_reconciliation_hold_changed",
@@ -1842,6 +1789,56 @@ class StormGuard:
     def reconciliation_hold(self) -> bool:
         """Whether reconciliation hold is active (read-only)."""
         return self._reconciliation_hold
+
+    def set_position_conflict(self, source: str, active: bool) -> None:
+        """Record whether *source* says the platform's and the broker's positions disagree.
+
+        While any source does, only cancels pass, in every state and for every strategy.
+        This is stricter than HALT, which still lets a close through: when the broker
+        reports flat and the platform holds a lot, one of them is wrong, and a "closing"
+        order sent on the wrong one opens a position. Sources are independent, so one
+        clearing never releases another's. Thread-safe.
+        """
+        with self._state_lock:
+            old = self._position_conflict_sources
+            new = old | {source} if active else old - {source}
+            self._position_conflict_sources = new
+            self._notify_position_conflict()
+        if old != new:
+            logger.warning("stormguard_position_conflict_changed", sources=sorted(new), current_state=self.state.name)
+
+    def add_position_conflict_sink(
+        self, sink: Callable[[bool], None], on_failure: Callable[[bool], None]
+    ) -> Callable[[], None]:
+        """Mirror ``position_conflict`` into an external control word, synchronously.
+
+        The sink runs under ``_state_lock`` with the current value, once here and on every
+        ``set_position_conflict`` and ``set_reconciliation_hold`` before they return, so a compiled
+        reader sees a conflict on its next decision. It must not block or take locks. A sink that
+        raises never undoes the change: it is logged and ``on_failure`` (same contract) runs so the
+        reader can refuse. Returns the function that removes the sink.
+        """
+        entry = (sink, on_failure)
+        with self._state_lock:
+            self._conflict_subscribers += (entry,)
+            self._notify_position_conflict()
+
+        def remove() -> None:
+            with self._state_lock:
+                self._conflict_subscribers = tuple(s for s in self._conflict_subscribers if s is not entry)
+
+        return remove
+
+    def _notify_position_conflict(self) -> None:
+        conflict = self.position_conflict
+        for sink, on_failure in self._conflict_subscribers:
+            if not _call_conflict_sink(sink, conflict, "position_conflict_sink_failed"):
+                _call_conflict_sink(on_failure, conflict, "position_conflict_failure_sink_failed")
+
+    @property
+    def position_conflict(self) -> bool:
+        """Whether the books disagree, so nothing but a cancel may be sent (read-only)."""
+        return self._reconciliation_hold or bool(self._position_conflict_sources)
 
     @property
     def state_reason(self) -> str:
@@ -1869,9 +1866,12 @@ class StormGuard:
                 ("reconciliation", self._reconciliation_hold),
                 ("daily_loss", self._daily_loss_hold),
                 ("boot_recovery", self._boot_recovery_hold),
+                ("position_conflict", bool(self._position_conflict_sources)),
             )
             if held
         ]
+        if self._halt_causes is not None:
+            holds.extend(self._halt_causes.reasons())
         reason = self._halt_reason or self._target_state_reason
         if holds:
             return f"{reason} (held by {'+'.join(holds)})"
@@ -1972,7 +1972,7 @@ class StormGuard:
         """
         with self._state_lock:
             self._boot_recovery_hold = True
-        self.trigger_halt(reason)
+        self._enter_halt(reason, opens_cause=False)
         logger.warning("stormguard_boot_recovery_hold_engaged", reason=reason)
 
     def release_boot_recovery_hold(self) -> None:

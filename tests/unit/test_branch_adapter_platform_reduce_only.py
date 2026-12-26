@@ -107,7 +107,9 @@ def _trade(code: str, action: str, quantity: int) -> dict[str, Any]:
 
 
 def _store(net_by_symbol: dict[str, int]) -> SimpleNamespace:
-    return SimpleNamespace(net_qty_for_symbol=lambda symbol: net_by_symbol.get(symbol, 0), positions={})
+    return SimpleNamespace(
+        net_qty_for_symbol=lambda symbol, strategy_id=None: net_by_symbol.get(symbol, 0), positions={}
+    )
 
 
 def test_reduce_only_new_allowed_up_to_local_close_capacity_without_controller(adapter):
@@ -128,12 +130,20 @@ def test_reduce_only_new_capacity_excludes_close_orders_already_working(adapter)
     assert adapter._platform_reduce_only_new_order_allowed(_intent(side=Side.SELL, qty=2)) is False
 
 
-def test_reduce_only_new_allowed_by_reference_capacity_when_local_store_is_flat(adapter):
+def test_lots_only_the_broker_reports_belong_to_no_strategy(adapter):
+    """The books disagree about them, and a person has to say whose they are first."""
     adapter.platform_degrade_controller = _Controller(reference_net=-4)
     adapter.position_store = _store({})
 
-    assert adapter._platform_reduce_only_new_order_allowed(_intent(side=Side.BUY, qty=4)) is True
-    assert adapter._platform_reduce_only_new_order_allowed(_intent(side=Side.BUY, qty=5)) is False
+    assert adapter._platform_reduce_only_new_order_allowed(_intent(side=Side.BUY, qty=1)) is False
+
+
+def test_a_larger_broker_position_does_not_raise_what_the_strategy_may_close(adapter):
+    adapter.platform_degrade_controller = _Controller(reference_net=-4)
+    adapter.position_store = _store({"TMFL6": -2})
+
+    assert adapter._platform_reduce_only_new_order_allowed(_intent(side=Side.BUY, qty=2)) is True
+    assert adapter._platform_reduce_only_new_order_allowed(_intent(side=Side.BUY, qty=3)) is False
 
 
 @pytest.mark.parametrize(

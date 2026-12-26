@@ -1,0 +1,34 @@
+{
+  "strategy_id": "R47_MAKER_TMF",
+  "family": "TMF R1",
+  "listed_contracts": [
+    [
+      "TMFI6",
+      "2026/09/16"
+    ],
+    [
+      "TMFJ6",
+      "2026/10/21"
+    ],
+    [
+      "TMFK6",
+      "2026/11/18"
+    ],
+    [
+      "TMFL6",
+      "2026/12/16"
+    ],
+    [
+      "TMFR1",
+      "2026/09/16"
+    ]
+  ],
+  "connect_taipei": "2026-09-15 14:33",
+  "settle_check_taipei": "2026-09-16 13:31",
+  "front_symbol": "TMFI6",
+  "front_delivery_date": "2026-09-16",
+  "retained_facts": "record and fix commit 398fdcc78 message: R47 bound to TMFI6 at the 09-15 connect, TMFI6 settled 09-16 13:30 Taipei, TMFJ6 the next month; the contract table is the one the fix's own tests use (listing shape only, no broker data)",
+  "minimised_inputs": [
+    "one contract table with the front month and the next month, and a single connect followed by the settlement clock"
+  ]
+}

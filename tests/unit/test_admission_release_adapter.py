@@ -255,7 +255,7 @@ async def test_queue_full_refusal_releases_pending_once(tmp_config):
 @pytest.mark.asyncio
 async def test_worker_halt_skip_releases_pending_once(tmp_config):
     h = _Harness(tmp_config)
-    guard = SimpleNamespace(state=StormGuardState.NORMAL, is_halt_exempt=lambda strategy_id: False)
+    guard = SimpleNamespace(state=StormGuardState.NORMAL)
     h.adapter._storm_guard = guard
     h.adapter.running = True
     released = asyncio.Event()
@@ -459,7 +459,7 @@ async def test_durable_new_rechecks_authority_after_fsync(tmp_config, tmp_path, 
         await asyncio.wait_for(entered.wait(), 3)
         assert h.placed == 0
         if change == "halt":
-            h.adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT, is_halt_exempt=lambda _: False)
+            h.adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT)
         elif change == "unknown":
             h.adapter._storm_guard = SimpleNamespace(state=None)
         elif change == "account":

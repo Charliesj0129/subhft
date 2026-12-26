@@ -282,7 +282,7 @@ strategy.handle_event() → List[OrderIntent]
 ### OrderAdapter 10-Step Pipeline
 
 ```
-1. HALT state check         → block NEW unless exempt
+1. HALT state check         → pass CANCEL, FORCE_FLAT and a NEW that only closes; refuse the rest
 2. Idempotency dedup        → skip CANCEL/FORCE_FLAT
 3. Per-symbol rate limit    → HARD → DLQ
 4. Per-strategy circuit CB  → block if open
@@ -307,7 +307,7 @@ strategy.handle_event() → List[OrderIntent]
 | Variable | Default | Controls |
 |----------|---------|---------|
 | `HFT_GATEWAY_ENABLED` | `0` | Route through 7-step gateway |
-| `HFT_PENDING_LEDGER` | `off` | Boot-only; `enforce` binds `SharedAdmission` (pending-exposure reservation before queueing, gateway `ExposureStore` age release disabled, startup refused with more than one configured trading account) |
+| `HFT_PENDING_LEDGER` | `enforce` | Boot-only; `enforce` binds `SharedAdmission` (pending-exposure reservation before queueing, gateway `ExposureStore` age release disabled, startup refused with more than one configured trading account) |
 | `HFT_STRATEGY_TIMEOUT_MS` | `50` | Max handler execution time |
 | `HFT_MAX_INTENTS_PER_EVENT` | `20` | Intent flood cap |
 | `HFT_STALE_EVENT_THRESHOLD_MS` | `500` | Skip stale events |
@@ -523,7 +523,7 @@ answer's arrival (a call queued behind a stuck one starts counting when that
 one comes back). A waiting call sent before an answered one is a lost reply,
 not silence. While
 silence >= `broker_backpressure_silence_us` (1 s), a NEW/AMEND that does not
-reduce a position (and is not from a HALT-exempt strategy) is refused with
+reduce a position is refused with
 `BROKER_BACKPRESSURE`:
 
 ```
@@ -533,7 +533,7 @@ reduce a position (and is not from a HALT-exempt strategy) is refused with
       backpressure_blocks()     silence >= 1 s ? -> (False, "BROKER_BACKPRESSURE")
   ...
   OrderAdapter._api_worker()
-    HALT re-check
+    HALT re-check (same rule; a kernel NEW is refused too)
     _backpressure_blocks()      same predicate, for commands queued
                                 before the stall began
       -> _reject_before_dispatch(BROKER_BACKPRESSURE)   refusal, not DLQ
@@ -579,7 +579,7 @@ SIGHUP (env wins). Metrics: `order_broker_silence_seconds`,
 | Component | Check | Behavior |
 |-----------|-------|----------|
 | `RiskEngine.evaluate()` | `storm_guard.validate(intent)` | Block NEW; allow CANCEL/FORCE_FLAT |
-| `GatewayPolicy.gate()` | `storm_guard.state >= HALT` | Block NEW/AMEND; allow CANCEL + halt-exempt |
+| `GatewayPolicy.gate()` | `storm_guard.state >= HALT` | Block NEW/AMEND; allow CANCEL and reducing orders |
 | `OrderAdapter.execute()` | `cmd.storm_guard_state == HALT` | Block unless safety-exempt |
 | `cancel_all_live_orders()` | Not called anywhere in `src/` (`order/halt_canceller.py`) | None (when invoked: cancels all live orders in batches of 20, 5ms delay) |
 | `HaltFlattener` | Not constructed anywhere (`risk/halt_flattener.py`) | None |

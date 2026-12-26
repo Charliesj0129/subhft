@@ -120,7 +120,7 @@ async def test_prepare_gate_matches_execute_refusals_without_sdk(adapter, monkey
     elif case == "sim_real":
         adapter.client.mode = "real"
     elif case == "halt":
-        adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT, is_halt_exempt=lambda strategy: False)
+        adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT)
     elif case == "capacity":
         monkeypatch.setattr(OrderAdapter, "_live_order_capacity_reached", lambda self: True)
     elif case == "symbol_rate":
@@ -533,7 +533,7 @@ async def test_direct_registers_before_sdk_with_consumer_thread_and_loop_complet
 
 
 @pytest.mark.asyncio
-async def test_direct_cancel_calls_sdk_on_consumer_and_preserves_halt_exemption(adapter) -> None:
+async def test_direct_cancel_calls_sdk_on_consumer_under_halt(adapter) -> None:
     import threading
 
     from hft_platform.contracts.strategy import IntentType
@@ -614,6 +614,8 @@ async def test_control_gate_verdict_matches_adapter_state_table(adapter, case, c
             reduce_only_active=True,
             reference_net_qty_after_fills=lambda symbol, local_net: -1 if case == "reduce_close" else 0,
         )
+        held = SimpleNamespace(symbol=intent.symbol, strategy_id=intent.strategy_id, net_qty=-1)
+        adapter.position_store = SimpleNamespace(positions={"p": held} if case == "reduce_close" else {})
     adapter.client.cancel_order = MagicMock()
     result = await adapter.execute_with_outcome(_make_cmd(intent), prepare_only=True)
     assert (result is True) is allowed
@@ -638,8 +640,8 @@ def test_gate_inventory_covers_adapter_preflight_conditions() -> None:
     methods = {node.name: node for node in owner.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
     inventory = {
         "_order_mode_refusal": "order_mode",
-        "_intent_reduces_position": "halt",
-        "_is_strategy_halt_exempt": "halt",
+        "leaves_during_halt": "halt",
+        "_position_conflict_refuses": "halt",
         "_live_order_capacity_reached": "capacity",
         "_platform_degrade_allows": "degrade",
         "_validate_client": "client",
@@ -655,7 +657,7 @@ def test_gate_inventory_covers_adapter_preflight_conditions() -> None:
     }
     bookkeeping = {
         "_dedup_commit",
-        "_dispatch_to_api",
+        "_dispatch_direct",
         "_emit_trace",
         "_enqueue_api",
         "_record_local_reject",

@@ -16,6 +16,7 @@ import structlog
 from hft_platform.contracts.strategy import StormGuardState
 from hft_platform.core import timebase
 from hft_platform.ops.margin_monitor import MarginMonitor
+from hft_platform.ops.position_flattener import flatten_error
 
 logger = structlog.get_logger("autonomy_monitor")
 
@@ -261,7 +262,8 @@ class AutonomyMonitor:
         # Reset halt_reacted when StormGuard leaves HALT (with cooldown)
         if self._storm_guard.state != StormGuardState.HALT:
             # Only reset after cooldown to prevent double-flatten on oscillation
-            if self._halt_reacted and (now_ns - self._halt_reacted_ns) >= 60_000_000_000:
+            tried = self._halt_reacted or self._halt_flatten_attempts > 0
+            if tried and (now_ns - self._halt_reacted_ns) >= 60_000_000_000:
                 self._halt_reacted = False
                 self._halt_flatten_attempts = 0
                 self._halt_next_retry_ns = 0
@@ -357,9 +359,11 @@ class AutonomyMonitor:
                 self._halt_flatten_attempts += 1
                 try:
                     result = await self._position_flattener.flatten_all()
-                    self._halt_reacted = True
-                    self._halt_reacted_ns = timebase.now_ns()
-                    self._halt_next_retry_ns = 0
+                    error = flatten_error(result)
+                    if error is None:
+                        self._halt_reacted = True
+                        self._halt_reacted_ns = timebase.now_ns()
+                        self._halt_next_retry_ns = 0
                     if self._notification_dispatcher:
                         await self._notification_dispatcher.notify_flatten_result(
                             scope="all",
@@ -368,9 +372,12 @@ class AutonomyMonitor:
                             failed=result.failed,
                             failed_symbols=result.failed_symbols,
                         )
+                    if error is not None:
+                        raise error
                 except Exception as exc:
                     backoff_ns = int(self._interval_s * 1_000_000_000 * (2 ** (self._halt_flatten_attempts - 1)))
-                    self._halt_next_retry_ns = timebase.now_ns() + backoff_ns
+                    self._halt_reacted_ns = timebase.now_ns()
+                    self._halt_next_retry_ns = self._halt_reacted_ns + backoff_ns
                     logger.error(
                         "flatten_all_failed",
                         error=str(exc),
@@ -383,7 +390,6 @@ class AutonomyMonitor:
                             attempts=self._halt_flatten_attempts,
                         )
                         self._halt_reacted = True  # stop retrying
-                        self._halt_reacted_ns = timebase.now_ns()
                         if self._notification_dispatcher:
                             try:
                                 await self._notification_dispatcher.notify_flatten_result(

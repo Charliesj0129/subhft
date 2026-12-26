@@ -114,10 +114,9 @@ them (`docs/runbooks/README.md#halt-and-re-arm`).
 Money is judged in one place: `DailyLossLimitValidator`, on the trading day's
 net change.
 
-### Halt-Exempt Strategies
-- Configured per-strategy in risk config
-- Allowed to trade even during HALT
-- Used for R29b event momentum strategies
+### No Halt-Exempt Strategies
+- No strategy opens a position during HALT or STORM (owner decision, 2026-12-26)
+- `HFT_STORMGUARD_HALT_EXEMPT_STRATEGIES` is ignored; setting it logs `halt_exempt_strategies_ignored`
 
 ## LiquidityGate
 
@@ -167,7 +166,7 @@ Microstructure toxicity scoring based on Christensen, Oomen, Reno (2022):
 | `HFT_STORMGUARD_ORDER_RTT_STORM_WINDOW_S` | `60` | Window those orders must fall within |
 | `HFT_STORMGUARD_ORDER_RTT_STORM_DWELL_S` | `300` | Quiet time after the last slow order before the STORM ends |
 | `HFT_RECON_LATCH_RELEASE_AFTER_CLEAN` | `2` | Consecutive clean reconciliations that end a `reconciliation_mismatch` latch |
-| `HFT_STORMGUARD_HALT_EXEMPT_STRATEGIES` | — | Comma-separated exempt strategy IDs |
+| `HFT_STORMGUARD_HALT_EXEMPT_STRATEGIES` | — | Retired: ignored, and logged as an error when set |
 | `HFT_RISK_FAST_GATE` | `0` | Enable Numba FastGate (skipped for CANCEL, FORCE_FLAT and position-reducing orders) |
 | `HFT_RISK_DLQ_TTL_S` | `30` | Risk DLQ entry TTL |
 

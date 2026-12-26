@@ -48,6 +48,12 @@ def _build_gateway_pipeline(queue_size: int = 4096):
     order_adapter = MagicMock()
     order_adapter._api_queue = api_queue
 
+    async def execute(cmd: OrderCommand) -> bool:
+        api_queue.put_nowait(cmd)
+        return True
+
+    order_adapter.execute = execute
+
     storm_guard = MagicMock()
     storm_guard.state = StormGuardState.NORMAL
 

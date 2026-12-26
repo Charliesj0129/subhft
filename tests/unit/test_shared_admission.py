@@ -178,7 +178,9 @@ def test_reduce_only_revalidation_excludes_own_reservation():
     assert shared.revalidate(cmd) == (False, adm.R_PENDING_LIMIT)
 
 
-@pytest.mark.parametrize("value,expected", [(None, "off"), ("", "off"), ("OFF", "off"), (" enforce ", "enforce")])
+@pytest.mark.parametrize(
+    "value,expected", [(None, "enforce"), ("", "enforce"), ("OFF", "off"), (" enforce ", "enforce")]
+)
 def test_pending_ledger_mode_parses_flag(monkeypatch, value, expected):
     if value is None:
         monkeypatch.delenv("HFT_PENDING_LEDGER", raising=False)
@@ -223,7 +225,7 @@ def _engine(tmp_path, position=0, limit=1, storm_guard=None, rejection_sink=None
 
 
 def test_bootstrap_wiring_off_builds_no_admission(tmp_path, monkeypatch):
-    monkeypatch.delenv("HFT_PENDING_LEDGER", raising=False)
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "off")
     engine = _engine(tmp_path)
     client = MagicMock()
     SystemBootstrapper({})._wire_pending_admission(engine, client)
@@ -232,8 +234,8 @@ def test_bootstrap_wiring_off_builds_no_admission(tmp_path, monkeypatch):
     client.get_default_account_id.assert_not_called()
 
 
-def test_bootstrap_wiring_enforce_binds_shared_admission(tmp_path, monkeypatch):
-    monkeypatch.setenv("HFT_PENDING_LEDGER", "enforce")
+def test_bootstrap_wiring_binds_shared_admission_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("HFT_PENDING_LEDGER", raising=False)
     monkeypatch.delenv("HFT_TRADING_ACCOUNTS", raising=False)
     engine = _engine(tmp_path)
     client = MagicMock()
@@ -279,7 +281,7 @@ def test_dlq_replay_keeps_own_reservation_and_releases_on_rejection(tmp_path):
     assert shared.admit(stale) == (False, adm.R_PENDING_LIMIT)
     shared.release(cmd)
     assert shared.admit(stale)[0]
-    engine._order_dlq.append((stale, 0))
+    engine._order_dlq.append((stale, time.monotonic_ns() - engine._dlq_ttl_ns - 1))
     engine._drain_order_dlq()
     assert not shared.reserved(stale.cmd_id)
     assert feedback.get_nowait().reason_code == "dlq_ttl_expired"
@@ -332,6 +334,19 @@ async def _run_gateway_path(engine, storm_guard, intents):
     return sent
 
 
+class _Book:
+    """The two readings the engine takes from a PositionStore."""
+
+    def __init__(self, positions):
+        self.positions_by_key = positions
+
+    def __call__(self, symbol, strategy):
+        return self.positions_by_key[(symbol, strategy)]
+
+    def net_qty_for_symbol(self, symbol):
+        return sum(qty for (held, _strategy), qty in self.positions_by_key.items() if held == symbol)
+
+
 def _scenario_engine(tmp_path, name, limits, positions, halted):
     config = tmp_path / f"{name}.yaml"
     lines = ["global_defaults:", "  max_position_lots: 1", "strategies:"]
@@ -342,7 +357,7 @@ def _scenario_engine(tmp_path, name, limits, positions, halted):
         str(config),
         asyncio.Queue(),
         asyncio.Queue(),
-        position_provider=lambda symbol, strategy: positions[(symbol, strategy)],
+        position_provider=_Book(positions),
         storm_guard=guard,
     )
     if halted:
@@ -492,7 +507,7 @@ async def test_bootstrap_requires_a_single_durable_owner_and_replays_fault_recor
         await asyncio.to_thread(journal.close)
     with pytest.raises(JournalFailedError):
         await journal.start()
-    (path,) = (tmp_path / ".state").glob("pending-ledger-*.journal")
+    (path,) = (tmp_path / "exec_state").glob("pending-ledger-*.journal")
     book = replay_ledger(path)
     assert book.frozen("single", "TXF")
     assert book.sums("single", "s", "other", "BUY") == (0, 0)
@@ -605,16 +620,12 @@ def test_missing_index_cannot_release_unrelated_exposure():
     assert shared.pending_quantities("TXF", "s") == (1, 0)
 
 
-def test_optional_halt_observers_and_idempotent_hold_release():
+def test_optional_state_observer_and_idempotent_hold_release():
     guard = StormGuard()
     guard.set_state_sink(None)
     guard.release_boot_recovery_hold()
     guard.release_boot_recovery_hold()
-    observer = MagicMock(side_effect=RuntimeError)
-    guard.add_halt_exempt_sink(observer)
-    guard.set_halt_exempt_sink(observer)
-    guard._notify_halt_exempt_revoked("s")
-    assert observer.call_count == 2
+    assert guard.boot_recovery_hold is False
 
 
 def test_typed_trace_missing_identity_and_malformed_frame():

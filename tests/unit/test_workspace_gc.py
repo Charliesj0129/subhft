@@ -102,7 +102,7 @@ def _restored(world) -> Path:
     if not out.exists():
         out.mkdir()
         with tarfile.open(_dest(world) / "files.tar.gz") as tar:
-            tar.extractall(out, filter="tar")
+            tar.extractall(out, filter="data")
     return out
 
 
@@ -366,12 +366,14 @@ def test_mount_point_anywhere_inside_is_refused(world, monkeypatch, where):
     assert mnt.exists()
 
 
-def test_socket_is_refused(world):
+def test_socket_is_refused(world, monkeypatch):
     clone = _clone(world)
     (clone / "outputs").mkdir()
     s = socket.socket(socket.AF_UNIX)
     try:
-        s.bind(str(clone / "outputs" / "s.sock"))
+        with monkeypatch.context() as patch:
+            patch.chdir(clone / "outputs")
+            s.bind("s.sock")
         assert _run(world, clone) == 1
     finally:
         s.close()

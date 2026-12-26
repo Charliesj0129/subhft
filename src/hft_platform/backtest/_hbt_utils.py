@@ -191,7 +191,7 @@ def detect_wait_status_mode() -> str:
 
     parts = []
     for chunk in version_text.split(".")[:2]:
-        digits = "".join(ch for ch in chunk if ch.isdigit())
+        digits = "".join(ch for ch in chunk if ch.isdecimal())
         parts.append(int(digits) if digits else 0)
     while len(parts) < 2:
         parts.append(0)

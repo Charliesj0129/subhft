@@ -56,7 +56,6 @@ def _make_stub(**overrides) -> HFTSystem:
     sys_obj.order_id_map = {}
     sys_obj.storm_guard = MagicMock()
     sys_obj.storm_guard.state = StormGuardState.NORMAL
-    sys_obj.storm_guard.is_halt_exempt = MagicMock(return_value=False)
     sys_obj.md_client = MagicMock()
     sys_obj.order_client = MagicMock()
     sys_obj.client = MagicMock()
@@ -684,13 +683,8 @@ class TestSuperviseHaltRiskQueueDrain:
         sys_obj.storm_guard.state = StormGuardState.HALT
 
         # Put a CANCEL intent and a NEW intent
-        cancel_intent = MagicMock()
-        cancel_intent.intent_type = IntentType.CANCEL
-        cancel_intent.strategy_id = "strat1"
-
-        new_intent = MagicMock()
-        new_intent.intent_type = IntentType.NEW
-        new_intent.strategy_id = "strat2"
+        cancel_intent = SimpleNamespace(intent_type=IntentType.CANCEL, strategy_id="strat1")
+        new_intent = SimpleNamespace(intent_type=IntentType.NEW, strategy_id="strat2")
 
         await sys_obj.risk_queue.put(cancel_intent)
         await sys_obj.risk_queue.put(new_intent)
@@ -719,42 +713,6 @@ class TestSuperviseHaltRiskQueueDrain:
         assert sys_obj.risk_queue.qsize() == 1
         preserved = sys_obj.risk_queue.get_nowait()
         assert preserved.intent_type == IntentType.CANCEL
-
-    @pytest.mark.asyncio
-    async def test_halt_preserves_halt_exempt_intents(self):
-        sys_obj = _make_stub()
-        sys_obj.running = True
-        sys_obj.storm_guard.state = StormGuardState.HALT
-        sys_obj.storm_guard.is_halt_exempt = MagicMock(return_value=True)
-
-        new_intent = MagicMock()
-        new_intent.intent_type = IntentType.NEW
-        new_intent.strategy_id = "exempt_strat"
-
-        await sys_obj.risk_queue.put(new_intent)
-
-        mock_metrics = MagicMock()
-        mock_metrics.cap_symbol = MagicMock(return_value="X")
-
-        iteration = 0
-
-        async def _mock_sleep(s):
-            nonlocal iteration
-            iteration += 1
-            if iteration >= 2:
-                sys_obj.running = False
-
-        with patch("hft_platform.observability.metrics.MetricsRegistry") as MockMR:
-            MockMR.get.return_value = mock_metrics
-            with patch("asyncio.sleep", side_effect=_mock_sleep):
-                with patch.object(sys_obj, "_iter_supervised_services", return_value=[]):
-                    with patch.object(sys_obj, "_update_platform_degrade_state"):
-                        with patch.object(sys_obj, "_get_max_feed_gap_s", return_value=0.0):
-                            with patch("hft_platform.services.system.write_heartbeat"):
-                                await sys_obj._supervise()
-
-        # Halt-exempt intent should be preserved
-        assert sys_obj.risk_queue.qsize() == 1
 
 
 class TestSuperviseHaltOrderQueueDrain:
@@ -856,8 +814,8 @@ class TestSuperviseHaltIntentChannelDrain:
 
         # Set up intent_channel with function-based mocks (not side_effect iterators)
         ic = MagicMock()
-        cancel_envelope = MagicMock()
-        new_envelope = MagicMock()
+        cancel_envelope = MagicMock(intent=SimpleNamespace(intent_type=IntentType.CANCEL))
+        new_envelope = MagicMock(intent=SimpleNamespace(intent_type=IntentType.NEW))
 
         _drain_calls = 0
 
@@ -1781,10 +1739,6 @@ class TestGracefulResetStormGuard:
 
         # Simulate StormGuard in STORM state
         sys_obj.storm_guard.state = StormGuardState.STORM
-        sys_obj.storm_guard._halt_entry_ts = 100.0
-        sys_obj.storm_guard._storm_entry_ts = 50.0
-        sys_obj.storm_guard._de_escalate_count = 0
-        sys_obj.storm_guard._de_escalate_threshold = 5
 
         sys_obj.platform_degrade_controller.reduce_only_active = False
         sys_obj.recon_service = None
@@ -1792,6 +1746,7 @@ class TestGracefulResetStormGuard:
         results = await sys_obj.graceful_reset(reason="test_reset")
 
         assert "reset from STORM" in results["storm_guard"]
+        sys_obj.storm_guard.waive_recovery_cooldowns.assert_called_once_with()
         sys_obj.storm_guard.update.assert_called_once_with(latency_us=0, feed_gap_s=0.0)
 
     @pytest.mark.asyncio

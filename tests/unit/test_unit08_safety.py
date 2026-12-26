@@ -83,6 +83,8 @@ async def test_order_drain_dispatches_cancel_from_order_queue() -> None:
         _live_orders_lock=asyncio.Lock(),
         live_orders={},
         execute=execute,
+        _halt_close_keys={},
+        _drained_leaves=lambda cmd, _keep: cmd.intent.intent_type == IntentType.CANCEL,
     )
     await OrderAdapter.drain_and_cancel(adapter)
     await asyncio.gather(*adapter._background_tasks)

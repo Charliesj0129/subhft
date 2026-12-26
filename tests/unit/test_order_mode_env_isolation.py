@@ -26,17 +26,15 @@ The write-back itself is correct production behaviour: ``ReconciliationService``
 and ``StartupRecon`` both read ``HFT_ORDER_MODE`` from the environment at
 construction time, so normalizing a legacy or aliased value in place is how
 they see the canonical one. The test harness is what has to isolate it --
-``tests/conftest.py::_restore_order_mode_env``.
+``tests/conftest.py::_restore_environment``.
 """
 
 import os
-from pathlib import Path
 
 import pytest
 
 from hft_platform.services.bootstrap import resolve_order_mode
-
-_CONFTEST = Path(__file__).resolve().parents[1] / "conftest.py"
+from tests import module_isolation
 
 
 def test_resolve_order_mode_writes_back_past_monkeypatch():
@@ -56,18 +54,18 @@ def test_resolve_order_mode_writes_back_past_monkeypatch():
     )
 
 
-def test_conftest_restores_the_order_mode_env_after_every_test():
-    """The autouse fixture that contains the leak must stay autouse.
+def test_the_restore_fixture_is_active_for_every_test(request):
+    assert "_restore_environment" in request.fixturenames
 
-    Source-level because a function-scoped fixture's teardown cannot be
-    observed from inside the test it wraps, and an ordering-dependent pair of
-    tests is exactly the fragility this is fixing.
-    """
-    source = _CONFTEST.read_text()
-    idx = source.find("def _restore_order_mode_env(")
-    assert idx != -1, "tests/conftest.py lost the HFT_ORDER_MODE restore fixture"
-    decorator = source.rfind("@pytest.fixture", 0, idx)
-    assert "autouse=True" in source[decorator:idx], "the restore fixture is no longer autouse"
-    assert 'os.environ.pop("HFT_ORDER_MODE", None)' in source[idx:], (
-        "the fixture must delete the variable when it was unset before the test, not merely overwrite it"
-    )
+
+def test_the_environment_comes_back_whole(monkeypatch):
+    monkeypatch.setenv("HFT_TEST_KEPT", "before")
+    monkeypatch.setenv("HFT_TEST_REMOVED", "before")
+    monkeypatch.delenv("HFT_MD_WORKERS", raising=False)
+    with pytest.raises(RuntimeError), module_isolation.environment_kept():
+        os.environ["HFT_TEST_KEPT"] = "changed"
+        del os.environ["HFT_TEST_REMOVED"]
+        os.environ["HFT_MD_WORKERS"] = "1"
+        raise RuntimeError("the test failed")
+    assert os.environ["HFT_TEST_KEPT"] == os.environ["HFT_TEST_REMOVED"] == "before"
+    assert "HFT_MD_WORKERS" not in os.environ

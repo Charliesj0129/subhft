@@ -14,11 +14,14 @@ for candidate in (SRC, ROOT):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-from tests import fast_yaml, named_files, numba_cache_switch
+from tests import fast_yaml, module_isolation, named_files, numba_cache_switch, run_guards
 
 fast_yaml.install()
 numba_cache_switch.install()
 pytest_configure = named_files.pytest_configure
+pytest_collection_modifyitems = run_guards.shuffle_items
+pytest_sessionstart = run_guards.remember_state_files
+pytest_sessionfinish = run_guards.report_leaked_state_files
 pytest_ignore_collect = named_files.pytest_ignore_collect
 
 # ---------------------------------------------------------------------------
@@ -39,6 +42,7 @@ from hft_platform.contracts.strategy import (
     StormGuardState,
 )
 from hft_platform.events import BidAskEvent, MetaData, TickEvent
+from hft_platform.risk.admission_journal import AdmissionJournal
 
 # Default values (Precision Law: all prices scaled x10000)
 _DEFAULT_SYMBOL = "2330"
@@ -182,6 +186,13 @@ def make_bidask_event(**overrides) -> BidAskEvent:
 
 
 @pytest.fixture(autouse=True)
+def _platform_modules_stay_the_same(request: pytest.FixtureRequest):
+    """A module that a test reloads or replaces is put back, so no later test meets a second copy of it."""
+    with module_isolation.platform_modules_kept(contents=module_isolation.reloads_modules(request.path)):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_autonomy_state_paths(tmp_path, monkeypatch):
     """Keep autonomy state and evidence writes inside the test's tmp dir.
 
@@ -249,8 +260,11 @@ def _isolate_execution_state_paths(tmp_path, monkeypatch):
     # The durable stops: a latch left in the checkout would halt every later
     # test that runs a supervise tick or a boot.
     monkeypatch.setenv("HFT_KILL_SWITCH_PATH", str(base / "kill_switch"))
+    monkeypatch.setenv("HFT_FILL_DLQ_PERSIST_PATH", str(base / "fill_dlq.jsonl"))
     monkeypatch.setenv("HFT_MANUAL_LATCH_DIR", str(base / "manual_latches"))
+    monkeypatch.setenv("HFT_HALT_CAUSE_DIR", str(base / "halt_causes"))
     monkeypatch.setenv("HFT_DAILY_LOSS_STATE_PATH", str(base / "daily_loss_state.json"))
+    monkeypatch.setattr(AdmissionJournal.__init__, "__defaults__", (base,))
 
 
 @pytest.fixture(autouse=True)
@@ -357,34 +371,23 @@ def _disarm_critical_fault_detector(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _restore_order_mode_env():
-    """Undo ``resolve_order_mode``'s write-back into ``os.environ``.
+def _restore_environment():
+    """Undo every ``os.environ`` write of the test, including those ``monkeypatch`` never recorded.
 
-    ``services/bootstrap.py:resolve_order_mode`` normalizes a legacy or aliased
-    value by assigning ``os.environ["HFT_ORDER_MODE"]``. A test that sets only
-    ``HFT_ORDER_SIMULATION`` (``tests/unit/test_bootstrap_lifecycle.py:285``)
-    never had ``HFT_ORDER_MODE`` recorded by ``monkeypatch``, so monkeypatch
-    cannot restore what it did not set: the value stays ``sim`` for every later
-    test in that xdist worker.
-
-    That is not cosmetic. ``ReconciliationService`` and ``StartupRecon`` read
-    the variable at construction time and treat a paper order mode as *not
-    comparable*, so the leak turned
-    ``tests/integration/test_recon_mismatch_drill.py`` into a test asserting
-    nothing about mismatch detection -- the drill for the position-truth path.
-    It passed run alone and failed at 99% of a full ``-n 8`` run, depending
-    only on which files a worker happened to collect first.
+    Production code and benchmark entry points assign variables directly. ``resolve_order_mode`` leaves
+    ``HFT_ORDER_MODE=sim``, which made the position-truth drill assert nothing, and ``md_ab_bench.run_once``
+    leaves ``HFT_MD_WORKERS=1``, which sent the market-data tests of the same xdist worker down the sharded
+    path. Which tests failed depended only on what the worker ran before.
     """
-    sentinel = object()
-    before = os.environ.get("HFT_ORDER_MODE", sentinel)
-    try:
+    with module_isolation.environment_kept():
         yield
-    finally:
-        if os.environ.get("HFT_ORDER_MODE", sentinel) is not before:
-            if before is sentinel:
-                os.environ.pop("HFT_ORDER_MODE", None)
-            else:
-                os.environ["HFT_ORDER_MODE"] = before
+
+
+@pytest.fixture(autouse=True)
+def _end_order_token_heartbeats():
+    """No heartbeat thread of a finished test meets the file faults that a later test injects."""
+    with module_isolation.order_heartbeats_ended():
+        yield
 
 
 @pytest.fixture(autouse=True)

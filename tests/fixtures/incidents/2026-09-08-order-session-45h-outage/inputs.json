@@ -1,0 +1,12 @@
+{
+  "broker_error": "SessionNotEstablished: order session is not established",
+  "relogin_succeeds": true,
+  "dead_orders": 3,
+  "watchdog_threshold": 3,
+  "breaker_threshold": 5,
+  "strategy_id": "R47_MAKER_TMF",
+  "symbol": "TMFI6",
+  "price": 20000,
+  "source": "commit 4b5079163 message: order session dead for 45 h on 2026-09-08 with no container restart; threshold 3 from HFT_ORDER_SESSION_DOWN_THRESHOLD default",
+  "minimisation": "45 hours reduced to 3 dead orders then one probe order; a successful relogin is the fake broker's answer"
+}

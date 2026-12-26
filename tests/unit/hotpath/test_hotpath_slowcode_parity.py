@@ -36,7 +36,7 @@ from hft_platform.risk.engine import RiskEngine
 from tests.unit.hotpath import test_hotpath_interpreted_parity as interp_mod
 from tests.unit.hotpath import test_hotpath_risk_parity as base
 
-pytestmark = pytest.mark.timeout(func_only=True)
+pytestmark = [pytest.mark.usefixtures("compiled_kernels"), pytest.mark.timeout(60, func_only=True)]
 
 Case = base.Case
 SID = base.SID
@@ -185,21 +185,19 @@ def test_risk_decide_new_matches_python_on_comparator_edge_table(rig):
     assert wanted <= set(tally), f"edge table never reached {wanted - set(tally)}"
 
 
-def test_halt_exempt_strategy_follows_the_stormguard_exemption_rule_in_kernel(rig):
-    before = int(rig.hp.ctl[hr.K_P5_EXEMPT_BYPASS])
+def test_halt_and_storm_let_only_a_reducing_order_through_in_kernel(rig):
     seen: Counter = Counter()
     for sg_state in (2, 3):
-        for exempt in (False, True):
-            for net in range(-2, 3):
-                for side in (0, 1):
-                    for pb, ps in ((0, 0), (0, 1), (1, 0)):
-                        for silence in (None, 2_000_000_000):
-                            case = Case(sg_state=sg_state, exempt=exempt, net=net, side=side, bp_silence=silence)
-                            out = decide(rig, case, pb, ps)
-                            seen[(sg_state, exempt, assert_exact(out))] += 1
-    assert seen[(3, True, "ok")] > 0 and seen[(2, True, "ok")] > 0
-    assert seen[(3, False, "ok")] > 0, "a reducing order must pass HALT without the exemption"
-    assert int(rig.hp.ctl[hr.K_P5_EXEMPT_BYPASS]) > before, "HALT_EXEMPT bypasses were not counted"
+        for net in range(-2, 3):
+            for side in (0, 1):
+                for pb, ps in ((0, 0), (0, 1), (1, 0)):
+                    for silence in (None, 2_000_000_000):
+                        out = decide(rig, Case(sg_state=sg_state, net=net, side=side, bp_silence=silence), pb, ps)
+                        verdict = assert_exact(out)
+                        seen[(sg_state, verdict)] += 1
+                        reduces = net * (1 if side == 0 else -1) < 0
+                        assert reduces or verdict != "ok"
+    assert seen[(3, "ok")] > 0 and seen[(2, "ok")] > 0
 
 
 def test_unresolved_row_rejects_with_unresolved_code_instead_of_slow_path():

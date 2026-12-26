@@ -3,7 +3,7 @@
 Targets uncovered branches: config reload, DLQ drain paths,
 evaluate typed_frame paths, position provider with object positions,
 _bool_env edge cases, _emit_reject_metric cache invalidation,
-_check_daily_loss_halt paths, halt-exempt fallback, and error metrics.
+_check_daily_loss_halt paths, and error metrics.
 """
 
 from __future__ import annotations
@@ -329,29 +329,6 @@ def test_monotonic_cmd_id_with_lock(risk_config):
     _ = eng.monotonic_cmd_id
     eng._next_cmd_id()
     assert eng.monotonic_cmd_id >= 1
-
-
-# ---------------------------------------------------------------------------
-# _is_halt_exempt
-# ---------------------------------------------------------------------------
-
-
-def test_is_halt_exempt_uses_is_halt_exempt_method(engine):
-    """_is_halt_exempt delegates to storm_guard.is_halt_exempt when present."""
-    sg = engine.storm_guard
-    # StormGuard.is_halt_exempt is already defined as a real method
-    assert callable(getattr(sg, "is_halt_exempt", None))
-    # Non-exempt strategy returns False
-    result = engine._is_halt_exempt("unknown_strat")
-    assert result is False
-
-
-def test_is_halt_exempt_via_frozen_set(engine):
-    sg = engine.storm_guard
-    sg._halt_exempt_strategies = frozenset({"safe"})
-    # Use the real method which checks the frozen set
-    assert engine._is_halt_exempt("safe") is True
-    assert engine._is_halt_exempt("other") is False
 
 
 # ---------------------------------------------------------------------------

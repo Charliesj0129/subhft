@@ -1,0 +1,7 @@
+{
+  "reconnect_duration_s": 45,
+  "gap_s": 90,
+  "reason": "heartbeat_gap",
+  "source": "commit fbfc9e054 message: logout stage alone is 45s; five pre-open reconnects took 44-60s; the wrapper was 30s",
+  "minimisation": "the broker SDK reconnect is replaced by a fake that returns True after the logout-stage duration; the wrapper and its default are the real code"
+}

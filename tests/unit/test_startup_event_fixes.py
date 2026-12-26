@@ -16,6 +16,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def _patch_env(tmp_path, monkeypatch):
     monkeypatch.setenv("HFT_STRATEGY_CONFIG", str(tmp_path / "empty.yaml"))
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "off")  # the services here are stand-ins with no risk engine
     (tmp_path / "empty.yaml").write_text("strategies: []\n")
     monkeypatch.setenv("HFT_STRATEGY_FEATURE_COMPAT_FAIL_FAST", "0")
 
@@ -293,6 +294,7 @@ class TestStartupFillBackfill:
             # manual latches before anything can dispatch.
             _restore_daily_loss_state=lambda: None,
             _apply_manual_latches=lambda _latches: None,
+            _attach_halt_causes=lambda: None,
             # ...and binds the checkpoint identity to the logged-in account
             # before recovery reads the checkpoint.
             _bind_checkpoint_identity=lambda: True,
@@ -512,6 +514,7 @@ def _startup_stub(events: list[str], *, bus: SimpleNamespace, md_record_direct: 
         _supervise=MagicMock(return_value=asyncio.sleep(0)),
         _restore_daily_loss_state=lambda: None,
         _apply_manual_latches=lambda _latches: None,
+        _attach_halt_causes=lambda: None,
         _bind_checkpoint_identity=lambda: True,
         _audit_engine_start=HFTSystem._audit_engine_start,
         stop_async=MagicMock(return_value=asyncio.sleep(0)),

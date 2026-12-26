@@ -129,20 +129,12 @@ class TestReducingOrdersSurviveHalt:
         )
 
         def is_safety(cmd) -> bool:
-            return (
-                cmd.intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT)
-                or engine._is_halt_exempt(cmd.intent.strategy_id)
-                or engine._cmd_reduces_position(cmd)
+            return cmd.intent.intent_type in (IntentType.CANCEL, IntentType.FORCE_FLAT) or engine._cmd_reduces_position(
+                cmd
             )
 
         assert is_safety(cover) is True
         assert is_safety(opener) is False
-
-    def test_nothing_is_halt_exempt_by_default(self) -> None:
-        """Why the gap had no fallback: the exempt list is empty in every
-        shipped config, so `_is_halt_exempt` could never rescue a cover."""
-        engine, _ = _engine(_BASE_CONFIG)
-        assert engine._is_halt_exempt("S1") is False
 
 
 class TestConfiguredValidators:

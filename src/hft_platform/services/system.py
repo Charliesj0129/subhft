@@ -3,7 +3,7 @@ import collections
 import gc
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 from typing import Any, Dict, Optional
 
@@ -11,12 +11,14 @@ from structlog import get_logger
 
 from hft_platform.contracts.strategy import (
     IntentType,
+    OrderCommand,
     RiskFeedback,
     Side,
     typed_intent_id,
     typed_intent_side,
     typed_intent_strategy_id,
     typed_intent_symbol,
+    typed_intent_type,
 )
 from hft_platform.core import timebase
 from hft_platform.core.pricing import PriceCodec
@@ -29,7 +31,7 @@ from hft_platform.ops.flatten_gate import FlattenGate, FlattenStatus
 from hft_platform.ops.manual_rearm import ManualRearmGate
 from hft_platform.ops.platform_degrade import get_shared_platform_degrade_controller
 from hft_platform.order.broker_worker import DEFAULT_CLOSE_TIMEOUT_NS
-from hft_platform.risk import daily_loss_state, kill_switch, manual_latches
+from hft_platform.risk import daily_loss_state, halt_causes, kill_switch, manual_latches
 from hft_platform.risk.admission import MODE_ENFORCE, SharedAdmission, pending_ledger_mode
 from hft_platform.risk.admission_journal import AdmissionJournal
 from hft_platform.risk.expiry import DEFAULT_EXPIRY_CUTOFF_MINUTE
@@ -221,14 +223,34 @@ def _bind_hotpath_recovery(system: Any) -> None:
     hotpath.bind_recovery(system.auto_recovery)
 
 
+def _proven_repair(system: Any) -> Any:
+    """The deal-evidence repair for boot recovery, or None when a part it needs is not there."""
+    from hft_platform.execution.proven_repair import ProvenRepair
+
+    client = getattr(system, "order_client", None)
+    router = getattr(system, "exec_service", None)
+    account = getattr(client, "get_default_account_id", None)
+    order_records = getattr(getattr(system, "order_adapter", None), "durable_order_records", None)
+    if router is None or not callable(account) or not callable(order_records):
+        return None
+    return ProvenRepair(
+        client,
+        system.position_store,
+        account_id=lambda: str(account() or ""),
+        order_records=order_records,
+        router=router,
+        audit_path=lambda: manual_latches.latch_dir() / manual_latches.AUDIT_FILE,
+    )
+
+
 def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
     """Boot into HALT under the boot-recovery hold when automatic restart recovery is on.
 
     Runs before the order session logs in and before any order service
     starts, so nothing can dispatch a NEW order ahead of the hold. Sets
-    ``startup_verifier.broker_is_truth`` so a checkpoint/broker quantity
-    mismatch is restored at the broker quantity instead of latching the
-    kill switch, and marks the store unverified: no checkpoint is written
+    ``startup_verifier.keep_local_on_mismatch`` so a checkpoint/broker quantity
+    mismatch restores the checkpoint's lots, for the coordinator to compare and a
+    person to decide on, instead of latching the kill switch, and marks the store unverified: no checkpoint is written
     until the coordinator arms. ``HFT_AUTO_RECOVERY_ENABLED=0`` restores the
     legacy latch-and-operator path.
     """
@@ -247,10 +269,11 @@ def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
     system._auto_recovery_pending = True
     verifier = getattr(system, "startup_verifier", None)
     if verifier is not None:
-        verifier.broker_is_truth = True
+        verifier.keep_local_on_mismatch = True
     runner = getattr(system, "strategy_runner", None)
     raw_exec_queue = getattr(system, "raw_exec_queue", None)
     system.auto_recovery = AutoRecoveryCoordinator(
+        repair=_proven_repair(system),
         client=system.order_client,
         position_store=system.position_store,
         storm_guard=system.storm_guard,
@@ -263,6 +286,10 @@ def _engage_auto_recovery(system: Any, order_mode: str) -> bool:
     )
     _bind_hotpath_recovery(system)
     system.auto_recovery.engage()
+    recon = getattr(system, "recon_service", None)
+    if recon is not None:
+        coordinator = system.auto_recovery
+        recon.boot_recovery_undecided = lambda: coordinator.first_verdict_pending
     binder = getattr(getattr(system, "order_adapter", None), "set_restart_recovery", None)
     if callable(binder):
         binder(system.auto_recovery)
@@ -329,6 +356,7 @@ class HFTSystem:
     # Durable manual latches present at the last supervise tick (name -> reason).
     # Replaced, never mutated, so the class-level default is never shared state.
     _manual_latches_active: Mapping[str, str] = MappingProxyType({})
+    _adoption_started: str = ""
     # The daily-loss manual latch was written for the stop now latched.
     _daily_loss_latch_published: bool = False
     # Last document written to daily_loss_state; None before the first write.
@@ -396,6 +424,10 @@ class HFTSystem:
                 consequence="today's realized loss starts from zero",
             )
             return
+        restore_counted = getattr(getattr(self, "exec_service", None), "restore_counted_fills", None)
+        if callable(restore_counted):
+            counted = document.get("counted_fills")
+            restore_counted(counted if restored or isinstance(counted, list) else [])
         if restored:
             self._daily_loss_latch_published = bool(document.get("latch_published", False))
             logger.warning(
@@ -415,6 +447,9 @@ class HFTSystem:
             self.storm_guard.trigger_halt(f"MANUAL_LATCH: {summary}")
             logger.critical("Manual latch present - HALT", latches=dict(latches))
         self.storm_guard.set_manual_latch_hold(bool(latches))
+        self.storm_guard.set_position_conflict(
+            "latch", manual_latches.RECONCILIATION_MISMATCH in latches or "unreadable" in latches
+        )
         metrics = getattr(self.storm_guard, "metrics", None)
         gauge = getattr(metrics, "manual_latch_active", None)
         if gauge is not None:
@@ -446,6 +481,9 @@ class HFTSystem:
                 except Exception as exc:  # noqa: BLE001 - retried next tick; the in-memory hold stands
                     logger.error("daily_loss_latch_write_failed", error=str(exc))
             document = {"validator": validator.export_state(), "latch_published": self._daily_loss_latch_published}
+            counted_fills = getattr(getattr(self, "exec_service", None), "counted_fills", None)
+            if callable(counted_fills):
+                document["counted_fills"] = counted_fills()
             if document != self._daily_loss_state_written:
                 try:
                     await asyncio.to_thread(daily_loss_state.save, document)
@@ -460,6 +498,114 @@ class HFTSystem:
             logger.error("manual_latch_read_failed", error=str(exc))
             latches = dict(self._manual_latches_active)
         self._apply_manual_latches(latches)
+        if manual_latches.RECONCILIATION_MISMATCH in latches:
+            await self._start_approved_adoption()
+
+    async def _start_approved_adoption(self) -> None:
+        """Run the recovery sequence once when an operator approved the broker's positions.
+
+        The sequence itself checks the approval again before it replaces anything
+        (``AutoRecoveryCoordinator._refuse_unapproved_conflict``); this only starts it on a
+        running engine, where boot would not.
+        """
+        try:
+            approved = await asyncio.to_thread(manual_latches.confirmation, manual_latches.RECONCILIATION_MISMATCH)
+        except OSError as exc:
+            logger.error("adoption_approval_read_failed", error=str(exc))
+            return
+        started = "" if approved is None else f"{approved['token']}:{approved.get('timestamp_ns')}"
+        if approved is None or approved["adopt_broker"] is not True or self._adoption_started == started:
+            return
+        coordinator = getattr(self, "auto_recovery", None)
+        if coordinator is None:
+            logger.error("adoption_needs_auto_recovery", enable="HFT_AUTO_RECOVERY_ENABLED=1, then restart")
+            self._adoption_started = started
+        elif coordinator.escalate("POSITION_ADOPTION_APPROVED"):
+            logger.warning("broker_position_adoption_started", actor=approved["actor"])
+            self._adoption_started = started
+
+    def _attach_halt_causes(self) -> None:
+        cooldown_s = os.getenv("HFT_STORMGUARD_HALT_COOLDOWN_S", "60")
+        causes = halt_causes.HaltCauses(cooldown_ns=int(float(cooldown_s) * 1_000_000_000))
+        self.storm_guard.attach_halt_causes(causes)
+        if causes.is_open():
+            logger.critical(
+                "halt_causes_restored_at_boot", causes=causes.reasons(), release="hft risk latches; hft risk rearm"
+            )
+
+    async def _sync_halt_causes(self) -> None:
+        """Supervise-tick half of ``risk/halt_causes.py``: make them durable, end those that may."""
+        causes = getattr(self.storm_guard, "halt_causes", None)
+        if not isinstance(causes, halt_causes.HaltCauses) or not causes.is_open():
+            return
+        try:
+            confirmations = await asyncio.to_thread(causes.sync)
+            for name, last_ns, reason, actor in causes.releasable(
+                self._halt_cause_probes(), confirmations, self._daily_loss_day_rolled
+            ):
+                await asyncio.to_thread(causes.release, name, last_ns, reason=reason, actor=actor)
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.error("halt_cause_sync_failed", error=repr(exc), consequence="HALT is held; retried next tick")
+
+    def _daily_loss_day_rolled(self, triggered_ns: int) -> bool:
+        """The stop of an earlier trading day, which the validator has released for this one."""
+        validator = self._daily_loss_validator()
+        if validator is None or validator.halt_triggered:
+            return False
+        return triggered_ns < int(validator.export_state()["boundary_ns"])
+
+    def _halt_cause_probes(self) -> dict[str, Callable[[], bool]]:
+        """For each cause that may end on its own, whether its fault is gone right now.
+
+        Every probe reads the counter or queue whose limit raised the HALT.
+        """
+
+        def roomy(queue: Any) -> bool:
+            limit = int(getattr(queue, "maxsize", 0) or 0)
+            return queue is not None and (limit <= 0 or queue.qsize() * 2 <= limit)
+
+        def intents_flow() -> bool:
+            queue = self.intent_channel if self.gateway_service is not None else self.risk_queue
+            return roomy(queue) and self.strategy_runner._queue_full_consecutive == 0
+
+        def shards_alive() -> bool:
+            shards = getattr(self.md_service, "_md_shards", None)
+            return shards is None or shards.healthy() is True
+
+        return {
+            "order_queue_full": lambda: roomy(self.order_queue),
+            "risk_queue_full": intents_flow,
+            "event_bus_overflow": lambda: self.bus._overflow_count == 0,
+            "raw_queue_drops": lambda: roomy(self.raw_queue) and self.md_service._raw_consecutive_drops == 0,
+            "md_worker_crash": shards_alive,
+            "reconciliation_unavailable": lambda: self.recon_service.answered_recently(),
+            "component_crash": self._supervised_services_run,
+            halt_causes.POSITIONS_RECONCILED: lambda: self.recon_service.positions_reconciled(),
+        }
+
+    def _supervised_services_run(self) -> bool:
+        """No supervised task is down, except the two HALT itself stops cleanly."""
+        for name, _component, _factory in self._iter_supervised_services():
+            task = self.tasks.get(name)
+            if task is None or not task.done():
+                continue
+            if name not in ("order", "exec_gateway") or task.cancelled() or task.exception() is not None:
+                return False
+        return True
+
+    @staticmethod
+    async def _latch_unproven_recovery(source: str, mismatches: Any) -> None:
+        """The recovery could not say what the platform held: a person has to, before it trades."""
+        try:
+            await asyncio.to_thread(
+                manual_latches.activate,
+                manual_latches.RECONCILIATION_MISMATCH,
+                f"STARTUP_RECOVERY_UNPROVEN: {source}",
+                actor="engine:startup",
+                evidence={"mismatches": mismatches},
+            )
+        except (OSError, RuntimeError) as exc:
+            logger.critical("startup_recovery_latch_write_failed", error=str(exc))
 
     @staticmethod
     async def _release_daily_loss_latch_after_roll(boundary_ns: int) -> None:
@@ -565,9 +711,12 @@ class HFTSystem:
         # orders it was not given, so two would reset each other's throttle.
         if kill:
             intents.extend(controller.cancel_intents(self._resting_orders(), now_ns, trigger=TRIGGER_KILL_SWITCH))
-        elif operator_symbols:
-            resting = [o for o in self._resting_orders() if o[2] in operator_symbols]
+        elif operator_symbols or intents:
+            closing = operator_symbols | {intent.symbol for intent in intents}
+            resting = [o for o in self._resting_orders() if o[2] in closing]
             intents.extend(controller.cancel_intents(resting, now_ns))
+        if getattr(getattr(self, "storm_guard", None), "position_conflict", False) is True:
+            intents = [intent for intent in intents if intent.intent_type == IntentType.CANCEL]
         # With the gateway on, RiskEngine.run() is never started and nothing
         # reads risk_queue: the exits must enter where the gateway listens.
         intent_channel = getattr(self, "intent_channel", None)
@@ -1147,6 +1296,8 @@ class HFTSystem:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("deferred_task_schedule_failed", error=str(exc))
 
+        self._attach_halt_causes()
+
         # Check for fills lost during startup race (before loop was assigned)
         if self._exec_startup_overflow_lost:
             logger.critical(
@@ -1326,8 +1477,10 @@ class HFTSystem:
                             "startup_recovery_unresolved_deferred_to_auto_recovery",
                             source=recovery.source,
                             mismatches=recovery.mismatches,
-                            consequence="boot HALT held until the store is seeded from broker truth",
+                            consequence="HALT held; the platform's own positions are not known",
                         )
+                        if recovery.source != "empty":
+                            await self._latch_unproven_recovery(recovery.source, recovery.mismatches)
                     logger.info(
                         "Position recovery complete",
                         source=recovery.source,
@@ -1339,8 +1492,9 @@ class HFTSystem:
                         logger.error(
                             "startup_recovery_failed_deferred_to_auto_recovery",
                             error=str(exc),
-                            consequence="boot HALT held until the store is seeded from broker truth",
+                            consequence="HALT held; the platform's own positions are not known",
                         )
+                        await self._latch_unproven_recovery("exception", [])
                     else:
                         self._on_startup_recovery_halt(
                             reason="startup_position_recovery_failed",
@@ -1621,6 +1775,21 @@ class HFTSystem:
         # latch, restart.
         self.storm_guard.set_kill_switch_hold(True)
 
+    def _leaves_during_halt(self, item: object) -> bool:
+        """Whether the HALT drains keep a queued intent, envelope or command.
+
+        A cancel or a FORCE_FLAT stays, and so does an order that only closes, until its deadline.
+        """
+        intent = getattr(item, "intent", None)
+        if intent is None:
+            intent = getattr(item, "payload", item)
+        if typed_intent_type(intent) in (IntentType.CANCEL, IntentType.FORCE_FLAT):
+            return True
+        deadline_ns = getattr(item, "deadline_ns", 0)
+        if type(deadline_ns) is int and 0 < deadline_ns < time.monotonic_ns():
+            return False
+        return self.order_adapter.leaves_during_halt(intent) is True
+
     def _release_halt_drained(self, item: object, reason: str = "HALT_DRAINED") -> None:
         """Tell the owning strategy that a drained intent/command was dropped.
 
@@ -1629,16 +1798,19 @@ class HFTSystem:
         slot forever: 2026-09-29 two drained reduce-only SELLs left
         ``pending_sell=2`` and ``can_sell`` False for 79 h, until a restart.
         ``side`` is mandatory in the feedback; without it ``on_risk_feedback``
-        refuses to release (Bug 9).
+        refuses to release (Bug 9). Only a NEW took a slot. A command also gives back its reservations; a
+        repeat of a live order owns nothing, so it gives no feedback.
         """
-        queue = getattr(self.strategy_runner, "_rejection_queue", None)
-        if queue is None:
-            return
         # OrderCommand / IntentEnvelope wrap the intent; a typed envelope wraps
         # the typed tuple as ``payload``.
         intent = getattr(item, "intent", None)
         if intent is None:
             intent = getattr(item, "payload", item)
+        if isinstance(item, OrderCommand) and self.order_adapter.release_unsent(item, "halt_drained") is False:
+            return
+        queue = getattr(self.strategy_runner, "_rejection_queue", None)
+        if queue is None or typed_intent_type(intent) != IntentType.NEW:
+            return
         side = typed_intent_side(intent)
         strategy_id = typed_intent_strategy_id(intent)
         if side is None or not strategy_id:
@@ -2132,6 +2304,9 @@ class HFTSystem:
         Returns a dict of {component: status} for operator visibility.
         """
         results: dict[str, str] = {}
+        if getattr(self.storm_guard, "position_conflict", False) is True:
+            logger.error("graceful_reset_refused_during_position_conflict", reason=reason)
+            return {"refused": "positions disagree with the broker; the platform's record of them is evidence"}
 
         # 1. Clear checkpoint file
         if self.checkpoint_writer is not None:
@@ -2171,9 +2346,7 @@ class HFTSystem:
         # 4. Reset StormGuard to NORMAL (if in HALT from reconciliation)
         if self.storm_guard.state >= StormGuardState.STORM:
             old_state = self.storm_guard.state.name
-            self.storm_guard._halt_entry_ts = 0.0
-            self.storm_guard._storm_entry_ts = 0.0
-            self.storm_guard._de_escalate_count = self.storm_guard._de_escalate_threshold
+            self.storm_guard.waive_recovery_cooldowns()
             # Force de-escalation on next update cycle
             self.storm_guard.update(latency_us=0, feed_gap_s=0.0)
             results["storm_guard"] = f"reset from {old_state} to {self.storm_guard.state.name}"
@@ -2887,6 +3060,8 @@ class HFTSystem:
                 # otherwise leave it at 0 while the hold is still set.
                 self.storm_guard.set_kill_switch_hold(True)
 
+            await self._sync_halt_causes()
+
             t_gateway = self.tasks.get("exec_gateway")
             # Check Health for all critical services
             for name, component, coro_factory in self._iter_supervised_services():
@@ -3045,19 +3220,14 @@ class HFTSystem:
                 if self.gateway_service is not None:
                     self.gateway_service.set_halt()
                 self._write_halt_entry_checkpoint()
-                # Drain risk queue — preserve safety orders + halt-exempt intents
+                # Drain risk queue — preserve safety orders
                 risk_drained = 0
                 _requeue: list = []
                 while not self.risk_queue.empty():
                     try:
                         item = self.risk_queue.get_nowait()
                         self.risk_queue.task_done()
-                        _itype = getattr(item, "intent_type", None)
-                        _sid = getattr(item, "strategy_id", None)
-                        # Preserve: CANCEL/FORCE_FLAT (always safe) + halt-exempt strategies
-                        _is_safety = _itype in (IntentType.CANCEL, IntentType.FORCE_FLAT)
-                        _is_exempt = bool(_sid) and self.storm_guard.is_halt_exempt(_sid)
-                        if _is_safety or _is_exempt:
+                        if self._leaves_during_halt(item):
                             _requeue.append(item)
                         else:
                             risk_drained += 1
@@ -3087,11 +3257,7 @@ class HFTSystem:
                     _ic_requeue: list = []
                     _all_envelopes = self.intent_channel.drain_nowait()
                     for envelope in _all_envelopes:
-                        _itype = self.intent_channel.envelope_intent_type(envelope)
-                        _sid = self.intent_channel.envelope_strategy_id(envelope)
-                        _is_safety = _itype in (IntentType.CANCEL, IntentType.FORCE_FLAT)
-                        _is_exempt = bool(_sid) and self.storm_guard.is_halt_exempt(_sid)
-                        if _is_safety or _is_exempt:
+                        if self._leaves_during_halt(envelope):
                             _ic_requeue.append(envelope)
                         else:
                             _ic_drained += 1
@@ -3110,19 +3276,14 @@ class HFTSystem:
                             "Drained blocked intents from intent_channel during HALT",
                             count=_ic_drained,
                         )
-                # Drain order queue — preserve safety commands + halt-exempt
+                # Drain order queue — preserve safety commands
                 drained_count = 0
                 _cmd_requeue: list = []
                 while not self.order_queue.empty():
                     try:
                         cmd = self.order_queue.get_nowait()
                         self.order_queue.task_done()
-                        _intent = getattr(cmd, "intent", None)
-                        _itype = getattr(_intent, "intent_type", None) if _intent else None
-                        _sid = getattr(_intent, "strategy_id", None) if _intent else None
-                        _is_safety = _itype in (IntentType.CANCEL, IntentType.FORCE_FLAT)
-                        _is_exempt = bool(_sid) and self.storm_guard.is_halt_exempt(_sid)
-                        if _is_safety or _is_exempt:
+                        if self._leaves_during_halt(cmd):
                             _cmd_requeue.append(cmd)
                         else:
                             drained_count += 1
@@ -3157,7 +3318,7 @@ class HFTSystem:
                 self._set_service_running(self.order_adapter, False)
                 # H6: Cancel in-flight orders already dispatched to broker
                 try:
-                    _drain_task = asyncio.create_task(self.order_adapter.drain_and_cancel())
+                    _drain_task = asyncio.create_task(self.order_adapter.drain_and_cancel(keep_halt_closes=True))
                     _bg = getattr(self.order_adapter, "_background_tasks", None)
                     if _bg is not None:
                         _bg.add(_drain_task)
@@ -3425,6 +3586,10 @@ class HFTSystem:
         # Phase 2: Now signal recorder to drain remaining queue items and stop.
         if hasattr(self, "recorder") and self.recorder is not None:
             self.recorder.running = False
+            # It may be waiting on an empty queue: an empty item wakes it, a full queue needs none.
+            recorder_queue = getattr(self, "recorder_queue", None)
+            if recorder_queue is not None and not recorder_queue.full():
+                recorder_queue.put_nowait(None)
 
         # Phase 2b: Wait for recorder to finish its shutdown flush.
         # The recorder has its own 60s flush timeout (HFT_RECORDER_SHUTDOWN_TIMEOUT_S).

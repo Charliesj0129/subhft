@@ -8,15 +8,21 @@ import tempfile
 import threading
 import time
 from collections.abc import Coroutine
-from typing import Any, Callable, Dict, Optional, Union
+from typing import Any, Callable, Dict, NamedTuple, Optional, Union
 
 from structlog import get_logger
 
-from hft_platform.contracts.execution import OrderStatus, is_order_terminal
+from hft_platform.contracts.execution import FillEvent, OrderStatus, is_order_terminal
 from hft_platform.core import timebase
 from hft_platform.core.pricing import PriceCodec
 from hft_platform.engine.event_bus import RingBufferBus
 from hft_platform.execution.field_map import BrokerExecFieldMap
+from hft_platform.execution.fill_identity import (
+    APPLIED_FILLS_MAX,
+    FILL_DEDUP_KEY_PREFIX,
+    fill_dedup_key,
+    key_digest,
+)
 from hft_platform.execution.normalizer import ExecutionNormalizer, RawExecEvent
 from hft_platform.execution.positions import PositionStore
 from hft_platform.observability.metric_write import metric_write
@@ -44,32 +50,21 @@ def _net_pnl_delta(gross_realized_delta: int, fill: Any) -> int:
     return gross_realized_delta - (fee if isinstance(fee, int) else 0)
 
 
-_FILL_DEDUP_KEY_PREFIX = "v4|"
+_FILL_DEDUP_KEY_PREFIX = FILL_DEDUP_KEY_PREFIX
 _PREVIOUS_FILL_DEDUP_KEY_PREFIX = "v3|"
 _ACCOUNTLESS_FILL_DEDUP_KEY_PREFIX = "v2|"
+PROVEN_FILLS_TOPIC = "_proven_fills"
 
 
-def fill_dedup_key(fill: Any) -> str:
-    """Identity of one deal, for fill dedup (router window and R47's own set).
+class ProvenFills(NamedTuple):
+    """Fills boot recovery proved missing, for the router to apply in turn with live deals.
 
-    ``FillEvent.fill_id`` is the deal's ``seqno``, which is scoped to the ORDER,
-    not to the deal: the paper server reissues, at the day-session open, seqnos
-    the previous night session already used. A key of the bare ``seqno`` dropped
-    five real fills that way (night 06FE0D for R47_MAKER_TMF:33978, then a day
-    deal 06FE0D for another order). Keying on the deal's own fields keeps the
-    defence the window exists for -- a byte-identical redelivery has the same
-    key and is skipped -- while a reissued seqno on another order or at another
-    ``match_ts_ns`` is a different key.
-
-    The account is length-prefixed to avoid ambiguous delimiters. Previously
-    v3 keys may contain float-rounded nanosecond timestamps, and v2 keys also
-    lack account identity; both remain conservative replay guards until evicted.
+    ``done`` receives ``""`` once all of them are applied, else why they were not.
     """
-    # Known limit: no exchange_seq on FillEvent; same-price, same-ts partials of a multi-lot order collide (R47: 1 lot).
-    return (
-        f"{_FILL_DEDUP_KEY_PREFIX}{len(fill.account_id)}:{fill.account_id}|{fill.symbol}|{fill.order_id}|{fill.side}|{fill.price}|{fill.qty}"
-        f"|{fill.match_ts_ns}|{fill.fill_id}"
-    )
+
+    fills: list[FillEvent]
+    generation: int
+    done: asyncio.Future[str]
 
 
 def _fill_log_digest(fill: Any) -> str:
@@ -171,6 +166,8 @@ class ExecutionRouter:
         self._fill_dedup_max_size: int = int(os.environ.get("HFT_FILL_DEDUP_MAX_SIZE", "10000"))
         self._seen_fill_ids: collections.OrderedDict[str, None] = collections.OrderedDict()
         self._loaded_versioned_legacy = False
+        self._counted_fills: collections.OrderedDict[str, None] = collections.OrderedDict()
+        self._counted_fills_known = True
         # Window entries written before the dedup key became ``fill_dedup_key``:
         # bare broker seqnos (or ``synth_...`` ids). They cannot be matched
         # against a v2 key, so for a bounded time after load a fill whose
@@ -696,6 +693,93 @@ class ExecutionRouter:
         if len(self._seen_fill_ids) > self._fill_dedup_max_size:
             self._seen_fill_ids.popitem(last=False)  # evict oldest
         self._maybe_persist_fill_dedup()
+        self._counted_fills[key_digest(dedup_key)] = None
+        if len(self._counted_fills) > APPLIED_FILLS_MAX:
+            self._counted_fills.popitem(last=False)
+
+    def counted_fills(self) -> list[str] | None:
+        """Digests of the fills the daily-loss accumulators include; None when that is not known.
+
+        Saved in the same document as the accumulators. They are written every second and
+        the position checkpoint every minute, so after a crash a fill can be missing from
+        the positions and already be in the day's loss.
+        """
+        return list(self._counted_fills) if self._counted_fills_known else None
+
+    def restore_counted_fills(self, digests: Any) -> None:
+        """Load what ``counted_fills`` returned before the restart; anything else means not known."""
+        if not isinstance(digests, list) or not all(isinstance(digest, str) for digest in digests):
+            self._counted_fills_known = False
+            return
+        for digest in digests:
+            self._counted_fills[digest] = None
+
+    def normalize_deal(self, record: Any) -> Optional[FillEvent]:
+        """A listed broker deal read exactly as the live deal callback would be."""
+        return self.normalizer.normalize_fill(RawExecEvent("deal", {"payload": record}, timebase.now_ns()))
+
+    def submit_proven_fills(self, fills: list[FillEvent], generation: int) -> asyncio.Future[str] | None:
+        """Queue fills proven missing at ``generation`` behind the live deals; None when the queue is full.
+
+        A live deal between its dedup check and its application would not be seen by anything
+        outside this router, so the repair takes its turn in the same queue.
+        """
+        done: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        request = ProvenFills(fills, generation, done)
+        try:
+            self.raw_queue.put_nowait(RawExecEvent(PROVEN_FILLS_TOPIC, {"request": request}, timebase.now_ns()))
+        except asyncio.QueueFull:
+            return None
+        return done
+
+    def _apply_proven_fills(self, request: ProvenFills) -> None:
+        """Apply the fills in one step of the event loop, or none of them.
+
+        The dedup window is not consulted: it is saved every second, so after a crash it
+        names fills whose position change was lost. What the book holds is what the proof
+        was made against, and ``generation`` says it has not changed since.
+        """
+        from hft_platform.execution.fill_dlq import get_orphaned_fill_dlq  # noqa: PLC0415
+
+        if request.done.done():
+            return
+        if self.position_store.fill_generation != request.generation:
+            request.done.set_result("a fill was applied after the proof was made")
+            return
+        if get_orphaned_fill_dlq().pending_reconciliation_count:
+            request.done.set_result("a fill of uncertain application is held for reconciliation")
+            return
+        outcome = "applying the proven fills failed; the book is no longer known"
+        try:
+            for fill in request.fills:
+                self._apply_proven_fill(fill)
+            outcome = ""
+        finally:
+            request.done.set_result(outcome)
+
+    def _apply_proven_fill(self, fill: FillEvent) -> None:
+        """One proven fill through the same store, dedup, admission and daily-loss steps as a live one.
+
+        Not published or recorded: strategies are seeded with the final position when
+        recovery arms, and ``StartupReconciler`` writes the missing ``hft.fills`` row.
+        """
+        dedup_key = fill_dedup_key(fill)
+        counted = key_digest(dedup_key) in self._counted_fills
+        before = self._realized_before(fill)
+        delta = self.position_store.on_fill(fill)
+        self._register_fill_dedup_key(dedup_key)
+        self._trace_fill("execution_applied", fill)
+        self._admission_fill_applied(fill, fill.client_order_id)
+        pnl_delta = _net_pnl_delta(delta.realized_pnl - before, fill)
+        notify = getattr(self._risk_engine, "notify_fill_pnl", None)
+        gain_counts = self._counted_fills_known and self._traded_today(fill)
+        if callable(notify) and not counted and (pnl_delta < 0 or (pnl_delta and gain_counts)):
+            notify(fill.strategy_id, pnl_delta)
+
+    def _traded_today(self, fill: FillEvent) -> bool:
+        """A gain made before the daily-loss boundary must not add room to today's limit."""
+        boundary = getattr(self._risk_engine, "daily_loss_boundary_ns", None)
+        return not callable(boundary) or int(fill.match_ts_ns) >= boundary()
 
     def _backfill_order_id_map(self, raw: RawExecEvent) -> bool:
         """Extract broker IDs from order callback and backfill order_id_map.
@@ -814,6 +898,54 @@ class ExecutionRouter:
         if callable(note) and not phantom_claimed:
             note(str(getattr(fill, "order_id", "") or ""), int(fill.qty))
 
+    def _tracing(self) -> bool:
+        return getattr(getattr(self, "_trace_sampler", None), "enabled", False) is True
+
+    def _trace_unread(self, stage: str, raw: RawExecEvent) -> None:
+        """Record a broker callback the normalizer refused; its order cannot be named, only its arrival."""
+        try:
+            self._trace_sampler.emit_always(
+                stage=stage,
+                trace_id=f"unread-{stage}:{raw.ingest_ts_ns}:{timebase.now_ns()}",
+                payload={"normalized": False, "ingest_ts_ns": raw.ingest_ts_ns, "correlation": "unresolved"},
+            )
+        except Exception as exc:
+            logger.warning("execution_trace_emit_failed", stage=stage, error_type=type(exc).__name__)
+
+    def _trace_deal(self, raw: RawExecEvent, fill: Any) -> None:
+        """Record every broker deal at the edge, before deduplication and including one that cannot be read."""
+        if fill:
+            self._trace_fill("fill", fill)
+        else:
+            self._trace_unread("fill", raw)
+
+    def _trace_order_status(self, raw: RawExecEvent, event: Any) -> None:
+        """Join a broker order-status callback to its order before a terminal status retires the mapping."""
+        if not event:
+            self._trace_unread("order_status", raw)
+            return
+        try:
+            order_key = self._resolve_order_key_for_fill(event) or ""
+            trace_id = self._cmd_trace_id_map.get(order_key, "")
+            self._trace_sampler.emit_always(
+                stage="order_status",
+                trace_id=trace_id or f"unresolved-order-status:{timebase.now_ns()}",
+                payload={
+                    "strategy_id": event.strategy_id,
+                    "symbol": event.symbol,
+                    "client_order_id": order_key,
+                    "status": int(event.status),
+                    "filled_qty": event.filled_qty,
+                    "remaining_qty": event.remaining_qty,
+                    "rejected_operation": event.rejected_operation,
+                    "broker_ts_ns": event.broker_ts_ns,
+                    "ingest_ts_ns": event.ingest_ts_ns,
+                    "correlation": "linked" if trace_id else "unresolved",
+                },
+            )
+        except Exception as exc:
+            logger.warning("execution_trace_emit_failed", stage="order_status", error_type=type(exc).__name__)
+
     def _trace_fill(self, stage: str, fill: Any) -> None:
         """Join every fill path before terminal callbacks can retire metadata."""
         try:
@@ -909,9 +1041,14 @@ class ExecutionRouter:
                     self._events_since_dlq_retry = 0
                     await self._retry_orphaned_fills()
                     continue
+                if raw.topic == PROVEN_FILLS_TOPIC:
+                    self._apply_proven_fills(raw.data["request"])
+                    continue
                 if raw.topic == "order":
                     order_ids_changed = self._backfill_order_id_map(raw)
                     order_event = self.normalizer.normalize_order(raw)
+                    if self._tracing():
+                        self._trace_order_status(raw, order_event)
                     if order_event:
                         self._publish_order(order_event)
 
@@ -954,6 +1091,8 @@ class ExecutionRouter:
 
                 elif raw.topic == "deal":
                     fill_event = self.normalizer.normalize_fill(raw)
+                    if self._tracing():
+                        self._trace_deal(raw, fill_event)
                     if fill_event is None:
                         # M3/M4: normalization failed (missing account, parse error, etc.)
                         # Persist raw event data to exec overflow DLQ for later recovery.
@@ -1183,6 +1322,8 @@ class ExecutionRouter:
                 elif raw.topic == "order":
                     self._backfill_order_id_map(raw)
                     order_event = self.normalizer.normalize_order(raw)
+                    if self._tracing():
+                        self._trace_order_status(raw, order_event)
                     if order_event:
                         self._publish_order(order_event)
                         if is_order_terminal(order_event):
@@ -1205,6 +1346,8 @@ class ExecutionRouter:
                         )
                 elif raw.topic == "deal":
                     fill_event = self.normalizer.normalize_fill(raw)
+                    if self._tracing():
+                        self._trace_deal(raw, fill_event)
                     if fill_event is None:
                         with metric_write:
                             self.metrics.fill_normalization_failed_total.inc()

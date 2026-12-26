@@ -211,7 +211,7 @@ class TestBatchWriterMetricsFallbacks:
 class TestBatchWriterDiskSpace:
     def test_disk_space_transition_to_full(self, batch_writer: WALBatchWriter) -> None:
         """_check_disk_space transitions from healthy to disk_full when below threshold."""
-        batch_writer._last_disk_check_ts = 0.0  # force re-check
+        batch_writer._last_disk_check_ts = float("-inf")  # force re-check
         batch_writer._disk_full = False
 
         mock_stat = MagicMock()
@@ -226,7 +226,7 @@ class TestBatchWriterDiskSpace:
 
     def test_disk_space_recovery_from_full(self, batch_writer: WALBatchWriter) -> None:
         """_check_disk_space transitions from disk_full back to healthy."""
-        batch_writer._last_disk_check_ts = 0.0
+        batch_writer._last_disk_check_ts = float("-inf")
         batch_writer._disk_full = True
 
         mock_stat = MagicMock()
@@ -241,7 +241,7 @@ class TestBatchWriterDiskSpace:
 
     def test_disk_space_oserror_fails_open(self, batch_writer: WALBatchWriter) -> None:
         """On OSError from statvfs, _check_disk_space returns True (fail-open)."""
-        batch_writer._last_disk_check_ts = 0.0
+        batch_writer._last_disk_check_ts = float("-inf")
         batch_writer._disk_full = False
 
         with patch("os.statvfs", side_effect=OSError("no such device")):

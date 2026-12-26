@@ -6,6 +6,7 @@ from typing import Any
 
 import structlog
 
+from hft_platform.contracts.constants import FLATTENER_STRATEGY_ID
 from hft_platform.contracts.strategy import IntentType, OrderIntent, Side
 from hft_platform.core import timebase
 
@@ -25,6 +26,14 @@ class FlattenResult:
         return self.submitted
 
 
+def flatten_error(result: Any) -> RuntimeError | None:
+    """An error for a flatten that left a position or an order open, for callers that retry; None when it did not."""
+    failed = getattr(result, "failed", 0)
+    if not isinstance(failed, int) or failed <= 0:
+        return None
+    return RuntimeError(f"flatten left {failed} open: {', '.join(getattr(result, 'failed_symbols', []))}")
+
+
 class PositionFlattener:
     __slots__ = ("_position_store", "_order_adapter", "_flatten_deadline_s", "_intent_counter")
 
@@ -40,28 +49,16 @@ class PositionFlattener:
         self._intent_counter = 0
 
     async def flatten_all(self) -> FlattenResult:
-        """Flatten all open positions."""
-        positions = self._get_open_positions()
-        if not positions:
-            return FlattenResult()
-        symbols = list(positions.keys())
-        return await self._flatten_symbols(symbols, positions)
+        """End every order and flatten all open positions."""
+        return await self._flatten_symbols(None)
 
     async def flatten_track(self, track_id: str, symbols: list[str]) -> FlattenResult:
-        """Flatten positions for symbols in a specific track."""
-        positions = self._get_open_positions()
-        track_positions = {s: q for s, q in positions.items() if s in symbols}
-        if not track_positions:
-            return FlattenResult()
-        return await self._flatten_symbols(list(track_positions.keys()), track_positions)
+        """End the orders on a track's symbols and flatten their positions."""
+        return await self._flatten_symbols(symbols)
 
     async def flatten_strategy(self, strategy_id: str) -> FlattenResult:
-        """Flatten positions for a specific strategy."""
-        # Strategy-scoped flatten requires position store to support per-strategy queries
-        positions = self._get_open_positions()
-        if not positions:
-            return FlattenResult()
-        return await self._flatten_symbols(list(positions.keys()), positions)
+        """Flatten every position: the position store is not asked per strategy."""
+        return await self._flatten_symbols(None)
 
     def _get_open_positions(self) -> dict[str, int]:
         """Get all non-zero positions from the position store."""
@@ -83,26 +80,30 @@ class PositionFlattener:
             return positions
         return {}
 
-    async def _flatten_symbols(
-        self,
-        symbols: list[str],
-        positions: dict[str, int],
-    ) -> FlattenResult:
-        """Cancel pending orders, then close every position.
+    async def _flatten_symbols(self, symbols: list[str] | None) -> FlattenResult:
+        """End the orders on *symbols* (None: all), then close every position left on them.
+
+        Orders end first, also on a symbol that holds nothing: one that stays could open a position again. A
+        position that closed while they ended counts as submitted. An order that would not end counts as failed.
 
         A failed submit is retried once; a symbol whose retry succeeds counts as partly
-        closed. A symbol whose intent could not even be built sent nothing and failed.
+        closed. A symbol whose intent could not even be built sent nothing and failed, and so did one the
+        adapter refused; that one is not sent again, because a send that timed out may have reached the broker.
         """
         result = FlattenResult()
+        held = self._positions_on(symbols)
+        targets = list(held)
 
         try:
             async with asyncio.timeout(self._flatten_deadline_s):
-                # Step 1: Cancel all pending orders for these symbols
-                await self._cancel_pending(symbols)
-                await asyncio.sleep(0.1)  # Brief pause for cancel confirmations
+                if not await self._cancel_pending(symbols):
+                    result.failed += 1
+                    result.failed_symbols.append("RESTING_ORDERS")
+                await asyncio.sleep(0.1)  # Brief pause for cancel confirmations and their last fills
+                positions = self._positions_on(symbols)
+                targets = list(held | positions)
 
-                # Step 2: Send close orders for each position
-                for symbol in symbols:
+                for symbol in targets:
                     qty = positions.get(symbol, 0)
                     if qty == 0:
                         result.submitted += 1
@@ -116,7 +117,7 @@ class PositionFlattener:
                         self._intent_counter += 1
                         intent = OrderIntent(
                             intent_id=self._intent_counter,
-                            strategy_id="__flattener__",
+                            strategy_id=FLATTENER_STRATEGY_ID,
                             symbol=symbol,
                             intent_type=IntentType.FORCE_FLAT,
                             side=close_side,
@@ -124,14 +125,19 @@ class PositionFlattener:
                             qty=close_qty,
                             timestamp_ns=timebase.now_ns(),
                         )
-                        await self._submit_intent(intent)
-                        result.submitted += 1
+                        if await self._submit_intent(intent):
+                            result.submitted += 1
+                        else:
+                            logger.error("flatten_symbol_not_sent", symbol=symbol)
+                            result.failed += 1
+                            result.failed_symbols.append(symbol)
                     except Exception as e:
                         logger.error("flatten_symbol_failed", symbol=symbol, error=str(e))
                         try:
                             if intent is None:
                                 raise RuntimeError("flatten intent could not be built") from e
-                            await self._submit_intent(intent)
+                            if not await self._submit_intent(intent):
+                                raise RuntimeError("flatten intent was not sent") from e
                             result.partially_closed += 1
                         except Exception:
                             result.failed += 1
@@ -140,23 +146,29 @@ class PositionFlattener:
         except TimeoutError:
             logger.error("flatten_timeout", deadline_s=self._flatten_deadline_s)
             # Count remaining unflatten symbols as failed
-            remaining = len(symbols) - result.submitted - result.partially_closed - result.failed
-            result.failed += remaining
+            closing_failed = result.failed - ("RESTING_ORDERS" in result.failed_symbols)
+            result.failed += len(targets) - result.submitted - result.partially_closed - closing_failed
 
         return result
 
-    async def _cancel_pending(self, symbols: list[str]) -> None:
-        """Cancel all pending orders for the given symbols."""
+    def _positions_on(self, symbols: list[str] | None) -> dict[str, int]:
+        positions = self._get_open_positions()
+        return positions if symbols is None else {s: q for s, q in positions.items() if s in symbols}
+
+    async def _cancel_pending(self, symbols: list[str] | None) -> bool:
+        """End the orders on the given symbols, None for all; False when the adapter says some are still live."""
         adapter = self._order_adapter
+        still_live: object = 0
         if hasattr(adapter, "cancel_all_for_symbols"):
-            await adapter.cancel_all_for_symbols(symbols)
+            still_live = await adapter.cancel_all_for_symbols(symbols)
         elif hasattr(adapter, "cancel_all"):
             await adapter.cancel_all()
+        return not (isinstance(still_live, int) and still_live > 0)
 
-    async def _submit_intent(self, intent: OrderIntent) -> None:
-        """Submit a FORCE_FLAT intent through the order adapter."""
+    async def _submit_intent(self, intent: OrderIntent) -> bool:
+        """Submit a FORCE_FLAT intent through the order adapter; False when the adapter says it sent nothing."""
         adapter = self._order_adapter
         if hasattr(adapter, "submit_intent"):
-            await adapter.submit_intent(intent)
+            return await adapter.submit_intent(intent) is not False
         else:
             raise RuntimeError("OrderAdapter has no submit_intent method")

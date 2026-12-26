@@ -260,7 +260,11 @@ exemptions:
     kind: not-money
     reason: "TTL, timeout, interval or window in seconds (environment or constant), not an amount"
   - file: src/hft_platform/order/adapter.py
-    code: "async def drain_and_cancel(self, timeout_s: float = 5.0) -> int:"
+    code: "async def cancel_all_for_symbols(self, symbols: Iterable[str] | None, timeout_s: float = 5.0) -> int:"
+    kind: not-money
+    reason: "TTL, timeout, interval or window in seconds (environment or constant), not an amount"
+  - file: src/hft_platform/order/adapter.py
+    code: "async def drain_and_cancel(self, timeout_s: float = 5.0, *, keep_halt_closes: bool = False) -> int:"
     kind: not-money
     reason: "TTL, timeout, interval or window in seconds (environment or constant), not an amount"
   - file: src/hft_platform/order/adapter.py

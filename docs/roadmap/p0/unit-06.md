@@ -65,3 +65,29 @@ compliance, phantom resolution, or zero position and cash drift. Acceptance
 requires authoritative snapshots aligned to the ledger cut, pre-open and
 post-close records, and reconciliation outcomes including unresolved items.
 No broker connection was made.
+
+## Books that disagree are kept, not replaced (2026-12-25)
+
+A broker/platform position difference no longer lets boot recovery load the broker's quantity.
+HALT holds, only cancels are sent, both books are written to the `reconciliation_mismatch` latch, and
+a person confirms before that latch can end; loading the broker's quantities needs a separate approval
+(`--adopt-broker`). See `tests/unit/test_position_conflict.py` and the
+[operations lessons](../../runbooks/README.md#halt-and-re-arm).
+
+可證明差異自動修復成功率 stays open: only a late fill and a settled contract are resolved without a
+person. No repair from the broker's deal list exists.
+
+## Fills a crash lost are repaired from the broker's deal records (2026-12-25)
+
+This replaces the last sentence above for Shioaji at boot. A checkpoint now lists the deals its
+positions contain, and boot recovery applies the listed broker deals it lacks when they have full
+identity, one strategy in the platform's order records, and explain the difference for every symbol.
+Everything else stays a conflict for a person.
+
+`tests/unit/test_proven_repair.py` runs the real store, checkpoint, verifier, router and coordinator
+against a simulated broker: a fill lost by a crash, each kind of missing proof, a crash at each step,
+and 120 random histories checked against a separately written book.
+
+Not established: the content and completeness of `order_deal_records` from the live broker, and any
+measured repair count. Fubon lists no single deals, so it keeps the conflict. No broker connection was
+made, and no status above changes.

@@ -1,0 +1,17 @@
+{
+  "universe_stock_codes": [
+    "2330",
+    "2317",
+    "2454"
+  ],
+  "pool_partition_codes": [
+    "2330",
+    "2317"
+  ],
+  "list_lines": [
+    "2330,TSE",
+    "2317,TSE",
+    "2454,TSE"
+  ],
+  "retained_config": "Mechanism retained: a pool shard path (hft_quote_pool_ directory with symbols_group_0.yaml) as config_path, an hourly refresh that rebuilds the full universe from the broker listing. Minimised: 478 symbols reduced to 3 stock codes; the partition reduced to 2 codes. No account data."
+}

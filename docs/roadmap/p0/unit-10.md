@@ -10,12 +10,12 @@ local commands run; a dash means no local measurement was possible or made.
 
 | Metric | Target | Kernel/local check (exact command) | Kernel/local measured | Kernel status | Production status | Evidence / notes |
 |---|---|---|---|---|---|---|
-| 全域 Test Coverage | ≥98% | `make ci PYTEST_XDIST_AUTO_NUM_WORKERS=10` | 2026-12-19 at `f712824ec`: 64,035/67,231 lines and 20,152/21,750 branches, 94.61% combined. | NOT_MET | NOT_MET | 27,650 passed, 20 skipped, 14 xfailed. All 40 package floors passed. The branch is local; no hosted run exists. |
-| 資金安全關鍵 Branch Coverage | 100% | `uv run --no-sync python scripts/roadmap/unit10_branch_check.py coverage.xml` | 2026-12-14 covered 5,186/5,186 branches (100%) | MET | NEEDS_GITHUB | Execution 1,306/1,306, gateway 532/532, order 1,584/1,584, risk 1,764/1,764. Requires a full CI report from the same revision for hosted verification. |
-| Mutation Testing Score | ≥98% | `UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_boundary_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_arithmetic_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_reduction_mutation_probe.py` | Bounded negation: 30/30 killed; boundary: 16/16; arithmetic: 15/15; reduction: 6/6. Each had 0 survived, 0 timeout and 0 error. | NOT_MET | NOT_MET | Only selected operators in six validators' `check` methods and `RiskValidator.reduces_position`; no whole-project mutant inventory or score. Baselines run first, and setup/teardown failures, skips and timeouts are not counted as kills. The negation probe does not include the boundary test file. |
-| 安全關鍵可殺死 Mutants 通過率 | 100% | `UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_boundary_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_arithmetic_mutation_probe.py`<br>`UV_CACHE_DIR=/tmp/codex-u10-uv UV_NO_SYNC=1 uv run --offline python scripts/roadmap/unit10_reduction_mutation_probe.py` | These bounded probes killed 30/30 negation, 16/16 boundary, 15/15 arithmetic and 6/6 reduction mutants; six boundary mutants survived before the added tests. | NOT_MET | NOT_MET | These 67 mutations are not the complete safety-critical inventory; equivalence and killability outside this subset remain unclassified. |
+| 全域 Test Coverage | ≥98% | `uv run --no-sync python scripts/roadmap/unit10_coverage_check.py coverage.xml` | 2026-12-25 on `integrate/p0-20261225`: 69,279/70,112 lines and 22,141/22,586 branches, 98.62% combined. | MET | NOT_MET | The report comes from a full `make ci`. 29,973 passed, 2 failed, 18 skipped, 15 xfailed; both failures (a 30 s limit under load and a socket path longer than the system allows) are corrected and pass on their own. The numba kernels count because the tests run them a second time with the JIT disabled and compare with the compiled result. No line was excluded or removed to raise the figure. The branch is local; no hosted run exists. |
+| 資金安全關鍵 Branch Coverage | 100% | `uv run --no-sync python scripts/roadmap/unit10_branch_check.py coverage.xml` | 2026-12-25 covered 5,290/5,290 branches (100%) | MET | NEEDS_GITHUB | Execution 1,344/1,344, gateway 532/532, order 1,644/1,644, risk 1,770/1,770, from the full local run of `integrate/p0-20261225`. Requires a full CI report from the same revision for hosted verification. |
+| Mutation Testing Score | ≥98% | `.venv/bin/python scripts/roadmap/unit10_safety_mutants.py --jobs 6` | 2026-12-25: 20 safety-critical targets, 2,993 mutants, 112 equivalent; 2,879 of 2,881 killable ones killed (99.93%) | NOT_MET | NOT_MET | The inventory names its functions in `scripts/roadmap/unit10_safety_mutants.toml` and lists what it leaves out, so this is not a whole-project score. The figure joins one full run with reruns of the survivors after tests were added; no single full run at one revision exists yet. |
+| 安全關鍵可殺死 Mutants 通過率 | 100% | `.venv/bin/python scripts/roadmap/unit10_safety_mutants.py --jobs 6` | 2026-12-25: 2,879 of 2,881 killable mutants killed; 0 survived, 2 timed out | NOT_MET | NOT_MET | A timeout is not counted as a kill; both are endless loops. Admission ledger, loss exit, halt flattener and dispatch body are outside the inventory. Equivalent mutants are recorded in `scripts/roadmap/unit10_safety_mutants_classified.toml`. |
 | Flaky Test Rate | ≤0.001% | Historical integration subset; CI changes are deferred | 20/20 historical runs passed; not revalidated in this branch. | NOT_MET | NEEDS_GITHUB | The subset does not measure the global rate. |
-| 效能 Regression 容忍度 | ≤1% | `uv run --no-sync python scripts/roadmap/unit10_performance_gate.py --baseline /tmp/p0remaining-benchmark-a.json --current /tmp/p0remaining-benchmark-b.json` | 2026-12-14 FAILED. Two of three medians exceeded 1% (+17.570%, +13.669%). | NOT_MET | NEEDS_GITHUB | Two local same-code runs lack isolation and ≥1M samples; they do not establish a code regression. Committed 6-entry baseline mismatches the current 3-entry suite. Benchmark-scope changes are deferred to the CI pull request. |
+| 效能 Regression 容忍度 | ≤1% | `uv run --no-sync python scripts/roadmap/unit10_paired_gate.py report --data /home/charlie/.cache/unit10_paired/campaign_20261225 /home/charlie/.cache/unit10_paired/campaign_20261225a /home/charlie/.cache/unit10_paired/campaign_20261225b /home/charlie/.cache/unit10_paired/campaign_20261225c --group 8` | 2026-12-25 NOT reached. 46 benchmarks, identical code on both sides, 20 independent comparisons each: the gate (fail unless the whole 95% interval is within +1%) failed 714 of 920 times. It failed 873/920 with 1% injected, 912/920 with 2% and 920/920 with 5%. At zero observed false alarms the smallest detectable slowdown is 1.25% to 6.11% by benchmark (median 2.89%). | NOT_MET | NEEDS_GITHUB | Paired alternating blocks on one pinned virtual CPU; per-benchmark figures and scope are in the section "Paired performance gate measured on 2026-12-25". The false alarms come from interval half widths above 1%. No committed baseline was changed. |
 | PR 關鍵測試回饋 P95 | ≤2 min | `.venv/bin/python scripts/critical_tests.py check` | Five sharded critical-test jobs are defined. One cold shard took 87 to 121 s locally with two workers; hosted P95 is not measured. | NOT_MET | NEEDS_GITHUB | Earlier hosted proxy: full test job P95 1,123 s across 17 runs. Measure with `scripts/ci_feedback_p95.py` after about 20 hosted runs. 16 slow files are deferred to the full suite with a reason each. |
 | Build Artifact Provenance | 100% | `uv run pytest --no-cov -q tests/unit/test_deploy_workflow_contract.py` | The publish workflow attests and verifies each image digest; its contract tests pass. No image has been published through it. | NEEDS_GITHUB | NEEDS_GITHUB | Verify all published artifacts and attestations after a real run. An attestation failure leaves a scanned but unattested tag in the registry. |
 | Reproducible Build | 100% | `make verify-reproducible-build` | 2026-12-18: two independent no-cache builds of `d8ec675d2` gave the same image ID; the previous Dockerfile gave two different IDs. | NEEDS_GITHUB | NEEDS_PROD | One image on one host. Builds on another day, on a hosted runner and the deployed digest are unverified. |
@@ -145,6 +145,113 @@ and `src/hft_platform/risk/admission_journal.py`. An absent file or missing
 branch instrumentation fails even if the package average passes.
 `tests/unit/test_check_coverage_domains.py` covers each failure and valid
 reports. The later four-domain run below closes the local branch target. Global coverage remains below 98%.
+
+## Paired performance gate measured on 2026-12-25
+
+`scripts/roadmap/unit10_paired_gate.py` runs the baseline tree and the
+candidate tree in two fresh processes pinned to the same CPU and alternates
+short blocks of one benchmark between them, the order in each pair randomized.
+Setup, numba compilation and warm-up blocks are not timed. One replicate is a
+pair of processes and gives the median of 30 block-pair log ratios per
+benchmark (fewer for benchmarks slower than about 6 ms a block). A comparison
+is 8 replicates: 20% trimmed mean with a Tukey-McLaughlin 95% interval. It
+fails a benchmark unless the whole interval is within +1%. To compare two
+checkouts, under the benchmark lock:
+`uv run --no-sync python scripts/roadmap/unit10_paired_gate.py compare --baseline OTHER_CHECKOUT`.
+It takes about 9 minutes for all 46 benchmarks.
+
+The data were collected with
+`uv run --no-sync python scripts/roadmap/unit10_paired_gate.py collect --replicates 200 --pairs 30 --case-seconds 1.5 --cpu N --seed S --out DIR`
+in chunks of at most 10 minutes under the lock and stopped at 161 replicates,
+of which the report uses 160. The first 8 ran alone (CPU 2, seed 1225); the
+rest ran three at a time (CPU 2, 6 and 10, seeds 2000, 3000 and 4000), which
+left the time per replicate unchanged. One-minute load during collection was
+1.3 to 24, median 4.0. The raw replicates are local files, not committed.
+The slowdown was injected into the candidate side as extra operations of the
+same benchmark, or as a busy wait where 1% is less than one operation. The
+median estimate over comparisons was -0.5% to +1.3% at 1% injected and +3.2% to
++5.8% at 5%. Extra operations do not always add proportional time (the first
+operations of a block are the dearer ones), so for some benchmarks the injected
+slowdown was smaller than its label and their catch rates are on the low side.
+
+The interval itself behaved as stated: the weaker rule "the whole interval is
+above zero" fired in 21 of 920 identical-code comparisons (2.3%, nominal 2.5%),
+and in 215, 525 and 893 of 920 at 1%, 2% and 5%. It detects a change and does
+not show that a change is within 1%. With 32 replicates (5 comparisons per
+benchmark) the gate still failed 62 of 230 identical-code comparisons, so four
+times the run time does not meet the target either.
+
+"Smallest detectable" is the slowdown that a threshold set just above the
+largest of the 20 identical-code estimates would still catch; it rests on 20
+comparisons, so it is rough. Replicate SD is the spread of one pair of
+processes, from the median absolute deviation.
+
+| Benchmark | False alarms /20 | Interval half width, median / max | Caught 1% / 2% / 5% | Smallest detectable | Replicate SD |
+|---|---:|---:|---|---:|---:|
+| `backtest.equity_sampling` | 14 | 1.54% / 2.67% | 12 / 16 / 20 | 2.95% | 1.56% |
+| `backtest.fill_recording` | 19 | 1.57% / 4.13% | 17 / 19 / 20 | 2.08% | 1.81% |
+| `backtest.fill_stats` | 19 | 3.51% / 5.32% | 20 / 20 / 20 | 4.83% | 3.67% |
+| `fast_gate.batch_100` | 13 | 1.12% / 2.32% | 17 / 20 / 20 | 1.52% | 1.33% |
+| `fast_gate.batch_1000` | 9 | 1.04% / 1.79% | 18 / 20 / 20 | 1.74% | 1.17% |
+| `fast_gate.check_kill_switch` | 16 | 1.28% / 2.72% | 18 / 20 / 20 | 1.81% | 1.38% |
+| `fast_gate.check_order_numba_direct` | 18 | 1.30% / 2.05% | 14 / 20 / 20 | 2.19% | 1.39% |
+| `fast_gate.check_pass` | 11 | 1.14% / 2.49% | 18 / 20 / 20 | 2.14% | 1.21% |
+| `fast_gate.check_reject_price` | 15 | 1.10% / 2.13% | 16 / 20 / 20 | 1.48% | 1.35% |
+| `fast_gate.check_reject_qty` | 12 | 0.97% / 1.60% | 18 / 20 / 20 | 1.39% | 1.18% |
+| `gate.feature_engine_lob_stats` | 17 | 2.07% / 4.21% | 20 / 20 / 20 | 3.52% | 2.23% |
+| `gate.feature_engine_lob_update` | 17 | 1.92% / 4.06% | 20 / 20 / 20 | 3.49% | 2.30% |
+| `gate.gateway_process_envelope_obj` | 18 | 2.03% / 5.05% | 20 / 20 / 20 | 3.35% | 2.66% |
+| `gate.gateway_process_envelope_typed` | 17 | 2.13% / 2.98% | 20 / 20 / 20 | 2.30% | 2.15% |
+| `gate.market_data_callback_parse` | 16 | 1.37% / 2.98% | 18 / 20 / 20 | 3.24% | 1.53% |
+| `gate.recorder_batcher_add` | 17 | 1.63% / 2.86% | 20 / 20 / 20 | 3.45% | 1.76% |
+| `gate.recorder_map_bidask` | 18 | 1.55% / 3.73% | 20 / 20 / 20 | 3.40% | 1.77% |
+| `gate.recorder_map_tick` | 15 | 1.62% / 4.68% | 18 / 19 / 20 | 3.12% | 1.89% |
+| `gate.research_backtest` | 15 | 1.69% / 2.57% | 20 / 20 / 20 | 3.37% | 1.90% |
+| `gate.research_search` | 17 | 2.25% / 3.47% | 20 / 20 / 20 | 2.60% | 2.68% |
+| `gate.risk_create_command_from_typed` | 18 | 1.21% / 3.26% | 20 / 20 / 20 | 2.74% | 1.46% |
+| `gate.risk_evaluate` | 18 | 2.15% / 4.08% | 20 / 20 / 20 | 3.85% | 2.41% |
+| `gate.risk_evaluate_typed_frame` | 17 | 1.67% / 3.71% | 20 / 20 / 20 | 2.68% | 1.73% |
+| `gate.risk_run_approve` | 12 | 1.63% / 4.10% | 19 / 20 / 20 | 6.11% | 2.47% |
+| `gate.risk_run_reject` | 18 | 1.91% / 5.41% | 20 / 19 / 20 | 4.16% | 2.35% |
+| `gate.risk_typed_frame_view` | 15 | 1.32% / 2.06% | 17 / 20 / 20 | 1.51% | 1.43% |
+| `gate.shioaji_callback_dispatch` | 14 | 1.59% / 4.50% | 20 / 20 / 20 | 4.29% | 1.36% |
+| `gate.shioaji_callback_soak` | 16 | 2.25% / 4.67% | 20 / 20 / 20 | 3.95% | 2.66% |
+| `gate.strategy_noop` | 15 | 2.03% / 3.08% | 20 / 20 / 20 | 2.45% | 2.26% |
+| `hotpath.normalize_bidask` | 15 | 1.12% / 2.80% | 20 / 20 / 20 | 1.25% | 1.23% |
+| `hotpath.position_update` | 11 | 1.07% / 2.57% | 18 / 20 / 20 | 1.67% | 1.26% |
+| `hotpath.scale_book_pair_stats` | 18 | 1.31% / 2.03% | 20 / 20 / 20 | 1.42% | 1.29% |
+| `kernel.feature_process` | 13 | 1.00% / 1.86% | 20 / 20 / 20 | 1.60% | 1.04% |
+| `kernel.ledger_admit_reject_unsent` | 15 | 1.35% / 2.52% | 19 / 20 / 20 | 1.62% | 1.53% |
+| `kernel.lob_apply` | 14 | 2.77% / 4.16% | 19 / 20 / 20 | 4.60% | 2.74% |
+| `kernel.md_normalize_row` | 17 | 3.88% / 6.01% | 20 / 20 / 20 | 4.63% | 4.02% |
+| `kernel.order_gate_admit_release` | 12 | 1.18% / 2.40% | 20 / 20 / 20 | 2.49% | 1.12% |
+| `kernel.risk_decide_new` | 11 | 1.06% / 1.86% | 19 / 20 / 20 | 1.60% | 1.33% |
+| `lob.process_event` | 15 | 1.24% / 2.09% | 20 / 20 / 20 | 3.01% | 1.30% |
+| `normalizer.bidask_decimal` | 17 | 1.88% / 3.78% | 20 / 20 / 20 | 3.11% | 1.89% |
+| `normalizer.bidask_float` | 18 | 1.97% / 4.43% | 19 / 20 / 20 | 2.36% | 2.25% |
+| `normalizer.tick_decimal` | 16 | 1.71% / 3.52% | 20 / 20 / 20 | 2.89% | 1.81% |
+| `normalizer.tick_float` | 17 | 1.74% / 2.88% | 19 / 19 / 20 | 2.89% | 1.91% |
+| `pending_exposure.cancel` | 17 | 2.22% / 3.86% | 20 / 20 / 20 | 3.63% | 2.42% |
+| `pending_exposure.fill` | 16 | 1.79% / 2.85% | 20 / 20 / 20 | 3.54% | 1.88% |
+| `pending_exposure.reserve` | 16 | 1.98% / 3.38% | 20 / 20 / 20 | 3.66% | 2.23% |
+
+Not covered, so the row would stay NOT_MET even without the noise:
+`recorder_ck_columnar_write_ms` and `test_darwin_gate_sla.py` need a
+ClickHouse server; `recorder_wal_atomic_stress_ratio` measures disk
+contention; `latency_test.py` is a concurrent service run; the parity
+mismatch rate and soak calls per dispatch are not times;
+`micro_bench_normalizer.py` and `micro_bench_lob.py` compare alternative
+snippets rather than platform code; the owner-call latency and bucket-pressure
+sections of `micro_bench_pending_exposure.py` are not included. Of the
+platform paths, `OrderAdapter`, the service event loops, quote ingress,
+execution normalization, rate limiting and the Greeks kernels have no case.
+
+Instruction counting was not available: neither `perf` nor `valgrind` is
+installed, and `perf_event_open` for the hardware instruction counter fails
+with "No such file or directory" on this virtual machine. CPU pinning fixes the
+virtual CPU only; the host may still move it between physical cores. Both
+sides of the measured comparisons were one checkout, so the figures do not
+include the layout differences that a real code change also brings.
 
 ## CI workflow changes are in a separate PR
 

@@ -14,6 +14,7 @@ from typing import Any
 
 from hft_platform.recorder._loader_ch import insert_with_dedup
 from hft_platform.recorder._loader_common import (
+    WAL_SUFFIXES,
     _dumps,
     _loads,
     logger,
@@ -416,7 +417,7 @@ def cleanup_old_archive_files(svc: Any) -> None:
 
     try:
         for fname in os.listdir(svc.archive_dir):
-            if not fname.endswith(".jsonl"):
+            if not fname.endswith(WAL_SUFFIXES):
                 continue
             fpath = os.path.join(svc.archive_dir, fname)
             if not os.path.isfile(fpath):
@@ -464,7 +465,7 @@ def check_wal_accumulation(svc: Any) -> None:
 
     try:
         for fname in os.listdir(svc.wal_dir):
-            if not fname.endswith(".jsonl"):
+            if not fname.endswith(WAL_SUFFIXES):
                 continue
             fpath = os.path.join(svc.wal_dir, fname)
             if not os.path.isfile(fpath):

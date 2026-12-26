@@ -29,6 +29,13 @@ Not lessons, kept because code or tests read them: [research handbook](alpha-dev
 
 - **A restart does not clear a HALT, and is not a release.** Data loss, reconciliation mismatch, kill switch and daily loss
   are latched on disk by design. `recorder_data_loss` re-latches on every boot until it is re-armed.
+- **HALT lasts until its last cause ends, and each cause ends on its own terms.** `hft risk latches` lists every cause,
+  how it ends and its token; release one with `hft risk rearm <cause> --token <token> --reason "<why>"`. The
+  table is in [unit 08](../roadmap/p0/unit-08.md#how-each-halt-cause-ends). Never delete the files by hand: that
+  releases nothing and leaves no audit line.
+- **When the books disagree, neither is replaced.** Only cancels are sent. For `reconciliation_mismatch`, `rearm` is a
+  person's confirmation, and two clean reconciliations must follow. Compare both books before you add
+  `--adopt-broker`: it replaces the platform's positions with the broker's, once, and only the books you read.
 - **Fix the cause, then re-arm, with the token of the state you just read:** `hft ops autonomy-status`, then
   `hft ops rearm-platform --token <platform_token> --reason "<why>"`. The running engine applies it on its next tick;
   confirm `platform_reduce_only_force_cleared` in the log and `manual_rearm_required` 0. For a durable stop, read

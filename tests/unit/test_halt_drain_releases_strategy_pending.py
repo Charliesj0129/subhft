@@ -26,6 +26,7 @@ from hft_platform.services.system import HFTSystem
 def _system(queue: asyncio.Queue | None) -> HFTSystem:
     system = HFTSystem.__new__(HFTSystem)
     system.strategy_runner = SimpleNamespace(_rejection_queue=queue)
+    system.order_adapter = SimpleNamespace(release_unsent=lambda _cmd, _reason: True)
     return system
 
 

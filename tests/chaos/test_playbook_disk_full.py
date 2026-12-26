@@ -5,6 +5,7 @@ circuit breaker activates, recovers when space is freed, does not
 crash trading when active, and caches check results within interval.
 """
 
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -60,6 +61,7 @@ class TestPlaybookDiskFull:
         wal_writer._disk_full = True
         # Prevent _check_disk_space from doing a fresh check that would clear the flag
         wal_writer._disk_check_interval_s = 999_999
+        wal_writer._last_disk_check_ts = time.monotonic()
 
         result = await wal_writer.write("market_data", [{"price": 1001000, "qty": 10}])
 

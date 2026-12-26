@@ -9,8 +9,8 @@ order_queue) the lock is released, so ``trigger_halt`` firing in a
 second thread between these points leaves the cmd on the queue with a
 pre-HALT stamp. The adapter's live recheck usually catches it, but the
 race produces inconsistent DLQ bookkeeping and dirty telemetry
-(risk_halt_blocked_total and stormguard_halt_exempt_bypass_total
-over-count depending on scheduling).
+(risk_halt_blocked_total
+over-counts depending on scheduling).
 
 Fix: ``StormGuard.check_and_submit(intent, submit_fn)`` acquires
 _state_lock, runs the validation logic, and — if approved — calls

@@ -160,7 +160,7 @@ def parse_make_args(args: list[str]) -> MakeCall:
         i += 1
         if REDIRECT.match(word):
             break
-        if word in ("-j", "--jobs") and i < len(args) and args[i].isdigit():
+        if word in ("-j", "--jobs") and i < len(args) and args[i].isdecimal():
             i += 1
         elif word in VALUE_FLAGS:
             call.foreign = call.foreign or word in FOREIGN_FLAGS

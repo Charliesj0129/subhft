@@ -244,7 +244,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
 | `HFT_GATEWAY_ENABLED` | `0` | `1` = 啟用 CE-M2 Order/Risk Gateway（多節點路由） | 單節點部署保持 `0` |
-| `HFT_PENDING_LEDGER` | `off` | 共用 pending-exposure admission（`risk/admission.py` 的 `SharedAdmission`），gateway on/off 兩條路徑用同一物件。`off` = 不建立 admission，組裝與先前完全相同；`enforce` = 每筆 NEW 在進入 `order_queue` 或 `OrderAdapter.execute` 前原子保留 pending 數量（反向在途單不互抵、HALT 時只允許不跨過 0 的減倉、DLQ 重送時排除自身保留量重新驗證），並停用 gateway `ExposureStore` 的依年齡釋放（`HFT_EXPOSURE_ORDER_TTL_S` 失效）。帳號於每次 admission 由 `get_default_account_id()` 取得，空值即拒單；其他值在開機時拒絕啟動 | 僅開機讀取。`enforce` 會在送出 NEW 前等待預留紀錄落盤，異常時拒絕新增委託。成交套用與終態證據決定釋放時機。重啟仍需對帳，詳見[預留帳本](../modules/pending-exposure-ledger.md) |
+| `HFT_PENDING_LEDGER` | `enforce` | 共用 pending-exposure admission（`risk/admission.py` 的 `SharedAdmission`），gateway on/off 兩條路徑用同一物件。`off` = 不建立 admission，組裝與先前完全相同；`enforce` = （預設）每筆 NEW 在進入 `order_queue` 或 `OrderAdapter.execute` 前原子保留 pending 數量（反向在途單不互抵、HALT 時只允許不跨過 0 的減倉、DLQ 重送時排除自身保留量重新驗證），並停用 gateway `ExposureStore` 的依年齡釋放（`HFT_EXPOSURE_ORDER_TTL_S` 失效）。帳號於每次 admission 由 `get_default_account_id()` 取得，空值即拒單；其他值在開機時拒絕啟動 | 僅開機讀取。`enforce` 會在送出 NEW 前等待預留紀錄落盤，異常時拒絕新增委託。成交套用與終態證據決定釋放時機。重啟仍需對帳，詳見[預留帳本](../modules/pending-exposure-ledger.md) |
 | `HFT_TRADING_ACCOUNTS` | 空值 | 逗號分隔的交易帳號清單（與 settings `trading_accounts` 合併）。`HFT_PENDING_LEDGER=enforce` 時超過一個不同帳號即拒絕啟動 | 單帳號部署可不設 |
 | `HFT_GATEWAY_HA_ENABLED` | `0` | `1` = 啟用 active/standby leader lease gating | 單節點維持 `0` |
 | `HFT_GATEWAY_LEADER_LEASE_PATH` | `.state/gateway_leader.lock` | Gateway leader lease 檔案路徑 | 主備需共享同一路徑 |
@@ -298,6 +298,9 @@ Shadow deployment note:
 | `HFT_PLATFORM_AUTO_RECOVERY_COOLDOWN_S` | `60` | 所有觸發條件清除後等待秒數，確認穩定才恢復 | 過短可能造成 flapping |
 | `HFT_RECORDER_DATA_LOSS_BOOT_GRACE_S` | `60` | 開機後此秒數內暫不 latch `recorder_data_loss`（2026-06-18 boot-latch 事故：開機瞬態 DATA_LOSS 誤觸永久 reduce-only/HALT） | `0` = 停用（回到立即 latch）；真實 data loss 超過窗口仍會 latch |
 | `HFT_MANUAL_LATCH_DIR` | `.state/manual_latches` | 需人工解除的 latch（`daily_loss`、`reconciliation_mismatch`）各存成一個 JSON 檔，另有 `audit.jsonl`；見 `docs/runbooks/README.md#halt-and-re-arm` | 必須指向重啟後仍保留的路徑，否則 latch 會隨容器消失 |
+| `HFT_HALT_CAUSE_DIR` | `.state/halt_causes` | 每個未解除的 HALT 原因各存成一個 JSON 檔，另有 `audit.jsonl`；重啟後全部恢復（`risk/halt_causes.py`） | 必須指向重啟後仍保留的路徑，否則 HALT 原因會隨容器消失 |
+| `HFT_STORMGUARD_HALT_COOLDOWN_S` | `60` | HALT 原因最後一次觸發後，開始計算健康檢查前（以及 HALT 降級前）的冷卻秒數 | 過短可能造成 flapping |
+| `HFT_HALT_AUTO_RELEASE_HEALTHY_TICKS` | `10` | 可自動解除的 HALT 原因在冷卻後需連續幾次健康檢查（約每秒一次）；非正整數用預設值 | 見 `docs/runbooks/README.md#halt-and-re-arm` |
 | `HFT_AUTO_RECOVERY_ENABLED` | `1` | 未設定或 `1` = 啟用 HALT/order outcome 的自動恢復協調器（`execution/auto_recovery.py`，`HFT_ORDER_MODE=disabled` 時不啟動）；`0`/`false`/`no`/`off` = 回到舊的人工 latch | 見 `docs/runbooks/README.md#halt-and-re-arm` |
 | `HFT_AUTO_RECOVERY_QUIESCENCE_MS` | `2000` | 自動恢復前要求的靜默窗口（ms），最小 `100`；格式錯或過小會記 `auto_recovery_config_invalid` 並用預設值 | 應高於實測 submit-ack P99（約 700 ms） |
 | `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS` | `60000` | 自動恢復重試的最大退避（ms），最小 `1000` | 見 `docs/runbooks/README.md#halt-and-re-arm` |
@@ -338,7 +341,7 @@ Shadow deployment note:
 | `HFT_STORMGUARD_ORDER_RTT_STORM_COUNT` | `3` | 幾筆下單 RTT ≥ `order_rtt_storm_us` 才進 STORM（只能減倉） | 1 = 舊的單筆規則 |
 | `HFT_STORMGUARD_ORDER_RTT_STORM_WINDOW_S` | `60` | 上述幾筆須落在幾秒內 | 配合 count |
 | `HFT_STORMGUARD_ORDER_RTT_STORM_DWELL_S` | `300` | 最後一筆慢單後要安靜幾秒 STORM 才結束 | 越長擺盪越少、停報價越久 |
-| `HFT_RECON_LATCH_RELEASE_AFTER_CLEAN` | `2` | 連續幾次乾淨對帳自動解除 `reconciliation_mismatch` latch | 至少 1 |
+| `HFT_RECON_LATCH_RELEASE_AFTER_CLEAN` | `2` | 經人工確認後，連續幾次乾淨對帳才解除 `reconciliation_mismatch` latch | 至少 1 |
 | `HFT_DIAG_TRACE_ENABLED` | `0` | `1` = 啟用背景決策 trace，關鍵事件不取樣 | 僅事故期間啟用 |
 | `HFT_DIAG_TRACE_SAMPLE_EVERY` | `100` | 每 N 筆非關鍵事件記錄一筆 | 流量大時可提高 |
 | `HFT_DIAG_TRACE_BUFFER_CAPACITY` | `8192` | 背景決策 trace 緩衝筆數，下限 1，無法解析的值使用預設值 | 滿載時丟棄新事件，累計於 `trace_buffer_dropped_total` |
@@ -347,6 +350,8 @@ Shadow deployment note:
 | `HFT_FAULT_CHECK_INTERVAL_MS` | `20` | 偵測間隔（毫秒，1 至 60000） | 越大負擔越小、偵測越慢 |
 | `HFT_FAULT_LOOP_STALL_MS` | `50` | event loop 多久沒有回應算停頓（毫秒，1 至 60000） | 加上偵測間隔須低於 100 ms |
 | `HFT_FAULT_EVIDENCE_DIR` | `outputs/fault_detections` | 每次偵測到故障就在這裡的當日 `YYYYMMDD.jsonl` 加一行，重啟後仍留著；單檔 10 MB 為上限 | 空字串、`0` 或 `off` = 不寫檔 |
+| `HFT_FAULT_WATCHER_ENABLED` | `0` | `1` = 另啟一個只讀心跳的子程序（`observability/stall_watcher.py`），GIL 被佔住時也能在停頓期間寫入 `HFT_FAULT_EVIDENCE_DIR` 與 stderr；門檻同 `HFT_FAULT_LOOP_STALL_MS` | `0` = 停頓結束後才由程序內偵測回報 |
+| `HFT_METRICS_BUFFERED` | `0` | `1` = 熱路徑指標改用免鎖寫入（`observability/buffered_metrics.py`），匯出的名稱、標籤與數值不變 | 無 GIL 的直譯器或 multiprocess 模式會自動維持原本實作 |
 | `HFT_ALPHA_AUDIT_ENABLED` | `0` | `1` = 啟用 Alpha 審計模式：gate 與 promotion 稽核列寫入 ClickHouse `audit.*` | `0` = 不寫 |
 | `HFT_FRONT_MONTH_WATCH_S` | `60` | 近月一致性檢查間隔（秒）：行情是否訂到交易所規則的近月、各策略是否在近月；輸出 `front_month_*` gauge（`ops/front_month_watch.py`） | `0` = 停用（`FrontMonthWatchStalled` 會告警） |
 
@@ -491,6 +496,7 @@ Slice B 引入 Maker 策略 backtest 的殘餘部位 MtM、佇列校準、成本
 | `HFT_RESEARCH_EVIDENCE_ROOT` | 無（governed run 必填）；exploratory 讀取時為 `~/hft_research_evidence` | strict（governed）research run 的輸出根：`runs/<run_id>/`、`validations/`，每個目錄以 `manifest.json` 封存，判定事件追加到 `ledger/verdicts.jsonl` | 指向私有 git repo；未設定、相對路徑或位於 repo 內時 strict run 以 rc 2 停止 |
 | `HFT_RESEARCH_DATA_ROOT` | `~/hft_research_data` | research 資料集根目錄（不進 git） | 同上，必須位於 repo 之外 |
 | `HFT_RESEARCH_ALLOW_TRIAGE` | `0` | 設為 `1` 才允許 `research.pipeline triage` / `hft alpha pipeline triage`（略過 gate 的除錯模式，輸出永遠不可 promote）；實作：`research/pipeline.py`、`research/registry/alpha_cli.py` | 只在本機除錯時臨時設定，不寫入任何 env 檔 |
+| `HFT_RESEARCH_MAKER_PATH` | `python` | maker 回測的計算路徑：`python`（逐列讀取＋Python 迴圈）、`columnar`（欄式讀取＋Python 迴圈）、`compiled`（欄式讀取＋編譯迴圈，無對應 kernel 的策略自動退回 Python 迴圈）；三者結果與讀取證據逐位元相同；實作：`research/backtest/maker_engine.py` | 其他值直接報錯 |
 
 ---
 

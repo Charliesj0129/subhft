@@ -15,6 +15,7 @@ import math
 import numpy as np
 from numba import njit
 
+from hft_platform.hotpath._intrinsics import BORROW
 from hft_platform.hotpath.layout import SIDE_BUY, SIDE_SELL
 
 ST_POS = 0
@@ -137,7 +138,7 @@ def new_state(n_symbols: int) -> dict[str, np.ndarray]:
     }
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def py_float_floordiv(x, y):
     mod = np.fmod(x, y)
     div = (x - mod) / y
@@ -153,7 +154,7 @@ def py_float_floordiv(x, y):
     return floordiv
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def py_round_half_even(x):
     r = math.floor(x)
     d = x - r
@@ -165,7 +166,7 @@ def py_round_half_even(x):
     return int(r)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def seed_local_pos(st, s):
     if st[s, ST_POS_SET] == 0:
         ctx = st[s, ST_CTX_POS]
@@ -175,7 +176,7 @@ def seed_local_pos(st, s):
     return st[s, ST_POS] if st[s, ST_POS_SET] != 0 else 0
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def push_ib(ib, g, n, kind, side, price, qty):
     """Append one intent row and return the new count.
 
@@ -195,7 +196,7 @@ def push_ib(ib, g, n, kind, side, price, qty):
     return n + 1
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def r47_on_stats(st, fl, g, cf, cff, s, mid_x2, spread, imb, now_ns, ib):
     g[G_STATS] += 1
     if mid_x2 <= 0 or spread <= 0:
@@ -231,7 +232,7 @@ def r47_on_stats(st, fl, g, cf, cff, s, mid_x2, spread, imb, now_ns, ib):
     return n
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def r47_generate(st, fl, g, cf, cff, s, mid_x2, spread, imb, now_ns, ib, n):
     last_q = st[s, ST_LAST_Q_NS]
     if last_q > 0 and (now_ns - last_q) < cf[CF_COOLDOWN_NS]:
@@ -308,7 +309,7 @@ def r47_generate(st, fl, g, cf, cff, s, mid_x2, spread, imb, now_ns, ib, n):
     return n
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def pe_rank_id(q, qlen):
     v0 = q[qlen % PE_D]
     v1 = q[(qlen + 1) % PE_D]
@@ -335,7 +336,7 @@ def pe_rank_id(q, qlen):
     return c0 * 6 + c1 * 2 + c2
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def pe_update(st, fl, pe_q, pe_dq, pe_cnt, pe_tab, cff, s, ppm):
     qlen = st[s, ST_PE_QLEN]
     pe_q[s, qlen % PE_D] = ppm
@@ -375,7 +376,7 @@ def pe_update(st, fl, pe_q, pe_dq, pe_cnt, pe_tab, cff, s, ppm):
     fl[s, FL_PE_H] = h / cff[CFF_PE_HMAX]
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def r47_on_features(st, fl, g, cf, cff, pe_q, pe_dq, pe_cnt, pe_tab, s, l1b, l1a, ppm, qflags):
     if qflags & QUALITY_CORRUPT:
         return
@@ -394,7 +395,7 @@ def r47_on_features(st, fl, g, cf, cff, pe_q, pe_dq, pe_cnt, pe_tab, s, l1b, l1a
                 g[G_QI_WIDENED] += 1
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def r47_on_tick(st, fl, cff, s, direction, volume):
     if direction == 0:
         return
@@ -414,7 +415,7 @@ def r47_on_tick(st, fl, cff, s, direction, volume):
     fl[s, FL_MFG_Z] = abs(ema) / std
 
 
-@njit(cache=True, nogil=True)
+@njit(**BORROW)
 def r47_on_gap(st, fl, g, pe_q, pe_dq, pe_cnt):
     n_sym = st.shape[0]
     for s in range(n_sym):
@@ -438,7 +439,7 @@ def r47_on_gap(st, fl, g, pe_q, pe_dq, pe_cnt):
     g[G_QIW_S] = 0
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def r47_on_fill(st, s, side, qty):
     delta = qty if side == SIDE_BUY else -qty
     st[s, ST_POS] = (st[s, ST_POS] if st[s, ST_POS_SET] != 0 else 0) + delta
@@ -451,7 +452,7 @@ def r47_on_fill(st, s, side, qty):
         st[s, ST_LAST_Q_NS] = 0
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def r47_on_terminal(st, s, side, remaining):
     rem = max(0, remaining)
     if side == SIDE_BUY:
@@ -460,7 +461,7 @@ def r47_on_terminal(st, s, side, remaining):
         st[s, ST_PEND_S] = max(0, st[s, ST_PEND_S] - rem)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**BORROW, inline="always")
 def r47_on_risk_feedback(st, s, side):
     if side == SIDE_BUY:
         st[s, ST_PEND_B] = max(0, st[s, ST_PEND_B] - 1)

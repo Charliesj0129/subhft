@@ -148,7 +148,7 @@ independent enumeration of all fill quantities. This finite test does not
 establish the 100% production metric or cover concurrent state transitions.
 On 2026-12-13 the standalone `.venv/bin/python scripts/roadmap/unit_07_pending_probe.py`
 still exited 1. Calling `RiskEngine.evaluate` twice in isolation grants both
-orders. The boot-only pending ledger setting still defaults to `off`.
+orders. The boot-only pending ledger setting defaults to `enforce` since 2026-12-25.
 
 With `HFT_PENDING_LEDGER=enforce`, the gateway-off bootstrap regression
 `tests/unit/test_roadmap_07_default_assembly.py` now queues only the first
@@ -246,8 +246,8 @@ has no pending orders and does not exercise the full production rule set.
 
 `hotpath.risk.risk_decide_new` replaces `risk_check_new` in `kernel.emit_intents`; it returns
 no slow code, so the R47 path emits no `OP_SLOW_INTENT`. `risk_check_new` is unchanged and still
-used by the earlier shadow scripts. Mapping: unresolved row -> `R_UNRESOLVED`; halt-exempt ->
-StormGuard's HALT/STORM rule ported (reducing first, then the exemption; HALT bypasses counted);
+used by the earlier shadow scripts. Mapping: unresolved row -> `R_UNRESOLVED`; HALT/STORM ->
+StormGuard's rule ported (only a reducing order passes);
 overflow -> `R_OVERFLOW` / `R_MULT_UNAVAILABLE`; daily loss -> `DailyLossLimitValidator.check`
 ported over a seqlocked block that RiskPublisher publishes each cycle and on `on_pnl`, including
 the next day's starting total, with kernel-requested latches applied by the publisher; stale
@@ -260,17 +260,17 @@ matches today's assembly with no pending provider).
 |---|---|---|
 | False rejects vs Python `RiskEngine.evaluate` | `UV_OFFLINE=1 uv run --no-sync python -u scripts/roadmap/kernel_slowcode_parity.py --cases 10000000 --stale-cases 10000 --workers 2` | 10,000,000 fresh-control cases (prod limits): 0 false rejects, 0 false approvals, 0 reason mismatches, 0 daily-loss mutation mismatches, 0 slow codes; PASS in 531 s |
 | Stale control (reported, not gated) | same command | 10,000 cases: 1,813 rejected where Python approved, all `R_STALE_CONTROL` (fail closed by design) |
-| Parity tests | `tests/unit/hotpath/test_hotpath_slowcode_parity.py` | randomized states with pending, edge table, halt-exempt rule, each former slow code, interpreted vs compiled |
+| Parity tests | `tests/unit/hotpath/test_hotpath_slowcode_parity.py` | randomized states with pending, edge table, HALT/STORM rule, each former slow code, interpreted vs compiled |
 | Decision latency (diagnostic) | scratch rdtsc loop, 1,000,000 calls, healthy state | `risk_decide_new` P50/P99 95/119 ns vs `risk_check_new` 85/118 ns; P99.99 8.1 us vs 1.1 us, one unisolated run |
 
 Limits: the random population draws from the unit fuzz dimensions, not production traffic; the
 SG daily-loss escalation and hold release that `evaluate` performs are left to the supervisor's
 `_check_daily_loss_halt` tick.
 
-### Config-reload state and halt-exemption revocation reach the kernel at once
+### Config-reload state reaches the kernel at once
 
-Two Python states used to reach `risk_decide_new` late or not at all; both now arrive in the moment
-they change (`tests/unit/hotpath/test_hotpath_config_and_exemption_sink.py`).
+It used to reach `risk_decide_new` late or not at all; it now arrives in the moment it changes
+(`tests/unit/hotpath/test_hotpath_config_sink.py`).
 
 - Config reload: `RiskEngine.set_config_state_sink` (installed by `RiskPublisher`) sets
   `ctl[K_CONFIG_STATE]` (word 25) under the engine's config lock when a reload begins, the same
@@ -281,19 +281,13 @@ they change (`tests/unit/hotpath/test_hotpath_config_and_exemption_sink.py`).
   lock), so the kernel never decides from rows published before the reloaded config: it rejects up to
   one cycle longer than `evaluate` does, never shorter. A reload that lands mid-`evaluate`
   (`RISK_CONFIG_CHANGED`) leaves the word set the same way.
-- Halt exemption: `StormGuard.set_halt_exempt_sink` (installed by `RiskPublisher`) clears
-  `ctl[K_HALT_EXEMPT]` before `revoke_halt_exemption` returns, under StormGuard's lock, and the
-  per-cycle mirror of the word runs under that lock too, so a cycle that read the set before a revoke
-  cannot write the stale 1 back. The next `risk_decide_new` after the revoke sees it.
-- Fail closed: a sink that raises never aborts the revocation. StormGuard logs
-  `halt_exempt_sink_failed` and calls the failure sink, which sets `ctl[K_EXEMPT_SYNC_FAULT]`
-  (word 26); `risk_decide_new` then rejects every NEW with `R_EXEMPT_SYNC` (42,
-  `HOTPATH_HALT_EXEMPT_SYNC_FAILED`) until a publish cycle rewrites `K_HALT_EXEMPT` from the
-  exemption set and clears the word. A config sink that raises is logged and never aborts the reload;
-  the next cycle's snapshot sets the word again if the engine is still in a failed reload.
+- A config sink that raises is logged and never aborts the reload; the next cycle's snapshot sets the
+  word again if the engine is still in a failed reload.
+- Halt exemption: removed (owner decision, 2026-12-26). Ctl words 1 and 61 and reason 42 are unused.
+  `ctl[K_CONFLICT_SYNC_FAULT]` (word 26) now only means that a position conflict could not be written.
 
 Remaining limits: only one sink per StormGuard and per RiskEngine (a second publisher replaces the
-first); a grant still reaches the kernel on the next publish cycle (late in the fail-closed direction);
+first);
 `risk_check_new` (the pre-P5 decision, used by the shadow scripts) does not read the two new words.
 
 ## Local kernel reruns on 2026-12-14
@@ -332,3 +326,53 @@ The recorded local passes apply only to this workload and CPU placement.
 The earlier concurrent runs missed both throughput and P99.99. These
 observations cannot isolate the cause of the difference or establish
 production service performance.
+
+## Closing orders share the account's lots (2026-12-25)
+
+`HFT_PENDING_LEDGER` now defaults to `enforce`. During HALT or reduce-only, a close may use at
+most the smaller of what the strategy and what the account still hold after the closes already
+working. The counter-example (strategy A +2, B -1, account +1, A sends two sells) is refused at the
+second sell. `tests/unit/test_halt_close_account_limit.py` covers it with partial fills, unconfirmed
+cancels, timeouts, reconnects, FORCE_FLAT and 250 random order histories.
+
+The production status of the rows above stays as it is: the compiled hotpath kernel does not have
+this limit, and nothing was measured against a broker. The journal of an earlier boot is not
+replayed; a restart relies on boot recovery cancelling working orders first.
+
+## The compiled kernel stops on a position conflict and shares the account's lots (2026-12-25)
+
+This closes the gap named in the section above, in code and local tests only. No status changes.
+
+- Conflict: StormGuard writes `ctl[K_POSITION_CONFLICT]` under its own lock when the platform's and the
+  broker's positions disagree. Every NEW is then refused (43, `POSITION_CONFLICT`), in every state and
+  with a halt exemption too. If that write fails, NEW is refused (44) until the next good publish cycle.
+  The kernel looks again before it publishes a row, and the consumer and the dispatcher look again after.
+- Closing limit: under HALT (45) or platform reduce-only (46) a close must fit the smaller of the
+  strategy's and the account's room, net of working closes. The event loop computes the room and
+  `RiskPublisher` publishes it. A missing or old room is 0. The kernel sends no second close until the
+  published room counts the first one.
+- Python already refused all of this before the broker call on the path that is wired. The dispatcher
+  still drops every kernel NEW during HALT. The unwired `PreparedKernelSend` registration checked
+  neither rule and now checks both.
+
+Tests: `tests/unit/hotpath/test_hotpath_closing_limits.py`, including A +2 / B -1 / account +1 and 120
+random histories against StormGuard, OrderAdapter and SharedAdmission with a fake broker call.
+
+Latency on a shared WSL2 host, pinned to one CPU, 1,000,000 samples per run, three processes per side:
+
+| Decision | P50 before | P50 after | P99 before | P99 after |
+|---|---:|---:|---:|---:|
+| `risk_check_new` (`unit_07_kernel_check.py`, 20,000,000 grid cases) | 56.5-56.8 ns | 56.5-58.2 ns | 59-61 ns | 60-72 ns |
+| `risk_decide_new` (same timing loop, normal state) | 121-138 ns | 134-155 ns | 126-235 ns | 143-208 ns |
+
+`risk_check_new` is unchanged code, so its row shows the noise of the host. Two of its three runs after the
+change missed the 5,000 ns P99.99 ceiling (12,025 and 8,541 ns) and exited 1. Measured again on 2026-12-26:
+ten pinned runs gave 8,076-10,876 ns, and eleven later ones on a quieter host 254-3,639 ns, from the same code.
+The host interrupts any code for more than 5 us about 1,000 times a second (kernel loop 800-1,100, the same loop
+without the kernel 1,000-2,400). The kernel loop lasts about 0.09 s, so about 100 of its million samples are hit, and
+P99.99 is the 100th slowest: it flips between runs. P99.99 cannot be judged on this host. The script now measures
+that control itself and exits 2 (inconclusive) when only the tail misses and the host interrupts both alike. `risk_decide_new`, the
+production decision, is about 14 ns slower at P50, almost all of it from the HALT / reduce-only test.
+
+Limits: reduce-only reaches the kernel on the next publish cycle (10 ms); until then only the Python
+path refuses. Nothing was measured against a broker or in production.

@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 import structlog
 import yaml
+from structlog._base import BoundLoggerBase
+from structlog._config import BoundLoggerLazyProxy
 
 from hft_platform.contracts.execution import FillEvent, Side
 from hft_platform.contracts.strategy import TIF, IntentType, OrderIntent
@@ -43,6 +45,19 @@ def _configure_without_logger_cache(original: Callable[..., None]) -> Callable[.
     return configure
 
 
+def _restore_without_pinning(logger: BoundLoggerLazyProxy, name: str, value: Any) -> None:
+    """Drop a level method that ``monkeypatch`` puts back on a module logger, instead of storing it.
+
+    The proxy has no ``warning`` of its own: reading it binds a logger to the processor list of that moment.
+    ``monkeypatch.setattr(module.logger, "warning", spy)`` reads it and its undo writes it back, which would
+    leave the module on that old list for the rest of the worker, where ``capture_logs`` cannot see it.
+    """
+    if isinstance(getattr(value, "__self__", None), BoundLoggerBase):
+        vars(logger).pop(name, None)
+    else:
+        object.__setattr__(logger, name, value)
+
+
 def pytest_configure(config: pytest.Config) -> None:
     """Install the guard before collection, so no import-time ``configure_logging`` escapes it."""
     if _STRUCTLOG_GUARD:
@@ -52,6 +67,7 @@ def pytest_configure(config: pytest.Config) -> None:
     _STRUCTLOG_GUARD["cache"] = structlog.get_config()["cache_logger_on_first_use"]
     setattr(structlog, "configure", _configure_without_logger_cache(original))
     original(cache_logger_on_first_use=False)
+    setattr(BoundLoggerLazyProxy, "__setattr__", _restore_without_pinning)
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
@@ -60,6 +76,7 @@ def pytest_unconfigure(config: pytest.Config) -> None:
     original = _STRUCTLOG_GUARD.pop("configure")
     cache = _STRUCTLOG_GUARD.pop("cache")
     setattr(structlog, "configure", original)
+    delattr(BoundLoggerLazyProxy, "__setattr__")
     original(cache_logger_on_first_use=cache)
 
 

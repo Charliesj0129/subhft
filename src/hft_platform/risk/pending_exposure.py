@@ -839,6 +839,14 @@ class PendingExposureLedger:
         values = self._buckets.get((account, strategy, symbol, side))
         return (values[0], values[1]) if values else (0, 0)
 
+    def account_working(self, account: str, symbol: str, side: str) -> int:
+        """Working lots on one side of a symbol, summed over every strategy of the account."""
+        return sum(
+            values[0]
+            for (owner, _strategy, held, held_side), values in self._buckets.items()
+            if owner == account and held == symbol and held_side == side
+        )
+
     def total_sums(self, strategy: str, symbol: str, side: str) -> tuple[int, int]:
         values = self._totals.get((strategy, symbol, side))
         return (values[0], values[1]) if values else (0, 0)

@@ -28,8 +28,8 @@ class _Adapter:
         self.cancelled: list[Any] = []
         self._fail = fail_symbols or set()
 
-    async def cancel_all_for_symbols(self, symbols: list[str]) -> None:
-        self.cancelled.append(list(symbols))
+    async def cancel_all_for_symbols(self, symbols: list[str] | None) -> None:
+        self.cancelled.append(symbols)
 
     async def submit_intent(self, intent: Any) -> None:
         self.attempts.append(intent.symbol)
@@ -55,7 +55,7 @@ async def test_flatten_strategy_with_no_open_positions_submits_nothing() -> None
 
     assert (result.submitted, result.partially_closed, result.failed, result.failed_symbols) == (0, 0, 0, [])
     assert adapter.submitted == []
-    assert adapter.cancelled == []
+    assert adapter.cancelled == [None], "an order may rest on a symbol that holds nothing"
 
 
 @pytest.mark.asyncio
@@ -66,7 +66,7 @@ async def test_flatten_strategy_closes_every_open_position_with_force_flat_inten
     result = await flattener.flatten_strategy("alpha")
 
     assert result.submitted == 2
-    assert adapter.cancelled == [["A", "B"]]
+    assert adapter.cancelled == [None]
     by_symbol = {i.symbol: i for i in adapter.submitted}
     assert (by_symbol["A"].side, by_symbol["A"].qty) == (Side.SELL, 3)
     assert (by_symbol["B"].side, by_symbol["B"].qty) == (Side.BUY, 2)
@@ -74,14 +74,45 @@ async def test_flatten_strategy_closes_every_open_position_with_force_flat_inten
 
 
 @pytest.mark.asyncio
-async def test_symbol_without_a_position_is_counted_but_no_order_is_sent() -> None:
+async def test_a_track_ends_orders_on_all_its_symbols_and_closes_only_what_it_holds() -> None:
     adapter = _Adapter()
-    flattener = PositionFlattener(_Store({}), adapter)
+    flattener = PositionFlattener(_Store({"REAL": 1, "OTHER": 1}), adapter)
 
-    result = await flattener._flatten_symbols(["GHOST", "REAL"], {"REAL": 1})
+    result = await flattener.flatten_track("track", ["GHOST", "REAL"])
 
-    assert result.submitted == 2
+    assert result.submitted == 1
+    assert adapter.cancelled == [["GHOST", "REAL"]]
     assert adapter.attempts == ["REAL"]
+
+
+@pytest.mark.asyncio
+async def test_positions_are_read_again_after_the_orders_ended() -> None:
+    store = _Store({"FILLED": 1, "GREW": 1})
+
+    class _FillsWhileCancelling(_Adapter):
+        async def cancel_all_for_symbols(self, symbols: list[str] | None) -> int:
+            store._positions = {"GREW": 2, "OPENED": -1}
+            return 0
+
+    adapter = _FillsWhileCancelling()
+    result = await PositionFlattener(store, adapter).flatten_all()
+
+    assert (result.submitted, result.failed) == (3, 0)
+    assert {(i.symbol, i.side, i.qty) for i in adapter.submitted} == {("GREW", Side.SELL, 2), ("OPENED", Side.BUY, 1)}
+
+
+@pytest.mark.asyncio
+async def test_an_order_that_would_not_end_makes_the_flatten_fail_beside_the_closes() -> None:
+    class _OneStays(_Adapter):
+        async def cancel_all_for_symbols(self, symbols: list[str] | None) -> int:
+            return 1
+
+    adapter = _OneStays()
+    result = await PositionFlattener(_Store({"A": 1}), adapter).flatten_all()
+
+    assert (result.submitted, result.failed, result.failed_symbols) == (1, 1, ["RESTING_ORDERS"])
+    assert "RESTING_ORDERS" in str(pf.flatten_error(result))
+    assert pf.flatten_error(pf.FlattenResult(submitted=2)) is None
 
 
 @pytest.mark.asyncio
