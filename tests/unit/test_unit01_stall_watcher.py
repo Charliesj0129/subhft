@@ -103,6 +103,23 @@ def test_lost_watcher_is_noticed_and_beats_stay_harmless(watcher):
     assert not watcher.check()
 
 
+def _has_ended(pid: int) -> bool:
+    """A process that ends between the open and the read of its stat file raises instead of vanishing."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split()[2] == "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+def test_a_process_that_ends_while_its_state_is_read_has_ended(monkeypatch):
+    def gone(_self):
+        raise ProcessLookupError(3, "No such process")
+
+    assert not _has_ended(os.getpid())
+    monkeypatch.setattr(Path, "read_text", gone)
+    assert _has_ended(os.getpid())
+
+
 def test_watcher_reports_an_engine_that_died_and_then_exits(tmp_path):
     evidence = tmp_path / "evidence"
     program = (
@@ -119,7 +136,7 @@ def test_watcher_reports_an_engine_that_died_and_then_exits(tmp_path):
         [sys.executable, "-c", program, str(evidence)], stdout=subprocess.PIPE, text=True, timeout=120, check=False
     )
     pid = int(done.stdout.split()[-1])
-    assert _wait(lambda: not Path(f"/proc/{pid}").exists() or "Z" in Path(f"/proc/{pid}/stat").read_text().split()[2])
+    assert _wait(lambda: _has_ended(pid))
     assert [record["subject"] for record in _records(evidence)] == ["engine_process_gone"]
 
 
