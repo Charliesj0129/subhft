@@ -8,6 +8,7 @@ is handled gracefully, and WAL files remain replayable.
 import asyncio
 import json
 import os
+import time
 
 import pytest
 
@@ -67,6 +68,7 @@ class TestPlaybookClickhouseDown:
         wal_writer._disk_full = True
         # Prevent _check_disk_space from doing a fresh check that would clear the flag
         wal_writer._disk_check_interval_s = 999_999
+        wal_writer._last_disk_check_ts = time.monotonic()
 
         result = await wal_writer.write("market_data", [{"price": 1001000}])
 

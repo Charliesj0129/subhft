@@ -237,6 +237,25 @@ class TestStopAsyncTaskCleanup:
         assert _events(logs, "recorder_bridge cleanup error")[0]["error"] == "bridge flush failed"
 
     @pytest.mark.asyncio
+    async def test_a_recorder_waiting_on_an_empty_queue_is_woken_and_not_timed_out(self, build, module_log_sink):
+        logs = module_log_sink(system_module)
+        system = build()
+        recorder = system.recorder = SimpleNamespace(running=True)
+
+        async def _recorder_run() -> None:
+            while recorder.running:
+                await system.recorder_queue.get()
+
+        system.tasks = {"recorder": asyncio.create_task(_recorder_run())}
+        await asyncio.sleep(0)
+
+        async with asyncio.timeout(20):
+            await system.stop_async()
+
+        assert _events(logs, "Recorder shutdown complete")
+        assert _events(logs, "Recorder shutdown timeout, cancelling") == []
+
+    @pytest.mark.asyncio
     async def test_a_recorder_that_fails_its_shutdown_flush_is_logged(self, build, module_log_sink):
         logs = module_log_sink(system_module)
         gate = asyncio.Event()

@@ -118,3 +118,9 @@ with a test in the same file:
 - A repeat of a live order, or an AMEND, that is dropped releases no slot, because it holds none.
 - A direct send that raises ends as the worker's does: the slot is free, the lots count as unconfirmed.
 - A second cause during HALT does not recall a close being sent.
+
+Nine folders of scenario tests (`tests/chaos`, `tests/spec`, `tests/load` and others) ran in no CI job. Eleven of their
+tests failed, ten of them because a stand-in had gone stale. The eleventh was a defect: at shutdown a recorder with an
+empty queue was not woken, so the engine waited 65 s and the final flush had 2 s left. It is woken now. `make
+test-scenarios` runs the folders as part of `make test-integration-ci`, and
+`tests/unit/test_ci_runs_every_test_folder.py` fails when a folder with tests runs nowhere.

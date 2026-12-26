@@ -924,10 +924,8 @@ class RecorderService:
                     data = item.get("data") if isinstance(item, dict) else None
 
                     if topic is None:
-                        logger.warning(
-                            "recorder_invalid_item",
-                            item_type=type(item).__name__,
-                        )
+                        if item is not None or self.running:
+                            logger.warning("recorder_invalid_item", item_type=type(item).__name__)
                         continue
 
                     # CE3-02: route to WAL-first writer or batcher depending on mode

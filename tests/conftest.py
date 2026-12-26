@@ -42,6 +42,7 @@ from hft_platform.contracts.strategy import (
     StormGuardState,
 )
 from hft_platform.events import BidAskEvent, MetaData, TickEvent
+from hft_platform.risk.admission_journal import AdmissionJournal
 
 # Default values (Precision Law: all prices scaled x10000)
 _DEFAULT_SYMBOL = "2330"
@@ -256,6 +257,7 @@ def _isolate_execution_state_paths(tmp_path, monkeypatch):
     monkeypatch.setenv("HFT_MANUAL_LATCH_DIR", str(base / "manual_latches"))
     monkeypatch.setenv("HFT_HALT_CAUSE_DIR", str(base / "halt_causes"))
     monkeypatch.setenv("HFT_DAILY_LOSS_STATE_PATH", str(base / "daily_loss_state.json"))
+    monkeypatch.setattr(AdmissionJournal.__init__, "__defaults__", (base,))
 
 
 @pytest.fixture(autouse=True)

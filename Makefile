@@ -391,7 +391,15 @@ coverage-domain: ## Enforce per-package coverage floors (risk/order/execution/ga
 coverage-markdown: ## Print coverage summary in markdown-friendly text
 	uv run coverage report
 
-test-integration-ci: ## Run integration tests in CI mode (excluding slow markers)
+# Whole-system scenarios outside tests/unit and tests/integration. tests/unit/test_ci_runs_every_test_folder.py fails
+# when a folder with tests is run by no target of ci.yml and has no reason there.
+SCENARIO_TESTS := tests/blackbox tests/chaos tests/e2e tests/load tests/regression tests/spec tests/stress tests/system tests/test_execution_flow.py tests/test_failure_drills.py tests/test_recorder_pipeline.py tests/test_risk_order.py tests/test_strategy_sdk.py
+
+.PHONY: test-scenarios
+test-scenarios: ## Whole-system scenarios: crash, disk full, disconnect, load, contracts
+	uv run pytest $(SCENARIO_TESTS) -q --tb=short -m "not slow" --no-cov -n auto --dist worksteal
+
+test-integration-ci: test-scenarios ## Run integration tests in CI mode (excluding slow markers)
 	uv run pytest tests/integration -v --tb=short -m "not slow" --no-cov
 
 .PHONY: q-hat-check

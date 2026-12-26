@@ -3586,6 +3586,11 @@ class HFTSystem:
         # Phase 2: Now signal recorder to drain remaining queue items and stop.
         if hasattr(self, "recorder") and self.recorder is not None:
             self.recorder.running = False
+            # It may be waiting on an empty queue: an empty item wakes it, a full queue needs none.
+            try:
+                self.recorder_queue.put_nowait(None)
+            except asyncio.QueueFull:
+                logger.debug("recorder_wake_not_needed")
 
         # Phase 2b: Wait for recorder to finish its shutdown flush.
         # The recorder has its own 60s flush timeout (HFT_RECORDER_SHUTDOWN_TIMEOUT_S).

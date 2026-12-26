@@ -507,7 +507,7 @@ async def test_bootstrap_requires_a_single_durable_owner_and_replays_fault_recor
         await asyncio.to_thread(journal.close)
     with pytest.raises(JournalFailedError):
         await journal.start()
-    (path,) = (tmp_path / ".state").glob("pending-ledger-*.journal")
+    (path,) = (tmp_path / "exec_state").glob("pending-ledger-*.journal")
     book = replay_ledger(path)
     assert book.frozen("single", "TXF")
     assert book.sums("single", "s", "other", "BUY") == (0, 0)

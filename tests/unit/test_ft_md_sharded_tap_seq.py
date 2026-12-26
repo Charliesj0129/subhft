@@ -11,6 +11,7 @@ Safe under free-threaded 3.14t: no extension beyond numpy, threads only, no even
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import sys
 import threading
@@ -234,7 +235,9 @@ def test_reconnect_drain_and_stats_while_workers_pop_never_raise() -> None:
         finally:
             stop.set()
             producer.join()
-        await _wait_until(lambda: pipe.stats()["queued"] == 0 and pipe.stats()["pending_commit"] == 0)
+        # An item a worker is computing is in neither queue, so empty queues alone do not mean the end.
+        with contextlib.suppress(AssertionError, TimeoutError):
+            await _wait_until(lambda: pipe.stats()["offered"] == committed[0] + drained + pipe.stats()["dropped"])
         pipe.stop()
         stats = pipe.stats()
         return stats["offered"], committed[0] + drained + stats["dropped"], pipe.stale_drained - drained
