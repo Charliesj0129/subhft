@@ -133,6 +133,19 @@ HALT rule. Fixed, with tests in the same file:
 - A dropped repeat of an order that timed out released the slot of the first.
 - A refusal for an inactive certificate, or for a market order that needs IOC or FOK, never released its slot.
 
+A third review of that fix found that the new retries could send a flatten three times: a FORCE_FLAT whose
+`place_order` timed out left no record, so its lots looked free. Fixed, with tests in the same file:
+
+- A FORCE_FLAT that timed out holds its lots as an unconfirmed NEW does, until the broker's late answer, its fill, or
+  the TTL check. A late order is bound and not cancelled.
+- Cancels that hang take at most half of the broker's safety lane, so the closes that follow find room, and one hung
+  cancel no longer stops the others.
+- A flatten waits for the reported fills of the orders it ended, also when it held nothing before.
+- A HALT that ended after a failed flatten left the next HALT fewer tries.
+
+Limit: without a broker listing of working orders, an unanswered FORCE_FLAT stops holding its lots after the TTL
+(`_phantom_recovery_ttl_s`), and a flatten after that sends again.
+
 Nine folders of scenario tests (`tests/chaos`, `tests/spec`, `tests/load` and others) ran in no CI job. Eleven of their
 tests failed, ten of them because a stand-in had gone stale. The eleventh was a defect: at shutdown a recorder with an
 empty queue was not woken, so the engine waited 65 s and the final flush had 2 s left. It is woken now. `make

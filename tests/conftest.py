@@ -14,7 +14,7 @@ for candidate in (SRC, ROOT):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-from tests import fast_yaml, named_files, numba_cache_switch, run_guards
+from tests import fast_yaml, module_isolation, named_files, numba_cache_switch, run_guards
 
 fast_yaml.install()
 numba_cache_switch.install()
@@ -183,6 +183,13 @@ def make_bidask_event(**overrides) -> BidAskEvent:
     }
     defaults.update(overrides)
     return BidAskEvent(**defaults)
+
+
+@pytest.fixture(autouse=True)
+def _platform_modules_stay_the_same(request: pytest.FixtureRequest):
+    """A module that a test reloads or replaces is put back, so no later test meets a second copy of it."""
+    with module_isolation.platform_modules_kept(contents=module_isolation.reloads_modules(request.path)):
+        yield
 
 
 @pytest.fixture(autouse=True)

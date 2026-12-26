@@ -41,7 +41,13 @@ from hft_platform.observability.latency import LatencyRecorder
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.ops.platform_degrade import get_shared_platform_degrade_controller
 from hft_platform.order.broker_stall import BrokerStallTracker
-from hft_platform.order.broker_worker import DEFAULT_CLOSE_TIMEOUT_NS, BrokerCallPool, BrokerPoolRefused, CloseReport
+from hft_platform.order.broker_worker import (
+    DEFAULT_CLOSE_TIMEOUT_NS,
+    DEFAULT_MAX_SAFETY,
+    BrokerCallPool,
+    BrokerPoolRefused,
+    CloseReport,
+)
 from hft_platform.order.circuit_breaker import CircuitBreaker, StrategyCircuitBreakerManager
 from hft_platform.order.deadletter import DeadLetterQueue, RejectionReason, get_dlq
 from hft_platform.order.dispatch_outcome import DispatchOutcome
@@ -308,6 +314,7 @@ class OrderAdapter:
         "_halt_close_keys",
         "_voided_orders",
         "_unsent_orders",
+        "_flatten_cancels",
         "_unproven_orders",
         "_fills_due",
         "_capacity_refusal_ledger",
@@ -523,6 +530,7 @@ class OrderAdapter:
         self._halt_close_keys: dict[str, int] = {}
         self._voided_orders: set[str] = set()
         self._unsent_orders: dict[str, None] = {}
+        self._flatten_cancels: dict[str, asyncio.Task[Any]] = {}
         self._unproven_orders: Dict[str, _UnprovenOrder] = {}
         self._fills_due: Dict[str, tuple[str, Side, int, float]] = {}
         self._capacity_refusal_ledger = RefusalReleaseLedger()
@@ -2471,7 +2479,7 @@ class OrderAdapter:
             self._audit_log_order(
                 {
                     "event": "phantom_expired",
-                    "intent_type": "NEW",
+                    "intent_type": intent.intent_type.name,
                     "order_key": _pkey,
                     "symbol": intent.symbol,
                     "side": str(intent.side),
@@ -2485,7 +2493,7 @@ class OrderAdapter:
             # dead letter, and the only kind a timeout produces.
             self.metrics.order_reject_total.inc()
             await self._add_to_dlq(intent, RejectionReason.OUTCOME_UNRESOLVED, f"phantom_ttl_{ttl_s:g}s")
-            if self._send_dispatch_rejection(
+            if intent.intent_type == IntentType.NEW and self._send_dispatch_rejection(
                 intent,
                 "phantom_recovery_ttl_expired",
                 phantom_pending=False,
@@ -2589,8 +2597,8 @@ class OrderAdapter:
             if kind == "error":
                 row["error"] = type(value).__name__
             self._audit_log_order(row)
-            if intent.intent_type != IntentType.NEW:
-                return  # only a NEW took a pending slot; never cancel a FORCE_FLAT
+            if intent.intent_type not in (IntentType.NEW, IntentType.FORCE_FLAT):
+                return
             if kind == "trade" and has_ids:
                 self._spawn_phantom_bind(intent, value)
             elif kind == "cancelled_before_send" or (kind == "error" and not self._error_may_have_sent(value)):
@@ -2778,18 +2786,19 @@ class OrderAdapter:
                 reason="place_order_not_sent",
             )
             return
-        if self._send_dispatch_rejection(intent, "place_order_not_sent", phantom_pending=False):
-            self._mark_finished(order_key)  # nothing will ever terminal this order
+        if intent.intent_type == IntentType.NEW:
+            if self._send_dispatch_rejection(intent, "place_order_not_sent", phantom_pending=False):
+                self._mark_finished(order_key)  # nothing will ever terminal this order
+            # Now known to have failed: the reject and dead letter the timeout
+            # deferred (``_dispatch_to_api`` books neither for a phantom).
+            self.metrics.order_reject_total.inc()
+            self._record_broker_failure(intent)
         self._count_phantom_bound("released_not_sent")
-        # Now known to have failed: the reject and dead letter the timeout
-        # deferred (``_dispatch_to_api`` books neither for a phantom).
-        self.metrics.order_reject_total.inc()
-        self._record_broker_failure(intent)
         self._spawn_dlq_add(intent, RejectionReason.CONNECTION_ERROR, "place_order_not_sent")
         self._audit_log_order(
             {
                 "event": "phantom_released",
-                "intent_type": "NEW",
+                "intent_type": intent.intent_type.name,
                 "order_key": order_key,
                 "symbol": intent.symbol,
                 "side": str(intent.side),
@@ -2892,6 +2901,8 @@ class OrderAdapter:
                 outcome = "skipped_filled"
             elif not live:
                 outcome = "skipped_gone"  # a terminal that beat the registration ended it
+            elif intent.intent_type == IntentType.FORCE_FLAT:
+                outcome = "bound_force_flat"  # still wanted, unlike a quote that is seconds old
             elif self._is_cancel_inflight(order_key):
                 outcome = "cancel_inflight"  # another cancel is already on its way
             else:
@@ -2900,7 +2911,7 @@ class OrderAdapter:
             self._audit_log_order(
                 {
                     "event": "phantom_bound",
-                    "intent_type": "NEW",
+                    "intent_type": intent.intent_type.name,
                     "order_key": order_key,
                     "symbol": intent.symbol,
                     "side": str(intent.side),
@@ -4024,7 +4035,8 @@ class OrderAdapter:
 
         For the flattener: a FORCE_FLAT leaves out the lots of closes that may still trade, and an opening order
         that stays would reopen the position. A NEW still in a queue is dropped, a resting order is cancelled and
-        asked again every second. The platform's own exits stay. Returns how many orders are still live.
+        asked again every second. The platform's own exits stay. Also waits for the fills of ended orders that the
+        broker reported and has not sent. Returns how many orders are still live.
         """
         wanted = None if symbols is None else set(symbols)
         deadline = time.monotonic() + timeout_s
@@ -4039,30 +4051,41 @@ class OrderAdapter:
                     and key in self._live_order_intents
                     and self._flatten_ends(self._live_order_intents[key][0], wanted)
                 }
-            now = time.monotonic()
-            if not live or now >= deadline:
+            if time.monotonic() >= deadline or not (live or self._fills_outstanding(wanted)):
                 if live:
                     logger.warning("cancel_for_symbols_incomplete", order_keys=list(live))
                 return len(live)
-            now_ns = time.monotonic_ns()
-            due = []
-            for key, trade in live.items():
-                if trade is _PENDING_SENTINEL:
-                    continue
-                first_ns = now_ns + 1_000_000_000 * self._is_cancel_inflight(key)
-                if now_ns >= next_ask_ns.setdefault(key, first_ns):
-                    next_ask_ns[key] = now_ns + 1_000_000_000
-                    due.append(self._ask_cancel(key, trade, deadline - now))
-            await asyncio.gather(*due)
+            self._ask_flatten_cancels(live, next_ask_ns)
             await asyncio.sleep(0.02)
 
-    async def _ask_cancel(self, order_key: str, trade: Any, timeout_s: float) -> None:
+    def _fills_outstanding(self, wanted: set[str] | None) -> bool:
+        symbols = {due[0] for due in self._fills_due.values() if wanted is None or due[0] in wanted}
+        return any(self._fills_due_qty(symbol, side) for symbol in symbols for side in Side)
+
+    def _ask_flatten_cancels(self, live: dict[str, Any], next_ask_ns: dict[str, int]) -> None:
+        """Ask the broker to cancel the orders that are due, one request per order at a time.
+
+        A request that hangs keeps its place among the broker calls until the SDK returns. The requests stay
+        within half of that lane, so the closes that follow find room.
+        """
+        now_ns = time.monotonic_ns()
+        for key, trade in live.items():
+            if trade is _PENDING_SENTINEL or key in self._flatten_cancels:
+                continue
+            if now_ns < next_ask_ns.setdefault(key, now_ns + 1_000_000_000 * self._is_cancel_inflight(key)):
+                continue
+            if len(self._flatten_cancels) >= DEFAULT_MAX_SAFETY // 2:
+                return
+            next_ask_ns[key] = now_ns + 1_000_000_000
+            self._flatten_cancels[key] = spawn_retained(self._ask_cancel(key, trade), name="flatten_cancel")
+
+    async def _ask_cancel(self, order_key: str, trade: Any) -> None:
         try:
-            await asyncio.wait_for(
-                self._run_blocking_call(self.client.cancel_order, trade, _track_broker=True), timeout=timeout_s
-            )
+            await self._run_blocking_call(self.client.cancel_order, trade, _track_broker=True)
         except Exception:
             logger.exception("cancel_for_symbols_failed", order_key=order_key)
+        finally:
+            self._flatten_cancels.pop(order_key, None)
 
     @staticmethod
     def _flatten_ends(intent: OrderIntent, wanted: set[str] | None) -> bool:
@@ -6429,7 +6452,7 @@ class OrderAdapter:
                         self._pending_order_keys.add(order_key)
                         self._live_orders_inserted_at[order_key] = time.monotonic()
                         # FORCE_FLAT places on the closing side, not intent.side.
-                        sent_intent = dataclasses.replace(intent, qty=close_qty)
+                        sent_intent = dataclasses.replace(intent, qty=close_qty, side=close_side)
                         self._track_live_order_intent(order_key, sent_intent, close_side)
                 if close_qty <= 0:
                     logger.warning(
@@ -6466,7 +6489,7 @@ class OrderAdapter:
                         self.live_orders.pop(order_key, None)
                         self._untrack_live_order_intent(order_key)
                         self._pending_order_keys.discard(order_key)
-                    if trade is not _GUARD_TIMEOUT:
+                    if trade is not _GUARD_TIMEOUT and not self._has_phantom_for(intent):
                         self._remove_pending_fill(order_key)
                     return False
 
@@ -6749,6 +6772,11 @@ class OrderAdapter:
                     self._untrack_live_order_intent(order_key)
                     self._pending_order_keys.discard(order_key)
             self._remove_pending_fill(order_key)
+            if order_key in self._unsent_orders:
+                self._unsent_orders.pop(order_key, None)
+                self._dedup_release(intent.idempotency_key)
+                self._release_slot_feedback(intent, "dispatch_failed")
+                self._resolve_gateway_reservation(cmd, "dispatch_failed")
             return False
         else:
             self._emit_trace("order_dispatch_ok", intent, {"cmd_id": int(cmd.cmd_id)})
@@ -7487,10 +7515,7 @@ class OrderAdapter:
                         # release_stale_phantom_pendings). A broker that stops
                         # answering is held by StormGuard's broker back-pressure
                         # and long-stall STORM instead.
-                        # Only a NEW has that later booking (phantom + late
-                        # reporter + TTL sweep). A FORCE_FLAT or AMEND that times
-                        # out is never booked again, so it is still counted as a
-                        # failure here, as before.
+                        # Only a NEW is booked as failed later; a FORCE_FLAT or AMEND is counted here.
                         try:
                             self.metrics.order_outcome_unknown_total.labels(op=op).inc()
                         except Exception:  # noqa: BLE001 - a metric must never block the order path
@@ -7500,10 +7525,9 @@ class OrderAdapter:
                             self._record_broker_failure(intent)
                         # D-03: Track phantom order candidates for reconciliation
                         # R2-02: Use 2-part order_key format for reconciliation parity
-                        # Bug #29: only NEW intents can produce phantom orders.
-                        # CANCEL/AMEND failures are not "phantom orders" — gating
-                        # prevents spurious phantom_recovery_releases on cancels.
-                        if intent is not None and intent.intent_type == IntentType.NEW:
+                        # Bug #29: only NEW and FORCE_FLAT produce an order. A forgotten
+                        # FORCE_FLAT is sent again and turns the position around.
+                        if intent is not None and intent.intent_type in (IntentType.NEW, IntentType.FORCE_FLAT):
                             # M4: append per-occurrence record under _phantom_lock.
                             # Multiple registrations with the same key (intent_id
                             # reused within process lifetime) accumulate as

@@ -215,8 +215,6 @@ def _intent(intent_type: IntentType) -> OrderIntent:
     ("intent_type", "op"), [(IntentType.FORCE_FLAT, "place_order"), (IntentType.AMEND, "update_order")]
 )
 async def test_a_timed_out_flatten_or_amend_is_still_a_failure(tmp_config, intent_type, op):
-    # Review of 1c46ad991: only a NEW is booked again later (phantom, late
-    # reporter, TTL sweep); a FORCE_FLAT or AMEND timeout must count here.
     broker = _LateBroker({"order": {"ordno": "A1"}})
     adapter = _adapter(tmp_config, broker)
 
@@ -228,7 +226,8 @@ async def test_a_timed_out_flatten_or_amend_is_still_a_failure(tmp_config, inten
     adapter.metrics.order_reject_total.inc.assert_called_once()
     assert adapter.circuit_breaker.failure_count == 1
     assert adapter.strategy_cb_mgr.get_breaker(_STRATEGY).failure_count == 1
-    assert adapter.get_phantom_candidates() == frozenset(), "no phantom: nothing books it later"
+    expected = {f"{_STRATEGY}:99"} if intent_type is IntentType.FORCE_FLAT else set()
+    assert adapter.get_phantom_candidates() == expected, "a flatten that may exist must not be sent again"
 
 
 @pytest.mark.asyncio

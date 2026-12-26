@@ -219,6 +219,27 @@ class TestHaltFlattenRetry:
         assert flattener.flatten_all.call_count == 2
 
     @pytest.mark.asyncio
+    @patch("hft_platform.ops.autonomy_monitor.timebase")
+    async def test_a_halt_that_ends_after_a_failed_try_leaves_the_next_one_all_its_tries(
+        self, mock_tb: MagicMock
+    ) -> None:
+        mock_tb.now_ns.return_value = 1_000_000_000_000
+        flattener = MagicMock()
+        flattener.flatten_all = AsyncMock(return_value=FlattenResult(failed=1, failed_symbols=["TMFL6"]))
+        monitor = _make_monitor(position_flattener=flattener)
+        monitor._storm_guard.state = StormGuardState.HALT
+        await monitor._execute(monitor._evaluate())
+        assert monitor._halt_flatten_attempts == 1
+
+        monitor._storm_guard.state = StormGuardState.NORMAL
+        mock_tb.now_ns.return_value += 59_000_000_000
+        monitor._evaluate()
+        assert monitor._halt_flatten_attempts == 1
+        mock_tb.now_ns.return_value += 1_000_000_000
+        monitor._evaluate()
+        assert (monitor._halt_flatten_attempts, monitor._halt_next_retry_ns) == (0, 0)
+
+    @pytest.mark.asyncio
     async def test_a_halt_flatten_that_left_something_open_is_tried_again(self) -> None:
         flattener = MagicMock()
         flattener.flatten_all = AsyncMock(return_value=FlattenResult(failed=1, failed_symbols=["TMFL6"]))

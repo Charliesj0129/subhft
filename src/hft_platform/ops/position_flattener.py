@@ -99,8 +99,7 @@ class PositionFlattener:
                 if not await self._cancel_pending(symbols):
                     result.failed += 1
                     result.failed_symbols.append("RESTING_ORDERS")
-                if held:
-                    await asyncio.sleep(0.1)  # Brief pause for cancel confirmations
+                await asyncio.sleep(0.1)  # Brief pause for cancel confirmations and their last fills
                 positions = self._positions_on(symbols)
                 targets = list(held | positions)
 

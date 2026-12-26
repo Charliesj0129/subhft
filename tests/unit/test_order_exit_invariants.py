@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import threading
+import time
+import types
 from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -521,15 +524,32 @@ def test_a_cancel_that_fails_is_asked_again_until_the_order_ends(config) -> None
     asyncio.run(run())
 
 
-def test_the_time_for_ending_orders_is_shared_by_all_of_them(config) -> None:
+@pytest.mark.parametrize("hung", [1, 20])
+def test_cancels_that_hang_stop_neither_other_cancels_nor_the_close(config, hung: int) -> None:
+    """The broker calls of a flatten share one lane of 16, and a hung call keeps its place."""
+
     async def run() -> None:
-        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 0})
-        allowed: list[float] = []
-        adapter._ask_cancel = AsyncMock(side_effect=lambda _key, _trade, timeout_s: allowed.append(timeout_s))
-        for number in range(1, 7):
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 1})
+        adapter._call_api = types.MethodType(OrderAdapter._call_api, adapter)
+        answer, asked, placed = threading.Event(), [], []
+
+        def cancel(trade: dict[str, str]) -> None:
+            asked.append(trade["seq_no"])
+            if trade["seq_no"] != "R99":
+                answer.wait(30)
+
+        adapter.client.cancel_order = cancel
+        adapter.client.place_order = lambda **kwargs: placed.append(kwargs["qty"]) or {"seq_no": "S"}
+        for number in range(1, hung + 1):
             _rest(adapter, number, Side.BUY, 1)
-        assert await adapter.cancel_all_for_symbols([SYMBOL], timeout_s=0.3) == 6
-        assert len(allowed) == 6 and len(set(allowed)) == 1 and max(allowed) <= 0.3
+        if hung == 1:
+            asyncio.get_running_loop().call_later(0.05, _rest, adapter, 99, Side.BUY, 1)
+        try:
+            assert await adapter.cancel_all_for_symbols([SYMBOL], timeout_s=0.5) == hung + (hung == 1)
+            assert await adapter.submit_intent(_cmd(IntentType.FORCE_FLAT, Side.SELL, 1, number=500).intent) is True
+        finally:
+            answer.set()
+        assert (placed, len(asked)) == ([1], 2 if hung == 1 else 8)
 
     asyncio.run(run())
 
@@ -651,5 +671,77 @@ def test_a_repeated_flatten_does_not_close_the_same_lots_twice(config) -> None:
         assert (await flattener.flatten_all()).submitted == 1
         assert (await flattener.flatten_all()).failed_symbols == [SYMBOL]
         assert adapter._call_api.await_count == 1
+
+    asyncio.run(run())
+
+
+def test_a_flatten_waits_for_the_fills_of_an_order_it_ended(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 0})
+        adapter._fills_due["A:5"] = (SYMBOL, Side.BUY, 1, time.monotonic())
+        assert adapter._fills_outstanding({"OTHER"}) is False
+        asyncio.get_running_loop().call_later(0.1, adapter._record_fill_ledger, "A:5", 1)
+        assert await adapter.cancel_all_for_symbols(None, timeout_s=20) == 0
+        assert adapter.filled_qty_for("A:5") == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outcome", ["accepted", "not sent"])
+def test_a_force_flat_that_timed_out_is_not_sent_again_while_it_may_exist(config, outcome: str) -> None:
+    """Its lots are held until the broker's late answer: the order then works as any other, or never existed."""
+
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 2})
+        adapter._call_api = types.MethodType(OrderAdapter._call_api, adapter)
+        adapter._api_timeout_s = 0.5
+        answer, sent = threading.Event(), []
+
+        def place(**kwargs: object) -> dict[str, str]:
+            sent.append(kwargs["qty"])
+            answer.wait(30)
+            if outcome == "not sent":
+                raise ValueError("session is not up")
+            return {"seq_no": "S"}
+
+        adapter.client.place_order = place
+        flattener = PositionFlattener(adapter.position_store, adapter)
+        try:
+            for _ in range(3):
+                assert (await flattener.flatten_all()).failed == 1
+            assert sent == [2]
+        finally:
+            answer.set()
+        async with asyncio.timeout(10):
+            while adapter._get_phantom_records().get(f"{FLATTENER_STRATEGY_ID}:{flattener._intent_counter - 2}"):
+                await asyncio.sleep(0.01)
+            while outcome == "accepted" and not adapter.live_orders:
+                await asyncio.sleep(0.01)
+        assert list(adapter.live_orders.values()) == ([{"seq_no": "S"}] if outcome == "accepted" else [])
+        assert adapter.close_room(SYMBOL, "A", Side.SELL) == (0 if outcome == "accepted" else 2)
+        assert (adapter.client.cancel_order.call_count, adapter._rejection_sink.qsize()) == (0, 0)
+
+    asyncio.run(run())
+
+
+def test_a_force_flat_nobody_answered_for_gives_no_slot_back_at_its_ttl(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 1})
+        flat = _cmd(IntentType.FORCE_FLAT, Side.SELL, 1).intent
+        with adapter._phantom_lock:
+            adapter._register_phantom(flat)
+        assert adapter.close_room(SYMBOL, "A", Side.SELL) == 0
+        assert await adapter._release_phantoms(adapter._due_phantoms(0), 0) == 1
+        assert (adapter.close_room(SYMBOL, "A", Side.SELL), adapter._rejection_sink.qsize()) == (1, 0)
+
+    asyncio.run(run())
+
+
+def test_a_broker_error_before_the_send_frees_the_slot(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 1})
+        adapter._broker_codec.encode_price_type.side_effect = RuntimeError("codec not ready")
+        await _send(adapter, _cmd(IntentType.NEW, Side.SELL, 1), "direct")
+        assert (adapter._rejection_sink.qsize(), list(adapter.live_orders), adapter._unsent_orders) == (1, [], {})
 
     asyncio.run(run())
