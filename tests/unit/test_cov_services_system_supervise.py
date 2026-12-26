@@ -8,6 +8,7 @@ state) are replaced unless the test is about them.
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 from unittest import mock
 
@@ -731,8 +732,7 @@ class TestHaltDrain:
     ):
         logs = module_log_sink(system_module)
         system = build(storm_guard=_Guard(state=StormGuardState.HALT))
-        system._halt_episode_start_mono = 1.0
-        system._halt_log_mono = 1.0
+        system._halt_episode_start_mono = system._halt_log_mono = time.monotonic() - 61.0
 
         await _ticks(system, monkeypatch)
 
