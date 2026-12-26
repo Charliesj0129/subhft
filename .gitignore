@@ -119,6 +119,7 @@ research/*
 !research/alphas/
 !research/archive/
 !research/backtest/
+!research/bar_study/
 !research/calibration/
 !research/candidate_loop/
 !research/combinatorial/

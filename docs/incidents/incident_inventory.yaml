@@ -58,10 +58,11 @@ incidents:
   evidence:
     sources:
     - kind: runbook
-      ref: docs/runbooks/ch-mv-pressure-tuning.md#appendix-a-incident-record-2026-03-03
+      ref: docs/runbooks/README.md#recorder-and-disk
     retained: partial
     note: >-
-      The runbook keeps the symptom, root causes and baseline numbers; the ClickHouse server state, memory limit
+      The full record (symptom, root causes, baseline numbers) is in git history, at
+      d139a1059:docs/runbooks/ch-mv-pressure-tuning.md; the runbook keeps the lesson only. The ClickHouse server state, memory limit
       and the compose file as deployed that night are not retained, so no input exists to replay.
   reconstruction:
     status: not_reconstructed
@@ -211,12 +212,13 @@ incidents:
   evidence:
     sources:
     - kind: runbook
-      ref: docs/runbooks/SymbolsYamlRegeneration.md
+      ref: docs/runbooks/README.md#contracts-and-symbols
     retained: partial
     note: 'Real ContractsRuntime.refresh_contracts_and_symbols and build_symbols/write_symbols_yaml on a pool-shard path.
       Minimised: 478 symbols reduced to 3 stock codes, partition to 2. Broker listing, _ensure_contracts and _load_config
       stubbed. The 2026-05-23 shard file is not in this tree. The cited _pool_shard_overwrite_guard does not exist at HEAD;
-      the guard that fixes it is in 2ec7f9eb4.'
+      the guard that fixes it is in 2ec7f9eb4. The full
+      record is in git history, at d139a1059:docs/runbooks/SymbolsYamlRegeneration.md.'
     inputs: minimised
   reconstruction:
     status: replay

@@ -48,7 +48,7 @@ groups:
   # mute taipei_off_hours, so a path that breaks while only muted alerts are firing is invisible until the next unmuted
   # alert; and this alert cannot be delivered over the path it watches. It is read on the Prometheus /alerts page, and
   # it reaches Telegram only once egress is back. A dead-man's switch outside the Docker network is the real fix and
-  # needs an owner decision: see docs/runbooks/TelegramAlertTriage.md#alert-delivery-failing.
+  # needs an owner decision: see docs/runbooks/README.md#alerting.
   - alert: AlertDeliveryFailing
     expr: sum by (integration) (increase(alertmanager_notifications_failed_total[10m])) > 0
     for: 10m
@@ -57,7 +57,7 @@ groups:
     annotations:
       summary: "Alertmanager is failing to deliver notifications ({{ $labels.integration }})"
       description: "Alertmanager gave up on a notification after retrying, repeatedly for 10m: firing alerts are NOT reaching the owner. Alertmanager, hft-bot and the Telegram call all run on the subhft_default Docker network, so lost container egress (2026-12-13: nftables flush ruleset removed Docker's NAT rules) fails every receiver at once while the host looks healthy. This alert cannot page through the path it watches: read it on the Prometheus /alerts page."
-      runbook_url: "docs/runbooks/TelegramAlertTriage.md#alert-delivery-failing"
+      runbook_url: "docs/runbooks/README.md#alerting"
 
   # Feed Health
   - alert: FeedGapCritical
@@ -68,7 +68,7 @@ groups:
     annotations:
         summary: "Market Data Gap Detected"
         description: "No feed events for >5s during uptime."
-        runbook_url: "docs/runbooks/FeedGapCritical.md"
+        runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - alert: FeedReconnectTimeoutDetected
     expr: increase(feed_reconnect_timeout_total[5m]) > 0
@@ -102,7 +102,7 @@ groups:
           universe size > HFT_MAX_SUBSCRIPTIONS preflight ceiling. Check
           recent config/symbols.yaml diffs and ensure HFT_MAX_SUBSCRIPTIONS
           >= len(symbols).
-        runbook_url: "docs/runbooks/SymbolConfigReloadFailed.md"
+        runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   - alert: FeedSubscriptionPermanentlyFailed
     expr: feed_subscription_permanent_failures_total > 0 and on() market_trading_hours_active == 1
@@ -120,7 +120,7 @@ groups:
           removes the code, so a firing alert means no roll has removed it:
           check hft_quote_pool_universe_source and
           UniverseRollNotValidating before regenerating anything by hand.
-        runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+        runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   # ── Subscription-universe roll health ───────────────────────────
   #
@@ -132,7 +132,7 @@ groups:
   # stamps hft_quote_pool_universe_last_valid_timestamp_seconds when it passes
   # (0 until the first pass). 12 h covers the one expected gap: on a delivery
   # day from 13:30 to midnight the rebuild still holds the settling month and
-  # is refused by design (docs/runbooks/SymbolsYamlRegeneration.md).
+  # is refused by design (docs/runbooks/README.md#contracts-and-symbols).
   - alert: UniverseRollNotValidating
     expr: time() - max(hft_quote_pool_universe_last_valid_timestamp_seconds) > 43200
     for: 10m
@@ -146,7 +146,7 @@ groups:
           contract settlement will not be followed. Read
           hft_quote_pool_universe_roll_total by result and the
           universe_roll_build_failed / universe_roll_refused log lines.
-        runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+        runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   - alert: UniverseOnCanonicalFallback
     expr: max(hft_quote_pool_universe_source{source="canonical"}) == 1 and on() market_trading_hours_active == 1
@@ -161,7 +161,7 @@ groups:
           roll clock repairs this inside the session once a rebuild validates;
           if this keeps firing, read universe_boot_on_canonical in the engine
           log (its `why` field) and hft_quote_pool_universe_roll_total.
-        runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+        runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   - alert: UniverseOnLastGoodFallback
     expr: max(hft_quote_pool_universe_source{source="last_good"}) == 1
@@ -176,7 +176,7 @@ groups:
           dates). That is safe until the next settlement; it clears once a
           rebuild validates and is adopted or matches. Read
           universe_boot_on_last_good (`reason`) in the engine log.
-        runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+        runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   # Feed timestamp skew. `feed_time_skew_ns` is clamped at HFT_TS_MAX_LAG_S
   # on the data path, so alert on the severity counter, which carries the raw
@@ -495,7 +495,7 @@ groups:
   # Contract freshness (rewritten 2026-07-31 against measured behaviour; the
   # 2026-07-29 originals were authored on a model that field data disproved and
   # were never deployed — see the "Contract freshness alerts" section of
-  # docs/runbooks/shioaji-contract-refresh-operations.md).
+  # docs/runbooks/README.md#contracts-and-symbols).
   #
   # `contract_cache_last_success_ts` is written by the *login-time* contract
   # load, not by the hourly poll: shioaji 1.5.x `fetch_contracts` needs sole
@@ -592,7 +592,7 @@ groups:
           clear on this facade: config/contracts.json and the symbol list are not being rewritten.
           Read the engine log for "contract_refresh_loop_iteration_failed" and
           "contract_refresh_integrity_failed", and the refresh status file's `error`.
-        runbook_url: docs/runbooks/shioaji-contract-refresh-operations.md
+        runbook_url: docs/runbooks/README.md#contracts-and-symbols
 
   # The real staleness condition, and the reason the poll was never needed: the
   # broker announces contract changes on APISUB/V1/SYS/CONTRACT, and
@@ -692,7 +692,7 @@ groups:
     annotations:
         summary: "Shioaji quote watchdog thread down"
         description: "quote_watchdog liveness gauge has been 0 for >1m."
-        runbook_url: "docs/runbooks/ShioajiWatchdogThreadDown.md"
+        runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   # The order session signs with a CA certificate; once it lapses every live order is rejected and nothing else in the
   # platform reads the date. shioaji_ca_days_to_expiry is NaN until a read succeeds (sim mode and quote-only facades
@@ -711,7 +711,7 @@ groups:
         Renew the certificate and replace the .pfx the engine activates before it lapses. The engine logs
         `ca_expiry_soon` below 30 days and `ca_expired` at zero; `ca_expiry_read_failed` means the gauge is
         frozen at an older reading.
-      runbook_url: "docs/runbooks/live-trading-activation-sop.md#stage-a-local-ca-activation"
+      runbook_url: "docs/runbooks/README.md#live-trading"
 
   - alert: ShioajiPendingQuoteStall
     expr: shioaji_quote_pending_age_seconds > 300 and on() market_trading_hours_active == 1
@@ -730,7 +730,7 @@ groups:
     annotations:
         summary: "A quote facade is logged out during trading hours"
         description: "At least one quote connection reports hft_quote_conn_logged_in=0 while the market is open. FeedState stays CONNECTED as long as any facade is up, so a partially logged-out pool silently loses whatever symbols that facade carried. Expressed as count-minus-sum so it adapts to the configured pool size instead of hardcoding 4."
-        runbook_url: "docs/runbooks/feed-reconnect.md"
+        runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - alert: QuotePoolFullyUnsubscribed
     expr: sum(hft_quote_conn_subscribed_count) == 0 and on() market_trading_hours_active == 1
@@ -740,7 +740,7 @@ groups:
     annotations:
         summary: "Quote pool holds zero subscriptions during trading hours"
         description: "Every quote connection reports subscribed_count=0 while the market is open — the engine is connected but receiving nothing. FeedState=CONNECTED does not catch this."
-        runbook_url: "docs/runbooks/feed-reconnect.md"
+        runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   # No trading-hours term, on purpose. market_trading_hours_active is written only by the market-data watchdog while
   # FeedState is CONNECTED (services/_md_reconnect.py _watchdog_loop `continue`s before _is_trading_hours() in any other
@@ -757,7 +757,7 @@ groups:
     annotations:
         summary: "No quote connection has been logged in for 15m"
         description: "hft_quote_conn_logged_in is 0 on every quote facade: the feed cannot log in to the broker, so no quotes arrive. Not gated on market_trading_hours_active, which freezes while the feed is down; the Alertmanager critical route mutes it outside TAIFEX sessions. Check container egress first (every container on subhft_default lost it on 2026-12-13), then the broker login errors in the engine log."
-        runbook_url: "docs/runbooks/feed-reconnect.md"
+        runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - alert: QuoteFacadeDataStalled
     expr: hft_quote_conn_last_data_age_s > 300 and on() market_trading_hours_active == 1
@@ -767,7 +767,7 @@ groups:
     annotations:
         summary: "A quote facade has delivered no data for >5m during trading hours"
         description: "Per-connection liveness. FeedGapCritical only sees rate(feed_events_total), which stays healthy while any facade still ticks, and hft_quote_conn_subscribed_count holds len(subscribed_codes) from the last successful subscribe, which simply persists across a logout — so it stays at 74 even for a dead facade. This gauge is the only signal that catches a facade which is logged in but silent. Measured 2026-07-22..26: healthy facades sit at p95 < 1s during trading hours, so 300s has no observed false-positive. It is only as good as its publisher — see QuotePoolMetricsPublisherStalled."
-        runbook_url: "docs/runbooks/feed-reconnect.md"
+        runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - alert: QuotePoolMetricsPublisherStalled
     expr: rate(hft_quote_pool_metrics_published_total[5m]) == 0 and on() market_trading_hours_active == 1
@@ -777,7 +777,7 @@ groups:
     annotations:
         summary: "Per-connection quote metrics are no longer being published"
         description: "QuoteConnectionPool.update_metrics() is the sole writer of hft_quote_conn_{logged_in,last_data_age_s,subscribed_count,state}. If it stops, those gauges freeze at their last value rather than going stale-absent, so a frozen last_data_age_s below 300 silently disables QuoteFacadeDataStalled — the detector fails exactly the way the 2026-07-25 facade did. This rule watches the detector itself."
-        runbook_url: "docs/runbooks/feed-reconnect.md"
+        runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - alert: ShioajiSessionRefreshThreadDown
     expr: max_over_time(shioaji_thread_alive{thread="session_refresh"}[5m]) < 1
@@ -787,7 +787,7 @@ groups:
     annotations:
         summary: "Shioaji session refresh thread is dead"
         description: "The preventive session-refresh thread exited. It owns re-login after a failed refresh, so once it is gone the facade cannot recover on its own. Deliberately NOT gated on market_trading_hours_active: the thread dying while the market is shut is exactly the case that stranded a facade for 24h on 2026-07-25, and it must be fixed before the next open."
-        runbook_url: "docs/runbooks/feed-reconnect.md"
+        runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   # The contract-refresh thread re-reads the SDK's contracts and rebuilds config/contracts.json each interval (and on
   # every wake after a stale cache). THESHOW 2026-12-13: it died on shioaji.AuthError out of a logged-out
@@ -805,7 +805,7 @@ groups:
     annotations:
         summary: "Shioaji contract refresh thread is dead"
         description: "The contract-refresh thread of conn_id {{ $labels.conn_id }} has been gone for more than 15m. Nothing re-reads the SDK's contracts or rewrites config/contracts.json for that facade until it restarts, so the contract cache ages toward ContractCacheStale and the next universe roll reads it stale. Read the engine log for 'contract_refresh_loop_iteration_failed' and 'Exception in thread shioaji-contract-refresh', and contract_refresh_total by result."
-        runbook_url: "docs/runbooks/shioaji-contract-refresh-operations.md"
+        runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   - alert: ShioajiLoginFailuresDetected
     expr: increase(shioaji_login_fail_total[10m]) > 0
@@ -824,7 +824,7 @@ groups:
     annotations:
         summary: "Shioaji crash precursor signature detected"
         description: "Detected known crash signature {{ $labels.signature }} in {{ $labels.context }} path in the last 10m."
-        runbook_url: "docs/runbooks/ShioajiCrashSignatureDetected.md"
+        runbook_url: "docs/runbooks/README.md#runtime"
 
   - alert: FeedSessionConflictDetected
     expr: increase(feed_session_conflict_total[10m]) > 0
@@ -862,7 +862,7 @@ groups:
     annotations:
         summary: "StormGuard HALT Triggered"
         description: "New orders are blocked. Entered for: {{ with query \"stormguard_halt_reason == 1\" }}{{ . | first | label \"reason\" }}{{ else }}unknown (stormguard_halt_reason not exported){{ end }}. `hft risk status` lists the latches holding it."
-        runbook_url: "docs/runbooks/StormGuardHalt.md"
+        runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
 
   - alert: StormGuardHaltStuck
     expr: stormguard_mode == 3
@@ -872,7 +872,7 @@ groups:
     annotations:
         summary: "StormGuard stuck in HALT for >5 minutes"
         description: "StormGuard has been in HALT state for over 5 minutes. Manual intervention may be required."
-        runbook_url: "docs/runbooks/StormGuardHalt.md"
+        runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
 
   # The durable stops (risk/kill_switch.py, risk/manual_latches.py). Each holds
   # HALT across restarts; StormGuardHalt says trading stopped, these say why.
@@ -886,7 +886,7 @@ groups:
     annotations:
         summary: "Operator kill switch is set"
         description: "HALT is held by the kill switch until `hft risk resume`. Resting orders are cancelled; positions close only once a reconciliation confirms them."
-        runbook_url: "docs/runbooks/halt-recovery.md"
+        runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
 
   - alert: KillSwitchFlattenBlocked
     expr: kill_switch_flatten_blocked == 1
@@ -896,7 +896,7 @@ groups:
     annotations:
         summary: "Kill switch is holding positions it will not close"
         description: "Either the kill switch was not set by an operator (the startup recovery gate, or an unreadable record; log `kill_switch_flatten_blocked` names the actor) or no reconciliation in the last 15 s confirmed the platform's positions against the broker, so no closing order is sent. Compare `hft risk status` with the broker; `hft ops flatten` closes them once they are right."
-        runbook_url: "docs/runbooks/halt-recovery.md"
+        runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
 
   - alert: ManualLatchActive
     expr: manual_latch_active == 1
@@ -906,7 +906,7 @@ groups:
     annotations:
         summary: "Durable latch {{ $labels.latch }} is set"
         description: "HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch once a person confirmed it with `hft risk rearm` and two reconciliations were clean. A restart releases neither."
-        runbook_url: "docs/runbooks/halt-recovery.md"
+        runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
 
   - alert: HighRejectRate
     expr: rate(order_reject_total[1m]) / (rate(order_actions_total[1m]) + 1) > 0.1
@@ -916,7 +916,7 @@ groups:
     annotations:
         summary: "High Order Reject Rate"
         description: "Reject rate > 10%."
-        runbook_url: "docs/runbooks/HighRejectRate.md"
+        runbook_url: "docs/runbooks/README.md"
 
   # Execution Health
   # A share, not a p99 over 30 s (2026-11-13). The old rule's p99 over a 30 s
@@ -1011,7 +1011,7 @@ groups:
     annotations:
         summary: "Recorder Write Failed"
         description: "ClickHouse ingestion failing."
-        runbook_url: "docs/runbooks/RecorderFailure.md"
+        runbook_url: "docs/runbooks/README.md#recorder-and-disk"
 
   - alert: RecorderInsertFailedRatioHigh
     expr: |
@@ -1125,7 +1125,7 @@ groups:
     annotations:
         summary: "Root filesystem < 10% free"
         description: "Host {{ $labels.instance }} root partition has less than 10% disk space available."
-        runbook_url: "docs/runbooks/HostDiskSpaceCritical.md"
+        runbook_url: "docs/runbooks/README.md#recorder-and-disk"
 
   - alert: HostDiskSpaceWarn
     expr: (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) < 0.20
@@ -1241,7 +1241,7 @@ groups:
     annotations:
         summary: "ClickHouse connection down"
         description: "ClickHouse heartbeat failed for >2m. Engine may be falling back to WAL-only writes."
-        runbook_url: "docs/runbooks/ClickHouseConnectionDown.md"
+        runbook_url: "docs/runbooks/README.md#recorder-and-disk"
 
   # WAL disk pressure — WAL directory size (DiskPressureMonitor is the only writer
   # of disk_pressure_level; WAL writers report free space separately below)
@@ -1253,7 +1253,7 @@ groups:
     annotations:
         summary: "WAL disk pressure critical"
         description: "WAL disk pressure at CRITICAL or HALT level. Data may be dropped."
-        runbook_url: "docs/runbooks/WALDiskPressureCritical.md"
+        runbook_url: "docs/runbooks/README.md#recorder-and-disk"
 
   # WAL free-space circuit breaker — distinct from the size-based level above.
   # Previously invisible: the WAL writers signalled free-space pressure by
@@ -1266,7 +1266,7 @@ groups:
     annotations:
         summary: "WAL writer free-space circuit breaker tripped"
         description: "A WAL writer tripped its free-space circuit breaker (HFT_WAL_DISK_MIN_MB). Check wal_disk_available_mb — this is free disk, not WAL directory size."
-        runbook_url: "docs/runbooks/WALDiskPressureCritical.md"
+        runbook_url: "docs/runbooks/README.md#recorder-and-disk"
 
   # Pipeline dual-fault (CH + WAL both failed)
   - alert: PipelineDataLoss
@@ -1459,7 +1459,7 @@ groups:
         severity: warning
     annotations:
         summary: Orphaned fills detected
-        runbook_url: docs/runbooks/OrphanedFillDetected.md
+        runbook_url: docs/runbooks/README.md#halt-and-re-arm
   # Both SLO alerts read series recorded by slo_recording_rules.yaml (next to this file). That file records 0 for
   # "no feed event in 5 minutes" and for "no order action or reject in the window" (5 or 30 minutes), which is the
   # normal state outside a session and for an idle strategy, so each alert is gated on there being something to
@@ -1633,7 +1633,7 @@ groups:
         on it sees no quotes. Read `front_month_mismatch` in the engine log
         (`expected`), then hft_quote_pool_universe_roll_total by result and
         `universe_roll_refused` for why the roll did not follow.
-      runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+      runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   - alert: StrategyOffFrontMonth
     expr: front_month_strategy_on_front == 0 and on() market_trading_hours_active == 1
@@ -1649,7 +1649,7 @@ groups:
         (`off_front`) in the engine log; the binding is moved by the 60 s
         family clock (`shioaji_family_populator`), so a persisting mismatch
         means that clock did not run or read a stale contract table.
-      runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+      runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   - alert: FrontMonthWatchStalled
     expr: time() - front_month_check_timestamp_seconds > 600 and on() market_trading_hours_active == 1
@@ -1662,7 +1662,7 @@ groups:
         front_month_check_timestamp_seconds stopped advancing, so
         FrontMonthNotSubscribed and StrategyOffFrontMonth are reading frozen
         values. Look for `front_month_watch_failed` in the engine log.
-      runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+      runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   # ── Strategy health, not strategy opinion (2026-09-10) ───────────
   # This block replaces StrategyProducesNoIntentsDuringSession, which alerted
@@ -1904,7 +1904,7 @@ groups:
       description: >-
         The durable record for this quarantine has not been confirmed, so a
         restart would silently re-arm the strategy. Do NOT restart the engine
-        until this clears. See docs/runbooks/strategy-quarantine.md.
+        until this clears. See docs/runbooks/README.md#halt-and-re-arm.
 
   - alert: StrategyQuarantinePersistFailing
     expr: increase(strategy_quarantine_persist_failed_total[10m]) > 0

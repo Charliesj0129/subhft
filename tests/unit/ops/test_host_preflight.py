@@ -550,13 +550,6 @@ def test_script_is_stdlib_only_so_it_can_be_streamed_to_the_host(mod):
 # --- wiring: make target, deploy runbook, incident record --------------------------------------
 
 
-def _section(text, heading):
-    """Body of the "## " section whose heading line starts with `heading`, up to the next "## " heading."""
-    start = text.index(heading)
-    nxt = re.search(r"^## ", text[start + len(heading) :], re.MULTILINE)
-    return text[start : start + len(heading) + nxt.start()] if nxt else text[start:]
-
-
 def test_make_target_streams_the_script_to_the_host_over_a_literal_ssh_alias():
     makefile = MAKEFILE.read_text()
     recipe = re.search(r"^host-preflight:[^\n]*\n((?:\t[^\n]*\n?)+)", makefile, re.MULTILINE)
@@ -567,18 +560,14 @@ def test_make_target_streams_the_script_to_the_host_over_a_literal_ssh_alias():
     assert " host-preflight " in phony + " "
 
 
-def test_deploy_runbook_requires_the_preflight_before_and_after_the_restart():
+def test_deploy_lessons_require_the_preflight_before_and_after_the_restart():
     text = RUNBOOK.read_text()
+    lesson = text[text.index("**D6a") : text.index("**D7")]
 
-    checklist = _section(text, "## Pre-deploy checklist")
-    class_a = _section(text, "## Procedure — Class A")
-    baseline = _section(text, "### D9 —")
-    assert "make host-preflight" in checklist
-    assert "make host-preflight" in baseline
-    stop = class_a.index("docker compose stop hft-engine")
-    start = class_a.index("docker compose start hft-engine")
-    assert class_a.index("make host-preflight") < stop, "no preflight before the engine stop"
-    assert class_a.rindex("make host-preflight") > start, "no preflight after the engine start"
+    stop = lesson.index("docker compose stop hft-engine")
+    start = lesson.index("docker compose start hft-engine")
+    assert lesson.index("make host-preflight") < stop, "no preflight before the engine stop"
+    assert lesson.rindex("make host-preflight") > start, "no preflight after the engine start"
 
 
 def test_incident_is_recorded_in_the_incident_index():

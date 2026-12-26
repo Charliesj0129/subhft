@@ -59,7 +59,7 @@ tests:
               description: >-
                 New orders are blocked. Entered for: KILL_SWITCH_FILE. `hft risk status` lists
                 the latches holding it.
-              runbook_url: "docs/runbooks/StormGuardHalt.md"
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
       - eval_time: 4m
         alertname: StormGuardHalt
         exp_alerts: []
@@ -81,7 +81,7 @@ tests:
               description: >-
                 New orders are blocked. Entered for: unknown (stormguard_halt_reason not
                 exported). `hft risk status` lists the latches holding it.
-              runbook_url: "docs/runbooks/StormGuardHalt.md"
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
 
   - interval: 1m
     name: StormGuardHalt stays quiet below HALT (NORMAL, WARM, STORM)
@@ -119,7 +119,7 @@ tests:
               description: >-
                 StormGuard has been in HALT state for over 5 minutes. Manual intervention may be
                 required.
-              runbook_url: "docs/runbooks/StormGuardHalt.md"
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
       - eval_time: 6m
         alertname: StormGuardHaltStuck
         exp_alerts:
@@ -131,7 +131,7 @@ tests:
               description: >-
                 StormGuard has been in HALT state for over 5 minutes. Manual intervention may be
                 required.
-              runbook_url: "docs/runbooks/StormGuardHalt.md"
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
 
   - interval: 1m
     name: StormGuardHaltStuck stays quiet when HALT clears before 5 m
@@ -166,7 +166,7 @@ tests:
               description: >-
                 HALT is held by the kill switch until `hft risk resume`. Resting orders are
                 cancelled; positions close only once a reconciliation confirms them.
-              runbook_url: "docs/runbooks/halt-recovery.md"
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
       - eval_time: 4m
         alertname: KillSwitchActive
         exp_alerts: []
@@ -204,7 +204,7 @@ tests:
                 reconciliation in the last 15 s confirmed the platform's positions against the
                 broker, so no closing order is sent. Compare `hft risk status` with the broker;
                 `hft ops flatten` closes them once they are right.
-              runbook_url: "docs/runbooks/halt-recovery.md"
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
       - eval_time: 4m
         alertname: KillSwitchFlattenBlocked
         exp_alerts: []
@@ -243,7 +243,7 @@ tests:
                 HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch
                 once a person confirmed it with `hft risk rearm` and two reconciliations were clean.
                 A restart releases neither.
-              runbook_url: "docs/runbooks/halt-recovery.md"
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
       - eval_time: 3m
         alertname: ManualLatchActive
         exp_alerts:
@@ -256,7 +256,7 @@ tests:
                 HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch
                 once a person confirmed it with `hft risk rearm` and two reconciliations were clean.
                 A restart releases neither.
-              runbook_url: "docs/runbooks/halt-recovery.md"
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
           - exp_labels:
               severity: critical
               latch: reconciliation_mismatch
@@ -266,7 +266,7 @@ tests:
                 HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch
                 once a person confirmed it with `hft risk rearm` and two reconciliations were clean.
                 A restart releases neither.
-              runbook_url: "docs/runbooks/halt-recovery.md"
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
 
   - interval: 1m
     name: ManualLatchActive stays quiet when every latch is released
@@ -549,7 +549,7 @@ tests:
               description: >-
                 The durable record for this quarantine has not been confirmed, so a restart
                 would silently re-arm the strategy. Do NOT restart the engine until this clears.
-                See docs/runbooks/strategy-quarantine.md.
+                See docs/runbooks/README.md#halt-and-re-arm.
       - eval_time: 3m
         alertname: StrategyQuarantineUndurable
         exp_alerts:
@@ -561,7 +561,7 @@ tests:
               description: >-
                 The durable record for this quarantine has not been confirmed, so a restart
                 would silently re-arm the strategy. Do NOT restart the engine until this clears.
-                See docs/runbooks/strategy-quarantine.md.
+                See docs/runbooks/README.md#halt-and-re-arm.
 
   - interval: 1m
     name: StrategyQuarantineUndurable stays quiet for a durable quarantine and when the write is confirmed before 30 s

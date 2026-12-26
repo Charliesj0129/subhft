@@ -1821,7 +1821,7 @@ class ContractsRuntime:
         spread by +-10%: 5, 10, 20, 40, then every 60 minutes until a pass succeeds. A pass only reads the
         SDK's in-memory contracts, serialised through the process-wide login slot (acquire_login_slot, 2 s
         stagger): it never logs in and never calls fetch_contracts, so retrying cannot add to the broker's
-        login or contract-fetch load (docs/runbooks/shioaji-contract-refresh-operations.md).
+        login or contract-fetch load (docs/runbooks/README.md#contracts-and-symbols).
         """
         interval_s = client_float(self._client, "_contract_refresh_s", 86400.0)
         if consecutive_failures <= 0:

@@ -28,7 +28,7 @@ tests:
               severity: "warning"
             exp_annotations:
               description: "Reject rate > 10%."
-              runbook_url: "docs/runbooks/HighRejectRate.md"
+              runbook_url: "docs/runbooks/README.md"
               summary: "High Order Reject Rate"
 
   - interval: 30s

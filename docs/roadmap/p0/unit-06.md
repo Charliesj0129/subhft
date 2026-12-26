@@ -72,7 +72,7 @@ A broker/platform position difference no longer lets boot recovery load the brok
 HALT holds, only cancels are sent, both books are written to the `reconciliation_mismatch` latch, and
 a person confirms before that latch can end; loading the broker's quantities needs a separate approval
 (`--adopt-broker`). See `tests/unit/test_position_conflict.py` and the
-[HALT recovery runbook](../../runbooks/halt-recovery.md).
+[operations lessons](../../runbooks/README.md#halt-and-re-arm).
 
 可證明差異自動修復成功率 stays open: only a late fill and a settled contract are resolved without a
 person. No repair from the broker's deal list exists.

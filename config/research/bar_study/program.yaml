@@ -1,0 +1,77 @@
+# Research boundary of `python -m research bars`: who misprices what, what was already refuted, what is open.
+# `bars study` takes only an open mechanism. `bars status` exits 0 when enough strategies passed held-out days, or
+# when every open mechanism has been tried with enough distinct strategies and nothing that passed is unread.
+# To explore something new, add an open mechanism first: who is on the other side, and why the price is wrong.
+# Sharpe ratios are after costs, as reported by the sessions of 2026-12-24 (discovery / 2023 and later). The
+# single variants stay on the owner's computer: ~/hft_research_runs/kbar_418_variants_20261224 and its neighbours.
+
+mechanisms:
+  - id: post_settlement_reversal
+    state: open
+    idea: Settlement hedges push the index in the last half hour before 13:30 and the push reverses once they are gone.
+  - id: midday_premium_other_days
+    state: open
+    idea: Option buyers overpay around midday on days that are not an expiry; sell, and buy back before the close.
+  - id: parity_gap_intraday
+    state: open
+    idea: The forward implied by calls and puts leaves the future within the day because one side is slow to requote.
+  - id: round_strike_demand
+    state: open
+    idea: Small buyers crowd into round strikes, so these are dear against the strikes next to them.
+
+  - id: zero_dte_premium
+    state: closed
+    evidence: >-
+      Short strangle at 11:30 to settlement. Only when dear against the morning's realised move 1.68 / 1.38, always
+      1.13 / 1.06, both with a settlement price estimated from the future. Put the settlement implied by the closing
+      option quotes into the same old script and "always" falls from 1.13 to 0.54 on discovery; this judge gives 0.19,
+      and the rest of that gap is not explained. "Only when dear" was not replayed exactly.
+      Its held-out days were read, so only forward days after 2026-12-24 can decide.
+  - id: settlement_eve_long
+    state: closed
+    evidence: Long the night before settlement 1.11 / 0.74, 12 trades a year. Held-out days were read.
+  - id: strength_continuation
+    state: closed
+    evidence: Long after a strong 4 to 20 days 0.98 / 1.21, but walk-forward 0.48 and overfitting probability 56%.
+  - id: night_continuation
+    state: closed
+    evidence: Day buying imbalance, then long at night 1.38 (2017-21), -0.55 (2022-23), 1.50 (2024-26, all from 2026).
+  - id: overnight_drift
+    state: closed
+    evidence: Trend-filtered overnight long 1.06 / 0.85. Always long at night 0.47 (2017-21) / 0.81 (2024-26).
+  - id: intraday_momentum
+    state: closed
+    evidence: Return since the open or the last close, held to the close; noise bands; gaps. Evening momentum 1.63 / 0.05.
+  - id: night_reversal
+    state: closed
+    evidence: Late night against early morning move, traded in the day 2.02 / 0.34.
+  - id: retail_flow
+    state: closed
+    evidence: Fading MXF flow and the night move 0.86 (2017-21), -0.87 (2022-23), -0.22 (2024-26).
+  - id: flow_toxicity
+    state: closed
+    evidence: VPIN from bars, follow when high 0.39 day / -1.01 night, fade when low -1.37 / -1.67. A proxy, not real flow.
+  - id: option_signals_for_futures
+    state: closed
+    evidence: Implied volatility, skew, term structure, put-call and open interest, 444 single signals, best 0.82.
+  - id: multi_factor_blend
+    state: closed
+    evidence: Ridge on 17 to 19 features at most 0.62. Three blends of weak signals 1.62 to 1.73 / 0.01 to 0.66.
+  - id: weekly_variance_premium
+    state: closed
+    evidence: Short straddles and strangles 1 to 20 days out, hedged daily. Best 0.81 (2017-21), -0.43 (2024-26).
+  - id: option_relative_value
+    state: closed
+    evidence: Monthly against weekly, skew, butterflies, long options, 900 variants, best 0.88.
+  - id: calendar_spread
+    state: closed
+    evidence: Intraday reversion of the near against the next month loses even without slippage.
+  - id: expiry_pinning
+    state: closed
+    evidence: Moving towards the strike with the most volume on expiry day -0.57.
+  - id: passive_dip_buying
+    state: closed
+    evidence: Resting orders into sharp moves, filled only when traded through, 1656 variants, best 0.42.
+  - id: long_holiday_premium
+    state: closed
+    evidence: Long across long holidays 0.11.

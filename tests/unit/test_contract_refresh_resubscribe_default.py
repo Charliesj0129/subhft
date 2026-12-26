@@ -9,7 +9,7 @@ manually on rollover day.
 
 The default is now ``"diff"`` — resubscribe only when the refresh diff has
 added_codes or removed_codes. See
-``docs/runbooks/shioaji-contract-refresh-operations.md`` for the Mode-2
+``docs/runbooks/README.md#contracts-and-symbols`` for the Mode-2
 fallback to ``"none"`` when broker returns a bad contract list.
 """
 

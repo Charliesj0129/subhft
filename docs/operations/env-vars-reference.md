@@ -39,7 +39,7 @@ Base YAML (config/base/main.yaml)
 | `HFT_BROKER` | `shioaji` | Broker 後端選擇：`shioaji` / `fubon` |
 | `HFT_SDK_STDOUT` | `devnull` | `python -m hft_platform.main` 與 `hft run`（含 `python -m hft_platform run`，即 Dockerfile CMD）啟動時把 fd 1 指向 `/dev/null`（`hft run --mode replay` 不經此路徑）。Shioaji 原生核心會把 session 事件（內含登入身分證字號）直接印到 stdout，繞過 structlog 的遮蔽；engine 自己的 log 走 stderr。`inherit` = 保留 stdout（只在本機除錯用）；其他值一律當 `devnull` |
 | `SYMBOLS_CONFIG` | `config/symbols.yaml` | 交易標的設定檔路徑 |
-| `HFT_UNIVERSE_LAST_GOOD_PATH` | `data/universe_last_good.yaml` | 最後一次驗證通過的 universe 快照（含各代碼交割日）；開機 roll 失敗時以它開機而非 `config/symbols.yaml`。指向 canonical 檔時改寫為 `<stem>.last_good.yaml`（見 `docs/runbooks/SymbolsYamlRegeneration.md`） |
+| `HFT_UNIVERSE_LAST_GOOD_PATH` | `data/universe_last_good.yaml` | 最後一次驗證通過的 universe 快照（含各代碼交割日）；開機 roll 失敗時以它開機而非 `config/symbols.yaml`。指向 canonical 檔時改寫為 `<stem>.last_good.yaml`（見 `docs/runbooks/README.md#contracts-and-symbols`） |
 
 ---
 
@@ -71,7 +71,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 若實測顯示大量舊循環累積，可用既有 `HFT_GC_GEN2_INTERVAL_TICKS=60` 縮短回收間隔；
 這會從每小時約 1 次完整停頓增加至約 60 次，不能保證降低由存活圖形主導的停頓。
 
-**Runbook 參考**: [quick-reference](../runbooks/quick-reference.md)
+**Runbook 參考**: [runbooks](../runbooks/README.md)
 
 ---
 
@@ -92,7 +92,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_FEED_SESSION_STALE_TAKEOVER_TTL_S` | `0` | >0 時，TTL 低於此值的 stale lease 可被清除並接管 | 0 = 停用（安全預設） |
 | `HFT_IMAGE` | `hft-platform:latest` | docker-compose 使用的 hft-engine image tag（`docker-compose.yml:13`） | 部署特定版本時設為 image:tag；rollback 時 `unset` 回 latest |
 
-**Runbook 參考**: [quick-reference](../runbooks/quick-reference.md)
+**Runbook 參考**: [runbooks](../runbooks/README.md)
 
 ---
 
@@ -110,7 +110,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 
 **告警**: `queue_depth[raw]` 持續 >90% 容量 → 消費者落後，考慮增大或優化消費者。
 
-**Runbook 參考**: [quick-reference](../runbooks/quick-reference.md)
+**Runbook 參考**: [runbooks](../runbooks/README.md)
 
 ---
 
@@ -145,7 +145,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_CH_MAX_CONCURRENT_INSERTS` | `6` | 同時進行 insert 的上限 | CH 不穩時先降至 1-2 |
 | `HFT_CH_INSERT_CHUNK_ROWS` | `0` | >0 時啟用 chunked insert（每批 row 數） | 大批次回補時可設 256/512 |
 
-**Runbook 參考**: [ch-mv-pressure-tuning](../runbooks/ch-mv-pressure-tuning.md)
+**Runbook 參考**: [recorder-and-disk](../runbooks/README.md#recorder-and-disk)
 
 ### 6.4 WAL Loader 運作
 
@@ -173,7 +173,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_CORRUPT_RETENTION_DAYS` | `30` | 損壞檔案保留天數 | — |
 | `HFT_TS_MAX_FUTURE_S` | `5` | 時間戳未來偏移容許（秒）；超過則拒絕 | — |
 
-**Runbook 參考**: [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md)
+**Runbook 參考**: [recorder-and-disk](../runbooks/README.md#recorder-and-disk)
 
 ### 6.6 WAL 磁碟壓力保護
 
@@ -191,7 +191,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 > （`recorder/disk_monitor.py`）使用，是唯一會真的**丟行情資料**的那組。調錯那組
 > 不會有任何效果，而且問題會照舊發生。
 
-**Runbook 參考**: [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md)
+**Runbook 參考**: [recorder-and-disk](../runbooks/README.md#recorder-and-disk)
 
 ### 6.7 ClickHouse system log 容量取樣
 
@@ -199,7 +199,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 |---|---|---|---|
 | `HFT_CH_PARTS_SAMPLE_INTERVAL_S` | `300` | 兩次 `system.parts` 取樣的最短間隔（秒）。取樣由 ClickHouse heartbeat 執行緒（`clickhouse-heartbeat`）在 `SELECT 1` 成功後執行，把 `system.trace_log` / `text_log` / `part_log` / `query_log` 的 active parts 磁碟位元組寫入 `clickhouse_table_parts_bytes{database,table}`（沒有 row 的表記 0），供 `ClickHouseSystemLogSizeCritical` 使用。取樣失敗只記一筆 warning 並保留上次的值，不影響連線健康判斷、不觸發重連 | `0` = 每次 heartbeat 都取樣；調大可減少 `system.parts` 查詢（查詢期間持有 heartbeat 鎖，會與 insert 互斥） |
 
-**Runbook 參考**: [disk-crisis-sop](../runbooks/disk-crisis-sop.md)
+**Runbook 參考**: [recorder-and-disk](../runbooks/README.md#recorder-and-disk)
 
 ---
 
@@ -214,10 +214,10 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_QUOTE_VERSION_STRICT` | `0` | 禁止 watchdog 自動降版（同 Section 2） | — |
 | `HFT_API_MAX_INFLIGHT` | `16` | 下單 API 同時 in-flight 上限 | API 延遲升高時下調 |
 | `HFT_API_QUEUE_MAX` | `1024` | 下單 API 佇列上限 | 佇列爆滿時排查風控/下單耗時 |
-| `HFT_CONTRACT_REFRESH_S` | `86400` | 合約定期刷新的週期（秒）：每個 facade 每隔這麼久重新讀取一次合約；失敗的 pass 改走 5、10、20、40 分鐘的退避重試，不必等滿一個週期。`hft ops contracts-status` 也以它作為合約狀態檔的過期門檻（未設時用 `--stale-after-s`） | 一般不需調整；見 [shioaji-contract-refresh-operations](../runbooks/shioaji-contract-refresh-operations.md) |
+| `HFT_CONTRACT_REFRESH_S` | `86400` | 合約定期刷新的週期（秒）：每個 facade 每隔這麼久重新讀取一次合約；失敗的 pass 改走 5、10、20、40 分鐘的退避重試，不必等滿一個週期。`hft ops contracts-status` 也以它作為合約狀態檔的過期門檻（未設時用 `--stale-after-s`） | 一般不需調整；見 [contracts-and-symbols](../runbooks/README.md#contracts-and-symbols) |
 | `HFT_CONTRACT_REFRESH_RESUBSCRIBE_POLICY` | `diff` | contract refresh 後重訂閱策略：`none`/`diff`/`all` | 預設 `diff` 確保 rollover 日自動轉訂新月合約；遇 broker 回傳異常合約清單（runbook Mode 2）時臨時改 `none` |
 | `HFT_QUOTE_CONNECTIONS` | `1` | Quote 連線池的 facade 數量；符號宇宙依此切分成各自的 shard | 生產（THESHOW）為 `4`。每個 facade 有自己的 session-refresh 執行緒與 watchdog，所以此值同時決定下列 §7.1 各旋鈕要序列化幾個登入 |
-| `HFT_FACADE_RECONNECT_PRE_OPEN_LEAD_S` | `900` | facade 重連的開盤前提前量（秒）。已登出的 facade 在「盤中，或 `lead` 秒後即開盤」時才允許復原（`QuoteConnectionPool.reconnect_allowed`）；預設值對應 08:45 開盤前的 08:30 | 行事曆無法回答時一律放行（fail-open）。換月日的合約換月（universe roll）也在這個窗口前後被採用，見 [SymbolsYamlRegeneration](../runbooks/SymbolsYamlRegeneration.md) |
+| `HFT_FACADE_RECONNECT_PRE_OPEN_LEAD_S` | `900` | facade 重連的開盤前提前量（秒）。已登出的 facade 在「盤中，或 `lead` 秒後即開盤」時才允許復原（`QuoteConnectionPool.reconnect_allowed`）；預設值對應 08:45 開盤前的 08:30 | 行事曆無法回答時一律放行（fail-open）。換月日的合約換月（universe roll）也在這個窗口前後被採用，見 [SymbolsYamlRegeneration](../runbooks/README.md#contracts-and-symbols) |
 | `HFT_SYMBOLS_RUNTIME_SNAPSHOT` | `data/live_with_options.yaml` | 連線池 universe roll 寫出的執行期快照路徑（輸出檔）。從不寫入 `config/symbols.yaml`；若與輸入檔相同，會改用預設路徑或 `<輸入檔名>.runtime.yaml` 旁檔，兩者都撞名才拋 `RuntimeError` | 只有要把快照放到別處時才設；不要指向 `SYMBOLS_CONFIG` 所指的輸入檔 |
 
 ### 7.1 Session Refresh / 重新登入（Shioaji）
@@ -233,9 +233,9 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_SESSION_RELOGIN_POLL_S` | `60` | facade 處於登出狀態時，重新登入的輪詢間隔（秒） | 檢查間隔本身是寫死的 3600 s；此旋鈕存在的理由，是讓已登出的 facade 不必等滿一小時才嘗試第一次復原 |
 | `HFT_SESSION_RELOGIN_BACKOFF_S` | `60` | 重新登入失敗後的起始退避（秒），每次失敗加倍，上限為 3600 s 的檢查間隔 | 每次嘗試都會經過同一個登入槽，因此縮短此值不會造成登入風暴 |
 
-**Runbook 參考**: [feed-reconnect](../runbooks/feed-reconnect.md)
+**Runbook 參考**: [feed-and-broker-sessions](../runbooks/README.md#feed-and-broker-sessions)
 
-**Runbook 參考**: [feed-reconnect](../runbooks/feed-reconnect.md), [quick-reference](../runbooks/quick-reference.md), [shioaji-contract-refresh-operations](../runbooks/shioaji-contract-refresh-operations.md)
+**Runbook 參考**: [feed-and-broker-sessions](../runbooks/README.md#feed-and-broker-sessions), [runbooks](../runbooks/README.md), [contracts-and-symbols](../runbooks/README.md#contracts-and-symbols)
 
 ---
 
@@ -265,7 +265,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_ORDER_SIMULATION` | — | `1` = 模擬模式（舊版相容） | 優先使用 `HFT_ORDER_MODE` |
 | `HFT_ORDER_NO_CA` | `0` | `1` = 停用 CA 認證（sim 環境） | — |
 
-**Runbook 參考**: [feature-plane-operations](../runbooks/feature-plane-operations.md), [feature-plane-shadow-canary-runbook](../runbooks/feature-plane-shadow-canary-runbook.md), [gateway-ha-failover](../runbooks/gateway-ha-failover.md)
+**Runbook 參考**: [runtime](../runbooks/README.md#runtime)
 
 Shadow deployment note:
 - 單節點 old-computer shadow 部署建議 `HFT_GATEWAY_ENABLED=0`。
@@ -297,13 +297,13 @@ Shadow deployment note:
 | `HFT_PLATFORM_AUTO_RECOVERY_ENABLED` | `1` | `1` = feed 相關 reduce-only 觸發清除後自動恢復 | 保守環境可設 `0` 維持純手動 |
 | `HFT_PLATFORM_AUTO_RECOVERY_COOLDOWN_S` | `60` | 所有觸發條件清除後等待秒數，確認穩定才恢復 | 過短可能造成 flapping |
 | `HFT_RECORDER_DATA_LOSS_BOOT_GRACE_S` | `60` | 開機後此秒數內暫不 latch `recorder_data_loss`（2026-06-18 boot-latch 事故：開機瞬態 DATA_LOSS 誤觸永久 reduce-only/HALT） | `0` = 停用（回到立即 latch）；真實 data loss 超過窗口仍會 latch |
-| `HFT_MANUAL_LATCH_DIR` | `.state/manual_latches` | 需人工解除的 latch（`daily_loss`、`reconciliation_mismatch`）各存成一個 JSON 檔，另有 `audit.jsonl`；見 `docs/runbooks/halt-recovery.md` | 必須指向重啟後仍保留的路徑，否則 latch 會隨容器消失 |
+| `HFT_MANUAL_LATCH_DIR` | `.state/manual_latches` | 需人工解除的 latch（`daily_loss`、`reconciliation_mismatch`）各存成一個 JSON 檔，另有 `audit.jsonl`；見 `docs/runbooks/README.md#halt-and-re-arm` | 必須指向重啟後仍保留的路徑，否則 latch 會隨容器消失 |
 | `HFT_HALT_CAUSE_DIR` | `.state/halt_causes` | 每個未解除的 HALT 原因各存成一個 JSON 檔，另有 `audit.jsonl`；重啟後全部恢復（`risk/halt_causes.py`） | 必須指向重啟後仍保留的路徑，否則 HALT 原因會隨容器消失 |
 | `HFT_STORMGUARD_HALT_COOLDOWN_S` | `60` | HALT 原因最後一次觸發後，開始計算健康檢查前（以及 HALT 降級前）的冷卻秒數 | 過短可能造成 flapping |
-| `HFT_HALT_AUTO_RELEASE_HEALTHY_TICKS` | `10` | 可自動解除的 HALT 原因在冷卻後需連續幾次健康檢查（約每秒一次）；非正整數用預設值 | 見 `docs/runbooks/halt-recovery.md` |
-| `HFT_AUTO_RECOVERY_ENABLED` | `1` | 未設定或 `1` = 啟用 HALT/order outcome 的自動恢復協調器（`execution/auto_recovery.py`，`HFT_ORDER_MODE=disabled` 時不啟動）；`0`/`false`/`no`/`off` = 回到舊的人工 latch | 見 `docs/runbooks/halt-recovery.md` |
+| `HFT_HALT_AUTO_RELEASE_HEALTHY_TICKS` | `10` | 可自動解除的 HALT 原因在冷卻後需連續幾次健康檢查（約每秒一次）；非正整數用預設值 | 見 `docs/runbooks/README.md#halt-and-re-arm` |
+| `HFT_AUTO_RECOVERY_ENABLED` | `1` | 未設定或 `1` = 啟用 HALT/order outcome 的自動恢復協調器（`execution/auto_recovery.py`，`HFT_ORDER_MODE=disabled` 時不啟動）；`0`/`false`/`no`/`off` = 回到舊的人工 latch | 見 `docs/runbooks/README.md#halt-and-re-arm` |
 | `HFT_AUTO_RECOVERY_QUIESCENCE_MS` | `2000` | 自動恢復前要求的靜默窗口（ms），最小 `100`；格式錯或過小會記 `auto_recovery_config_invalid` 並用預設值 | 應高於實測 submit-ack P99（約 700 ms） |
-| `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS` | `60000` | 自動恢復重試的最大退避（ms），最小 `1000` | 見 `docs/runbooks/halt-recovery.md` |
+| `HFT_AUTO_RECOVERY_BACKOFF_MAX_MS` | `60000` | 自動恢復重試的最大退避（ms），最小 `1000` | 見 `docs/runbooks/README.md#halt-and-re-arm` |
 | `HFT_PLATFORM_REDUCE_ONLY_FEED_GAP_S` | `600` | Active-symbol-aware feed-gap 觸發 `feed_reconnect_unhealthy` 的秒數門檻；2026-04 由 120s 提升為 600s，配合 800 標的訂閱宇宙與 illiquid 期權容忍度 | 視訂閱集流動性調整；過低易在 night session 誤觸發 |
 | `HFT_PLATFORM_REDUCE_ONLY_FEED_GAP_ROOTS` | `TXF,MXF,TMF` | 只有這些商品根（各月份）的 latched 期貨會計入上面那個 feed gap。2026-10-30 EXFK6 在行情正常時靜默 600 s，觸發全平台 reduce-only；EXF 在 10/05–10/30 有 9 次單獨盤中靜默 ≥ 300 s，而 TXF/MXF/TMF 的長空窗都是同時發生（真斷線） | 逗號分隔、不分大小寫；空白或空字串 = 預設值（不會變成「全部」）。策略交易其他商品根時要把它加進來 |
 
@@ -355,7 +355,7 @@ Shadow deployment note:
 | `HFT_ALPHA_AUDIT_ENABLED` | `0` | `1` = 啟用 Alpha 審計模式：gate 與 promotion 稽核列寫入 ClickHouse `audit.*` | `0` = 不寫 |
 | `HFT_FRONT_MONTH_WATCH_S` | `60` | 近月一致性檢查間隔（秒）：行情是否訂到交易所規則的近月、各策略是否在近月；輸出 `front_month_*` gauge（`ops/front_month_watch.py`） | `0` = 停用（`FrontMonthWatchStalled` 會告警） |
 
-**Runbook 參考**: [quick-reference](../runbooks/quick-reference.md), [incident-diagnostics](../runbooks/incident-diagnostics.md)
+**Runbook 參考**: [runbooks](../runbooks/README.md), [runtime](../runbooks/README.md#runtime)
 
 ---
 
@@ -412,7 +412,7 @@ Shadow deployment note:
 
 | 變數 | 預設值 | 用途 | 調整建議 |
 |---|---|---|---|
-| `HFT_AUTO_RECOVERY_ENABLED` | `1` | 啟動時由復原協調器維持 HALT，待委託和部位核對完成才解除啟動限制 | `0`、`false`、`no` 或 `off` 改走人工解除流程，見[重啟復原](../runbooks/halt-recovery.md) |
+| `HFT_AUTO_RECOVERY_ENABLED` | `1` | 啟動時由復原協調器維持 HALT，待委託和部位核對完成才解除啟動限制 | `0`、`false`、`no` 或 `off` 改走人工解除流程，見[重啟復原](../runbooks/README.md#halt-and-re-arm) |
 | `HFT_AUTO_RECOVERY_QUIESCENCE_MS` | `2000` | 兩次一致且無未結委託的快照至少須相隔的毫秒數 | 下限 100 ms |
 | `HFT_AUTO_RECOVERY_POLL_MS` | `1000` | 復原期間查詢快照的間隔（毫秒） | 下限 10 ms，上限為快照靜止窗口 |
 | `HFT_AUTO_RECOVERY_MAX_WAIT_MS` | `30000` | 單次復原等待快照穩定的時限（毫秒） | 至少 1000 ms，且不得小於快照靜止窗口的兩倍 |
@@ -470,7 +470,7 @@ Shadow deployment note:
 | `CA_CERT_PATH` | — | CA 憑證檔路徑（如 `./certs/Sinopac.pfx`） |
 | `CA_PASSWORD` | — | CA 憑證密碼 |
 
-**Runbook 參考**: [live-trading-activation-sop](../runbooks/live-trading-activation-sop.md)
+**Runbook 參考**: [live-trading](../runbooks/README.md#live-trading)
 
 ---
 
@@ -483,7 +483,7 @@ Slice B 引入 Maker 策略 backtest 的殘餘部位 MtM、佇列校準、成本
 | `HFT_MAKER_MARK_METHOD` | `last_mid` | `MakerEngine` 對日終未 FIFO 殘餘部位的 mark 方法；Slice B `_compute_residual_mtm` 使用。允許值：`last_mid` / `worse_of_mid_last_trade` | 標準 equity-curve 慣例使用 `last_mid`；最後一筆 trade 與 mid 偏離大時改用 `worse_of_mid_last_trade` 取保守估計 |
 | `HFT_QUEUE_CALIBRATION_TABLE_PATH` | `research/backtest/q_hat_data/<HFT_SYMBOLS_PRIMARY>_q_hat.parquet` | `QueueDepletionFill` 用於 `queue_fraction` 查找的校準 `QHatTable` parquet 路徑；未設置時走 `0.5` 常數 fallback | 校準窗口變更（regime shift / 換約）或非預設標的 mix 跑 backtest 時覆寫 |
 
-**Runbook 參考**: [maker-realism-gate](../runbooks/maker-realism-gate.md)
+**Runbook 參考**: [research-gates](../runbooks/README.md#research-gates)
 
 ---
 
@@ -504,10 +504,10 @@ Slice B 引入 Maker 策略 backtest 的殘餘部位 MtM、佇列校準、成本
 
 | 症狀 | 優先檢查 | Runbook |
 |---|---|---|
-| Feed 停滯 | `HFT_QUOTE_NO_DATA_S`, `HFT_QUOTE_VERSION` | [feed-reconnect](../runbooks/feed-reconnect.md) |
-| Redis 衝突 | `HFT_FEED_SESSION_OWNER_TTL_S`, `HFT_RUNTIME_INSTANCE_ID` | [quick-reference](../runbooks/quick-reference.md) |
-| WAL 磁碟滿 | `HFT_ARCHIVE_RETENTION_DAYS`, `HFT_WAL_SIZE_CRITICAL_MB` | [recorder-wal-disk-pressure](../runbooks/recorder-wal-disk-pressure.md) |
-| CH INSERT 失敗 | `HFT_INSERT_MAX_RETRIES`, `HFT_INSERT_BASE_DELAY_S` | [ch-mv-pressure-tuning](../runbooks/ch-mv-pressure-tuning.md) |
-| Queue 爆滿 | `HFT_RAW_QUEUE_SIZE`, `HFT_RECORDER_QUEUE_SIZE` | [quick-reference](../runbooks/quick-reference.md) |
-| Supervisor 重啟風暴 | `HFT_TASK_RESTART_BACKOFF_MAX_S` | [quick-reference](../runbooks/quick-reference.md) |
-| Quote schema 不符 | `HFT_QUOTE_VERSION`, `HFT_QUOTE_VERSION_STRICT` | [quick-reference](../runbooks/quick-reference.md) |
+| Feed 停滯 | `HFT_QUOTE_NO_DATA_S`, `HFT_QUOTE_VERSION` | [feed-and-broker-sessions](../runbooks/README.md#feed-and-broker-sessions) |
+| Redis 衝突 | `HFT_FEED_SESSION_OWNER_TTL_S`, `HFT_RUNTIME_INSTANCE_ID` | [runbooks](../runbooks/README.md) |
+| WAL 磁碟滿 | `HFT_ARCHIVE_RETENTION_DAYS`, `HFT_WAL_SIZE_CRITICAL_MB` | [recorder-and-disk](../runbooks/README.md#recorder-and-disk) |
+| CH INSERT 失敗 | `HFT_INSERT_MAX_RETRIES`, `HFT_INSERT_BASE_DELAY_S` | [recorder-and-disk](../runbooks/README.md#recorder-and-disk) |
+| Queue 爆滿 | `HFT_RAW_QUEUE_SIZE`, `HFT_RECORDER_QUEUE_SIZE` | [runbooks](../runbooks/README.md) |
+| Supervisor 重啟風暴 | `HFT_TASK_RESTART_BACKOFF_MAX_S` | [runbooks](../runbooks/README.md) |
+| Quote schema 不符 | `HFT_QUOTE_VERSION`, `HFT_QUOTE_VERSION_STRICT` | [runbooks](../runbooks/README.md) |

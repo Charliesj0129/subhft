@@ -78,7 +78,19 @@ holds HALT. A restart restores all of them. Only the causes named in `risk/halt_
 without a person, after the cooldown and consecutive healthy checks; the generic cooldown alone no
 longer ends a HALT with an open cause. `tests/unit/test_halt_causes.py` covers restart, several
 causes, a new trigger during a release, damaged records and failed writes. Causes and policies are
-listed in the [HALT recovery runbook](../../runbooks/halt-recovery.md).
+listed below; what an operator does is in the [operations lessons](../../runbooks/README.md#halt-and-re-arm).
+
+### How each HALT cause ends
+
+| `ends=` in `hft risk latches` | Causes | Released when |
+|---|---|---|
+| `auto` | `order_queue_full`, `risk_queue_full`, `event_bus_overflow`, `raw_queue_drops`, `md_worker_crash`, `reconciliation_unavailable`, `component_crash` | `HFT_STORMGUARD_HALT_COOLDOWN_S` passed since the last trigger, then `HFT_HALT_AUTO_RELEASE_HEALTHY_TICKS` (default 10) consecutive supervisor ticks found the fault gone |
+| `day_roll` | `daily_loss` | the 05:00 roll, once the validator released its stop; `rearm` is refused |
+| `reconciled` | `fills_lost`, `fills_delayed` | a person confirmed and positions are reconciled |
+| `manual` | `recorder_data_loss`, `other_*` (crash loop, lost session lease, any reason not listed), any damaged record | a person confirmed |
+
+A confirmation counts only for triggers before it. A feed gap or latency alone raises STORM, not HALT.
+`store_unreadable` means the directory cannot be listed: repair it, then restart; it has no token.
 
 `.venv/bin/python scripts/roadmap/unit08_halt_crash_campaign.py --cases 10000 --seed 77 --directory /dev/shm`
 killed a writer with SIGKILL at random moments while a second thread synced, confirmed and released:

@@ -27,6 +27,7 @@ ALLOWED_ROOT_DIRS: set[str] = {
     "archive",
     "backtest",
     "calibration",  # research.calibration package (audit.py, cli.py, replay.py …)
+    "bar_study",
     "candidate_loop",  # research.candidate_loop package — governed candidate generation loop (tracked, tested)
     "combinatorial",
     "data",

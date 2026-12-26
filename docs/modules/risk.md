@@ -107,7 +107,7 @@ The durable latches end on evidence the engine checks: `daily_loss` at the
 next 05:00 roll, `reconciliation_mismatch` after two clean reconciliations.
 Only the kill switch needs a person. While it is set, `loss_exit` cancels
 resting orders and closes positions when a recent reconciliation confirmed
-them (`docs/runbooks/halt-recovery.md`).
+them (`docs/runbooks/README.md#halt-and-re-arm`).
 - Bus overflow cascade
 - Reconciliation critical mismatch
 

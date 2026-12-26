@@ -74,7 +74,7 @@ OPTIMIZE TABLE hft.orders FINAL;
 | Setting | Value | Rationale |
 |---|---|---|
 | Retention window | 7 days | Covers one full trading week for replay/debugging |
-| Cleanup method | Weekly cron (Sunday 02:00) | See `docs/operations/cron-setup-remote.md` |
+| Cleanup method | Weekly cron (Sunday 02:00) | See `docs/runbooks/README.md#recorder-and-disk` |
 | Local cleanup | `make wal-archive-cleanup` | Prompts for confirmation; configurable via `WAL_KEEP_DAYS` |
 | Estimated disk cost at 7 days | ~217 GB/year equivalent if never cleaned | Cron reduces to near-zero |
 
