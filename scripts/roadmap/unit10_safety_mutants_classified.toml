@@ -1,3 +1,11 @@
+[mutant."adapter-refusals:OrderAdapter._record_fill_ledger:CALL_REMOVE:6b77e1cb2d"]
+status = "unkillable"
+reason = "Without the eviction the loop never ends, so every test that reaches it runs into the time limit; none passes."
+
+[mutant."adapter-refusals:OrderAdapter.note_unmatched_fill:CALL_REMOVE:71eaeca8c8"]
+status = "unkillable"
+reason = "Without the eviction the loop never ends, so every test that reaches it runs into the time limit; none passes."
+
 [mutant."daily-loss-latch:DailyLossLimitValidator._maybe_reset:CMP_BOUNDARY:7ba5305091"]
 status = "equivalent"
 reason = "At exactly 0 it assigns 0."

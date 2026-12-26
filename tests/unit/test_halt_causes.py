@@ -540,3 +540,20 @@ def test_a_trigger_while_the_cause_is_judged_is_not_released_with_it(guard: Stor
     assert _tick(causes, {name: probe, POSITIONS_RECONCILED: probe}) == []
     assert name in causes.reasons()
     assert name in halt_causes.stored()
+
+
+def test_an_open_cause_keeps_halt_and_starts_the_count_of_clean_ticks_again(guard) -> None:
+    guard.attach_halt_causes(_causes())
+    guard.trigger_halt(QUEUE)
+    guard._de_escalate_count = 5
+    assert guard.update() == StormGuardState.HALT
+    assert guard._de_escalate_count == 0
+
+
+def test_a_halt_episode_is_counted_once_however_many_causes_it_has(guard) -> None:
+    guard.trigger_halt("first")
+    guard.trigger_halt("second cause")
+    assert guard.halt_episode == 1
+    guard.state = StormGuardState.NORMAL
+    guard.trigger_halt("next")
+    assert guard.halt_episode == 2

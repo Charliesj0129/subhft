@@ -198,6 +198,11 @@ class TestEffectiveThresholdsAreLogged:
 
 
 class TestHaltReasonLabel:
+    @pytest.fixture(autouse=True)
+    def _no_labels_seen_yet(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The process keeps a limited number of labels; other tests in it must not use them up."""
+        monkeypatch.setattr(storm_guard_mod, "_halt_reason_labels_seen", set())
+
     def _guard(self) -> tuple[StormGuard, Gauge]:
         with patch("hft_platform.risk.storm_guard.MetricsRegistry.get", return_value=MagicMock()):
             sg = StormGuard()
@@ -231,7 +236,6 @@ class TestHaltReasonLabel:
         assert self._value(gauge, "raw_queue_sustained_drops") == 0
         assert self._value(gauge, "DAILY_LOSS_LIMIT_EXCEEDED") == 1
 
-    @pytest.mark.timeout(120)
     def test_interleaved_halts_leave_no_label_set_after_release(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """trigger_halt runs on any thread; two HALT emits must not interleave.
 
@@ -248,7 +252,7 @@ class TestHaltReasonLabel:
         def labels(**kw):
             if kw.get("reason") == "CAUSE_A" and not a_inside.is_set():
                 a_inside.set()
-                release_a.wait(timeout=60)
+                release_a.wait(timeout=5)
             return real_labels(**kw)
 
         monkeypatch.setattr(gauge, "labels", labels)
@@ -261,15 +265,15 @@ class TestHaltReasonLabel:
 
         a = threading.Thread(target=sg.trigger_halt, args=("CAUSE_A",))
         a.start()
-        assert a_inside.wait(timeout=60)
+        assert a_inside.wait(timeout=5)
         b = threading.Thread(target=second_halt)
         b.start()
         # Without the lock B completes here; with it B waits on A. 50 ms bounds
         # the window B gets to finish before A is let go.
         b.join(timeout=0.05)
         release_a.set()
-        a.join(timeout=60)
-        b.join(timeout=60)
+        a.join(timeout=5)
+        b.join(timeout=5)
         assert not a.is_alive() and not b.is_alive()
 
         with sg._state_lock:
@@ -278,15 +282,13 @@ class TestHaltReasonLabel:
         assert self._value(gauge, "CAUSE_A") == 0
         assert self._value(gauge, "CAUSE_B") == 0
 
-    def test_detail_after_the_colon_is_not_a_label(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(storm_guard_mod, "_halt_reason_labels_seen", set())
+    def test_detail_after_the_colon_is_not_a_label(self) -> None:
         assert halt_reason_label("RECONCILIATION_MISMATCH: 2 critical discrepancies (['TMFK6'])") == (
             "RECONCILIATION_MISMATCH"
         )
         assert halt_reason_label("") == "unspecified"
 
-    def test_label_cardinality_is_capped(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(storm_guard_mod, "_halt_reason_labels_seen", set())
+    def test_label_cardinality_is_capped(self) -> None:
         cap = storm_guard_mod._HALT_REASON_LABEL_CAP
         labels = {halt_reason_label(f"cause_{i}") for i in range(cap + 10)}
         assert len(labels) == cap + 1

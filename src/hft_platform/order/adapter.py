@@ -3983,10 +3983,13 @@ class OrderAdapter:
             self._gateway_dedup.commit(key, True, "dispatched", cmd.cmd_id)
         return True
 
+    def _halt_episode(self) -> int:
+        return getattr(self._storm_guard, "halt_episode", 0)
+
     def _halt_close_stays(self, order_key: str) -> bool:
         """Whether a close sent during HALT may keep working: it must still fit what may be closed."""
         tracked = self._live_order_intents.get(order_key)
-        this_halt = self._halt_close_keys.get(order_key) == getattr(self._storm_guard, "halt_episode", 0)
+        this_halt = self._halt_close_keys.get(order_key) == self._halt_episode()
         return this_halt and tracked is not None and self._registered_send_allowed(tracked[0])
 
     async def cancel_all_for_symbols(self, symbols: Iterable[str], timeout_s: float = 5.0) -> int:
@@ -6033,7 +6036,7 @@ class OrderAdapter:
                         self._live_orders_inserted_at[order_key] = time.monotonic()
                         self._track_live_order_intent(order_key, intent, intent.side)
                         if self._halt_holds_to_closing(intent):
-                            self._halt_close_keys[order_key] = getattr(self._storm_guard, "halt_episode", 0)
+                            self._halt_close_keys[order_key] = self._halt_episode()
                 if not still_allowed:
                     self.metrics.order_reject_total.inc()
                     self._emit_trace(

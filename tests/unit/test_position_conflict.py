@@ -20,7 +20,7 @@ from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, Order
 from hft_platform.execution.auto_recovery import CONFLICT_ATTEMPTS, RESULT_POSITION_CONFLICT
 from hft_platform.execution.positions import PositionStore
 from hft_platform.execution.reconciliation import ReconciliationService
-from hft_platform.order.adapter import OrderAdapter
+from hft_platform.order.adapter import DispatchOutcome, OrderAdapter
 from hft_platform.risk import manual_latches
 from hft_platform.risk.storm_guard import StormGuard
 from hft_platform.services.system import HFTSystem
@@ -401,3 +401,32 @@ async def test_a_paper_position_the_account_stops_disputing_is_not_proof_that_it
     for _ in range(5):
         await service.sync_portfolio()
     assert guard.position_conflict
+
+
+@pytest.mark.parametrize("entry", ["execute_with_outcome", "_dispatch_to_api"])
+def test_an_order_refused_in_a_conflict_is_reported_to_its_strategy(adapter, guard, entry: str) -> None:
+    guard.set_position_conflict("latch", True)
+    cmd = OrderCommand(1, _intent(IntentType.NEW), 2**62, StormGuardState.NORMAL)
+    adapter._trace_sampler = None
+    adapter._emit_trace = MagicMock()
+    outcome = asyncio.run(getattr(adapter, entry)(cmd))
+    assert outcome is (DispatchOutcome.NOT_SENT if entry == "execute_with_outcome" else False)
+    assert adapter._reject_before_dispatch.await_args.args[-1] == "dispatch_position_conflict"
+    assert "order_command" not in [call.args[0] for call in adapter._emit_trace.call_args_list]
+    assert adapter._platform_degrade_allows(cmd.intent) is False
+
+
+def test_a_repeat_of_a_live_order_in_a_conflict_is_refused_without_feedback(adapter, guard) -> None:
+    guard.set_position_conflict("latch", True)
+    adapter._refuse_live_duplicate = MagicMock(return_value=True)
+    cmd = OrderCommand(1, _intent(IntentType.NEW), 2**62, StormGuardState.NORMAL)
+    assert asyncio.run(adapter.execute_with_outcome(cmd)) is False
+    adapter._reject_before_dispatch.assert_not_awaited()
+
+
+def test_a_reconciliation_hold_reaches_the_kernels_control_word_at_once(guard) -> None:
+    seen: list[bool] = []
+    guard.add_position_conflict_sink(seen.append, seen.append)
+    guard.set_reconciliation_hold(True)
+    guard.set_reconciliation_hold(False)
+    assert seen == [False, True, False]

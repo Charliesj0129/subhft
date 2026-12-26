@@ -24,7 +24,7 @@ from hft_platform.contracts.constants import (
 from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, OrderIntent, Side, StormGuardState
 from hft_platform.hotpath import assembly
 from hft_platform.ops.position_flattener import PositionFlattener
-from hft_platform.order.adapter import OrderAdapter
+from hft_platform.order.adapter import OrderAdapter, _UnprovenOrder
 from hft_platform.risk.loss_exit import LossExitController, is_platform_exit
 from hft_platform.risk.storm_guard import StormGuard
 from hft_platform.services.system import HFTSystem
@@ -471,3 +471,21 @@ def test_kernel_builds_in_the_same_second_share_no_id() -> None:
     first = assembly.kernel_id_base(now_ns)
     assert assembly.kernel_id_base(now_ns + 1) >= first + 2**20
     assert assembly.kernel_id_base(now_ns - 5 * 10**9) >= first + 2**21
+
+
+def test_closes_a_reconnect_left_unproven_count_once_and_for_their_own_strategy(config) -> None:
+    adapter = _adapter(config, StormGuardState.NORMAL, {"A": 5, "B": 5})
+    unproven = {
+        f"{owner}:{number}": _UnprovenOrder(
+            dataclasses.replace(_cmd(IntentType.NEW, Side.SELL, qty, number=number).intent, strategy_id=owner),
+            Side.SELL,
+            None,
+            0.0,
+        )
+        for owner, number, qty in [("A", 1, 1), ("B", 2, 2)]
+    }
+    adapter._drop_ended_unproven = lambda: unproven
+    assert [adapter._pending_close_qty(SYMBOL, Side.SELL, owner) for owner in ("A", "B", None)] == [1, 2, 3]
+    adapter.live_orders["A:1"] = object()
+    adapter._track_live_order_intent("A:1", unproven["A:1"].intent, Side.SELL)
+    assert adapter._pending_close_qty(SYMBOL, Side.SELL, "A") == 1
