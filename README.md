@@ -33,7 +33,7 @@ curl -fsS http://localhost:9090/metrics | head
 `make start` / `make stop` / `make logs`。
 
 **實盤與正式機**：`HFT_ORDER_MODE=live` 是真錢；正式機（THESHOW）的部署程序與本機完全不同
-（不可 `git pull`、不可 `up -d`、不可 `docker compose restart`），一律照
+（不可 `git pull`、不可 `up -d`、不可 `docker compose restart`），先讀
 [docs/runbooks/deployment.md](docs/runbooks/deployment.md) 並逐批取得人工核准。券商：預設
 Shioaji；Fubon 設 `HFT_BROKER=fubon` 與 `HFT_FUBON_*`。
 
@@ -79,9 +79,7 @@ generators -> Gate A -> B -> C -> D -> E -> canary -> shadow -> Live（registry 
 | 新手入門 | [docs/guides/getting-started.md](docs/guides/getting-started.md) |
 | CLI／設定／策略／特徵 | [cli-reference](docs/guides/cli-reference.md)、[config-reference](docs/guides/config-reference.md)、[strategy-guide](docs/guides/strategy-guide.md)、[feature-guide](docs/guides/feature-guide.md) |
 | 架構與模組 | [pipeline-chains](docs/architecture/pipeline-chains.md)、[模組索引](docs/modules/README.md) |
-| 部署（正式機） | [docs/runbooks/deployment.md](docs/runbooks/deployment.md) |
-| 從零建置堆疊 | [docs/operations/deployment.md](docs/operations/deployment.md) |
-| 變更管理 | [docs/operations/change-control.md](docs/operations/change-control.md) |
+| 部署教訓（正式機） | [docs/runbooks/deployment.md](docs/runbooks/deployment.md) |
 | Runbooks／排錯 | [docs/runbooks/README.md](docs/runbooks/README.md)、[troubleshooting](docs/operations/troubleshooting.md) |
 | 研究 | [研究手冊](docs/runbooks/alpha-development-workflow.md)、[research/README.md](research/README.md) |
 | 產物與保存期限 | [docs/outputs_and_artifacts.md](docs/outputs_and_artifacts.md) |

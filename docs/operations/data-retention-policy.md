@@ -13,15 +13,15 @@ or when disk usage exceeds 60% on the primary drive.
 | `hft.market_data` | 6 months | LOB replay window; older data superseded by aggregates | `ingest_ts` (ns) | Initial schema |
 | `hft.orders` | 1 year | Trading record compliance; position reconciliation lookback | `ingest_ts` (ns) | 20260302_001 |
 | `hft.trades` | 1 year | Fill reconciliation; broker confirmation matching | `match_ts` (ns) | 20260302_001 |
-| `hft.fills` | 1 year | Fee/tax audit; P&L attribution | `ts_exchange` (ns) | 20260302_001 |
+| `hft.fills` | none, on purpose (owner, 2026-12-26) | Reconciliation, fee/tax audit and P&L attribution need every fill; the table is small | — | 20260425_001 dropped the 1-year TTL |
 | `hft.backtest_runs` | 90 days | Research artifact; superseded by promoted scorecard | `created_at` (DateTime) | 20260302_001 |
 | `hft.backtest_timeseries` | 30 days | Timeseries for active backtest analysis only | `ts` (DateTime64) | Initial schema |
 | `hft.ohlcv_1m` | No TTL | Pre-aggregated OHLCV; small, valuable for charting | — | Consider 2-year TTL when >10 GB |
 | `hft.latency_stats_1m` | No TTL | Pre-aggregated latency; small | — | Consider 1-year TTL when >5 GB |
 | `hft.latency_spans` | No TTL | Sampled spans; may grow under high trace volume | — | Consider 90-day TTL |
-| `audit.orders_log` | 2 years | Financial audit trail; minimum regulatory requirement | `ts` (ns) | 20260302_001 |
-| `audit.risk_log` | 2 years | Risk decision audit; compliance | `ts` (ns) | 20260302_001 |
-| `audit.guardrail_log` | 2 years | StormGuard state transitions; compliance | `ts` (ns) | 20260302_001 |
+| `audit.orders_log` | 2 years | Financial audit trail; minimum regulatory requirement | `ts_ns` | 20261226_001 |
+| `audit.risk_log` | 2 years | Risk decision audit; compliance | `ts_ns` | 20261226_001 |
+| `audit.guardrail_log` | 2 years | StormGuard state transitions; compliance | `ts_ns` | 20261226_001 |
 | `audit.alpha_gate_log` | 2 years | Alpha governance audit; required for Gate E re-evaluation | `ts` (ns) | 20260302_001 |
 | `audit.alpha_promotion_log` | 2 years | Promotion decisions; compliance | `ts` (ns) | 20260302_001 |
 | `audit.alpha_canary_log` | 2 years | Canary actions; post-incident root cause | `ts` (ns) | 20260302_001 |
@@ -74,7 +74,7 @@ OPTIMIZE TABLE hft.orders FINAL;
 | Setting | Value | Rationale |
 |---|---|---|
 | Retention window | 7 days | Covers one full trading week for replay/debugging |
-| Cleanup method | Weekly cron (Sunday 02:00) | See `docs/operations/cron-setup-remote.md` |
+| Cleanup method | Weekly cron (Sunday 02:00) | See `docs/runbooks/README.md#recorder-and-disk` |
 | Local cleanup | `make wal-archive-cleanup` | Prompts for confirmation; configurable via `WAL_KEEP_DAYS` |
 | Estimated disk cost at 7 days | ~217 GB/year equivalent if never cleaned | Cron reduces to near-zero |
 

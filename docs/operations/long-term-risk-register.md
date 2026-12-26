@@ -16,7 +16,7 @@ Based on 2026-03-02 exploration data (8-day docker stats, WAL inventory, schema 
 | CK `hft.orders / trades / fills` | ~5–10 GB | ~60–120 GB | ✅ 1-year TTL (added 2026-03-02) | LOW |
 | CK `audit.*` (6 tables) | ~2–5 GB | ~24–60 GB | ✅ 2-year TTL (added 2026-03-02) | LOW |
 | CK `hft.backtest_runs` | ~1–3 GB | ~12–36 GB | ✅ 90-day TTL (added 2026-03-02) | LOW |
-| WAL archive (`.wal/archive/`) | ~25 GB | **~300 GB** | ⚠️ Weekly cron (see cron-setup-remote.md) | MEDIUM |
+| WAL archive (`.wal/archive/`) | ~25 GB | **~300 GB** | ⚠️ Weekly cron (on the host) | MEDIUM |
 | `research/data/` (experiment data) | ~44 GB | **~528 GB** | ✅ 4-tier rotation cron (scripts/research_data_rotate.sh) | MEDIUM |
 | CK system logs | ~0 GB | ~0 GB | ✅ TTL 3–7 days (config/clickhouse_system_logs.xml) | LOW |
 | Docker build cache | ~2 GB | ~24 GB | ⚠️ Monthly cron prune | MEDIUM |
@@ -35,7 +35,7 @@ free after the 2026-03-02 cleanup). Research data remains the largest uncontroll
 - **Severity**: CRITICAL
 - **Timeline**: 10 months to exhaust disk if unchecked
 - **Cause**: `recorder/wal.py` archives processed WAL files but has no expiry
-- **Mitigation**: Weekly cron (see `docs/operations/cron-setup-remote.md`); `make wal-archive-cleanup`
+- **Mitigation**: Weekly cron (see `docs/runbooks/README.md#recorder-and-disk`); `make wal-archive-cleanup`
 - **Status**: ✅ Cron template documented; `make wal-archive-cleanup` target added
 
 ### R02 — ClickHouse Operational Tables No TTL

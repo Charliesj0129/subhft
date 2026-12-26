@@ -114,7 +114,7 @@ tests:
             exp_annotations:
               summary: "Recorder Write Failed"
               description: "ClickHouse ingestion failing."
-              runbook_url: "docs/runbooks/RecorderFailure.md"
+              runbook_url: "docs/runbooks/README.md#recorder-and-disk"
       - eval_time: 12m
         alertname: RecorderFailure
         exp_alerts: []
@@ -278,7 +278,7 @@ tests:
             exp_annotations:
               summary: "Root filesystem < 10% free"
               description: "Host 172.18.0.1:9100 root partition has less than 10% disk space available."
-              runbook_url: "docs/runbooks/HostDiskSpaceCritical.md"
+              runbook_url: "docs/runbooks/README.md#recorder-and-disk"
 
   # Quiet: a one-sample dip under 10% (t=1m) that ends before the step (2m) that would fire (disk-a), and
   # exactly 10% free, which is not below it (disk-b).
@@ -325,7 +325,7 @@ tests:
             exp_annotations:
               summary: "ClickHouse connection down"
               description: "ClickHouse heartbeat failed for >2m. Engine may be falling back to WAL-only writes."
-              runbook_url: "docs/runbooks/ClickHouseConnectionDown.md"
+              runbook_url: "docs/runbooks/README.md#recorder-and-disk"
 
   # Down at t=1m and 2m, recovered at 3m: the step (3m) that would have fired is quiet.
   - interval: 1m
@@ -364,7 +364,7 @@ tests:
             exp_annotations:
               summary: "WAL disk pressure critical"
               description: "WAL disk pressure at CRITICAL or HALT level. Data may be dropped."
-              runbook_url: "docs/runbooks/WALDiskPressureCritical.md"
+              runbook_url: "docs/runbooks/README.md#recorder-and-disk"
 
   # Level 1 (warn) never fires, and a one-sample excursion to 2 (t=1m) ends before the step (2m) that would fire.
   - interval: 1m
@@ -404,7 +404,7 @@ tests:
             exp_annotations:
               summary: "WAL writer free-space circuit breaker tripped"
               description: "A WAL writer tripped its free-space circuit breaker (HFT_WAL_DISK_MIN_MB). Check wal_disk_available_mb — this is free disk, not WAL directory size."
-              runbook_url: "docs/runbooks/WALDiskPressureCritical.md"
+              runbook_url: "docs/runbooks/README.md#recorder-and-disk"
 
   # Tripped for one sample (t=1m), reset before the step (2m) that would fire.
   - interval: 1m

@@ -4,7 +4,7 @@ x-hft-common: &hft-common
   # image can render them in the startup banner / Prometheus build_info gauge.
   # `make start` exports these via the Makefile's `start` target; manual
   # `docker compose up --build` callers should export them too — see
-  # `docs/runbooks/deployment.md` for the manual SSH deploy procedure.
+  # `docs/runbooks/deployment.md` before any manual SSH deploy.
   build:
     context: .
     args:
@@ -148,7 +148,7 @@ x-hft-common: &hft-common
     # P1 forensics: allow core dumps so the next segfault leaves an artifact.
     # Capped at 4 GiB (one engine memory image, matches deploy.resources.
     # limits.memory: 4G) to bound the disk-fill cascade in restart-loop
-    # scenarios — see docs/runbooks/deployment.md retention cron.
+    # scenarios — see docs/runbooks/deployment.md.
     core: 4294967296
   healthcheck:
     test: ["CMD-SHELL", "curl -sf http://localhost:${HFT_HEALTH_PORT:-8080}/healthz || exit 1"]
@@ -212,7 +212,7 @@ services:
       # engine reads it as real state — a 2026-07-08 test artifact on THESHOW held
       # reason="test_reason" plus phantom strat1/strat_a manual-rearm latches.
       # Move any such file aside first, then `docker cp` the container's real copy
-      # into place. See docs/runbooks/WALDiskPressureCritical.md.
+      # into place. See docs/runbooks/README.md#recorder-and-disk.
       - ./outputs:/app/outputs
     deploy:
       resources:

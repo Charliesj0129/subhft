@@ -48,7 +48,7 @@ tests:
             exp_annotations:
               summary: "Alertmanager is failing to deliver notifications (webhook)"
               description: "Alertmanager gave up on a notification after retrying, repeatedly for 10m: firing alerts are NOT reaching the owner. Alertmanager, hft-bot and the Telegram call all run on the subhft_default Docker network, so lost container egress (2026-12-13: nftables flush ruleset removed Docker's NAT rules) fails every receiver at once while the host looks healthy. This alert cannot page through the path it watches: read it on the Prometheus /alerts page."
-              runbook_url: "docs/runbooks/TelegramAlertTriage.md#alert-delivery-failing"
+              runbook_url: "docs/runbooks/README.md#alerting"
 
   - interval: 1m
     name: alert delivery failing stays quiet for a healthy path and for one failed flush that recovers
@@ -117,7 +117,7 @@ tests:
             exp_annotations:
               summary: "No quote connection has been logged in for 15m"
               description: "hft_quote_conn_logged_in is 0 on every quote facade: the feed cannot log in to the broker, so no quotes arrive. Not gated on market_trading_hours_active, which freezes while the feed is down; the Alertmanager critical route mutes it outside TAIFEX sessions. Check container egress first (every container on subhft_default lost it on 2026-12-13), then the broker login errors in the engine log."
-              runbook_url: "docs/runbooks/feed-reconnect.md"
+              runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - interval: 1m
     name: quote pool fully logged out also fires inside trading hours
@@ -137,7 +137,7 @@ tests:
             exp_annotations:
               summary: "No quote connection has been logged in for 15m"
               description: "hft_quote_conn_logged_in is 0 on every quote facade: the feed cannot log in to the broker, so no quotes arrive. Not gated on market_trading_hours_active, which freezes while the feed is down; the Alertmanager critical route mutes it outside TAIFEX sessions. Check container egress first (every container on subhft_default lost it on 2026-12-13), then the broker login errors in the engine log."
-              runbook_url: "docs/runbooks/feed-reconnect.md"
+              runbook_url: "docs/runbooks/README.md#feed-and-broker-sessions"
 
   - interval: 1m
     name: quote pool fully logged out stays quiet while one facade is logged in or the outage is short

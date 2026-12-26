@@ -460,11 +460,11 @@ The `*_gate_d` keys feed Gate D, the paper-trade and shadow keys feed Gate E.
   fingerprint, compare at least one live intent and reach its `min_match_pct`. A
   typed-in match percentage is not evidence. Checks:
   `src/hft_platform/alpha/shadow_parity.py`; deep dive:
-  `docs/runbooks/replay-parity-gate.md`.
+  `docs/runbooks/README.md#research-gates`.
 - **Live:** the PR that adds `config/loops/<id>.yaml` cites the promotion YAML, which
   lists no `obligations` and records the replay reports under
   `certified_obligations`. While the freeze holds, `config/loops/` holds only
-  `r47_tmf_v1`. After it: `docs/runbooks/loop_v1_migration_l7.md`.
+  `r47_tmf_v1`. After it: `docs/runbooks/README.md#research-gates`.
 
 ---
 
@@ -559,6 +559,4 @@ Triage output is exploratory and never promotable.
 ## 12. Cross-references
 
 - Decisions: `docs/adr/003_replay_parity_stage.md`, `docs/adr/005_research_v2.md`.
-- Runbooks: `docs/runbooks/replay-parity-gate.md`, `docs/runbooks/backtest-engine-selection.md`,
-  `docs/runbooks/research-feature-promotion.md`, `docs/runbooks/forced_promotion.md`,
-  `docs/runbooks/loop_v1_migration_l7.md`.
+- Runbooks: `docs/runbooks/README.md#research-gates`, `docs/runbooks/backtest-engine-selection.md`.
