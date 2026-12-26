@@ -7,6 +7,7 @@ A module that is loaded twice exists twice: its sentinels and classes stop being
 from __future__ import annotations
 
 import functools
+import os
 import re
 import sys
 from collections.abc import Iterator
@@ -52,3 +53,17 @@ def platform_modules_kept(*, contents: bool) -> Iterator[None]:
                 for added in namespace.keys() - content.keys():
                     del namespace[added]
                 namespace.update(content)
+
+
+@contextmanager
+def environment_kept() -> Iterator[None]:
+    """Give ``os.environ`` back exactly as it was; pytest itself owns ``PYTEST_CURRENT_TEST``."""
+    before = dict(os.environ)
+    try:
+        yield
+    finally:
+        for name in os.environ.keys() - before.keys() - {"PYTEST_CURRENT_TEST"}:
+            del os.environ[name]
+        for name, value in before.items():
+            if name != "PYTEST_CURRENT_TEST" and os.environ.get(name) != value:
+                os.environ[name] = value

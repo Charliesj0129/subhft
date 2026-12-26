@@ -83,6 +83,7 @@ def test_values_on_a_bucket_bound_and_nan_land_where_the_client_puts_them():
     assert len(set(expositions())) == 1
 
 
+@pytest.mark.timeout(60)
 def test_no_write_is_lost_or_doubled_with_concurrent_writers_and_readers():
     counter = BufferedCounter("feed_events_total", "d", registry=None)
     general = BufferedCounter("general_total", "d", registry=None)
@@ -111,10 +112,10 @@ def test_no_write_is_lost_or_doubled_with_concurrent_writers_and_readers():
             thread.start()
         for thread in threads:
             thread.join()
-        stop.set()
-        reader.join()
     finally:
+        stop.set()
         sys.setswitchinterval(previous)
+    reader.join()
     assert counter._value.get() == writers * each
     assert general._value.get() == writers * each * 1.5
     assert histogram._sum.get() == writers * sum(range(each))

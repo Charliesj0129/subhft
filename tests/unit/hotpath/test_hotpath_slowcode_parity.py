@@ -36,7 +36,7 @@ from hft_platform.risk.engine import RiskEngine
 from tests.unit.hotpath import test_hotpath_interpreted_parity as interp_mod
 from tests.unit.hotpath import test_hotpath_risk_parity as base
 
-pytestmark = pytest.mark.timeout(func_only=True)
+pytestmark = [pytest.mark.usefixtures("compiled_kernels"), pytest.mark.timeout(60, func_only=True)]
 
 Case = base.Case
 SID = base.SID

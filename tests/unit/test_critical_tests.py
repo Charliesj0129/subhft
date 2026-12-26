@@ -460,6 +460,7 @@ def test_unknown_flag_exits_two():
 REPO_MANIFEST = ct.load_manifest(ROOT)
 
 
+@pytest.mark.timeout(60)
 def test_repository_manifest_classifies_every_domain_test_file():
     assert ct.problems(ROOT, REPO_MANIFEST) == []
 

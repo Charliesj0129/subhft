@@ -41,7 +41,6 @@ from hft_platform.core.pricing import SymbolMetadataPriceScaleProvider
 from hft_platform.execution.positions import Position
 from hft_platform.feed_adapter.normalizer import SymbolMetadata
 from hft_platform.hotpath import control as control_mod
-from hft_platform.hotpath import kernel as kernel_mod
 from hft_platform.hotpath import risk as hr
 from hft_platform.hotpath.close_limits import CloseLimits
 from hft_platform.hotpath.control import NEVER, RiskPublisher, UnsupportedRiskConfigError
@@ -60,7 +59,7 @@ from hft_platform.hotpath.layout import (
     OP_REJECT,
     OP_SLOW_INTENT,
 )
-from hft_platform.hotpath.r47 import CF_TTL_NS, G_CMD_ID, IB_KIND, IB_PRICE, IB_QTY, IB_SIDE, IBK_NEW
+from hft_platform.hotpath.r47 import CF_TTL_NS, G_CMD_ID
 from hft_platform.hotpath.ring import TAIL
 from hft_platform.recorder import audit as audit_mod
 from hft_platform.risk import engine as risk_engine_mod
@@ -74,6 +73,7 @@ from hft_platform.risk.validators import (
     PositionLimitValidator,
     PriceBandValidator,
 )
+from tests.unit.hotpath._r47_lockstep import emit_new
 
 pytestmark = pytest.mark.timeout(func_only=True)
 
@@ -562,30 +562,11 @@ class Rig:
         return out
 
     def emit(self, sym_idx: int, case: Case, wall: int, mono: int):
-        ib = self.r47["ib"]
-        ib[0, IB_KIND], ib[0, IB_SIDE], ib[0, IB_PRICE], ib[0, IB_QTY] = IBK_NEW, case.side, case.price, case.qty
-        cur = self.cmds.cursors
-        kernel_mod.emit_intents(
-            1,
-            ib,
-            self.books,
-            self.r47["st"],
-            self.r47["g"],
-            self.cf,
-            self.hp.ctl,
-            self.hp.rk,
-            self.cmds.slots,
-            cur,
-            self.cmds.mask,
-            sym_idx,
-            wall,
-            mono,
-            0,
-        )
+        emit_new(self.hp, sym_idx, case.side, case.price, case.qty, wall, mono)
         head, tail = self.cmds.head(), self.cmds.tail()
         assert head - tail == 1, f"emit_intents wrote {head - tail} records"
         row = self.cmds.slots[tail & self.cmds.mask].copy()
-        cur[TAIL] = head
+        self.cmds.cursors[TAIL] = head
         return row
 
     def check(self, case: Case, via: str = "direct") -> Outcome:

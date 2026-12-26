@@ -35,7 +35,7 @@ from hft_platform.risk.storm_guard import StormGuard
 from tests.unit.hotpath import test_hotpath_risk_parity as base
 from tests.unit.hotpath.test_hotpath_assembly_paths import FakeIngress, FakeStrategy
 
-pytestmark = pytest.mark.timeout(func_only=True)
+pytestmark = [pytest.mark.usefixtures("compiled_kernels"), pytest.mark.timeout(func_only=True)]
 
 A = base.SID
 B = base.OTHER_SID
@@ -242,16 +242,8 @@ class World:
         self.adapter._untrack_live_order_intent(key)
 
 
-@pytest.fixture(scope="module")
-def decision_entry_points(compiled_kernels) -> None:
-    """Build the entry points only this file calls from Python, outside the per-test timeout."""
-    ctl, rk = hr.new_control(1)
-    hr.risk_decide_new(ctl, rk, 0, SELL, PRICE, 1, 1, 1, 0, 0)
-    hr.p5_post_approve_code(ctl, rk, 0, SELL, 1, hr.SG_NORMAL)
-
-
 @pytest.fixture
-def world(tmp_path, monkeypatch, decision_entry_points):
+def world(tmp_path, monkeypatch, compiled_kernels):
     config = tmp_path / "order.yaml"
     config.write_text("circuit_breaker:\n  threshold: 5\n", encoding="utf-8")
     monkeypatch.setenv("HFT_ORDER_MODE", "sim")
@@ -800,6 +792,7 @@ async def _history(world: World, seed: int, tally: Counter) -> None:
         fresh = False
 
 
+@pytest.mark.timeout(120, func_only=True)
 def test_the_kernel_never_lets_through_what_python_refuses_over_random_histories(world):
     tally: Counter = Counter()
     for seed in range(120):
