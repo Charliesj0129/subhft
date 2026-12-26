@@ -690,7 +690,7 @@ functions = [
     'OrderAdapter._dispatch_to_api @ order_mode_reason = >> cancel_target_key = ""',
     "OrderAdapter._dispatch_to_api @ if self._broker_codec is None: >> return False",
     "OrderAdapter._dispatch_to_api @ _intent_pt = getattr >> order_contract_code = ",
-    "OrderAdapter._dispatch_to_api @ still_allowed = self._platform_degrade_allows >> return False",
+    "OrderAdapter._dispatch_to_api @ still_allowed = order_key not in self._voided_orders >> return False",
     "OrderAdapter._dispatch_to_api @ filled_early = self.filled_qty_for >> await self.on_order_fill(order_key, 0)",
 ]
 tests = [

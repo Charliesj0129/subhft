@@ -171,6 +171,8 @@ def test_only_a_classified_survivor_leaves_the_denominator() -> None:
     assert (summary["equivalent"], summary["unkillable"], summary["killable"]) == (1, 1, 3)
     assert summary["kill_rate_of_killable"] == round(1 / 3, 6)
     assert summary["unclassified_not_killed"] == ["t", "s"]
+    endless = runner.summarize([_row("t", "timeout")], {"t": {"status": "unkillable"}})
+    assert (endless["unkillable"], endless["unclassified_not_killed"]) == (1, [])
 
 
 def test_a_classification_that_is_wrong_or_orphaned_is_stale() -> None:

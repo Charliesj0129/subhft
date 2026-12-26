@@ -631,7 +631,7 @@ def load_classified(path: Path = CLASSIFIED) -> dict[str, dict[str, str]]:
 
 
 def summarize(results: list[dict[str, Any]], classified: dict[str, dict[str, str]]) -> dict[str, Any]:
-    """Count outcomes; only a classified survivor leaves the killable denominator."""
+    """Count outcomes; only a classified survivor or endless loop leaves the killable denominator."""
     counts = dict.fromkeys(OUTCOMES, 0)
     equivalent = unkillable = 0
     unclassified: list[str] = []
@@ -642,7 +642,7 @@ def summarize(results: list[dict[str, Any]], classified: dict[str, dict[str, str
         if row["outcome"] == "killed":
             if status:
                 stale.append(row["id"])
-        elif status and row["outcome"] == "survived":
+        elif status and (row["outcome"] == "survived" or (row["outcome"], status) == ("timeout", "unkillable")):
             equivalent += status == "equivalent"
             unkillable += status == "unkillable"
         else:

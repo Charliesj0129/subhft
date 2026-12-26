@@ -16,12 +16,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from hft_platform.contracts.constants import (
+    FLATTENER_STRATEGY_ID,
     KERNEL_IDEMPOTENCY_KEY_PREFIX,
     PLATFORM_EXIT_INTENT_ID_BASE,
     PLATFORM_EXIT_INTENT_ID_END,
     is_platform_exit_identity,
 )
 from hft_platform.contracts.strategy import TIF, IntentType, OrderCommand, OrderIntent, Side, StormGuardState
+from hft_platform.core.background_tasks import retained_count
 from hft_platform.hotpath import assembly
 from hft_platform.ops.position_flattener import PositionFlattener
 from hft_platform.order.adapter import OrderAdapter, _UnprovenOrder
@@ -155,10 +157,10 @@ def test_halt_reprices_nothing(config, route: str, target: str) -> None:
     asyncio.run(run())
 
 
-def _rest(adapter: OrderAdapter, number: int, side: Side, qty: int) -> str:
+def _rest(adapter: OrderAdapter, number: int, side: Side, qty: int, symbol: str = SYMBOL) -> str:
     """Put an order of strategy A to work at the broker."""
     key = f"A:{number}"
-    resting = _cmd(IntentType.NEW, side, qty, f"k{number}", number).intent
+    resting = dataclasses.replace(_cmd(IntentType.NEW, side, qty, f"k{number}", number).intent, symbol=symbol)
     adapter.live_orders[key] = {"seq_no": f"R{number}"}
     adapter._track_live_order_intent(key, resting, side)
     return key
@@ -366,7 +368,11 @@ def test_the_flattener_reports_a_close_it_could_not_send(config) -> None:
         assert await adapter.cancel_all_for_symbols(["OTHER"], timeout_s=0.05) == 0
         with patch.object(OrderAdapter, "cancel_all_for_symbols", AsyncMock(return_value=1)):
             result = await PositionFlattener(adapter.position_store, adapter).flatten_all()
-        assert (adapter._call_api.await_count, result.submitted, result.failed_symbols) == (1, 0, [SYMBOL])
+        assert (adapter._call_api.await_count, result.submitted, result.failed_symbols) == (
+            1,
+            0,
+            ["RESTING_ORDERS", SYMBOL],
+        )
 
     asyncio.run(run())
 
@@ -405,17 +411,21 @@ def test_only_entering_halt_recalls_a_send_in_flight(config, before: StormGuardS
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("route", ["direct", "api_drain", "order_drain"])
-def test_a_direct_send_that_raises_frees_its_slot_and_stays_unconfirmed(config, route: str) -> None:
+@pytest.mark.parametrize("asked", [False, True], ids=["before the broker was asked", "while the broker was asked"])
+@pytest.mark.parametrize("route", ROUTES)
+def test_an_order_whose_send_raises_is_unconfirmed_only_if_the_broker_was_asked(
+    config, route: str, asked: bool
+) -> None:
     async def run() -> None:
         adapter = _adapter(config, StormGuardState.HALT, {"A": 1})
         adapter._admission = MagicMock()
-        adapter._broker_codec.encode_price_type.side_effect = ValueError("unknown price type")
-        cmd = _cmd(IntentType.NEW, Side.SELL, 1)
-        await _send(adapter, cmd, route)
-        assert (list(adapter.live_orders), adapter._rejection_sink.qsize()) == ([], 1)
-        assert adapter.close_room(SYMBOL, "A", Side.SELL) == 0
-        adapter._admission.release.assert_called_with(cmd)
+        failing = adapter._call_api if asked else adapter._broker_codec.encode_price_type
+        failing.side_effect = ValueError("unexpected")
+        await _send(adapter, _cmd(IntentType.NEW, Side.SELL, 1), route)
+        feedback = adapter._rejection_sink.get_nowait()
+        assert (list(adapter.live_orders), adapter._rejection_sink.qsize()) == ([], 0)
+        assert (feedback.was_approved, adapter.close_room(SYMBOL, "A", Side.SELL)) == (asked, 0 if asked else 1)
+        assert adapter._admission.release.called
 
     asyncio.run(run())
 
@@ -489,3 +499,157 @@ def test_closes_a_reconnect_left_unproven_count_once_and_for_their_own_strategy(
     adapter.live_orders["A:1"] = object()
     adapter._track_live_order_intent("A:1", unproven["A:1"].intent, Side.SELL)
     assert adapter._pending_close_qty(SYMBOL, Side.SELL, "A") == 1
+
+
+def test_a_cancel_that_fails_is_asked_again_until_the_order_ends(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 0})
+        _confirm_cancels(adapter)
+        works = adapter.client.cancel_order.side_effect
+        failures = [ConnectionError("blip")]
+
+        def fails_once(trade: object) -> None:
+            if failures:
+                raise failures.pop()
+            works(trade)
+
+        adapter.client.cancel_order.side_effect = fails_once
+        _rest(adapter, 5, Side.BUY, 3)
+        assert await adapter.cancel_all_for_symbols([SYMBOL], timeout_s=20) == 0
+        assert adapter.client.cancel_order.call_count == 2
+
+    asyncio.run(run())
+
+
+def test_the_time_for_ending_orders_is_shared_by_all_of_them(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 0})
+        allowed: list[float] = []
+        adapter._ask_cancel = AsyncMock(side_effect=lambda _key, _trade, timeout_s: allowed.append(timeout_s))
+        for number in range(1, 7):
+            _rest(adapter, number, Side.BUY, 1)
+        assert await adapter.cancel_all_for_symbols([SYMBOL], timeout_s=0.3) == 6
+        assert len(allowed) == 6 and len(set(allowed)) == 1 and max(allowed) <= 0.3
+
+    asyncio.run(run())
+
+
+def test_a_cancel_a_strategy_already_sent_is_not_sent_twice_at_once(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 0})
+        _rest(adapter, 5, Side.BUY, 1)
+        adapter._mark_cancel_inflight("A:5")
+        assert await adapter.cancel_all_for_symbols([SYMBOL], timeout_s=0.1) == 1
+        assert adapter.client.cancel_order.call_count == 0
+
+    asyncio.run(run())
+
+
+def test_a_flatten_drops_every_order_that_still_waits_to_be_sent(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 1})
+        adapter.order_queue.put_nowait(_cmd(IntentType.NEW, Side.BUY, 1, "k1", 1))
+        adapter._api_queue.put_nowait(_typed_frame(_cmd(IntentType.NEW, Side.BUY, 1, "k2", 2)))
+        adapter._api_queue.put_nowait(_cmd(IntentType.CANCEL, Side.BUY, 0, "k3", 3, target="9"))
+        adapter._store_pending(_cmd(IntentType.NEW, Side.BUY, 1, "k4", 4))
+        held = _cmd(IntentType.NEW, Side.BUY, 1, "k5", 5)
+        adapter._api_inflight.append(held)
+        assert await adapter.cancel_all_for_symbols([SYMBOL]) == 0
+        assert await adapter._dispatch_to_api(held) is False
+        told = [adapter._rejection_sink.get_nowait().intent_id for _ in range(adapter._rejection_sink.qsize())]
+        assert (sorted(told), adapter._call_api.await_count) == ([1, 2, 4, 5], 0)
+        assert (adapter.order_queue.qsize(), adapter._api_queue.qsize(), adapter._api_pending) == (0, 1, {})
+        assert await adapter._dispatch_to_api(held) is True, "only the send that was waiting is refused"
+
+    asyncio.run(run())
+
+
+def test_a_flatten_leaves_other_symbols_and_the_platforms_exits_alone(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 1})
+        _rest(adapter, 5, Side.BUY, 1, symbol="OTHER")
+        flat = dataclasses.replace(_cmd(IntentType.FORCE_FLAT, Side.SELL, 1).intent, strategy_id=FLATTENER_STRATEGY_ID)
+        adapter.live_orders["exit"] = object()
+        adapter._track_live_order_intent("exit", flat, Side.SELL)
+        assert await adapter.cancel_all_for_symbols([SYMBOL], timeout_s=0.1) == 0
+        assert await adapter.cancel_all_for_symbols(None, timeout_s=0.1) == 1
+
+    asyncio.run(run())
+
+
+def test_a_flatten_on_a_running_adapter_reports_the_refusal(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 1})
+        adapter.running = True
+        adapter._storm_guard.set_position_conflict("test", True)
+        result = await PositionFlattener(adapter.position_store, adapter).flatten_all()
+        assert (result.submitted, result.failed_symbols, adapter._api_queue.qsize()) == (0, [SYMBOL], 0)
+
+    asyncio.run(run())
+
+
+def test_a_drained_repeat_of_an_order_that_timed_out_leaves_its_slot_alone(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 1})
+        first = _cmd(IntentType.NEW, Side.SELL, 1)
+        await adapter._handle_dispatch_exception(intent=first.intent, cmd_id=1)
+        assert adapter._rejection_sink.get_nowait().was_approved is True
+        adapter.order_queue.put_nowait(_cmd(IntentType.NEW, Side.SELL, 1))
+        await adapter.drain_and_cancel()
+        assert adapter._rejection_sink.qsize() == 0
+
+    asyncio.run(run())
+
+
+def test_an_order_refused_for_an_inactive_certificate_frees_its_slot(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 1})
+        adapter.client.mode, adapter.client.activate_ca, adapter.client.ca_active = "other", True, False
+        with patch.object(OrderAdapter, "_order_mode_refusal", return_value=""):
+            assert await adapter._dispatch_to_api(_cmd(IntentType.NEW, Side.SELL, 1)) is False
+        assert (adapter._call_api.await_count, list(adapter.live_orders)) == (0, [])
+        assert adapter._rejection_sink.get_nowait().reason_code == "ca_not_active"
+
+    asyncio.run(run())
+
+
+def test_the_record_of_orders_not_given_to_the_broker_is_bounded(config) -> None:
+    adapter = _adapter(config, StormGuardState.NORMAL, {"A": 1})
+    for number in range(1030):
+        adapter._note_unsent(f"A:{number}")
+    assert len(adapter._unsent_orders) == 1024 and "A:1029" in adapter._unsent_orders
+
+
+def test_a_caller_out_of_time_does_not_cut_a_send_off_halfway(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 1})
+        asked, answer = asyncio.Event(), asyncio.Event()
+
+        async def slow_broker(*_args: object, **_kwargs: object) -> object:
+            asked.set()
+            await answer.wait()
+            return SimpleNamespace(number=1)
+
+        adapter._call_api = AsyncMock(side_effect=slow_broker)
+        caller = asyncio.create_task(adapter.submit_intent(_cmd(IntentType.FORCE_FLAT, Side.SELL, 1).intent))
+        await asked.wait()
+        caller.cancel()
+        await asyncio.gather(caller, return_exceptions=True)
+        answer.set()
+        async with asyncio.timeout(5):
+            while retained_count():
+                await asyncio.sleep(0)
+        assert [getattr(trade, "number", None) for trade in adapter.live_orders.values()] == [1]
+
+    asyncio.run(run())
+
+
+def test_a_repeated_flatten_does_not_close_the_same_lots_twice(config) -> None:
+    async def run() -> None:
+        adapter = _adapter(config, StormGuardState.NORMAL, {"A": 2})
+        flattener = PositionFlattener(adapter.position_store, adapter)
+        assert (await flattener.flatten_all()).submitted == 1
+        assert (await flattener.flatten_all()).failed_symbols == [SYMBOL]
+        assert adapter._call_api.await_count == 1
+
+    asyncio.run(run())

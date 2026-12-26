@@ -119,6 +119,20 @@ with a test in the same file:
 - A direct send that raises ends as the worker's does: the slot is free, the lots count as unconfirmed.
 - A second cause during HALT does not recall a close being sent.
 
+A second review found ten defects in the way a flatten ends orders and reports. None let an opening order past the
+HALT rule. Fixed, with tests in the same file:
+
+- The flatten asked the broker for a cancel once, and waited up to 5 s for each order. It asks again every second, for
+  all orders at once, within 5 s in total. An order that would not end makes the flatten fail (`RESTING_ORDERS`).
+- Orders on a symbol without a position stayed, and a NEW still queued left after the flatten. Both end now.
+- A position that closed during the wait counted as failed. Positions are read again after the orders ended.
+- On a running adapter a refused FORCE_FLAT counted as sent, because it was only queued. It is sent at once now.
+- `AutonomyMonitor` and `SessionGovernor` ignored a flatten that reported failures. They retry it as they retry an error;
+  lots already on their way out are not sent twice.
+- An error before the broker was asked counted as an order that may exist. Only an error from then on does.
+- A dropped repeat of an order that timed out released the slot of the first.
+- A refusal for an inactive certificate, or for a market order that needs IOC or FOK, never released its slot.
+
 Nine folders of scenario tests (`tests/chaos`, `tests/spec`, `tests/load` and others) ran in no CI job. Eleven of their
 tests failed, ten of them because a stand-in had gone stale. The eleventh was a defect: at shutdown a recorder with an
 empty queue was not woken, so the engine waited 65 s and the final flush had 2 s left. It is woken now. `make

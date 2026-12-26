@@ -9,6 +9,7 @@ import pytest
 from hft_platform.contracts.strategy import StormGuardState
 from hft_platform.ops.autonomy_monitor import AutonomyMonitor, MonitorDecision
 from hft_platform.ops.evidence import AutonomyEvidenceWriter
+from hft_platform.ops.position_flattener import FlattenResult
 
 
 def _make_monitor(**overrides) -> AutonomyMonitor:
@@ -216,6 +217,21 @@ class TestHaltFlattenRetry:
         assert len(decisions) == 1
         await monitor._execute(decisions)
         assert flattener.flatten_all.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_halt_flatten_that_left_something_open_is_tried_again(self) -> None:
+        flattener = MagicMock()
+        flattener.flatten_all = AsyncMock(return_value=FlattenResult(failed=1, failed_symbols=["TMFL6"]))
+        monitor = _make_monitor(position_flattener=flattener)
+        monitor._storm_guard.state = StormGuardState.HALT
+
+        await monitor._execute(monitor._evaluate())
+        assert (monitor._halt_reacted, monitor._halt_next_retry_ns > 0) == (False, True)
+
+        monitor._halt_next_retry_ns = 0
+        flattener.flatten_all.return_value = FlattenResult(submitted=1)
+        await monitor._execute(monitor._evaluate())
+        assert (monitor._halt_reacted, flattener.flatten_all.await_count) == (True, 2)
 
     @patch("hft_platform.ops.autonomy_monitor.timebase")
     def test_halt_oscillation_no_double_flatten(self, mock_tb: MagicMock) -> None:

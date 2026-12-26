@@ -29,6 +29,7 @@ from hft_platform.contracts.strategy import (
     typed_intent_type,
 )
 from hft_platform.core import timebase
+from hft_platform.core.background_tasks import spawn_retained
 from hft_platform.core.order_ids import OrderIdResolver
 from hft_platform.core.pricing import PriceCodec, SymbolMetadataPriceScaleProvider
 from hft_platform.core.rate_limiter import PerSymbolRateLimiter, PerSymbolRateResult, RateLimiter
@@ -305,6 +306,8 @@ class OrderAdapter:
         # Keyed identically to ``live_orders``; evicted on the same paths.
         "_live_order_intents",
         "_halt_close_keys",
+        "_voided_orders",
+        "_unsent_orders",
         "_unproven_orders",
         "_fills_due",
         "_capacity_refusal_ledger",
@@ -518,6 +521,8 @@ class OrderAdapter:
         # is stored explicitly rather than re-derived at release time.
         self._live_order_intents: Dict[str, tuple[OrderIntent, Side]] = {}
         self._halt_close_keys: dict[str, int] = {}
+        self._voided_orders: set[str] = set()
+        self._unsent_orders: dict[str, None] = {}
         self._unproven_orders: Dict[str, _UnprovenOrder] = {}
         self._fills_due: Dict[str, tuple[str, Side, int, float]] = {}
         self._capacity_refusal_ledger = RefusalReleaseLedger()
@@ -1534,7 +1539,7 @@ class OrderAdapter:
                     pass
         return evicted
 
-    async def _handle_dispatch_exception(self, *, intent: OrderIntent, cmd_id: int) -> None:
+    async def _handle_dispatch_exception(self, *, intent: OrderIntent, cmd_id: int) -> bool:
         """Bug D' (2026-04-20): single-source exception handler for _api_worker.
 
         Phantom-candidate intents (NEW, FORCE_FLAT) take a hygienic path:
@@ -1544,9 +1549,13 @@ class OrderAdapter:
         false Telegram CRITICAL alerts, and can stop a healthy strategy.
 
         Genuine non-phantom dispatch failures keep the original full-reject
-        accounting (CB armed, reject metric inc'd, ERROR-level log).
+        accounting (CB armed, reject metric inc'd, ERROR-level log). An order that
+        failed before the broker was asked is one of them; True is returned for it.
         """
-        is_phantom_candidate = intent.intent_type in (IntentType.NEW, IntentType.FORCE_FLAT)
+        order_key = f"{intent.strategy_id}:{intent.intent_id}"
+        never_sent = order_key in self._unsent_orders
+        self._unsent_orders.pop(order_key, None)
+        is_phantom_candidate = intent.intent_type in (IntentType.NEW, IntentType.FORCE_FLAT) and not never_sent
 
         if not is_phantom_candidate:
             self._dedup_release(intent.idempotency_key)
@@ -1583,6 +1592,9 @@ class OrderAdapter:
                 "dispatch_failed",
                 phantom_pending=True,
             )
+        elif never_sent:
+            self._remove_pending_fill(order_key)
+            self._release_slot_feedback(intent, "dispatch_failed")
 
         if is_phantom_candidate:
             # The phantom must carry the side that went to the broker: a
@@ -1610,7 +1622,6 @@ class OrderAdapter:
             self.metrics.phantom_order_candidates_total.inc()
 
         # Clean up live_orders sentinel to prevent permanent slot occupation
-        order_key = f"{intent.strategy_id}:{intent.intent_id}"
         async with self._live_orders_lock:
             if self.live_orders.get(order_key) is _PENDING_SENTINEL:
                 del self.live_orders[order_key]
@@ -1619,6 +1630,17 @@ class OrderAdapter:
         # NOTE: do NOT remove pending_fill for phantom candidates — the order
         # may have reached the broker and fills arriving later need the
         # pending_fill_index for strategy_id resolution.
+        return never_sent
+
+    def _note_unsent(self, order_key: str) -> None:
+        """Remember that an order has not been given to the broker, until just before it is.
+
+        An error before that point proves that no order exists, so nothing waits for one. Refused orders leave
+        their key behind; the oldest are forgotten, and an error then counts as unconfirmed again.
+        """
+        if len(self._unsent_orders) >= 1024:
+            del self._unsent_orders[next(iter(self._unsent_orders))]
+        self._unsent_orders[order_key] = None
 
     # ── M4: phantom record helpers ────────────────────────────────────────
     # Multi-occurrence phantom storage. ``_phantom_records[key]`` is an
@@ -3361,12 +3383,16 @@ class OrderAdapter:
     async def submit_intent(self, intent: OrderIntent) -> bool:
         """Public async submission API for platform-owned flatteners. False when nothing was sent.
 
+        Sent at once and not through the API queue: a queued order is refused after the caller has gone.
+        A caller that runs out of time does not cut a send off halfway: it goes on, and its outcome is recorded.
+
         Only CANCEL and FORCE_FLAT intents are allowed — these are safety-critical
         operations that intentionally bypass risk evaluation.
         """
         if intent.intent_type not in (IntentType.CANCEL, IntentType.FORCE_FLAT):
             raise ValueError(f"submit_intent only accepts CANCEL/FORCE_FLAT, got {intent.intent_type!r}")
-        return bool(await self.execute(self._intent_to_command(intent)))
+        send = self.execute_with_outcome(self._intent_to_command(intent), direct=True)
+        return await asyncio.shield(spawn_retained(send, name="submit_intent")) is True
 
     async def run(self) -> None:
         self.running = True
@@ -3973,7 +3999,8 @@ class OrderAdapter:
         except Exception:
             logger.exception("direct_dispatch_failed", cmd_id=cmd.cmd_id)
             self._admission_release(cmd)
-            await self._handle_dispatch_exception(intent=cmd.intent, cmd_id=cmd.cmd_id)
+            if await self._handle_dispatch_exception(intent=cmd.intent, cmd_id=cmd.cmd_id) is True:
+                self._resolve_gateway_reservation(cmd, "dispatch_failed")
             return False
         if not sent:
             self._admission_release(cmd)
@@ -3992,41 +4019,81 @@ class OrderAdapter:
         this_halt = self._halt_close_keys.get(order_key) == self._halt_episode()
         return this_halt and tracked is not None and self._registered_send_allowed(tracked[0])
 
-    async def cancel_all_for_symbols(self, symbols: Iterable[str], timeout_s: float = 5.0) -> int:
-        """Cancel the resting orders on *symbols* and wait until they ended or the time is up.
+    async def cancel_all_for_symbols(self, symbols: Iterable[str] | None, timeout_s: float = 5.0) -> int:
+        """End every order on *symbols* (None: on all), and wait until they ended or the time is up.
 
-        For the flattener: a FORCE_FLAT leaves out the lots of closes that may still trade, so it has nothing to
-        send until those ended. The platform's own exits stay. Returns how many orders are still live.
+        For the flattener: a FORCE_FLAT leaves out the lots of closes that may still trade, and an opening order
+        that stays would reopen the position. A NEW still in a queue is dropped, a resting order is cancelled and
+        asked again every second. The platform's own exits stay. Returns how many orders are still live.
         """
-        wanted = set(symbols)
+        wanted = None if symbols is None else set(symbols)
         deadline = time.monotonic() + timeout_s
-        asked: set[str] = set()
+        next_ask_ns: dict[str, int] = {}
         while True:
-            live: list[tuple[str, Any]] = []
+            self._drop_queued_orders(wanted)
             async with self._live_orders_lock:
-                for key, trade in self.live_orders.items():
-                    tracked = self._live_order_intents.get(key)
-                    if trade is _TERMINAL_BEFORE_REGISTERED or tracked is None or tracked[0].symbol not in wanted:
-                        continue
-                    intent = tracked[0]
-                    if not is_platform_exit_identity(intent.strategy_id, int(intent.intent_id), intent.reason):
-                        live.append((key, trade))
-            left = deadline - time.monotonic()
-            if not live or left <= 0:
+                live = {
+                    key: trade
+                    for key, trade in self.live_orders.items()
+                    if trade is not _TERMINAL_BEFORE_REGISTERED
+                    and key in self._live_order_intents
+                    and self._flatten_ends(self._live_order_intents[key][0], wanted)
+                }
+            now = time.monotonic()
+            if not live or now >= deadline:
                 if live:
-                    logger.warning("cancel_for_symbols_incomplete", order_keys=[key for key, _ in live])
+                    logger.warning("cancel_for_symbols_incomplete", order_keys=list(live))
                 return len(live)
-            for key, trade in live:
-                if key in asked or trade is _PENDING_SENTINEL:
+            now_ns = time.monotonic_ns()
+            due = []
+            for key, trade in live.items():
+                if trade is _PENDING_SENTINEL:
                     continue
-                asked.add(key)
-                try:
-                    await asyncio.wait_for(
-                        self._run_blocking_call(self.client.cancel_order, trade, _track_broker=True), timeout=left
-                    )
-                except Exception:
-                    logger.exception("cancel_for_symbols_failed", order_key=key)
+                first_ns = now_ns + 1_000_000_000 * self._is_cancel_inflight(key)
+                if now_ns >= next_ask_ns.setdefault(key, first_ns):
+                    next_ask_ns[key] = now_ns + 1_000_000_000
+                    due.append(self._ask_cancel(key, trade, deadline - now))
+            await asyncio.gather(*due)
             await asyncio.sleep(0.02)
+
+    async def _ask_cancel(self, order_key: str, trade: Any, timeout_s: float) -> None:
+        try:
+            await asyncio.wait_for(
+                self._run_blocking_call(self.client.cancel_order, trade, _track_broker=True), timeout=timeout_s
+            )
+        except Exception:
+            logger.exception("cancel_for_symbols_failed", order_key=order_key)
+
+    @staticmethod
+    def _flatten_ends(intent: OrderIntent, wanted: set[str] | None) -> bool:
+        """Whether a flatten of *wanted* ends this order: any but the platform's own exits."""
+        own = is_platform_exit_identity(intent.strategy_id, int(intent.intent_id), intent.reason)
+        return not own and (wanted is None or intent.symbol in wanted)
+
+    def _drop_queued_orders(self, wanted: set[str] | None) -> None:
+        """Drop every NEW a flatten ends that has not been sent. One the worker holds is refused when it registers."""
+
+        def ends(cmd: OrderCommand) -> bool:
+            intent = getattr(cmd, "intent", None)
+            return intent is not None and intent.intent_type == IntentType.NEW and self._flatten_ends(intent, wanted)
+
+        queues: tuple[asyncio.Queue[Any], ...] = (self.order_queue, self._api_queue)
+        for queue in queues:
+            for _ in range(queue.qsize()):
+                item = queue.get_nowait()
+                queue.task_done()
+                cmd = self._materialize_typed_command(item) if _is_typed_order_cmd_frame(item) else item
+                if ends(cmd):
+                    self._drop_drained(cmd)
+                else:
+                    queue.put_nowait(item)
+        for pending_key, cmd in list(self._api_pending.items()):
+            if ends(cmd):
+                del self._api_pending[pending_key]
+                self._drop_drained(cmd)
+        held = {f"{cmd.intent.strategy_id}:{cmd.intent.intent_id}": cmd for cmd in self._api_inflight}
+        self._voided_orders &= held.keys()
+        self._voided_orders |= {key for key, cmd in held.items() if ends(cmd) and key not in self.live_orders}
 
     async def drain_and_cancel(self, timeout_s: float = 5.0, *, keep_halt_closes: bool = False) -> int:  # precision-ok
         """Drain pending orders and cancel all live orders.
@@ -4831,7 +4898,9 @@ class OrderAdapter:
         return (await self.execute_with_outcome(cmd)) is True
 
     @_release_unsent_on_refusal
-    async def execute_with_outcome(self, cmd: OrderCommand, *, prepare_only: bool = False) -> bool | DispatchOutcome:
+    async def execute_with_outcome(
+        self, cmd: OrderCommand, *, prepare_only: bool = False, direct: bool = False
+    ) -> bool | DispatchOutcome:
         """The single pre-dispatch gate every order path goes through.
 
         ``RiskEngine`` (via ``run``), ``GatewayService`` and the HALT drain all
@@ -5022,7 +5091,7 @@ class OrderAdapter:
             if prepare_only:
                 return True
 
-            if not self.running:
+            if direct or not self.running:
                 if cmd.created_ns:
                     self._record_queue_latency(cmd)
                 return await self._dispatch_direct(cmd)
@@ -5273,7 +5342,8 @@ class OrderAdapter:
         live order must not: that slot belongs to the live order and is returned
         by its fill or cancel. Only the adapter's own order tracking can tell
         them apart, because the window holds no record for either key. Held
-        stale orders stay in ``live_orders`` and count as live. The exposure
+        stale orders stay in ``live_orders`` and count as live, and so does an
+        order that timed out and may exist at the broker. The exposure
         store is not consulted: under the gateway it already holds a reservation
         for the very intent being refused.
         """
@@ -5286,7 +5356,8 @@ class OrderAdapter:
         for tracked, _side in tuple((getattr(self, "_live_order_intents", None) or {}).values()):
             if getattr(tracked, "idempotency_key", "") == key:
                 return True
-        return False
+        unconfirmed = tuple(getattr(self, "_phantom_records", None) or {}) and self._get_phantom_records().values()
+        return any(getattr(entry.intent, "idempotency_key", "") == key for entries in unconfirmed for entry in entries)
 
     def _refuse_live_duplicate(self, intent: OrderIntent) -> bool:
         """True when ``intent`` is a NEW repeating a live order; it is then refused silently.
@@ -5391,6 +5462,18 @@ class OrderAdapter:
             )
         except (TypeError, ValueError, OSError) as e:
             logger.error("Failed to add to DLQ", error=str(e))
+
+    async def _refuse_registered(self, cmd: OrderCommand, order_key: str, reason_code: str) -> None:
+        """Refuse a NEW after it was registered as in flight and before the broker was asked."""
+        self.metrics.order_reject_total.inc()
+        async with self._live_orders_lock:
+            self.live_orders.pop(order_key, None)
+            self._untrack_live_order_intent(order_key)
+            self._pending_order_keys.discard(order_key)
+        self._remove_pending_fill(order_key)
+        self._dedup_release(cmd.intent.idempotency_key)
+        await self._reject_before_dispatch(cmd.intent, RejectionReason.VALIDATION_ERROR, reason_code, reason_code)
+        self._resolve_gateway_reservation(cmd, reason_code)
 
     async def _reject_before_dispatch(
         self,
@@ -5923,6 +6006,8 @@ class OrderAdapter:
                         remaining_tca=len(self._cmd_tca_map),
                     )
 
+            if intent.intent_type in (IntentType.NEW, IntentType.FORCE_FLAT):
+                self._note_unsent(f"{intent.strategy_id}:{intent.intent_id}")
             if intent.intent_type == IntentType.NEW:
                 if self._broker_codec is None:
                     logger.error("No broker codec configured — cannot dispatch order", symbol=intent.symbol)
@@ -6029,7 +6114,8 @@ class OrderAdapter:
 
                 # D2: Pre-register sentinel to track in-flight order
                 async with self._live_orders_lock:
-                    still_allowed = self._platform_degrade_allows(intent)
+                    still_allowed = order_key not in self._voided_orders and self._platform_degrade_allows(intent)
+                    self._voided_orders.discard(order_key)
                     if still_allowed:
                         self.live_orders[order_key] = _PENDING_SENTINEL
                         self._pending_order_keys.add(order_key)
@@ -6064,13 +6150,7 @@ class OrderAdapter:
                         price_type=_canonical_pt,
                         tif=tif_str,
                     )
-                    self._emit_trace("order_reject", intent, {"reason": "market_order_needs_ioc_or_fok"})
-                    self.metrics.order_reject_total.inc()
-                    async with self._live_orders_lock:
-                        self.live_orders.pop(order_key, None)
-                        self._untrack_live_order_intent(order_key)
-                        self._pending_order_keys.discard(order_key)
-                    self._remove_pending_fill(order_key)
+                    await self._refuse_registered(cmd, order_key, "market_order_needs_ioc_or_fok")
                     return False
 
                 # Live safety: CA must be active when enabled
@@ -6080,13 +6160,7 @@ class OrderAdapter:
                             "Rejecting order: CA not active",
                             symbol=intent.symbol,
                         )
-                        self._emit_trace("order_reject", intent, {"reason": "ca_not_active"})
-                        self.metrics.order_reject_total.inc()
-                        async with self._live_orders_lock:
-                            self.live_orders.pop(order_key, None)
-                            self._untrack_live_order_intent(order_key)
-                            self._pending_order_keys.discard(order_key)
-                        self._remove_pending_fill(order_key)
+                        await self._refuse_registered(cmd, order_key, "ca_not_active")
                         return False
 
                 # Resolve the broker-side contract code. Gate 3 prefers
@@ -6115,6 +6189,7 @@ class OrderAdapter:
                             raise
 
                     send_hooks["before_send"] = authorize_new
+                self._unsent_orders.pop(order_key, None)
                 try:
                     trade = await self._call_api(
                         "place_order",
@@ -6369,6 +6444,7 @@ class OrderAdapter:
 
                 await self._register_pending_fill(order_key, intent.symbol, close_side, c_field, defer_log=True)
 
+                self._unsent_orders.pop(order_key, None)
                 trade = await self._call_api(
                     "place_order",
                     self.client.place_order,
@@ -7093,7 +7169,8 @@ class OrderAdapter:
                             pass
                     except Exception:
                         self._admission_release(item)
-                        await self._handle_dispatch_exception(intent=item.intent, cmd_id=item.cmd_id)
+                        if await self._handle_dispatch_exception(intent=item.intent, cmd_id=item.cmd_id) is True:
+                            self._resolve_gateway_reservation(item, "dispatch_failed")
                         try:
                             self._api_inflight.remove(item)
                         except ValueError:
