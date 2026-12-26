@@ -15,17 +15,29 @@ from __future__ import annotations
 import copy
 import difflib
 import json
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 shioaji = pytest.importorskip("shioaji")
 
-from scripts.shioaji_api_diff._capture_entrypoint import (  # noqa: E402
-    build_surface_snapshot,
-    canonical_json,
-)
+from scripts.shioaji_api_diff._capture_entrypoint import canonical_json  # noqa: E402
 from scripts.shioaji_api_diff.paths import GOLDEN_DIR  # noqa: E402
+
+_CAPTURE = """
+from scripts.shioaji_api_diff._capture_entrypoint import build_surface_snapshot, canonical_json
+print(canonical_json(build_surface_snapshot(include_nm_symbols=False)))
+"""
+
+
+def _capture() -> dict[str, Any]:
+    """The surface as a new process sees it: a loaded submodule counts as an export, and a capture loads some."""
+    root = Path(__file__).resolve().parents[4]
+    run = subprocess.run([sys.executable, "-c", _CAPTURE], cwd=root, capture_output=True, text=True, check=True)
+    return json.loads(run.stdout[run.stdout.index("{") :])
 
 
 def _strip_volatile(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -75,7 +87,7 @@ def test_installed_shioaji_surface_matches_committed_golden() -> None:
     # its own `timeout=30`, so on a contended runner pytest-timeout could only
     # ever kill it mid-poll. Observed twice on PR #408, which changes nothing
     # but an actions/checkout pin.
-    actual = _strip_volatile(build_surface_snapshot(include_nm_symbols=False))
+    actual = _strip_volatile(_capture())
     if actual != expected:
         delta = "\n".join(
             difflib.unified_diff(
@@ -109,9 +121,7 @@ def test_capture_is_deterministic() -> None:
 
     What this now asserts is exactly the surface the golden compares.
     """
-    first = canonical_json(build_surface_snapshot(include_nm_symbols=False))
-    second = canonical_json(build_surface_snapshot(include_nm_symbols=False))
-    assert first == second
+    assert canonical_json(_capture()) == canonical_json(_capture())
 
 
 @pytest.mark.unit
