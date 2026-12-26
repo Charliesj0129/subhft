@@ -1063,7 +1063,11 @@ def test_kernel_defers_to_python_when_stormguard_hold_outlives_the_latch(rig):
 
 
 def _fresh_publisher(rig: Rig, **kw) -> tuple[HotPathEngine, RiskPublisher]:
-    """A second engine over the rig's RiskEngine, so a test never disturbs the rig's own ctl/rk/feedback state."""
+    """A second engine over the rig's RiskEngine, so a test never disturbs the rig's own ctl/rk/feedback state.
+
+    The publisher takes over the guard's state when it is built: a HALT the test before left would disarm it.
+    """
+    rig.reset_python_state(Case())
     hp = make_hot_path()
     hp.ctl[hr.K_TRADING_ENABLED] = 1
     return hp, RiskPublisher(hp, rig.engine, SID, max_age_ns=MAX_AGE_NS, **kw)
