@@ -10,6 +10,7 @@ import functools
 import os
 import re
 import sys
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -67,3 +68,23 @@ def environment_kept() -> Iterator[None]:
         for name, value in before.items():
             if name != "PYTEST_CURRENT_TEST" and os.environ.get(name) != value:
                 os.environ[name] = value
+
+
+@contextmanager
+def order_heartbeats_ended() -> Iterator[None]:
+    """Stop the order-token heartbeats the test started and left running.
+
+    Every OrderAdapter that sends starts one, and it writes and syncs a file on its own clock. Left behind, it
+    took the ``os.fsync`` failure that a later test had injected for the emergency WAL.
+    """
+    before = set(threading.enumerate())
+    try:
+        yield
+    finally:
+        started = [t for t in threading.enumerate() if t.name == "order-token-heartbeat" and t not in before]
+        for thread in started:
+            for argument in getattr(thread, "_args", ()):
+                if isinstance(argument, threading.Event):
+                    argument.set()
+        for thread in started:
+            thread.join(timeout=5.0)

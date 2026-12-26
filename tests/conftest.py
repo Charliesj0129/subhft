@@ -384,6 +384,13 @@ def _restore_environment():
 
 
 @pytest.fixture(autouse=True)
+def _end_order_token_heartbeats():
+    """No heartbeat thread of a finished test meets the file faults that a later test injects."""
+    with module_isolation.order_heartbeats_ended():
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _reset_broker_login_slot(monkeypatch):
     """Clear the process-wide broker login slot between tests.
 
