@@ -1137,3 +1137,28 @@ def test_login_reports_contracts_unavailable_without_relogin_when_never_resolved
     assert api.calls == ["login", "fetch_contracts"]
     assert clock.now >= 60.0
     gauge.set.assert_not_called()
+
+
+class _OneSessionCalendar:
+    """Futures trade from 02:00 UTC on 1970-01-01 until ``end_s``."""
+
+    _tz = _dt.timezone.utc
+
+    def __init__(self, end_s: float) -> None:
+        self.end_s = end_s
+
+    def is_trading_hours(self, ts: _dt.datetime, product_type: str | None = None) -> bool:
+        return 7200.0 <= ts.timestamp() < self.end_s
+
+    def days_until_trading(self, date: _dt.date) -> int:
+        return 0
+
+
+@pytest.mark.parametrize(("session_end_s", "refreshes"), [(90_000.0, 1), (80_000.0, 0)])
+def test_preventive_refresh_renews_a_token_that_would_die_in_the_coming_session(session_end_s, refreshes):
+    """The token is 3500 s old, far from the 24 h interval, at the last wake-up before the open."""
+    client = _preventive_client(holiday_aware=True, elapsed_s=3500.0)
+
+    mock_refresh = _run_preventive(client, _OneSessionCalendar(session_end_s))
+
+    assert mock_refresh.call_count == refreshes

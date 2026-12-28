@@ -288,3 +288,38 @@ async def test_the_cancel_watch_is_bounded(tmp_config):
 
     assert len(adapter._cancel_watch) == cap
     assert f"{_SID}:0" not in adapter._cancel_watch
+
+
+class _Listing:
+    """A broker client that lists its working orders, as the Shioaji facade does."""
+
+    def __init__(self, trades: list[Any]) -> None:
+        self.trades = trades
+        self.cancelled: list[Any] = []
+
+    def list_open_orders(self) -> list[Any]:
+        return self.trades
+
+    def cancel_order(self, trade: Any) -> Any:
+        self.cancelled.append(trade)
+        if not any(trade is listed for listed in self.trades):
+            raise RuntimeError("cancel_order error: Trade 1184A9 not found in cache")
+        return trade
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_a_relogin_cancels_with_the_brokers_listed_trade(tmp_config):
+    """THESHOW 2026-12-28: "Trade 1184A9 not found in cache" for a handle from before the relogin."""
+    adapter = _adapter(tmp_config)
+    held = {"order": {"ordno": "1184A9"}}
+    listed = {"order": {"ordno": "1184A9"}}
+    adapter.client = _Listing([listed])
+    key = f"{_SID}:OID-1"
+    adapter.live_orders[key] = held
+    assert await adapter._dispatch_to_api(_cancel_cmd(99, "OID-1")) is False
+    _age_watch(adapter, key, _CONFIRM_S + 5)
+
+    await adapter.check_unconfirmed_cancels()
+    await _settle_retries(adapter)
+
+    assert adapter.client.cancelled[-1] is listed

@@ -21,6 +21,7 @@ from hft_platform.feed_adapter.shioaji._infra import (
     scrub_broker_error,
 )
 from hft_platform.feed_adapter.shioaji.ops_checks import check_ca_expiry
+from hft_platform.feed_adapter.shioaji.session_expiry import expires_before_session_end
 
 if TYPE_CHECKING:
     from hft_platform.feed_adapter.shioaji.client import ShioajiClient
@@ -624,33 +625,20 @@ class SessionRuntime:
                     days_until = calendar.days_until_trading(now_dt.date())
                     elapsed = now - c._last_session_refresh_ts
 
+                    due = elapsed >= c._session_refresh_interval_s
                     if c._session_refresh_holiday_aware:
-                        # Holiday-aware mode (O4):
-                        # - Refresh during a long break (days_until > 1) too, so
-                        #   the session does not expire across it
-                        # - Regular refresh only on trading day or day before
-                        #
-                        # Both branches honour the interval. ``elapsed > 0`` used
-                        # to stand in for the holiday branch's condition, which
-                        # is true on every pass, so "refresh when approaching a
-                        # long holiday" actually meant "relogin every facade once
-                        # per check interval for the whole break": 96 refreshes
-                        # in 60 h on THESHOW, all reason="holiday", exactly 4 per
-                        # hour. That churn is what fed the residual 451s.
-                        holiday_refresh = days_until > 1 and elapsed >= c._session_refresh_interval_s
-                        regular_refresh = days_until <= 1 and elapsed >= c._session_refresh_interval_s
-
-                        if not (holiday_refresh or regular_refresh):
-                            continue
-
-                        reason = "holiday" if holiday_refresh else "regular"
+                        reason = "holiday" if days_until > 1 else "regular"
                     else:
-                        # Original mode: refresh based on interval only
-                        if days_until > 1:
-                            continue
-                        if elapsed < c._session_refresh_interval_s:
-                            continue
+                        due = due and days_until <= 1
                         reason = "interval"
+
+                    if not due:
+                        lead = dt.timedelta(seconds=2 * check_interval_s)
+                        if not calendar.is_trading_hours(now_dt + lead, product_type="future"):
+                            continue
+                        if not expires_before_session_end(c._last_session_refresh_ts, now, calendar):
+                            continue
+                        reason = "token_expiring"
 
                     logger.info(
                         "Preventive session refresh",

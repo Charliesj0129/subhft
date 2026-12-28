@@ -1095,6 +1095,8 @@ class StrategyRunner:
                         threshold_ms=self._stale_event_threshold_ns / 1_000_000,
                         total_skipped=self._stale_event_skip_total,
                     )
+                if hotpath is not None:
+                    hotpath.on_event_skipped(event)
                 return
         # Invalidate on position delta events (exact-type check avoids hasattr
         # descriptor lookup on every tick).

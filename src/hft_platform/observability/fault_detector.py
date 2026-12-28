@@ -102,10 +102,23 @@ class LoopStallProbe:
     """Ask the loop to run one callback and time the answer.
 
     A pause that stopped this thread too can begin and end between two pings. The
-    probe then finds that it was not called for ``stall_s`` and reports that.
+    probe then finds that it was not called for ``stall_s``. That alone only says
+    this thread ran late, so it is reported when the loop's own heartbeat shows a
+    gap of ``stall_s`` over the same stretch.
     """
 
-    __slots__ = ("_loop", "_stall_s", "_clock", "_sent_at", "_answered_at", "_alive_at", "_waiting", "_called_at")
+    __slots__ = (
+        "_loop",
+        "_stall_s",
+        "_clock",
+        "_sent_at",
+        "_answered_at",
+        "_alive_at",
+        "_waiting",
+        "_called_at",
+        "_beat_at",
+        "_late_beat_at",
+    )
 
     def __init__(
         self,
@@ -119,10 +132,27 @@ class LoopStallProbe:
         self._sent_at = self._answered_at = self._alive_at = clock()
         self._waiting = False
         self._called_at: float | None = None
+        self._beat_at: float | None = None
+        self._late_beat_at: float | None = None
 
     def _answer(self) -> None:
         self._answered_at = self._clock()
         self._waiting = False
+        if self._beat_at is None:
+            self._beat()
+
+    def _beat(self) -> None:
+        """Runs on the loop every half ``stall_s`` and remembers when it last came late."""
+        now = self._clock()
+        if self._beat_at is not None and now - self._beat_at >= self._stall_s:
+            self._late_beat_at = now
+        self._beat_at = now
+        self._loop.call_later(self._stall_s / 2, self._beat)
+
+    def _loop_paused_since(self, since: float, now: float) -> bool:
+        if self._beat_at is None or now - self._beat_at >= self._stall_s:
+            return True
+        return self._late_beat_at is not None and self._late_beat_at > since
 
     def due_in(self) -> float | None:
         """Seconds until an unanswered ping counts as a stall; None when there is nothing to wait for."""
@@ -135,7 +165,7 @@ class LoopStallProbe:
         now, called_at = self._clock(), self._called_at
         self._called_at = now
         stalled = self._check_ping()
-        if called_at is not None and now - called_at >= self._stall_s:
+        if called_at is not None and now - called_at >= self._stall_s and self._loop_paused_since(called_at, now):
             return {"all_python_threads": called_at, **stalled}
         return stalled
 
