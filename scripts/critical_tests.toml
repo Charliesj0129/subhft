@@ -607,6 +607,7 @@ files = [
     "tests/unit/hotpath/test_hotpath_order_state_machine.py",
     "tests/unit/hotpath/test_hotpath_p3_control.py",
     "tests/unit/hotpath/test_hotpath_risk_parity.py",
+    "tests/unit/hotpath/test_hotpath_shadow_loop_drive.py",
     "tests/unit/hotpath/test_hotpath_slowcode_parity.py",
     "tests/unit/hotpath/test_hotpath_tap_seq_lockstep.py",
     "tests/unit/hotpath/test_order_gate.py",

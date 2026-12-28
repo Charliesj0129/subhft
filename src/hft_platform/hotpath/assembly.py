@@ -40,9 +40,11 @@ Shadow drive. In shadow mode the kernel decision is only compared, never sent, s
 the kernel is driven from the event loop instead of the quote tap. Books and ticks reach the kernel ring through
 OrderedIngress in loop order, interleaved with the Python feedback that follows them, and the loop drains the kernel
 when the matching LOBStatsEvent reaches R47, with the kernel clock set to the loop's clock at that moment. Both sides
-therefore decide on the same book, the same feedback and the same time, and the lockstep compares logic only. The
-cost is that shadow no longer measures tap-to-decision latency; shadow_drive: tap restores the tap-time drive.
-Enforce always drives from the tap.
+therefore decide on the same book, the same feedback and the same time, and the lockstep compares logic only. Fills
+and terminal statuses are queued when the runner delivers them to R47, not when the router applies them: the bus may
+still hold older stats events that Python decides first. When the runner discards a market event as stale, comparison
+pauses and the kernel is reseeded from R47 at the next book that is delivered. The cost is that shadow no longer
+measures tap-to-decision latency; shadow_drive: tap restores the tap-time drive. Enforce always drives from the tap.
 
 Start order: journal (once per process) -> optional kernel thread -> consumer. Stop order: kernel disarmed, consumer
 stopped (published NEWs aborted as never sent), kernel stopped, rows published in between aborted, and
@@ -547,6 +549,8 @@ class HotpathAssembly:
         self.shadow_hook_errors = 0
         self._last_shadow_reseed: float | None = None
         self._shadow_task: Any = None
+        self._awaiting_book = False
+        self.shadow_stale_resyncs = 0
         self._shadow_clock: Callable[[], float] = time.monotonic
 
     def bind_runtime(self, risk_engine: Any, position_store: Any, order_adapter: Any = None) -> None:
@@ -671,7 +675,7 @@ class HotpathAssembly:
 
     def _feedback(self, kind: int, symbol: str, **values: int) -> bool:
         stack = self.stack
-        if self._seeding:
+        if self._seeding or self._awaiting_book:
             return True
         if stack is None or stack.ingress is None:
             return False
@@ -736,12 +740,17 @@ class HotpathAssembly:
         if self.mode == MODE_ENFORCE and not eligible:
             self.policy_blocked(self.strategy)
             return None
+        if self.loop_driven and eligible:
+            self._execution_delivered(event)
         if isinstance(event, (BidAskEvent, TickEvent)) and event.symbol in stack.engine.symbol_ids:
+            if self._awaiting_book and not self._seeding and isinstance(event, BidAskEvent):
+                self._resync_at_book(stack)
             if self.mode == MODE_ENFORCE and track_gate is not None:
                 phase = track_gate.get_phase(event.symbol)
                 if getattr(phase, "name", "") != "OPEN":
                     self.policy_blocked(self.strategy)
-            if not stack.ingress.market(event, publish=stack.packer is None and not self._seeding):
+            publish = stack.packer is None and not self._seeding and not self._awaiting_book
+            if not stack.ingress.market(event, publish=publish):
                 self._mismatch("event_ring_full_or_invalid")
         if isinstance(event, LOBStatsEvent):
             symbol = event.symbol
@@ -754,6 +763,75 @@ class HotpathAssembly:
             return sells
         return None
 
+    def _execution_delivered(self, event: Any) -> None:
+        """Queue the fill or terminal the runner is about to hand to R47, with the effect R47 gives it.
+
+        Runs before R47 handles the event, because R47 records the fill's dedup key and consumes the
+        TTL-released key while handling it. Like R47, it releases the slot on a cancel whatever fills are
+        still due, and does nothing for a FILLED status.
+        """
+        from hft_platform.contracts.execution import FillEvent, OrderEvent, OrderStatus, is_order_terminal
+        from hft_platform.hotpath import layout as L
+        from hft_platform.strategies.r47_maker import _fill_dedup_key
+
+        if not isinstance(event, (FillEvent, OrderEvent)) or event.strategy_id != self.strategy_id:
+            return
+        if isinstance(event, FillEvent):
+            if event.fill_id and _fill_dedup_key(event) in self.strategy._seen_fill_ids:
+                return
+            self._feedback(L.FBK_FILL, event.symbol, side=int(event.side), qty=int(event.qty))
+            net = int(self.position_store.net_qty_for_symbol(event.symbol, self.strategy_id))
+            self._feedback(L.FBK_NET_POS, event.symbol, v0=net)
+        elif is_order_terminal(event) and event.status in (OrderStatus.CANCELLED, OrderStatus.FAILED):
+            self._terminal_feedback(event)
+
+    def _terminal_feedback(self, event: Any) -> None:
+        from hft_platform.hotpath import layout as L
+
+        coid = str(getattr(event, "client_order_id", "") or "")
+        skip = coid in self.strategy._ttl_released_keys
+        self._feedback(
+            L.FBK_TERMINAL,
+            event.symbol,
+            side=int(event.side),
+            remaining=max(0, int(event.remaining_qty)),
+            flags=L.FBF_SKIP_DECREMENT if skip else 0,
+        )
+
+    @_shadow_guarded()
+    def on_event_skipped(self, event: Any) -> None:
+        """The runner discarded an event as stale, so R47 never sees it; pause the loop-driven comparison.
+
+        A kernel decision on that book would have no Python partner and would move kernel state R47 did not
+        move. The tap-driven kernel has already decided by now, so enforce and tap shadow are unchanged.
+        """
+        from hft_platform.events import BidAskEvent, FeatureUpdateEvent, LOBStatsEvent, TickEvent
+
+        stack = self.stack
+        if not self.loop_driven or self._awaiting_book or stack is None or stack.ingress is None:
+            return
+        if not isinstance(event, (BidAskEvent, TickEvent, LOBStatsEvent, FeatureUpdateEvent)):
+            return
+        if event.symbol in stack.engine.symbol_ids:
+            self._awaiting_book = True
+
+    def _resync_at_book(self, stack: Any) -> None:
+        """Drop the rows queued before the skip and restart the kernel from R47's state, before this book."""
+        from hft_platform.hotpath.ring import HEAD, TAIL
+        from hft_platform.hotpath.snapshot import seed_strategy
+
+        with self._ingress_lock, self._control_lock:
+            if self._stop.is_set() or stack is not self.stack:
+                return
+            stack.comparator.consume(stack.engine.take_decisions())
+            for ring in (stack.engine.events, stack.engine.feedback):
+                ring.cursors[TAIL] = ring.cursors[HEAD]
+            seed_strategy(stack.engine, self.strategy, self.position_store, stack.ingress)
+            self._awaiting_book = False
+        self.shadow_stale_resyncs += 1
+        if self.shadow_stale_resyncs % 100 == 1:
+            logger.warning("hotpath_shadow_stale_resync", total=self.shadow_stale_resyncs)
+
     def _drain_on_loop(self, stack: Any, event: Any) -> None:
         """Run the loop-driven kernel over every queued row at the loop's clock, right before R47 decides.
 
@@ -763,7 +841,7 @@ class HotpathAssembly:
         only. R47 uses the reading only while it decides this very event object, so a missed hand-off can
         never leave it on a stale clock.
         """
-        if self._seeding:
+        if self._seeding or self._awaiting_book:
             return
         with self._ingress_lock:
             if self._stop.is_set() or stack is not self.stack:
@@ -846,7 +924,7 @@ class HotpathAssembly:
                             self._mismatch("cancel_tracking_capacity")
                         else:
                             queue.append(tuple(targets))
-                if not self._seeding:
+                if not self._seeding and not self._awaiting_book:
                     stack.comparator.expected(seq_key, s, tuple(decisions))
                 if self.mode == MODE_ENFORCE:
                     from hft_platform.hotpath.risk import K_TRADING_ENABLED
@@ -881,9 +959,10 @@ class HotpathAssembly:
 
     @_shadow_guarded()
     def on_fill_applied(self, fill: Any) -> None:
+        """Router-time fill; a loop-driven kernel gets it from _execution_delivered instead."""
         from hft_platform.hotpath import layout as L
 
-        if fill.strategy_id != self.strategy_id:
+        if self.loop_driven or fill.strategy_id != self.strategy_id:
             return
         key = str(fill.order_id)
         if key not in self._fills_applied and len(self._fills_applied) >= 10_000:
@@ -903,10 +982,10 @@ class HotpathAssembly:
 
     @_shadow_guarded()
     def on_order_terminal(self, event: Any, target: int) -> None:
+        """Router-time terminal; a loop-driven kernel gets it from _execution_delivered instead."""
         from hft_platform.contracts.execution import is_order_terminal
-        from hft_platform.hotpath import layout as L
 
-        if event.strategy_id != self.strategy_id or not is_order_terminal(event):
+        if self.loop_driven or event.strategy_id != self.strategy_id or not is_order_terminal(event):
             return
         key = str(event.order_id)
         if key in self._terminal_seen:
@@ -925,15 +1004,7 @@ class HotpathAssembly:
             self._terminal_seen.pop(oldest)
             self._fills_applied.pop(oldest, None)
         self._terminal_seen[key] = None
-        coid = str(getattr(event, "client_order_id", "") or "")
-        skip = coid in self.strategy._ttl_released_keys
-        self._feedback(
-            L.FBK_TERMINAL,
-            event.symbol,
-            side=int(event.side),
-            remaining=max(0, int(event.remaining_qty)),
-            flags=L.FBF_SKIP_DECREMENT if skip else 0,
-        )
+        self._terminal_feedback(event)
 
     @_shadow_guarded()
     def on_terminal_unconfirmed(self, event: Any, *, order_quantity: Any, cancel_quantity: Any) -> None:
