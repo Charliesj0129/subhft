@@ -29,6 +29,7 @@ import pytest
 import structlog.testing
 import yaml
 
+from hft_platform.core import timebase
 from hft_platform.feed_adapter.shioaji._infra import reset_login_slot_for_tests
 from hft_platform.feed_adapter.shioaji.contracts_runtime import ContractsRuntime
 from tests.metrics_registry import reset_metrics
@@ -433,3 +434,19 @@ def test_refresh_status_writers_do_not_share_a_temporary_file(tmp_path: Path):
         worker.join()
 
     assert len(set(seen)) == 2
+
+
+def test_contract_refresh_leaves_a_session_that_still_delivers_quotes(tmp_path: Path):
+    client = _refresh_client(tmp_path, cached_contracts=[{"code": "TXFH6", "exchange": "TAIFEX", "type": "future"}])
+    client.api.Contracts.Stocks.TSE = []
+    client.api.Contracts.Stocks.OTC = []
+    client.reconnect = MagicMock(return_value=True)
+    client._last_quote_data_ts = timebase.now_s()
+
+    with patch(
+        "hft_platform.feed_adapter.shioaji.contracts_runtime.iter_contract_category",
+        side_effect=RuntimeError("SubCode(SessionNotEstablished)"),
+    ):
+        ContractsRuntime(client).refresh_contracts_and_symbols()
+
+    client.reconnect.assert_not_called()

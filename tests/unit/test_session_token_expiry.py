@@ -151,3 +151,14 @@ def test_system_gives_the_warmup_the_guarded_relogin_for_an_expiring_token() -> 
 
     assert warmup.on_expiring is system._reconnect_order_session
     assert warmup.on_exhausted is system._reconnect_order_session
+
+
+@pytest.mark.asyncio
+async def test_a_successful_relogin_forgets_the_errors_of_the_old_session() -> None:
+    """Otherwise the watchdog relogs in again every interval until an order happens to succeed."""
+    system = MagicMock()
+    system.order_client.reconnect.return_value = True
+
+    assert await HFTSystem._reconnect_order_session(system, "order_session_not_established", 3) == "reconnected"
+
+    system.order_adapter.reset_session_errors.assert_called_once_with()

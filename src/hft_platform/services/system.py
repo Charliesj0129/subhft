@@ -2056,6 +2056,9 @@ class HFTSystem:
             return "no_callbacks"
 
         self.order_client.set_execution_callbacks(on_order=callbacks[0], on_deal=callbacks[1])
+        reset = getattr(getattr(self, "order_adapter", None), "reset_session_errors", None)
+        if reset is not None:
+            reset()
         metrics.order_session_reconnect_total.labels(result="ok").inc()
         metrics.order_session_down.set(0)
         logger.info("order_session_reconnected", previous_consecutive_errors=failures)

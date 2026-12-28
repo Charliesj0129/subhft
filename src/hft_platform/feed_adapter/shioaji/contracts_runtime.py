@@ -647,7 +647,8 @@ def _counts_after_pass(outcome: str, failures: int, idle: int) -> tuple[int, int
     return 0, 0
 
 
-_DEAD_SESSION_MARKERS = ("sessionnotestablished", "to be established", "notready", "token is expired")
+_DEAD_SESSION_MARKERS = ("sessionnotestablished", "to be established", "token is expired")
+_QUOTE_SILENCE_BEFORE_RELOGIN_S = 60.0
 
 
 def _is_dead_session(message: str) -> bool:
@@ -1226,7 +1227,8 @@ class ContractsRuntime:
                         _release_rebuild_slot()
                         rebuild_slot_held = False
                     hold.release()
-                if any(_is_dead_session(message) for message in walk_errors):
+                quote_silence_s = timebase.now_s() - client_float(self._client, "_last_quote_data_ts", 0.0)
+                if quote_silence_s >= _QUOTE_SILENCE_BEFORE_RELOGIN_S and any(map(_is_dead_session, walk_errors)):
                     logger.warning("contract_refresh_session_down_reconnect")
                     self._client.reconnect(reason="contract_refresh_session_down", force=False)
                 return

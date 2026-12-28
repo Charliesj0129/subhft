@@ -302,6 +302,8 @@ class _Listing:
 
     def cancel_order(self, trade: Any) -> Any:
         self.cancelled.append(trade)
+        if not any(trade is listed for listed in self.trades):
+            raise RuntimeError("cancel_order error: Trade 1184A9 not found in cache")
         return trade
 
 
@@ -314,7 +316,7 @@ async def test_a_retry_after_a_relogin_cancels_with_the_brokers_listed_trade(tmp
     adapter.client = _Listing([listed])
     key = f"{_SID}:OID-1"
     adapter.live_orders[key] = held
-    assert await adapter._dispatch_to_api(_cancel_cmd(99, "OID-1")) is True
+    assert await adapter._dispatch_to_api(_cancel_cmd(99, "OID-1")) is False
     _age_watch(adapter, key, _CONFIRM_S + 5)
 
     await adapter.check_unconfirmed_cancels()
