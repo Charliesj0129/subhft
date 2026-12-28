@@ -205,6 +205,11 @@ def run_once(
     checks = hp.check_egress(run, containers, host, port, timeout_s)
     failing = [c.name.split(":", 1)[-1] for c in checks if c.status == hp.STATUS_FAIL]
     statuses = ",".join("%s=%s" % (c.name, c.status) for c in checks)
+    errors = "".join(
+        " %s_error=%r" % (c.name, str(c.detail.get("container_connect", "")))
+        for c in checks
+        if c.status == hp.STATUS_FAIL
+    )
     prev = load_state(state_file)
     recovered = not failing and verified_recovery(prev, checks)
     pending = pending_failures(prev, failing, checks)
@@ -220,7 +225,8 @@ def run_once(
             page_sent = False
             sent = "error:%s" % type(exc).__name__
     save_state(state_file, next_state(prev, failing, recovered, now, page_sent, pending))
-    print("%s egress_watchdog %s page=%s" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), statuses, sent))
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+    print("%s egress_watchdog %s page=%s%s" % (stamp, statuses, sent, errors))
     return 1 if failing else 0
 
 
