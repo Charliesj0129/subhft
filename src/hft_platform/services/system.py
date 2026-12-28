@@ -1393,8 +1393,7 @@ class HFTSystem:
                 # probe windows keep failing; it never reaches the broker itself.
                 warmup = getattr(self.registry, "order_session_warmup", None)
                 if warmup is not None:
-                    warmup.on_exhausted = self._reconnect_order_session
-                    warmup.on_expiring = self._reconnect_order_session
+                    self._attach_order_session_relogin(warmup)
 
                 # ── Checkpoint Writer (after recovery, before trading) ──
                 if self._recovery_halted:
@@ -1926,6 +1925,11 @@ class HFTSystem:
             self.bootstrapper.teardown()
         except Exception as exc:
             logger.warning("Bootstrap teardown failed", error=str(exc))
+
+    def _attach_order_session_relogin(self, warmup: Any) -> None:
+        """Give the pre-open warm-up the guarded relogin, for both reasons it may ask."""
+        warmup.on_exhausted = self._reconnect_order_session
+        warmup.on_expiring = self._reconnect_order_session
 
     async def _order_session_watchdog(self):
         """Re-authenticate the order session when it stops answering.

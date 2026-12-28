@@ -20,6 +20,7 @@ import pytest
 from hft_platform.feed_adapter.shioaji.session_expiry import expires_before_session_end
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.services.order_session_warmup import OrderSessionWarmup
+from hft_platform.services.system import HFTSystem
 
 TPE = ZoneInfo("Asia/Taipei")
 
@@ -140,3 +141,13 @@ def test_expired_token_counts_toward_the_order_session_reconnect() -> None:
 
     assert OrderAdapter._is_session_establishment_error(error) is True
     assert OrderAdapter._is_transient_error(MagicMock(spec=OrderAdapter), error) is False
+
+
+def test_system_gives_the_warmup_the_guarded_relogin_for_an_expiring_token() -> None:
+    system = MagicMock()
+    warmup = _warmup(_Client(expiring=True), AsyncMock())
+
+    HFTSystem._attach_order_session_relogin(system, warmup)
+
+    assert warmup.on_expiring is system._reconnect_order_session
+    assert warmup.on_exhausted is system._reconnect_order_session
