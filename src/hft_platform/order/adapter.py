@@ -4081,7 +4081,16 @@ class OrderAdapter:
         return len(due)
 
     async def _retry_cancel(self, key: str, watch: _CancelWatch, trade: Any) -> None:
-        """One more cancel for an order the first one did not remove."""
+        """One more cancel for an order the first one did not remove.
+
+        With the broker's own listed Trade when it has one: a relogin empties
+        the SDK's trade cache, and the held handle then names nothing.
+        """
+        listed = await self._list_open_orders_once()
+        if listed is not None:
+            match = self._match_stale_trade(key, trade, listed)
+            if match is not None and match is not _AMBIGUOUS_MATCH:
+                trade = match
         try:
             result = await self._call_api("cancel_order", self.client.cancel_order, trade, intent=watch.intent)
             if result is _CANCEL_TIMED_OUT:
