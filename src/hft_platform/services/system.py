@@ -1394,6 +1394,7 @@ class HFTSystem:
                 warmup = getattr(self.registry, "order_session_warmup", None)
                 if warmup is not None:
                     warmup.on_exhausted = self._reconnect_order_session
+                    warmup.on_expiring = self._reconnect_order_session
 
                 # ── Checkpoint Writer (after recovery, before trading) ──
                 if self._recovery_halted:

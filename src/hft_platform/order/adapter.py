@@ -198,6 +198,8 @@ _SESSION_ESTABLISHMENT_PATTERNS: tuple[str, ...] = (
     "to be established",
 )
 
+_SESSION_EXPIRED_PATTERNS: tuple[str, ...] = ("token is expired",)
+
 
 class _TimeoutCancelled(Exception):
     """Raised inside the thread-pool wrapper when the attempt was cancelled."""
@@ -6909,9 +6911,9 @@ class OrderAdapter:
 
     @staticmethod
     def _is_session_establishment_error(exc: Exception) -> bool:
-        """True when the broker refused because its session has not come up.
+        """True when the broker refused because its session is down or expired.
 
-        A strict subset of ``_is_transient_error``. Retrying is the right
+        A session that has not come up is also transient: retrying is the right
         immediate response and ``_call_api`` already does it, but a retry only
         helps a session that is *coming up*. The 2026-09-08 outage was a
         session that stayed down for 45 hours, and no number of retries fixes
@@ -6920,7 +6922,8 @@ class OrderAdapter:
         blipped" apart from "this session is gone", without treating an
         ordinary connection reset as a reason to re-authenticate.
         """
-        return any(p in str(exc).lower() for p in _SESSION_ESTABLISHMENT_PATTERNS)
+        err_str = str(exc).lower()
+        return any(p in err_str for p in (*_SESSION_ESTABLISHMENT_PATTERNS, *_SESSION_EXPIRED_PATTERNS))
 
     @property
     def consecutive_session_errors(self) -> int:
