@@ -393,3 +393,43 @@ def test_registry_labels_the_consecutive_failure_gauge_by_facade() -> None:
 
     assert samples == {"0": 2.0, "1": 0.0}
     assert names == {"contract_refresh_consecutive_failures"}
+
+
+@pytest.mark.parametrize(
+    ("error", "reconnects"),
+    [("code: NotReady, sub_code: SubCode(SessionNotEstablished)", 1), ("unexpected field", 0)],
+)
+def test_contract_refresh_reconnects_when_the_session_is_down(tmp_path: Path, error: str, reconnects: int):
+    """THESHOW 2026-12-27: a 2 min network loss left refreshes reporting "no contracts" until a restart."""
+    client = _refresh_client(tmp_path, cached_contracts=[{"code": "TXFH6", "exchange": "TAIFEX", "type": "future"}])
+    client.api.Contracts.Stocks.TSE = []
+    client.api.Contracts.Stocks.OTC = []
+    client.reconnect = MagicMock(return_value=True)
+
+    with patch(
+        "hft_platform.feed_adapter.shioaji.contracts_runtime.iter_contract_category",
+        side_effect=RuntimeError(error),
+    ):
+        ContractsRuntime(client).refresh_contracts_and_symbols()
+
+    assert client.reconnect.call_count == reconnects
+
+
+def test_refresh_status_writers_do_not_share_a_temporary_file(tmp_path: Path):
+    client = _refresh_client(tmp_path)
+    client._contract_refresh_status_path = str(tmp_path / "status.json")
+    runtime = ContractsRuntime(client)
+    seen: list[str] = []
+    real_replace = Path.replace
+
+    def _replace(source: Path, target: Path) -> Path:
+        seen.append(source.name)
+        return real_replace(source, target)
+
+    with patch.object(Path, "replace", _replace):
+        runtime.write_refresh_status(result="ok")
+        worker = threading.Thread(target=runtime.write_refresh_status, kwargs={"result": "ok"})
+        worker.start()
+        worker.join()
+
+    assert len(set(seen)) == 2

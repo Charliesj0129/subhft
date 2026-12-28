@@ -647,6 +647,14 @@ def _counts_after_pass(outcome: str, failures: int, idle: int) -> tuple[int, int
     return 0, 0
 
 
+_DEAD_SESSION_MARKERS = ("sessionnotestablished", "to be established", "notready", "token is expired")
+
+
+def _is_dead_session(message: str) -> bool:
+    lowered = message.lower()
+    return any(marker in lowered for marker in _DEAD_SESSION_MARKERS)
+
+
 class ContractsRuntime:
     """Contracts cache/preflight/refresh runtime."""
 
@@ -994,7 +1002,7 @@ class ContractsRuntime:
         try:
             p = Path(path)
             p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_suffix(p.suffix + ".tmp")
+            tmp = p.with_name(f"{p.name}.{threading.get_ident()}.tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(p)
         except Exception as exc:
@@ -1152,6 +1160,7 @@ class ContractsRuntime:
                 timeout_s=client_float(self._client, "_contract_fetch_stagger_timeout_s", 300.0),
                 metrics=getattr(self._client, "metrics", None),
             )
+            walk_errors: list[str] = []
             try:
                 try:
                     for c in self._client.api.Contracts.Stocks.TSE:
@@ -1159,20 +1168,20 @@ class ContractsRuntime:
                     for c in self._client.api.Contracts.Stocks.OTC:
                         raw_contracts.append(_normalize(c, "OTC", "stock"))
                 except Exception as exc:
+                    walk_errors.append(str(exc))
                     logger.debug("operation_fallback", error=str(exc))
-                    pass
                 try:
                     for c in iter_contract_category(self._client.api.Contracts.Futures):
                         raw_contracts.append(_normalize(c, "TAIFEX", "future"))
                 except Exception as exc:
+                    walk_errors.append(str(exc))
                     logger.debug("operation_fallback", error=str(exc))
-                    pass
                 try:
                     for c in iter_contract_category(self._client.api.Contracts.Options):
                         raw_contracts.append(_normalize(c, "TAIFEX", "option"))
                 except Exception as exc:
+                    walk_errors.append(str(exc))
                     logger.debug("operation_fallback", error=str(exc))
-                    pass
             finally:
                 if slot_held:
                     release_login_slot()
@@ -1217,6 +1226,9 @@ class ContractsRuntime:
                         _release_rebuild_slot()
                         rebuild_slot_held = False
                     hold.release()
+                if any(_is_dead_session(message) for message in walk_errors):
+                    logger.warning("contract_refresh_session_down_reconnect")
+                    self._client.reconnect(reason="contract_refresh_session_down", force=False)
                 return
 
             _t_write = time.monotonic()
