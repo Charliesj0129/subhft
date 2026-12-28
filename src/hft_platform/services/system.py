@@ -789,6 +789,22 @@ class HFTSystem:
             return 0.0
         return float(gap)
 
+    def _publish_feed_gaps(self, metrics: Any, gauge: Any) -> None:
+        """Set one gauge per tracked symbol and drop those no longer tracked.
+
+        A reconnect clears the tracker; a series left behind would report its
+        last gap for ever.
+        """
+        previous = getattr(self, "_feed_gap_published", set[str]())
+        published: set[str] = set()
+        for symbol, gap in self._get_feed_gaps_by_symbol(self.md_service).items():
+            capped = metrics.cap_symbol(symbol) if metrics else symbol
+            gauge.labels(symbol=capped).set(gap)
+            published.add(capped)
+        for stale in previous - published:
+            gauge.remove(stale)
+        self._feed_gap_published = published
+
     @staticmethod
     def _get_feed_gaps_by_symbol(md_service: Any) -> Dict[str, float]:
         """Return per-symbol feed gaps, or empty dict if unavailable."""
@@ -2840,9 +2856,7 @@ class HFTSystem:
             try:
                 feed_gap_metric = getattr(metrics, "feed_gap_by_symbol_seconds", None)
                 if feed_gap_metric is not None:
-                    for symbol, gap in self._get_feed_gaps_by_symbol(self.md_service).items():
-                        capped = metrics.cap_symbol(symbol) if metrics else symbol
-                        feed_gap_metric.labels(symbol=capped).set(gap)
+                    self._publish_feed_gaps(metrics, feed_gap_metric)
             except Exception as e:
                 logger.warning("StormGuard per-symbol metrics failed", error=str(e))
 
