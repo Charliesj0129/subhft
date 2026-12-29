@@ -338,6 +338,8 @@ Shadow deployment note:
 
 > `HFT_QUOTE_FLAP_*` 系列變數共同控制報價閃爍偵測行為。
 | `HFT_STORMGUARD_FEED_GAP_HALT_S` | `30` | 行情斷流觸發 HALT 門檻（秒） | 超過此值進入 HALT |
+| `HFT_KILL_SWITCH_PATH` | `.state/kill_switch` | kill switch 開關檔路徑；檔案不見就等於解除，而且沒有稽核紀錄 | 各服務須一致 |
+| `HFT_METRICS_PREFIX` | 空 | 加在 Prometheus 指標名稱前的前綴 | 設定後告警規則須同步 |
 | `HFT_STORMGUARD_ORDER_RTT_STORM_COUNT` | `3` | 幾筆下單 RTT ≥ `order_rtt_storm_us` 才進 STORM（只能減倉） | 1 = 舊的單筆規則 |
 | `HFT_STORMGUARD_ORDER_RTT_STORM_WINDOW_S` | `60` | 上述幾筆須落在幾秒內 | 配合 count |
 | `HFT_STORMGUARD_ORDER_RTT_STORM_DWELL_S` | `300` | 最後一筆慢單後要安靜幾秒 STORM 才結束 | 越長擺盪越少、停報價越久 |

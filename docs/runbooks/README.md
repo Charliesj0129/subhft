@@ -1,7 +1,7 @@
 # Operations: bitter lessons
 
 What incidents taught us, one place per subject. The old runbooks are in git history. Deploys:
-[deployment.md](deployment.md). Incident reports: [docs/incidents](../incidents/README.md).
+[deployment.md](deployment.md). Stopping order flow: [emergency-stop.md](emergency-stop.md). Incident reports: [docs/incidents](../incidents/README.md).
 
 Not lessons, kept because code or tests read them: [research handbook](alpha-development-workflow.md),
 [backtest engines](backtest-engine-selection.md), [npz formats](npz-formats-2026-05-06.md),
@@ -32,7 +32,7 @@ Not lessons, kept because code or tests read them: [research handbook](alpha-dev
 - **HALT lasts until its last cause ends, and each cause ends on its own terms.** `hft risk latches` lists every cause,
   how it ends and its token; release one with `hft risk rearm <cause> --token <token> --reason "<why>"`. The
   table is in [unit 08](../roadmap/p0/unit-08.md#how-each-halt-cause-ends). Never delete the files by hand: that
-  releases nothing and leaves no audit line.
+  leaves no audit line, and without `.state/kill_switch` the next boot trades.
 - **When the books disagree, neither is replaced.** Only cancels are sent. For `reconciliation_mismatch`, `rearm` is a
   person's confirmation, and two clean reconciliations must follow. Compare both books before you add
   `--adopt-broker`: it replaces the platform's positions with the broker's, once, and only the books you read.
