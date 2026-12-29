@@ -26,7 +26,6 @@ baselines, belong to it. Each script's docstring says what it checks.
 | Script | Purpose |
 |---|---|
 | `release_channel_guard.py` | Canary-to-stable gating |
-| `auto_release_orchestrator.py` | Canary release orchestrator, evaluates promotion readiness on merge |
 | `code_canary_gate.py`, `feature_canary_guard.py`, `callback_latency_guard.py` | Post-deploy metric comparison and Prometheus-based guards |
 | `deploy_drift_guard.py` | Deployment drift checker and pre-sync artifact helper |
 | `rollback_drill.py` | Verifies the rollback procedure works |

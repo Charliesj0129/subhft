@@ -23,9 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 GITHUB = ROOT / ".github"
 WORKFLOWS = GITHUB / "workflows"
 DEPLOY = WORKFLOWS / "deploy.yml"
-CANARY = WORKFLOWS / "canary-deploy.yml"
 DOCKER_BUILD = WORKFLOWS / "docker-build.yml"
-SCOPED = (DEPLOY, CANARY, DOCKER_BUILD)
+SCOPED = (DEPLOY, DOCKER_BUILD)
 
 ATTEST_ACTION = "actions/attest-build-provenance"
 FULL_SHA = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
@@ -261,15 +260,12 @@ def test_the_registry_login_happens_after_the_scan_and_before_the_push() -> None
     assert _position(steps, "scan") < logins[0] < _position(steps, "push")
 
 
-def test_canary_workflow_only_evaluates_and_says_so() -> None:
-    doc = _load(CANARY)
-    assert "deploy" not in doc["name"].lower()
-    assert _triggers(doc) == {"push": {"branches": ["main"]}}
-    scripts = _run_scripts(doc)
-    evaluate = [script for script in scripts if "auto_release_orchestrator.py" in script]
-    assert len(evaluate) == 1
-    assert "--dry-run" in evaluate[0]
-    assert not any(job.get("environment") for job in doc["jobs"].values())
+def test_no_workflow_or_script_evaluates_a_release_without_ci_evidence() -> None:
+    """The removed evaluator called a commit ready because a folder named tests existed (card S1-19)."""
+    assert not (WORKFLOWS / "canary-deploy.yml").exists()
+    assert not (ROOT / "scripts" / "auto_release_orchestrator.py").exists()
+    callers = [path.name for path in WORKFLOWS.glob("*.yml") if "auto_release_orchestrator" in path.read_text("utf-8")]
+    assert callers == []
 
 
 def test_docker_build_workflow_stays_build_only() -> None:
