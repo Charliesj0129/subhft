@@ -6,6 +6,9 @@ ClickHouse (orders table) views of end-of-day positions and PnL.
 
 Usage:
     uv run python scripts/daily_reconcile.py [--dry-run] [--date YYYY-MM-DD]
+
+Exit 0 when the views match, 1 when they do not, 2 when one of them could not be read (nothing is recorded then) or
+the result could not be stored: a match is not announced then, a mismatch still is.
 """
 from __future__ import annotations
 
@@ -35,6 +38,10 @@ _CH_HOST = os.environ.get("HFT_CLICKHOUSE_HOST", "localhost")
 _CH_PORT = int(os.environ.get("HFT_CLICKHOUSE_PORT", "8123"))
 _CH_USER = os.environ.get("HFT_CLICKHOUSE_USER", "default")
 _CH_PASSWORD = os.environ.get("HFT_CLICKHOUSE_PASSWORD", "")
+
+
+class QueryFailed(Exception):
+    """One of the views could not be read, which is not the same as a view without positions."""
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +134,12 @@ def _get_ch_client() -> Any:
     )
 
 
+def _day_bounds_ns(date: dt.date) -> dict[str, int]:
+    """The UTC day as query parameters; every query of a run covers the same time."""
+    start_ns = int(dt.datetime(date.year, date.month, date.day, tzinfo=dt.timezone.utc).timestamp()) * 1_000_000_000
+    return {"ts_start": start_ns, "ts_end": start_ns + 86_400 * 1_000_000_000}
+
+
 def _query_platform_positions(
     client: Any,
     date: dt.date,
@@ -135,11 +148,6 @@ def _query_platform_positions(
 
     Returns a dict keyed by symbol with ``qty`` and ``pnl`` (scaled int).
     """
-    date_ts_start_ns = int(
-        dt.datetime(date.year, date.month, date.day, tzinfo=dt.timezone.utc).timestamp() * 1_000_000_000
-    )
-    date_ts_end_ns = date_ts_start_ns + 86_400 * 1_000_000_000
-
     sql = """
         SELECT
             symbol,
@@ -153,7 +161,7 @@ def _query_platform_positions(
     try:
         result = client.query(
             sql,
-            parameters={"ts_start": date_ts_start_ns, "ts_end": date_ts_end_ns},
+            parameters=_day_bounds_ns(date),
         )
         positions: dict[str, dict[str, Any]] = {}
         for row in result.result_rows:
@@ -162,8 +170,7 @@ def _query_platform_positions(
         logger.info("ch_platform_positions_queried", symbol_count=len(positions))
         return positions
     except Exception as exc:
-        logger.warning("ch_platform_positions_query_failed", error=str(exc))
-        return {}
+        raise QueryFailed("pnl_snapshots") from exc
 
 
 def _query_ch_order_positions(
@@ -176,18 +183,18 @@ def _query_ch_order_positions(
     (order table does not carry realized PnL; callers should treat this as
     a qty-only cross-check).
     """
-    date_str = date.isoformat()
     sql = """
         SELECT
             symbol,
             sumIf(qty,  side = 'BUY')  - sumIf(qty, side = 'SELL') AS net_qty
         FROM hft.orders
-        WHERE toDate(ts_ns / 1000000000) = {date:String}
+        WHERE ingest_ts >= {ts_start:Int64}
+          AND ingest_ts < {ts_end:Int64}
           AND status = 'FILLED'
         GROUP BY symbol
     """
     try:
-        result = client.query(sql, parameters={"date": date_str})
+        result = client.query(sql, parameters=_day_bounds_ns(date))
         positions: dict[str, dict[str, Any]] = {}
         for row in result.result_rows:
             symbol, net_qty = row
@@ -195,8 +202,7 @@ def _query_ch_order_positions(
         logger.info("ch_order_positions_queried", symbol_count=len(positions))
         return positions
     except Exception as exc:
-        logger.warning("ch_order_positions_query_failed", error=str(exc))
-        return {}
+        raise QueryFailed("orders") from exc
 
 
 def _write_reconciliation_result(
@@ -207,12 +213,12 @@ def _write_reconciliation_result(
     platform_pnl: int,
     ch_pnl: int,
     details: str,
-) -> None:
-    """Insert a single row into hft.reconciliation."""
+) -> bool:
+    """Insert a single row into hft.reconciliation; False when it could not be stored."""
     status = "MATCH" if is_match else "MISMATCH"
     ts_ns = timebase.now_ns()
 
-    data = [[date.isoformat(), status, broker_pnl, platform_pnl, ch_pnl, details, ts_ns]]
+    data = [[date, status, broker_pnl, platform_pnl, ch_pnl, details, ts_ns]]
     try:
         client.insert(
             "hft.reconciliation",
@@ -227,8 +233,10 @@ def _write_reconciliation_result(
             platform_pnl=platform_pnl,
             ch_pnl=ch_pnl,
         )
+        return True
     except Exception as exc:
         logger.error("reconciliation_write_failed", error=str(exc))
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +248,7 @@ def _query_broker_positions() -> dict[str, dict[str, Any]]:
     """Query live broker positions via Shioaji API.
 
     Returns a dict keyed by symbol with ``qty`` and ``pnl`` fields.
-    Falls back to empty dict on any error — broker may be offline post-market.
+    Raises QueryFailed on any error, also when the broker is offline post-market.
     """
     try:
         from hft_platform.feed_adapter.broker_registry import get_broker_factory  # type: ignore[import]
@@ -250,6 +258,8 @@ def _query_broker_positions() -> dict[str, dict[str, Any]]:
         client.login()
 
         positions_raw = client.account_gateway.get_positions()
+        if positions_raw is None:
+            raise QueryFailed("broker positions unknown")
         positions: dict[str, dict[str, Any]] = {}
 
         for pos in positions_raw:
@@ -267,12 +277,8 @@ def _query_broker_positions() -> dict[str, dict[str, Any]]:
         client.logout()
         return positions
 
-    except ImportError as exc:
-        logger.warning("broker_sdk_unavailable", error=str(exc))
-        return {}
     except Exception as exc:
-        logger.warning("broker_positions_fetch_failed", error=str(exc))
-        return {}
+        raise QueryFailed("broker positions") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -292,17 +298,17 @@ async def run_reconciliation(
     log.info("reconciliation_start")
 
     # --- Fetch data ---
-    broker_positions = _query_broker_positions()
-
-    ch_client: Any = None
     try:
-        ch_client = _get_ch_client()
-    except Exception as exc:
-        log.error("ch_connect_failed", error=str(exc))
+        broker_positions = _query_broker_positions()
+        try:
+            ch_client = _get_ch_client()
+        except Exception as exc:
+            raise QueryFailed("ClickHouse connection") from exc
+        platform_positions = _query_platform_positions(ch_client, date)
+        ch_order_positions = _query_ch_order_positions(ch_client, date)
+    except QueryFailed as exc:
+        log.error("reconciliation_not_possible", failed=str(exc), cause=repr(exc.__cause__))
         return 2
-
-    platform_positions = _query_platform_positions(ch_client, date)
-    ch_order_positions = _query_ch_order_positions(ch_client, date)
 
     # --- Aggregate scalar PnL for notification ---
     broker_pnl_total: int = sum(v["pnl"] for v in broker_positions.values())
@@ -337,8 +343,9 @@ async def run_reconciliation(
     )
 
     # --- Persist result ---
+    stored = True
     if not dry_run:
-        _write_reconciliation_result(
+        stored = _write_reconciliation_result(
             client=ch_client,
             date=date,
             is_match=is_match,
@@ -347,6 +354,8 @@ async def run_reconciliation(
             ch_pnl=ch_pnl_total,
             details=details_str,
         )
+    if is_match and not stored:
+        return 2
 
     # --- Notifications ---
     telegram_enabled = bool(
@@ -398,6 +407,8 @@ async def run_reconciliation(
     elif dry_run:
         log.info("dry_run_skip_notifications")
 
+    if not stored:
+        return 2
     return 0 if is_match else 1
 
 
