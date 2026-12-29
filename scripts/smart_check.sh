@@ -32,19 +32,25 @@ if [ -z "$WEAR_LEVEL" ]; then
     WEAR_LEVEL=$(parse_attr "Media_Wearout_Indicator")
 fi
 
-cat > "$OUTPUT" <<METRICS
-# HELP smartmon_reallocated_sectors Number of reallocated sectors
-# TYPE smartmon_reallocated_sectors gauge
-smartmon_reallocated_sectors{device="$DEVICE"} ${REALLOCATED:-0}
-# HELP smartmon_wear_leveling Wear leveling count (lower = more worn)
-# TYPE smartmon_wear_leveling gauge
-smartmon_wear_leveling{device="$DEVICE"} ${WEAR_LEVEL:-0}
-# HELP smartmon_power_on_hours Total power-on hours
-# TYPE smartmon_power_on_hours gauge
-smartmon_power_on_hours{device="$DEVICE"} ${POWER_ON_HOURS:-0}
-# HELP smartmon_temperature_celsius Drive temperature
-# TYPE smartmon_temperature_celsius gauge
-smartmon_temperature_celsius{device="$DEVICE"} ${TEMP:-0}
-METRICS
+# A value that could not be read is left out: a zero would read as a healthy disk.
+emit() {
+    local value="$1" type="$2" help="$3"
+    local name="${type#\# TYPE }"
+    name="${name% gauge}"
+    [ -n "$value" ] || return 0
+    printf '# HELP %s %s\n%s\n%s{device="%s"} %s\n' "$name" "$help" "$type" "$name" "$DEVICE" "$value"
+}
+
+{
+    emit "$REALLOCATED" "# TYPE smartmon_reallocated_sectors gauge" "Number of reallocated sectors"
+    emit "$WEAR_LEVEL" "# TYPE smartmon_wear_leveling gauge" "Wear leveling count (lower = more worn)"
+    emit "$POWER_ON_HOURS" "# TYPE smartmon_power_on_hours gauge" "Total power-on hours"
+    emit "$TEMP" "# TYPE smartmon_temperature_celsius gauge" "Drive temperature"
+} > "$OUTPUT"
+
+if [ -z "$REALLOCATED" ]; then
+    echo "[$(date -Iseconds)] no reallocated-sector count from $DEVICE; the disk was NOT checked" >&2
+    exit 1
+fi
 
 echo "[$(date -Iseconds)] SMART metrics written to $OUTPUT"
