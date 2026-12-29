@@ -58,24 +58,24 @@ def _make_adapter(tmp_path) -> OrderAdapter:
 async def test_submit_intent_accepts_cancel(tmp_path):
     """CANCEL intent passes the type guard and reaches execute."""
     adapter = _make_adapter(tmp_path)
-    adapter.execute = AsyncMock()
+    adapter.execute_with_outcome = AsyncMock(return_value=True)
 
     intent = _make_intent(intent_type=IntentType.CANCEL)
     await adapter.submit_intent(intent)
 
-    assert adapter.execute.call_count == 1
+    assert adapter.execute_with_outcome.await_args.kwargs == {"direct": True}
 
 
 @pytest.mark.asyncio
 async def test_submit_intent_accepts_force_flat(tmp_path):
     """FORCE_FLAT intent passes the type guard and reaches execute."""
     adapter = _make_adapter(tmp_path)
-    adapter.execute = AsyncMock()
+    adapter.execute_with_outcome = AsyncMock(return_value=True)
 
     intent = _make_intent(intent_type=IntentType.FORCE_FLAT)
     await adapter.submit_intent(intent)
 
-    assert adapter.execute.call_count == 1
+    assert adapter.execute_with_outcome.await_args.kwargs == {"direct": True}
 
 
 @pytest.mark.asyncio

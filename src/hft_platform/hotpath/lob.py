@@ -12,6 +12,7 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
+from hft_platform.hotpath._intrinsics import LEAF
 from hft_platform.hotpath.layout import (
     BOOK_ASK_DEPTH,
     BOOK_ASK_PX,
@@ -53,7 +54,7 @@ def new_books(n_symbols: int) -> tuple[np.ndarray, np.ndarray]:
     return np.zeros((n_symbols, BOOK_WIDTH), dtype=np.int64), np.zeros(n_symbols, dtype=np.float64)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(**LEAF, inline="always")
 def lob_apply(books, imbalance, ev) -> int:
     s = ev[EV_SYM]
     b = books[s]
@@ -113,6 +114,6 @@ def lob_apply(books, imbalance, ev) -> int:
     return STATS_EMIT
 
 
-@njit(cache=True, nogil=True)
+@njit(**LEAF)
 def lob_apply_one(books, imbalance, ev) -> int:
     return lob_apply(books, imbalance, ev)

@@ -1,0 +1,20 @@
+{
+  "incident_day": "2026-09-08",
+  "silence_ticks_utc": [
+    "2026-09-08T05:46:00+00:00",
+    "2026-09-08T05:51:01+00:00"
+  ],
+  "control_ticks_utc": [
+    "2026-09-08T02:00:00+00:00",
+    "2026-09-08T02:05:01+00:00"
+  ],
+  "slot_states": [
+    "DEGRADED",
+    "DEGRADED",
+    "DEGRADED",
+    "DEGRADED"
+  ],
+  "retained_config": "Four connection slots, all DEGRADED with none DISCONNECTED at the close (fix commit message, Prometheus hft_quote_conn_state evidence); the default 300s HFT_QUOTE_POOL_DEGRADED_ALERT_AFTER_S window; the day close at 13:45 CST (05:45Z) and the 05:50Z firing from the same message.",
+  "minimised": "One close and two ticks, the second 301s after the first, instead of the 7-day series of 20 firings. Four synthetic symbol groups instead of the live symbol file. Ticks placed 1 and 6 minutes after the close to stay clear of the session boundary.",
+  "inferred_inputs": []
+}

@@ -41,7 +41,7 @@ def measurement_command(command: str) -> bool:
     args = command.split()
     while args and re.fullmatch(r"UV_(?:CACHE_DIR|OFFLINE|NO_SYNC)=.+", args[0]):
         args.pop(0)
-    if len(args) > 3 and args[:2] == ["taskset", "-c"] and args[2].isdigit():
+    if len(args) > 3 and args[:2] == ["taskset", "-c"] and args[2].isdecimal():
         args = args[3:]
     if args[:2] == ["uv", "run"]:
         args = args[2:]
@@ -64,7 +64,7 @@ def measurement_command(command: str) -> bool:
         arg = args.pop(0)
         if arg in {"-q", "-v", "--no-cov"}:
             continue
-        if arg == "-n" and args and (args[0].isdigit() or args[0] == "auto"):
+        if arg == "-n" and args and (args[0].isdecimal() or args[0] == "auto"):
             args.pop(0)
             continue
         if not re.fullmatch(r"tests/(?:[a-zA-Z0-9_-]+/)*test_[a-zA-Z0-9_]+[.]py(?:::[a-zA-Z0-9_]+)*", arg):

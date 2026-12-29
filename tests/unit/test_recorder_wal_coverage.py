@@ -75,7 +75,7 @@ class TestWALWriterWriteDiskCheck:
         with patch("hft_platform.recorder.wal.MetricsRegistry") as cls:
             cls.get.return_value = MagicMock()
             w = WALWriter(str(tmp_path))
-        w._last_disk_check_ts = 0.0
+        w._last_disk_check_ts = float("-inf")
         w._disk_min_mb = 999_999_999  # impossibly high threshold
         result = await w.write("test_table", [{"row": 1}])
         assert result is False
@@ -137,7 +137,7 @@ class TestMaybeFsyncDirZeroThreshold:
 class TestBatchWriterDiskSpaceRecovery:
     def test_disk_space_recovery_logs_and_deactivates(self, batch_writer: WALBatchWriter) -> None:
         """When disk was full and now recovers, _disk_full flips back to False."""
-        batch_writer._last_disk_check_ts = 0.0
+        batch_writer._last_disk_check_ts = float("-inf")
         batch_writer._disk_full = True
         batch_writer._disk_min_mb = 0.001  # tiny threshold, real disk will exceed
 

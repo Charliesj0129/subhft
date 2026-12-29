@@ -58,7 +58,10 @@ def read_event() -> dict:
 
 
 def project_root(start: str | None = None) -> str:
-    """Nearest ancestor of `start` (default: cwd) holding a `.git` entry, else `start`.
+    """Nearest ancestor of `start` (default: cwd) that is a git checkout, else `start`.
+
+    A checkout has a `.git` file (a worktree) or a `.git` directory with a HEAD. An empty `/tmp/.git` once made
+    every directory below /tmp look like part of one repository.
 
     Markers and checkers used to be opened relative to the process cwd, so a tool
     call issued from `tests/` saw no delegation window at all and the scope guard
@@ -67,7 +70,8 @@ def project_root(start: str | None = None) -> str:
     cur = os.path.abspath(start or os.getcwd())
     probe = cur
     while True:
-        if os.path.exists(os.path.join(probe, ".git")):
+        marker = os.path.join(probe, ".git")
+        if os.path.isfile(marker) or os.path.exists(os.path.join(marker, "HEAD")):
             return probe
         parent = os.path.dirname(probe)
         if parent == probe:
@@ -183,7 +187,7 @@ def _string_command(toks: list[str]) -> tuple[bool, str | None]:
             if tok in wrapper:
                 i += 2
                 continue
-            if tok.startswith("-") or tok.replace(".", "").isdigit():
+            if tok.startswith("-") or tok.replace(".", "").isdecimal():
                 i += 1
                 continue
             break
@@ -223,7 +227,7 @@ def _skip_prefix(toks: list[str]) -> int:
                 if tok in wrapper:
                     i += 2
                     continue
-                if tok.startswith("-") or tok.replace(".", "").isdigit():
+                if tok.startswith("-") or tok.replace(".", "").isdecimal():
                     i += 1
                     continue
                 break

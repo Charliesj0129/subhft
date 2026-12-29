@@ -73,6 +73,6 @@ async def test_default_assembly_rejects_second_unfilled_buy(tmp_path, monkeypatc
             await task
         finally:
             await asyncio.to_thread(journal.close)
-    assert len(list((tmp_path / ".state").glob("pending-ledger-*.journal"))) == 1
+    assert len(list((tmp_path / "exec_state").glob("pending-ledger-*.journal"))) == 1
     assert registry.order_queue.qsize() == 1
     assert registry.order_queue.get_nowait().intent.intent_id == first.intent_id

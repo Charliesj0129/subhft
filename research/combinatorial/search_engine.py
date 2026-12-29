@@ -9,8 +9,10 @@ from __future__ import annotations
 import ast
 import itertools
 import json
+import multiprocessing
 import random
 from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -19,7 +21,7 @@ import numpy as np
 from structlog import get_logger
 
 from hft_platform.alpha.stats import effective_test_count, sharpe_ratio
-from research.combinatorial.expression_lang import compile_expression
+from research.combinatorial.expression_lang import CompiledExpression, compile_expression
 
 logger = get_logger("search_engine")
 
@@ -86,7 +88,20 @@ class AlphaSearchEngine:
         returns: Sequence[float] | None = None,
         pool_signals: Mapping[str, Sequence[float]] | None = None,
         random_seed: int = 42,
+        workers: int = 1,
     ) -> None:
+        """``workers`` forked processes score a search's expressions; results and their order do not depend on it.
+
+        The workers share the feature arrays with this process. Threads were slower: the work is many short numpy
+        calls that contend for the interpreter lock and for the address-space lock.
+
+        With ``pool_signals``, set ``OPENBLAS_NUM_THREADS=1`` before starting: every worker otherwise opens a full
+        BLAS thread pool for the correlations, which made 16 workers slower than one. That variable, unlike
+        ``workers``, does change the last digits of a correlation.
+        """
+        if workers < 1:
+            raise ValueError(f"workers must be at least 1, got {workers}")
+        self._workers = int(workers)
         self.features = {str(k): np.asarray(v, dtype=np.float64).reshape(-1) for k, v in features.items()}
         if not self.features:
             raise ValueError("features must not be empty")
@@ -106,11 +121,7 @@ class AlphaSearchEngine:
 
     def random_search(self, n_trials: int = 1000) -> list[SearchResult]:
         """Generate and evaluate *n_trials* random expressions; return sorted best-first."""
-        out: list[SearchResult] = []
-        for _ in range(max(1, int(n_trials))):
-            expr = self._random_expression()
-            result = self.evaluate_expression(expr)
-            out.append(result)
+        out = self._evaluate_all([self._random_expression() for _ in range(max(1, int(n_trials)))])
         return sorted(out, key=lambda x: x.score, reverse=True)
 
     def template_sweep(
@@ -127,12 +138,8 @@ class AlphaSearchEngine:
         if not keys:
             return [self.evaluate_expression(template)]
 
-        out: list[SearchResult] = []
-        for combo in itertools.product(*(param_grid[k] for k in keys)):
-            params = {k: v for k, v in zip(keys, combo)}
-            expr = template.format(**params)
-            result = self.evaluate_expression(expr)
-            out.append(result)
+        combos = itertools.product(*(param_grid[k] for k in keys))
+        out = self._evaluate_all([template.format(**dict(zip(keys, combo))) for combo in combos])
         return sorted(out, key=lambda x: x.score, reverse=True)
 
     def genetic_search(
@@ -152,7 +159,7 @@ class AlphaSearchEngine:
         mutate_p = float(mutation_prob)
 
         population_expr = [self._random_expression() for _ in range(pop_size)]
-        results = [self.evaluate_expression(expr) for expr in population_expr]
+        results = self._evaluate_all(population_expr)
         results.sort(key=lambda x: x.score, reverse=True)
 
         for _ in range(max(1, int(generations))):
@@ -162,24 +169,52 @@ class AlphaSearchEngine:
                 parent = self._rng.choice(survivors).expression
                 child = self._mutate_expression(parent) if self._rng.random() < mutate_p else self._random_expression()
                 children.append(child)
-            results = survivors + [self.evaluate_expression(expr) for expr in children]
+            results = survivors + self._evaluate_all(children)
             results.sort(key=lambda x: x.score, reverse=True)
         return results
 
+    def _evaluate_all(self, expressions: Sequence[str]) -> list[SearchResult]:
+        """Results in the order of *expressions*, whatever order the workers finish in."""
+        if self._workers == 1 or len(expressions) < 2:
+            return [self.evaluate_expression(expression) for expression in expressions]
+        identities = [self._register(expression)[1] for expression in expressions]
+        chunk = max(1, len(expressions) // (8 * self._workers))
+        out: list[SearchResult] = []
+        with ProcessPoolExecutor(
+            min(self._workers, len(expressions)),
+            mp_context=multiprocessing.get_context("fork"),
+            initializer=_adopt_engine,
+            initargs=(self,),
+        ) as pool:
+            scored = pool.map(_score_in_worker, expressions, chunksize=chunk)
+            for identity, (result, sample) in zip(identities, scored, strict=True):
+                self._trial_samples.setdefault(identity, sample)
+                out.append(result)
+        return out
+
     def evaluate_expression(self, expression: str) -> SearchResult:
         """Compile and evaluate a single *expression* string; return its ``SearchResult``."""
+        compiled, identity = self._register(expression)
+        result, sample = self._score(expression, compiled)
+        self._trial_samples.setdefault(identity, sample)
+        return result
+
+    def _register(self, expression: str) -> tuple[CompiledExpression, str]:
+        """Compile *expression* and count it as a trial."""
         compiled = compile_expression(expression)
         self._trials_evaluated += 1
         identity = _trial_identity(expression)
         self._distinct_trials.add(identity)
+        return compiled, identity
+
+    def _score(self, expression: str, compiled: CompiledExpression) -> tuple[SearchResult, np.ndarray]:
+        """Score one expression and sample its signal; reads the engine without changing it."""
         signal = compiled.evaluate(self.features)
-        if identity not in self._trial_samples:
-            self._trial_samples[identity] = _trial_sample(signal)
         sharpe = _signal_sharpe(signal, self.returns)
         corr = self._pool_corr_max(signal)
         score = float(sharpe - (0.25 * corr))
         passed = bool(sharpe > 0.5 and corr < 0.7)
-        return SearchResult(
+        result = SearchResult(
             expression=expression,
             score=score,
             sharpe_oos=float(sharpe),
@@ -191,6 +226,7 @@ class AlphaSearchEngine:
                 "returns_used": self.returns is not None,
             },
         )
+        return result, _trial_sample(signal)
 
     def trial_summary(self) -> dict[str, int]:
         """Every expression this engine scored, the count a selection correction needs.
@@ -327,6 +363,21 @@ class AlphaSearchEngine:
                 if np.isfinite(corr):
                     out = max(out, abs(float(corr)))
         return float(out)
+
+
+_worker_engine: AlphaSearchEngine | None = None
+
+
+def _adopt_engine(engine: AlphaSearchEngine) -> None:
+    """Keep the forked copy of the parent's engine for :func:`_score_in_worker`."""
+    global _worker_engine
+    _worker_engine = engine
+
+
+def _score_in_worker(expression: str) -> tuple[SearchResult, np.ndarray]:
+    if _worker_engine is None:
+        raise RuntimeError("a search worker started without an engine")
+    return _worker_engine._score(expression, compile_expression(expression))
 
 
 _TRIAL_SAMPLE_POINTS = 1024

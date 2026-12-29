@@ -88,6 +88,8 @@ class LatencyRecorder:
         self._queue: Any | None = None
         self.metrics = MetricsRegistry.get()
         self._stage_metric_cache: dict[str, Any] = {}
+        self._observers: dict[str, Any] = {}
+        self._observers_of: Any = None
         self._stage_metric_cache_owner_id: int | None = id(self.metrics) if self.metrics is not None else None
 
         # Retry buffer for overflow handling (B2)
@@ -136,11 +138,20 @@ class LatencyRecorder:
     ) -> None:
         if latency_ns < 0:
             return
+        if self.metrics is self._observers_of and not self.enabled:
+            observe = self._observers.get(stage)
+            if observe is not None and self.metrics_enabled and self._metrics_sample_every == 1:
+                try:
+                    observe(latency_ns)
+                except Exception as _exc:  # noqa: BLE001 - a metric failure must not stop the event
+                    logger.warning("latency_metric_observe_failed", error=str(_exc), stage=stage)
+                return
         if stage not in _VALID_STAGES:
             return
         if self.metrics_enabled and self.metrics:
             try:
-                self._metrics_counter = (self._metrics_counter + 1) % self._metrics_sample_every
+                if self._metrics_sample_every > 1:
+                    self._metrics_counter = (self._metrics_counter + 1) % self._metrics_sample_every
                 if self._metrics_counter == 0:
                     metrics_owner_id = id(self.metrics)
                     if self._stage_metric_cache_owner_id != metrics_owner_id:
@@ -151,10 +162,11 @@ class LatencyRecorder:
                         stage_metric = self.metrics.pipeline_latency_ns.labels(stage=stage)
                         self._stage_metric_cache[stage] = stage_metric
                     stage_metric.observe(latency_ns)
+                    self._remember_observer(stage, stage_metric)
             except Exception as _exc:  # noqa: BLE001
                 logger.warning("latency_metric_observe_failed", error=str(_exc), stage=stage)
 
-        if not self._should_sample():
+        if not self.enabled or not self._should_sample():
             return
 
         if not self._queue:
@@ -190,6 +202,13 @@ class LatencyRecorder:
                         logger.warning("latency_drop_counter_failed", error=str(_exc))
             else:
                 self._retry_buffer.append({"topic": "latency_spans", "data": payload})
+
+    def _remember_observer(self, stage: str, stage_metric: Any) -> None:
+        """Keep the observe method of a stage, so that the next record of it needs only this lookup."""
+        if self._observers_of is not self.metrics:
+            self._observers = {}
+            self._observers_of = self.metrics
+        self._observers[stage] = stage_metric.observe
 
     def _drain_retry_buffer(self) -> None:
         """Try to flush pending items from retry buffer to queue."""

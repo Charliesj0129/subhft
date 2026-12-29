@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 import yaml
 
+from hft_platform.ops.position_flattener import FlattenResult
 from hft_platform.ops.session_governor import SessionGovernor, SessionPhase, TrackGate
 
 
@@ -234,6 +235,25 @@ class TestFlattenTaskDoneCallback:
         assert "session_flatten_task_failed" in captured.err, (
             "Expected 'session_flatten_task_failed' in log output but got: " + captured.err
         )
+
+    @pytest.mark.asyncio
+    async def test_a_flatten_that_left_something_open_is_tried_again(self, tmp_path: Path) -> None:
+        done = asyncio.Event()
+        results = [FlattenResult(failed=1, failed_symbols=["TMFD6"]), FlattenResult(submitted=1)]
+        flattener = AsyncMock()
+
+        async def flatten_track(*_args: object) -> FlattenResult:
+            result = results.pop(0)
+            if not results:
+                done.set()
+            return result
+
+        flattener.flatten_track = AsyncMock(side_effect=flatten_track)
+        gov = SessionGovernor(config_path=_write_config(tmp_path), position_flattener=flattener)
+        gov.transition_track("futures_day", SessionPhase.FORCE_FLAT)
+        async with asyncio.timeout(5):
+            await done.wait()
+        assert flattener.flatten_track.await_count == 2
 
     @pytest.mark.asyncio
     async def test_flatten_task_success_does_not_log_error(self, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:

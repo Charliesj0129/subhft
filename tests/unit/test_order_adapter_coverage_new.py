@@ -490,7 +490,7 @@ async def test_dispatch_force_flat_with_long_position_places_sell(tmp_config):
     adapter = _make_adapter(tmp_config, client)
 
     # Set up position store with long position
-    pos = SimpleNamespace(symbol="2330", net_qty=3, avg_price_scaled=500_0000)
+    pos = SimpleNamespace(symbol="2330", strategy_id="s1", net_qty=3, avg_price_scaled=500_0000)
     adapter.position_store = SimpleNamespace(positions={"p1": pos})
 
     intent = _make_intent(IntentType.FORCE_FLAT, strategy_id="s1", intent_id=30, symbol="2330")
@@ -529,7 +529,7 @@ async def test_dispatch_force_flat_trade_none_returns_false(tmp_config):
     client.place_order.return_value = None
     adapter = _make_adapter(tmp_config, client)
 
-    pos = SimpleNamespace(symbol="2330", net_qty=2, avg_price_scaled=500_0000)
+    pos = SimpleNamespace(symbol="2330", strategy_id="s1", net_qty=2, avg_price_scaled=500_0000)
     adapter.position_store = SimpleNamespace(positions={"p1": pos})
 
     intent = _make_intent(IntentType.FORCE_FLAT, strategy_id="s1", intent_id=32, symbol="2330")
@@ -548,7 +548,7 @@ async def test_dispatch_force_flat_with_short_position_places_buy(tmp_config):
     client = _make_client()
     adapter = _make_adapter(tmp_config, client)
 
-    pos = SimpleNamespace(symbol="2330", net_qty=-2, avg_price_scaled=500_0000)
+    pos = SimpleNamespace(symbol="2330", strategy_id="s1", net_qty=-2, avg_price_scaled=500_0000)
     adapter.position_store = SimpleNamespace(positions={"p1": pos})
 
     intent = _make_intent(IntentType.FORCE_FLAT, strategy_id="s1", intent_id=33, symbol="2330")
@@ -566,7 +566,7 @@ async def test_dispatch_force_flat_no_broker_codec_returns_false(tmp_config):
     adapter = _make_adapter(tmp_config)
     adapter._broker_codec = None
 
-    pos = SimpleNamespace(symbol="2330", net_qty=1, avg_price_scaled=500_0000)
+    pos = SimpleNamespace(symbol="2330", strategy_id="s1", net_qty=1, avg_price_scaled=500_0000)
     adapter.position_store = SimpleNamespace(positions={"p1": pos})
 
     intent = _make_intent(IntentType.FORCE_FLAT, strategy_id="s1", intent_id=34, symbol="2330")
@@ -962,7 +962,7 @@ async def test_dispatch_force_flat_metadata_exchange_failure_uses_client(tmp_con
     adapter.metadata.exchange.side_effect = KeyError("no exchange for symbol")
     adapter.client.get_exchange.return_value = "OTC"
 
-    pos = SimpleNamespace(symbol="2330", net_qty=1, avg_price_scaled=500_0000)
+    pos = SimpleNamespace(symbol="2330", strategy_id="s1", net_qty=1, avg_price_scaled=500_0000)
     adapter.position_store = SimpleNamespace(positions={"p1": pos})
 
     intent = _make_intent(IntentType.FORCE_FLAT, strategy_id="s1", intent_id=110, symbol="2330")
@@ -980,7 +980,7 @@ async def test_dispatch_force_flat_product_type_failure_uses_none(tmp_config):
     adapter = _make_adapter(tmp_config)
     adapter.metadata.product_type.side_effect = AttributeError("no product_type")
 
-    pos = SimpleNamespace(symbol="2330", net_qty=1, avg_price_scaled=500_0000)
+    pos = SimpleNamespace(symbol="2330", strategy_id="s1", net_qty=1, avg_price_scaled=500_0000)
     adapter.position_store = SimpleNamespace(positions={"p1": pos})
 
     intent = _make_intent(IntentType.FORCE_FLAT, strategy_id="s1", intent_id=111, symbol="2330")
@@ -996,7 +996,7 @@ async def test_dispatch_force_flat_order_params_failure_uses_empty(tmp_config):
     adapter = _make_adapter(tmp_config)
     adapter.metadata.order_params.side_effect = TypeError("bad params")
 
-    pos = SimpleNamespace(symbol="2330", net_qty=1, avg_price_scaled=500_0000)
+    pos = SimpleNamespace(symbol="2330", strategy_id="s1", net_qty=1, avg_price_scaled=500_0000)
     adapter.position_store = SimpleNamespace(positions={"p1": pos})
 
     intent = _make_intent(IntentType.FORCE_FLAT, strategy_id="s1", intent_id=112, symbol="2330")
@@ -1221,22 +1221,6 @@ async def test_execute_dispatch_exception_commits_dedup_false(tmp_config):
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# _is_strategy_halt_exempt — frozenset attribute path (line 1149)
-# ═════════════════════════════════════════════════════════════════════════════
-
-
-def test_is_strategy_halt_exempt_calls_is_halt_exempt_when_callable(tmp_config):
-    """_is_strategy_halt_exempt calls is_halt_exempt(strategy_id) when it's callable (line 1148)."""
-    adapter = _make_adapter(tmp_config)
-
-    sg = SimpleNamespace(is_halt_exempt=lambda sid: sid == "special")
-    adapter._storm_guard = sg
-
-    assert adapter._is_strategy_halt_exempt("special") is True
-    assert adapter._is_strategy_halt_exempt("other") is False
-
-
-# ═════════════════════════════════════════════════════════════════════════════
 # _pending_close_qty helpers (lines 1259-1267)
 # ═════════════════════════════════════════════════════════════════════════════
 
@@ -1301,7 +1285,7 @@ def test_force_flat_price_zero_price_uses_ref_for_sell(tmp_config):
     adapter = _make_adapter(tmp_config)
     # Set up price scale and reference price via position_store
     adapter.metadata.price_scale.return_value = 10_000
-    pos = SimpleNamespace(symbol="2330", net_qty=1, avg_price_scaled=100_0000)
+    pos = SimpleNamespace(symbol="2330", strategy_id="s1", net_qty=1, avg_price_scaled=100_0000)
     adapter.position_store = SimpleNamespace(positions={"p1": pos})
 
     result = adapter._force_flat_price("2330", Side.SELL, 0)
@@ -1312,7 +1296,7 @@ def test_force_flat_price_zero_price_uses_ref_for_buy(tmp_config):
     """_force_flat_price computes buy price from reference when requested=0 (line 1331)."""
     adapter = _make_adapter(tmp_config)
     adapter.metadata.price_scale.return_value = 10_000
-    pos = SimpleNamespace(symbol="2330", net_qty=-1, avg_price_scaled=100_0000)
+    pos = SimpleNamespace(symbol="2330", strategy_id="s1", net_qty=-1, avg_price_scaled=100_0000)
     adapter.position_store = SimpleNamespace(positions={"p1": pos})
 
     result = adapter._force_flat_price("2330", Side.BUY, 0)

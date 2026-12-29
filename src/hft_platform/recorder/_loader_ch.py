@@ -16,6 +16,7 @@ from hft_platform.recorder._loader_common import (
     timebase,
 )
 from hft_platform.recorder._loader_replay import dedup_settings, replay_content_hash
+from hft_platform.recorder._loader_replay import dedup_token as name_dedup_token
 from hft_platform.recorder.schema import apply_schema, ensure_price_scaled_views
 from hft_platform.utils import jsonfast
 
@@ -88,6 +89,15 @@ def compute_insert_backoff(svc: Any, attempt: int) -> float:
     return max(0.1, delay + jitter)
 
 
+def _send(client: Any, full_table_name: str, cols: list, data: Any, options: dict[str, Any]) -> None:
+    """Send row lists through the driver and prebuilt Native blocks as they are."""
+    payload = getattr(data, "payload", None)
+    if isinstance(payload, memoryview):
+        client.raw_insert(full_table_name, cols, payload, fmt="Native", **options)
+    else:
+        client.insert(full_table_name, data, column_names=cols, **options)
+
+
 def insert_with_retry(
     svc: Any,
     full_table_name: str,
@@ -113,7 +123,7 @@ def insert_with_retry(
         for attempt in range(svc._insert_max_retries):
             try:
                 with svc._ch_lock:
-                    svc.ch_client.insert(full_table_name, data, column_names=cols, **insert_options)
+                    _send(svc.ch_client, full_table_name, cols, data, insert_options)
                 logger.info("Inserted batch", table=table_alias, count=row_count)
                 if svc.metrics:
                     if hasattr(svc.metrics, "recorder_insert_batches_total"):
@@ -240,3 +250,19 @@ def insert_with_dedup(svc: Any, target_table: str, rows: list, fname: str) -> bo
         return success
     else:
         return svc.insert_batch(target_table, rows)
+
+
+def insert_block_with_dedup(svc: Any, table: str, cols: list, block: Any, content_hash: str, fname: str) -> bool:
+    """Insert one prebuilt block under the same guard as JSON rows (EC-1).
+
+    The verified digest of the source file takes the place of the hash of the sorted rows.
+    """
+    guarded = svc._dedup_enabled and svc.ch_client
+    if guarded and svc._is_duplicate(table, content_hash):
+        logger.info("Skipping duplicate WAL batch", file=fname, table=table, hash=content_hash)
+        return True
+    full_table = f"hft.{table}"
+    token = {"dedup_token": name_dedup_token(full_table, content_hash)} if guarded else {}
+    if not svc._insert_with_retry(full_table, cols, block, table, len(block), **token):
+        return False
+    return not guarded or svc._record_dedup(table, content_hash, len(block)) is not False

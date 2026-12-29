@@ -49,7 +49,7 @@ async def test_risk_engine_pipeline(tmp_path, monkeypatch):
     config_path = tmp_path / "test_limits.yaml"
     config_path.write_text(yaml.safe_dump(MOCK_CONFIG))
 
-    engine = RiskEngine(str(config_path), i_q, o_q)
+    engine = RiskEngine(str(config_path), i_q, o_q, position_provider=lambda *_: 0)
     task = asyncio.create_task(engine.run())
 
     # Reject Case

@@ -1,0 +1,35 @@
+{
+  "strategy_id": "R47_MAKER_TMF",
+  "symbol": "TMFJ6",
+  "limits": {
+    "global_defaults": {
+      "max_daily_loss": 500000000
+    },
+    "intraday_pnl": {
+      "scope": "global",
+      "soft_limit_ntd": 500,
+      "hard_limit_ntd": 5000,
+      "peak_drawdown_pct": 0.4,
+      "soft_recovery_ntd": 300,
+      "drawdown_recovery_pct": 0.2,
+      "soft_limit_cooldown_s": 60,
+      "peak_drawdown_min_peak_ntd": 700,
+      "price_scale": 10000,
+      "point_value": 10
+    }
+  },
+  "steps": [
+    {
+      "event": "closing_fill",
+      "realized_ntd": 3760
+    },
+    {
+      "event": "closing_fill",
+      "realized_ntd": -2490
+    }
+  ],
+  "retained_facts": "commit 5589cde90 message and the DailyLossLimitValidator docstring of the incident: the day was 1,270 NTD up with peak 3,760 and give-back 2,490; peak_drawdown_pct 0.40 and peak_drawdown_min_peak_ntd 700 are the rule's settings in the tree before the fix",
+  "minimised_inputs": [
+    "the day's fill series is not retained; the two realized figures above are the recorded peak and give-back, applied as two closing fills with no unrealized mark"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "checkpoint": {
+    "peak_equity_scaled": 1000000000,
+    "total_realized_pnl_scaled": 988900000
+  },
+  "retained_config": "Minimised: only the two checkpoint aggregates that StartupReconciler restores are kept; positions, fills and the rest of the checkpoint are dropped because the drawdown reads only these two values. The absolute amounts are inferred (peak 100000 NTD, realised 98890 NTD in scaled 10000 units) so the drawdown is exactly 111 bps; the record gives only the bps figure. Production amounts are not kept."
+}

@@ -1,0 +1,13 @@
+{
+  "note": "Minimised: the record gives only the alert expression and the 30m window. Each producer is driven once through the real code path (order DLQ add, recorder write_to_dlq, cleanup_old_dlq_files with one file 30 days old); the promtool timeline is built from the counter values those calls produced.",
+  "producers": {
+    "order": 1,
+    "recorder": 1,
+    "cleanup_old_files": 1
+  },
+  "promtool_image": "prom/prometheus:v2.55.1",
+  "eval_time": "20m",
+  "interval": "1m",
+  "pre_jump_samples": 4,
+  "series_samples": 40
+}

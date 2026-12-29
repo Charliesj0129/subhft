@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from structlog import get_logger
 
 from hft_platform.core import timebase
+from hft_platform.recorder._loader_common import WAL_SUFFIXES
 
 if TYPE_CHECKING:
     from hft_platform.recorder.loader import WALLoaderService
@@ -74,7 +75,7 @@ def _cleanup_old_archive_files(self: WALLoaderService) -> None:
 
     try:
         for fname in os.listdir(self.archive_dir):
-            if not fname.endswith(".jsonl"):
+            if not fname.endswith(WAL_SUFFIXES):
                 continue
             fpath = os.path.join(self.archive_dir, fname)
             if not os.path.isfile(fpath):
@@ -112,7 +113,7 @@ def _scan_dir_jsonl(path: str, now: float) -> tuple[int, int, float]:
     oldest_mtime = now
     try:
         for fname in os.listdir(path):
-            if not fname.endswith(".jsonl"):
+            if not fname.endswith(WAL_SUFFIXES):
                 continue
             fpath = os.path.join(path, fname)
             if not os.path.isfile(fpath):

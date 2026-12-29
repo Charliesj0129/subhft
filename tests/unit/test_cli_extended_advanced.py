@@ -77,10 +77,10 @@ def test_cmd_alpha_search_random(monkeypatch, capsys, tmp_path):
             }
 
     class _Engine:
-        def __init__(self, *, features, returns, random_seed):
+        def __init__(self, *, features, returns, random_seed, workers):
             assert "ofi" in features
             assert returns is not None
-            assert random_seed == 7
+            assert (random_seed, workers) == (7, 1)
 
         def random_search(self, n_trials):
             assert n_trials == 5

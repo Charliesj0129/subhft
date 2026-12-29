@@ -1,8 +1,8 @@
 """CE2-06: GatewayPolicy FSM — NORMAL / DEGRADE / HALT mode gating.
 
 Rules:
-- HALT:    blocks NEW/AMEND intents; allows CANCEL, FORCE_FLAT, and halt-exempt strategies.
-- DEGRADE: blocks NEW and AMEND; allows CANCEL, FORCE_FLAT, and halt-exempt strategies
+- HALT:    blocks NEW/AMEND intents; allows CANCEL, FORCE_FLAT and reducing orders.
+- DEGRADE: blocks NEW and AMEND; allows CANCEL, FORCE_FLAT and reducing orders
            (triggered automatically on StormGuard STORM).
 - NORMAL:  allows all intents.
 
@@ -62,7 +62,7 @@ class GatewayPolicy:
         }
         self._storm_guard = storm_guard
         # Bug 22 (2026-04-17): allow reducing orders through HALT/DEGRADE even
-        # if strategy is not halt-exempt. Without this, R47 stuck short cannot
+        # for every strategy. Without this, R47 stuck short cannot
         # cover through Gateway when StormGuard is in HALT (Bug 21 fixed the
         # validator/StormGuard layers but Gateway runs first in the pipeline).
         self._position_provider: Callable[[str, str], int] | None = position_provider
@@ -141,20 +141,16 @@ class GatewayPolicy:
             if intent_type == int(IntentType.CANCEL) and self._halt_cancel:
                 return True, "OK"
             # Bug 22: reducing orders (cover / partial exit) always allowed in HALT
-            if self._reduces_position(symbol, strategy_id, side, qty):
+            if intent_type == int(IntentType.NEW) and self._reduces_position(symbol, strategy_id, side, qty):
                 return True, "HALT_REDUCE_ONLY"
-            if strategy_id and self._is_halt_exempt(strategy_id):
-                return True, "HALT_EXEMPT"
             return False, "HALT"
 
         if self._mode == GatewayPolicyMode.DEGRADE:
-            # In DEGRADE, only allow risk-reducing operations (CANCEL, FORCE_FLAT)
-            # and halt-exempt strategies. Bug 22: also allow position-reducing orders.
+            # In DEGRADE, only allow risk-reducing operations (CANCEL, FORCE_FLAT).
+            # Bug 22: also allow position-reducing orders.
             if intent_type not in _SAFETY_INTENT_TYPES:
                 if self._reduces_position(symbol, strategy_id, side, qty):
                     return True, "DEGRADE_REDUCE_ONLY"
-                if strategy_id and self._is_halt_exempt(strategy_id):
-                    return True, "DEGRADE_EXEMPT"
                 return False, "DEGRADE"
 
         return True, "OK"
@@ -199,16 +195,6 @@ class GatewayPolicy:
         return _MODE_TO_INT[self._mode]
 
     # ── Private ───────────────────────────────────────────────────────────
-
-    def _is_halt_exempt(self, strategy_id: str) -> bool:
-        """Check if a strategy is halt-exempt via StormGuard."""
-        sg = self._storm_guard
-        if sg is None:
-            return False
-        is_exempt = getattr(sg, "is_halt_exempt", None)
-        if callable(is_exempt):
-            return is_exempt(strategy_id)
-        return strategy_id in getattr(sg, "_halt_exempt_strategies", frozenset())
 
     def _set_mode(self, new_mode: GatewayPolicyMode) -> None:
         if new_mode == self._mode:

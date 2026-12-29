@@ -271,10 +271,8 @@ class GatewayService:
             intent = self._risk_engine.typed_frame_view(typed_frame)
         else:
             intent = envelope.intent  # type: ignore[union-attr]
-        if getattr(self._trace_sampler, "enabled", False) and not getattr(intent, "trace_id", ""):
-            from hft_platform.diagnostics.trace import ensure_trace_id
-
-            ensure_trace_id(intent)
+        if getattr(self._trace_sampler, "enabled", False):
+            self._trace_order_intent(intent, envelope.ack_token, typed_frame is not None)
         key = getattr(intent, "idempotency_key", "")
         is_typed_view = typed_frame is not None
         intent_type_value = int(intent.intent_type)
@@ -409,7 +407,7 @@ class GatewayService:
                 self._record_latency(t0)
                 return
 
-        # Step 2: Policy gate (pass strategy_id for halt-exempt awareness)
+        # Step 2: Policy gate (strategy_id: reduce-only needs its position)
         sg_state = self._storm_guard.state
         _strategy_id = str(getattr(intent, "strategy_id", ""))
         if is_typed_view and hasattr(self._policy, "gate_typed"):
@@ -909,11 +907,13 @@ class GatewayService:
                     side=int(payload[5]),
                     reason_code="CHANNEL_TTL_EXPIRED",
                 )
+                self._emit_trace("gateway_reject", str(payload[13] or ""), {"reason": "CHANNEL_TTL_EXPIRED"})
                 return
         if intent is not None and getattr(intent, "intent_type", None) == IntentType.NEW:
             if not self._claim_expired_new(getattr(intent, "idempotency_key", "")):
                 return
             self._send_rejection_feedback(intent, "CHANNEL_TTL_EXPIRED")
+            self._emit_trace("gateway_reject", getattr(intent, "trace_id", ""), {"reason": "CHANNEL_TTL_EXPIRED"})
 
     def _claim_expired_new(self, key: str) -> bool:
         """Record a keyed expiry once, without disturbing an existing order."""
@@ -1074,6 +1074,25 @@ class GatewayService:
             self._gateway_dlq_metric = None
             self._gateway_exposure_metric = None
             self._gateway_dedup_hits_metric = None
+
+    def _trace_order_intent(self, intent: Any, ack_token: Any, typed: bool) -> None:
+        """Record that the gateway took this intent, giving it an identity first when it has none."""
+        try:
+            from hft_platform.diagnostics.trace import ensure_trace_id
+
+            trace_id = ensure_trace_id(intent)
+            payload = {
+                "strategy_id": str(getattr(intent, "strategy_id", "")),
+                "symbol": str(getattr(intent, "symbol", "")),
+                "intent_id": int(getattr(intent, "intent_id", 0)),
+                "intent_type": int(getattr(intent, "intent_type", 0)),
+                "ack_token": ack_token,
+                "typed": typed,
+            }
+        except Exception as exc:
+            logger.warning("order_intent_trace_failed", error_type=type(exc).__name__)
+            return
+        self._emit_trace("order_intent", trace_id, payload)
 
     def _emit_trace(self, stage: str, trace_id: str, payload: dict[str, Any]) -> None:
         sampler = self._trace_sampler

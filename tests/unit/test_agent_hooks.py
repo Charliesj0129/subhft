@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 HOOKS = Path(__file__).resolve().parents[2] / ".claude" / "hooks"
+TMP = Path("/", "tmp", "claude-1000")
 
 
 def run_hook(script: str, event: dict, cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -34,6 +35,7 @@ MARKER = {"id": "d1", "allowed": ["src/foo/*.py", "tests/unit/test_foo.py"], "or
 def _setup_delegation(tmp_path: Path) -> None:
     # Keep project_root() local even when the temporary directory is inside another repository.
     (tmp_path / ".git").mkdir()
+    (tmp_path / ".git/HEAD").write_text("ref: refs/heads/main\n")
     rt = tmp_path / ".agent/runtime"
     rt.mkdir(parents=True)
     (rt / "active-packet.json").write_text(json.dumps(MARKER))
@@ -85,7 +87,7 @@ def test_scope_guard_blocks_scratchpad_traversal_escape(tmp_path):
     ev = {
         "agent_type": "hft-executor",
         "tool_name": "Write",
-        "tool_input": {"file_path": "/tmp/claude-1000/../../home/x/repo/src/hft_platform/core/pricing.py"},
+        "tool_input": {"file_path": str(TMP) + "/../../home/x/repo/src/hft_platform/core/pricing.py"},
     }
     assert run_hook("scope_guard.py", ev, tmp_path).returncode == 2
 
@@ -95,7 +97,7 @@ def test_scope_guard_allows_real_scratchpad_paths(tmp_path):
     ev = {
         "agent_type": "hft-executor",
         "tool_name": "Write",
-        "tool_input": {"file_path": "/tmp/claude-1000/session/scratchpad/notes.md"},
+        "tool_input": {"file_path": str(TMP) + "/session/scratchpad/notes.md"},
     }
     assert run_hook("scope_guard.py", ev, tmp_path).returncode == 0
 
@@ -153,6 +155,28 @@ def test_discipline_feedback_relays_checker_findings(tmp_path):
     ev = {"tool_name": "Edit", "tool_input": {"file_path": str(tmp_path / "src/hft_platform/x.py")}}
     r = run_hook("discipline_feedback.py", ev, tmp_path)
     assert r.returncode == 2 and "datetime.now" in r.stderr
+
+
+def test_a_directory_that_is_no_checkout_does_not_become_the_project_root(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(HOOKS))
+    from hook_common import project_root
+
+    (tmp_path / ".git").mkdir()
+    below = tmp_path / "a/b"
+    below.mkdir(parents=True)
+    assert project_root(str(below)) == str(below)
+    (tmp_path / ".git/HEAD").write_text("ref: refs/heads/main\n")
+    assert project_root(str(below)) == str(tmp_path)
+    (tmp_path / "a/.git").write_text("gitdir: elsewhere\n")
+    assert project_root(str(below)) == str(tmp_path / "a")
+
+
+def test_discipline_feedback_judges_a_file_by_the_checkout_it_is_in(tmp_path):
+    for name, code in (("here", 1), ("other", 0)):
+        (tmp_path / name / "scripts").mkdir(parents=True)
+        (tmp_path / name / "scripts/check_discipline.py").write_text(f"import sys\nsys.exit({code})\n")
+    ev = {"tool_name": "Edit", "tool_input": {"file_path": str(tmp_path / "other/src/hft_platform/x.py")}}
+    assert run_hook("discipline_feedback.py", ev, tmp_path / "here").returncode == 0
 
 
 # --- commit_audit ------------------------------------------------------------

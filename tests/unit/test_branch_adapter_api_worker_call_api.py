@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -188,11 +187,13 @@ async def test_api_worker_failure_before_dispatch_releases_inflight_dedup_slots(
     dispatch = AsyncMock(return_value=True)
     adapter._dispatch_to_api = dispatch
 
-    def _boom(strategy_id: str) -> bool:
-        adapter.running = False
-        raise RuntimeError("halt-exempt lookup failed")
+    class _Unreadable:
+        @property
+        def state(self) -> int:
+            adapter.running = False
+            raise RuntimeError("state unreadable")
 
-    adapter._storm_guard = SimpleNamespace(state=StormGuardState.NORMAL, is_halt_exempt=_boom)
+    adapter._storm_guard = _Unreadable()
     adapter._api_queue.put_nowait(_worker_cmd(1, idempotency_key="k-1"))
 
     await asyncio.wait_for(adapter._api_worker(), timeout=3.0)

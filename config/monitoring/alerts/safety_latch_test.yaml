@@ -241,8 +241,8 @@ tests:
               summary: "Durable latch daily_loss is set"
               description: >-
                 HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch
-                after two clean reconciliations. `hft risk rearm daily_loss` releases it early;
-                a restart does not.
+                once a person confirmed it with `hft risk rearm` and two reconciliations were clean.
+                A restart releases neither.
               runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
       - eval_time: 3m
         alertname: ManualLatchActive
@@ -254,8 +254,8 @@ tests:
               summary: "Durable latch daily_loss is set"
               description: >-
                 HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch
-                after two clean reconciliations. `hft risk rearm daily_loss` releases it early;
-                a restart does not.
+                once a person confirmed it with `hft risk rearm` and two reconciliations were clean.
+                A restart releases neither.
               runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
           - exp_labels:
               severity: critical
@@ -264,8 +264,8 @@ tests:
               summary: "Durable latch reconciliation_mismatch is set"
               description: >-
                 HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch
-                after two clean reconciliations. `hft risk rearm reconciliation_mismatch`
-                releases it early; a restart does not.
+                once a person confirmed it with `hft risk rearm` and two reconciliations were clean.
+                A restart releases neither.
               runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
 
   - interval: 1m

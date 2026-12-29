@@ -27,6 +27,9 @@ _loads = jsonfast.loads
 # ---------------------------------------------------------------------------
 PRICE_SCALE: int = 1_000_000
 
+SEGMENT_SUFFIX = ".walb"
+WAL_SUFFIXES = (".jsonl", SEGMENT_SUFFIX)
+
 
 def _to_scaled(val: float | int | None) -> int:
     """Convert a float/int price to ClickHouse scaled-int representation."""
@@ -61,6 +64,8 @@ __all__ = [
     "_dumps",
     "_loads",
     "PRICE_SCALE",
+    "SEGMENT_SUFFIX",
+    "WAL_SUFFIXES",
     "_to_scaled",
     "DEFAULT_INSERT_MAX_RETRIES",
     "DEFAULT_INSERT_BASE_DELAY_S",

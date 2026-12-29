@@ -36,6 +36,8 @@ CRITICAL_TRACE_STAGES = frozenset(
         "order_intent",
         "risk_decision",
         "order_command",
+        "order_status",
+        "order_dead_letter",
         "fill",
         "halt_change",
         "strategy_intent_submit",

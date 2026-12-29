@@ -212,7 +212,7 @@ async def test_strategy_cb_open_blocks_new_order(tmp_path):
     # An open breaker is a local refusal: it is booked, not dead-lettered.
     refusals: list[tuple] = []
 
-    def _capture_refusal(intent, reason, msg="", halt_exempt_blocked=False):
+    def _capture_refusal(intent, reason, msg=""):
         refusals.append((intent, reason, msg))
 
     adapter._record_local_reject = _capture_refusal  # type: ignore[method-assign]

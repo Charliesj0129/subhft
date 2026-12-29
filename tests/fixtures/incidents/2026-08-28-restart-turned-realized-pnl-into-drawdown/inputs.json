@@ -1,0 +1,18 @@
+{
+  "strategy_id": "STRAT",
+  "flat_round_trip": {
+    "symbol": "AAA",
+    "entry_scaled": 1000000,
+    "exit_scaled": 1100000,
+    "qty": 2000
+  },
+  "open_position_symbol": "BBB",
+  "open_price_scaled": 1000000,
+  "post_restart_open_symbol": "CCC",
+  "post_restart_open_price_scaled": 1000000,
+  "retained_facts": "record: a restart followed by one opening fill reported a 100 percent drawdown on a store that never lost money; fix commit b0175e7ef states the same measured outcome",
+  "minimised_inputs": [
+    "the day's fills are not retained: one flat profitable round trip and one still-open position stand in for the day, sized so the realized profit clears the production drawdown floor (100,000,000 scaled)",
+    "inferred: the sizes are chosen, not recorded, so the outcome is reachable"
+  ]
+}

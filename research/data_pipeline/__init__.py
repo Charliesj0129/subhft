@@ -604,6 +604,18 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     audit.add_argument(
+        "--one-scan",
+        type=int,
+        nargs="?",
+        const=quality.QUERY_SETTINGS["max_threads"],
+        default=None,
+        metavar="THREADS",
+        help=(
+            "Rebuild the per-check aggregates from one scan per ingest day (same report, less work); "
+            "THREADS replaces the audit's ClickHouse thread limit"
+        ),
+    )
+    audit.add_argument(
         "--fail-on",
         choices=("error", "warn"),
         default=None,
@@ -638,6 +650,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "quality":
         password = args.password if args.password is not None else _dotenv_value("CLICKHOUSE_PASSWORD")
         client = _get_client(args.host, args.port, args.user, password)
+        if args.one_scan is not None:
+            from .quality_scan import SingleScanClient  # noqa: PLC0415 - only this flag needs it
+
+            client = SingleScanClient(client, max_threads=args.one_scan)
         report = quality.run_audit(
             client,
             date_from=args.date_from,

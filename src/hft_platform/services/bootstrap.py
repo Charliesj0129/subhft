@@ -120,6 +120,10 @@ class _RoleGuardedNoopClient:
         self.logged_in = False
         self.tick_callback = None
 
+    def get_default_account_id(self) -> str:
+        """No account: the admission ledger refuses every order for an empty one."""
+        return ""
+
     def login(self, *args, **kwargs) -> bool:
         logger.warning("Broker login blocked by runtime role guard", role=self.runtime_role)
         self.logged_in = False
@@ -447,9 +451,9 @@ class SystemBootstrapper:
             return
 
     def _wire_pending_admission(self, risk_engine: RiskEngine, order_client: Any) -> None:
-        """Bind one SharedAdmission to the risk engine when HFT_PENDING_LEDGER=enforce.
+        """Bind one SharedAdmission to the risk engine unless HFT_PENDING_LEDGER=off.
 
-        off (default) builds nothing, so the assembly is the pre-ledger one. enforce
+        off builds nothing, so the assembly is the pre-ledger one. enforce (default)
         refuses startup when more than one trading account is configured; the
         gateway, when enabled, receives the same object via risk_engine.admission.
         The account is read from get_default_account_id() at each admission,

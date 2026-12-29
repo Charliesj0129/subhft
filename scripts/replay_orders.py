@@ -260,7 +260,7 @@ async def replay(path: Path, symbol: str, start_ns: int, end_ns: int, clock: Rec
 
     def number_of(broker_id: Any) -> int | None:
         key = owner_of.get(str(broker_id), "")
-        return int(key.rpartition(":")[2]) if key.rpartition(":")[2].isdigit() else None
+        return int(key.rpartition(":")[2]) if key.rpartition(":")[2].isdecimal() else None
 
     def on_intent(item: Any) -> None:
         if item.intent_type == IntentType.CANCEL:

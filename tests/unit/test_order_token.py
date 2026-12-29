@@ -27,6 +27,7 @@ from hft_platform.order.order_token import (
     epoch_path_for,
     persist_next_boot,
 )
+from tests import module_isolation
 
 _HEX_TOKEN = re.compile(r"[0-9A-F]{6}")
 _SECOND_NS = 1_000_000_000
@@ -350,3 +351,17 @@ def test_no_retry_and_repeated_heartbeat_start(state_path):
         assert thread is allocator._hb_thread and thread.is_alive()
     finally:
         allocator.close()
+
+
+def test_a_heartbeat_left_running_ends_with_its_test(state_path, tmp_path, request):
+    assert "_end_order_token_heartbeats" in request.fixturenames
+    earlier, left = OrderTokenAllocator(), OrderTokenAllocator()
+    earlier.boot(str(tmp_path / "earlier.json"), lambda: 0)
+    try:
+        with module_isolation.order_heartbeats_ended():
+            left.boot(str(state_path), lambda: 0)
+            assert left._hb_thread.is_alive()
+        assert not left._hb_thread.is_alive()
+        assert earlier._hb_thread.is_alive()
+    finally:
+        earlier.close()

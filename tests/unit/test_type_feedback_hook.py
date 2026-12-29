@@ -18,6 +18,7 @@ CALLER = 'src/hft_platform/risk/engine.py:{line}: error: "Codec" has no attribut
 @pytest.fixture()
 def checkout(tmp_path: Path) -> Path:
     (tmp_path / ".git").mkdir()
+    (tmp_path / ".git/HEAD").write_text("ref: refs/heads/main\n")
     (tmp_path / EDITED).parent.mkdir(parents=True)
     (tmp_path / EDITED).write_text("")
     return tmp_path

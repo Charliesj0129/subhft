@@ -257,7 +257,8 @@ def test_rollback_of_amend_whose_order_record_vanished_still_reverses_the_delta(
     assert store.has_order("t1") is False
 
 
-def test_expire_stale_orders_skips_reservation_refreshed_after_snapshot():
+def test_expire_stale_orders_skips_reservation_refreshed_after_snapshot(monkeypatch):
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "off")
     store = ExposureStore()
     _reserve_new(store, _key(), "o1", qty=2)
     hooks: list[Callable[[], None]] = [lambda: store._order_ts.__setitem__("o1", store._order_ts["o1"] + 10_000.0)]
@@ -271,7 +272,8 @@ def test_expire_stale_orders_skips_reservation_refreshed_after_snapshot():
     assert store.get_global_notional() == PRICE * 2
 
 
-def test_expire_stale_orders_skips_reservation_released_after_snapshot():
+def test_expire_stale_orders_skips_reservation_released_after_snapshot(monkeypatch):
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "off")
     store = ExposureStore()
     _reserve_new(store, _key(), "o1", qty=2)
     _reserve_new(store, _key(), "o2", qty=1)
@@ -287,7 +289,8 @@ def test_expire_stale_orders_skips_reservation_released_after_snapshot():
     assert store.get_global_notional() == 0
 
 
-def test_expire_stale_orders_does_not_count_zero_notional_reservation():
+def test_expire_stale_orders_does_not_count_zero_notional_reservation(monkeypatch):
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "off")
     store = ExposureStore()
     assert _amend(store, _key(), "ghost", object(), qty=0) == (True, "OK")
     _reserve_new(store, _key(), "real", qty=2)

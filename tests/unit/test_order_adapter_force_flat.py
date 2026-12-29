@@ -41,6 +41,7 @@ class FakePos:
     symbol: str
     net_qty: int
     avg_price_scaled: int = 0
+    strategy_id: str = "test_strat"
 
 
 class FakePositionStore:
