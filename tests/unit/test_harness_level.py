@@ -281,3 +281,104 @@ def test_command_line_exit_codes(repo: Path, capsys: pytest.CaptureFixture[str])
     with pytest.raises(SystemExit) as stop:
         hl.main([], repo)
     assert stop.value.code == 2
+
+
+@pytest.mark.parametrize("committed", [True, False])
+def test_a_change_that_only_a_commit_or_the_index_holds_is_seen(repo: Path, committed: bool) -> None:
+    gate = "src/app/risk/gate.py"
+    before = (repo / gate).read_text(encoding="utf-8")
+    base = _git(repo, "rev-parse", "HEAD")
+    _put(repo, {gate: "LIMIT = 0\n"})
+    _git(repo, "add", "-A")
+    if committed:
+        _git(repo, "commit", "-q", "-m", "change")
+    _put(repo, {gate: before})
+
+    assert _change(repo, base).level == "money"
+    assert hl.only_committed(hl.Trees(repo), base) == [gate]
+
+
+@pytest.mark.parametrize("flag", ["--skip-worktree", "--assume-unchanged"])
+def test_a_file_git_was_told_not_to_compare_stops_the_computation(repo: Path, flag: str) -> None:
+    _git(repo, "update-index", flag, "src/app/risk/gate.py")
+
+    with pytest.raises(hl.LevelError, match="src/app/risk/gate.py"):
+        _change(repo, "HEAD")
+
+
+def test_a_repository_inside_this_one_stops_the_computation(repo: Path) -> None:
+    _put(repo, {"docs/nested/a.md": "a\n"})
+    _git(repo / "docs/nested", "init", "-q")
+    _commit(repo / "docs/nested", "a")
+
+    with pytest.raises(hl.LevelError, match="docs/nested"):
+        _change(repo, "HEAD")
+
+
+def test_each_table_gets_its_own_import_closure(repo: Path) -> None:
+    trees = hl.Trees(repo)
+    lowered = hl.parse_table(TABLE.replace('"money"', '"other"'))
+
+    assert trees.money_by_import(None, lowered) == {}
+    assert "src/app/shared/maths.py" in trees.money_by_import(None, hl.load_table(repo))
+
+
+def test_git_variables_do_not_point_at_another_repository(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = tmp_path_factory.mktemp("other") / "clone"
+    _git(repo, "clone", "-q", str(repo), str(other))
+    _put(repo, {"src/app/risk/gate.py": "LIMIT = 0\n"})
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+
+    assert _change(repo, "HEAD").level == "money"
+
+
+def test_history_holds_every_change_or_says_why_not(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for day, name in (("2090-07-01", "risk/a.py"), ("2020-01-01", "store/b.py"), ("2090-07-02", "store/c.py")):
+        monkeypatch.setenv("GIT_COMMITTER_DATE", f"{day}T12:00:00")
+        _put(repo, {f"src/app/{name}": "x = 1\n"})
+        _commit(repo, name)
+    table = hl.load_table(repo)
+
+    found = hl.history(hl.Trees(repo), table, "2090-06-01", "main")
+    assert [subject for _, subject, _ in found] == ["store/c.py", "risk/a.py"]
+    for wrong in ("2090-6-1", "junk"):
+        with pytest.raises(hl.LevelError, match="takes a date"):
+            hl.history(hl.Trees(repo), table, wrong, "main")
+    shallow = tmp_path_factory.mktemp("shallow") / "clone"
+    _git(repo, "clone", "-q", "--depth", "2", f"file://{repo}", str(shallow))
+    with pytest.raises(hl.LevelError, match="shallow"):
+        hl.history(hl.Trees(shallow), table, "2090-06-01", "main")
+
+
+@pytest.mark.parametrize("path", ["src/app/shared//maths.py", "docs/../src/app/risk/gate.py", "src/app/risk", "/etc"])
+def test_a_path_git_does_not_use_is_refused(repo: Path, path: str) -> None:
+    assert hl.main([path], repo) == 2
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        TABLE.replace('paths = ["src/app/risk/**"]', 'paths = "src/app/risk/**"'),
+        TABLE + '[[Judge]]\npaths = ["docs/**"]\n',
+    ],
+)
+def test_a_misspelt_table_is_an_error(table: str) -> None:
+    with pytest.raises(hl.LevelError):
+        hl.parse_table(table)
+
+
+def test_check_sees_a_link_to_a_folder(repo: Path) -> None:
+    (repo / "src/elsewhere").symlink_to("app")
+    _commit(repo, "link")
+
+    assert hl.main(["--check"], repo) == 1
+
+
+def test_a_head_without_a_diff_is_refused(repo: Path) -> None:
+    with pytest.raises(SystemExit):
+        hl.main(["--check", "--head", "main"], repo)
