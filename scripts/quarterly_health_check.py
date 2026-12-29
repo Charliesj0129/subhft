@@ -60,7 +60,7 @@ def check_prometheus_storage() -> CheckResult:
         import urllib.request
         prom_url = os.getenv("HFT_PROMETHEUS_URL", "http://localhost:9091")
         url = f"{prom_url}/api/v1/query?query=prometheus_tsdb_storage_size_bytes"
-        with urllib.request.urlopen(url, timeout=5) as resp:
+        with urllib.request.urlopen(url, timeout=5) as resp:  # nosec B310 - the operator gives the URL
             data = json.loads(resp.read())
         results = data.get("data", {}).get("result", [])
         if not results:
@@ -98,8 +98,10 @@ def check_smart() -> CheckResult:
         prom_file = Path("/var/lib/node-exporter/textfile/smartmon.prom")
         if prom_file.exists():
             content = prom_file.read_text()
-            realloc_match = re.search(r"smartmon_reallocated_sectors\{.*\}\s+(\d+)", content)
-            realloc = int(realloc_match.group(1)) if realloc_match else 0
+            counts = re.findall(r"smartmon_reallocated_sectors\{.*\}\s+(\d+)", content)
+            if not counts:
+                return CheckResult("SMART Health", "WARN", "No reallocated-sector count found")
+            realloc = max(int(count) for count in counts)
             if realloc > 100:
                 return CheckResult("SMART Health", "FAIL", f"Reallocated sectors: {realloc}")
             if realloc > 0:
