@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import hft_platform.recorder.wal as wal
-from tests.module_isolation import platform_modules_kept, reloads_modules
+from hft_platform.feed_adapter.shioaji.session_runtime import SessionRuntime
+from hft_platform.risk import fast_gate
+from tests.module_isolation import broker_loops_ended, platform_modules_kept, reloads_modules
 
 
 def test_a_reloaded_module_gets_its_objects_back() -> None:
@@ -52,3 +56,33 @@ def test_only_files_that_reload_modules_pay_for_the_copies(tmp_path: Path, sourc
     path = tmp_path / "test_x.py"
     path.write_text(source, encoding="utf-8")
     assert reloads_modules(path) is expected
+
+
+def test_the_kill_switch_of_this_process_is_shared_with_no_other() -> None:
+    assert fast_gate.KILL_SWITCH_SHM_NAME.endswith(f"_{os.getpid()}")
+
+
+def _refreshing_client() -> SimpleNamespace:
+    client = SimpleNamespace(
+        api=object(),
+        logged_in=True,
+        _session_refresh_running=False,
+        _session_refresh_interval_s=86_400.0,
+        _session_refresh_check_interval_s=3_600.0,
+        _session_refresh_holiday_aware=False,
+        _session_relogin_poll_s=0.01,
+        _set_thread_alive_metric=lambda *_: None,
+    )
+    SessionRuntime(client).start_session_refresh_thread()
+    return client
+
+
+def test_a_broker_loop_left_running_ends_with_its_test(request: pytest.FixtureRequest) -> None:
+    assert "_end_broker_loops" in request.fixturenames
+    earlier = _refreshing_client()
+    with broker_loops_ended():
+        left = _refreshing_client()
+        assert left._session_refresh_thread.is_alive()
+    left._session_refresh_thread.join(5)
+    assert not left._session_refresh_thread.is_alive()
+    assert earlier._session_refresh_thread.is_alive()

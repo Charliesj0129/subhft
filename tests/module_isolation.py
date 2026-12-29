@@ -7,6 +7,7 @@ A module that is loaded twice exists twice: its sentinels and classes stop being
 from __future__ import annotations
 
 import functools
+import inspect
 import os
 import re
 import sys
@@ -88,3 +89,44 @@ def order_heartbeats_ended() -> Iterator[None]:
                     argument.set()
         for thread in started:
             thread.join(timeout=5.0)
+
+
+def private_kill_switch() -> None:
+    """Give this process its own kill-switch segment.
+
+    Its name is one per machine. Two xdist workers that both created it failed with ``FileExistsError``, and a test
+    that removes it would remove the one of a platform running on the same machine.
+    """
+    from hft_platform.risk import fast_gate
+
+    fast_gate.KILL_SWITCH_SHM_NAME = f"hft_kill_switch_test_{os.getpid()}"
+
+
+_BROKER_LOOPS = (
+    "_session_refresh_running",
+    "_quote_watchdog_running",
+    "_contract_refresh_running",
+    "_sub_retry_running",
+)
+
+
+@contextmanager
+def broker_loops_ended() -> Iterator[None]:
+    """Tell the broker client loops the test started and left running to stop at their next wake-up.
+
+    A client that subscribes starts them. Left behind, a session refresh tried to log in minutes later and its
+    warnings landed in the logs that an unrelated test had captured.
+    """
+    before = set(threading.enumerate())
+    try:
+        yield
+    finally:
+        for thread in set(threading.enumerate()) - before:
+            target = getattr(thread, "_target", None)
+            if not thread.name.startswith("shioaji-") or not inspect.isfunction(target):
+                continue
+            held = inspect.getclosurevars(target).nonlocals
+            client = held.get("c") or getattr(held.get("self"), "_client", None)
+            for loop in _BROKER_LOOPS:
+                if getattr(client, loop, None) is True:
+                    setattr(client, loop, False)

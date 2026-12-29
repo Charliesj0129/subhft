@@ -278,6 +278,7 @@ files = [
     "tests/unit/test_md_sharded_workers.py",
     "tests/unit/test_metrics_unavailable_keeps_decisions.py",
     "tests/unit/test_module_collectors_exported.py",
+    "tests/unit/test_module_isolation.py",
     "tests/unit/test_mtm.py",
     "tests/unit/test_mtm_incomplete_logged_on_transition.py",
     "tests/unit/test_mtm_nonpositive_mid.py",
