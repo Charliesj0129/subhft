@@ -25,6 +25,10 @@ logger = structlog.get_logger(__name__)
 DEFAULT_POINT_VALUES: dict[str, int] = {"TMF": 10, "MXF": 50}
 
 
+class QueryFailed(Exception):
+    """The recorded orders could not be read."""
+
+
 def compute_simulated_pnl(
     orders: list[dict],
     point_values: dict[str, int],
@@ -105,7 +109,10 @@ async def query_shadow_orders(target_date: str) -> list[dict]:
         target_date: ISO date string, e.g. "2026-04-22".
 
     Returns:
-        List of order dicts; empty on error.
+        List of order dicts.
+
+    Raises:
+        QueryFailed: the orders could not be read, which is not the same as no orders.
     """
     try:
         from clickhouse_driver import Client  # type: ignore[import-untyped]
@@ -134,9 +141,8 @@ async def query_shadow_orders(target_date: str) -> list[dict]:
             }
             for r in rows
         ]
-    except Exception:
-        logger.warning("shadow_orders_query_failed", exc_info=True)
-        return []
+    except Exception as exc:
+        raise QueryFailed("hft.shadow_orders") from exc
 
 
 def save_evidence_pack(target_date: str, data: dict) -> None:
@@ -214,8 +220,8 @@ async def run_analysis(target_date: str, dry_run: bool = False) -> None:
         logger.warning("shadow_daily_report_notification_failed", exc_info=True)
 
 
-def main() -> None:
-    """Entry point for shadow daily analysis CLI."""
+def main() -> int:
+    """Entry point for shadow daily analysis CLI; exit 1 when the orders could not be read."""
     parser = argparse.ArgumentParser(description="Post-market shadow trading daily analysis")
     parser.add_argument("--dry-run", action="store_true", help="Skip file I/O and Telegram")
     parser.add_argument(
@@ -237,8 +243,13 @@ def main() -> None:
         except Exception:
             pass  # Market calendar unavailable — proceed anyway
 
-    asyncio.run(run_analysis(target_date=args.date, dry_run=args.dry_run))
+    try:
+        asyncio.run(run_analysis(target_date=args.date, dry_run=args.dry_run))
+    except QueryFailed:
+        logger.error("shadow_daily_report_not_possible", exc_info=True)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
