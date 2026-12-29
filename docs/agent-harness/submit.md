@@ -49,7 +49,7 @@ A JSON list: `[{"place": "src/x.py::Class::method"}, {"place": "src/y.py", "no_c
 
 Environment reds and reds that also fail without the change never make a task wrong. A red of `origin/main` excuses a task only when main already contains the card's base; an older main may lack a repair the task undoes. An unsorted red makes it unverified, unless it is flaky.
 
-**Flaky** (adopted by the owner on 2026-12-27): a test that failed in the full run with the change, that nothing ties to the change, and that then passes alone 5 of 5 times without the change and 5 of 5 with it, and once more in a second full run with the change (added on 2026-12-27 after a review; stricter than the rule the owner adopted, and confirmed by the owner on 2026-12-29). It is listed in the reasons and does not block. Nothing ties it to the change when its file is unchanged, it imports no changed module, its text names no changed file, and the change holds only Python and Markdown files and no `conftest.py`. With more than 3 unsorted reds in one submit the rule is not used. What it can let through: a change that makes an unrelated-looking test fail now and then, only under the load of the full run.
+**Flaky** (the owner answered "3.採用", adopt, on 2026-12-27 at 10:44, to the question on this rule): a test that failed in the full run with the change, that nothing ties to the change, and that then passes alone 5 of 5 times without the change and 5 of 5 with it, and once more in a second full run with the change (added on 2026-12-27 after a review; stricter than the rule the owner adopted, and on the list that they answered as quoted under Submit limits). It is listed in the reasons and does not block. Nothing ties it to the change when its file is unchanged, it imports no changed module, its text names no changed file, and the change holds only Python and Markdown files and no `conftest.py`. With more than 3 unsorted reds in one submit the rule is not used. What it can let through: a change that makes an unrelated-looking test fail now and then, only under the load of the full run.
 
 **What an unsorted red said.** The program prints the reason and the last lines of each test that failed in the full run and could not be sorted, for the first 10 of them. That is printed only: it is not in the ledger and does not change the verdict. A line that looks like a secret is replaced. Until 2026-12-30 only the name was kept, so the cause of a lost submit could not be found afterwards.
 
@@ -67,7 +67,9 @@ A second model tries to break the change before the owner's verdict; a break sen
 
 ## Submit limits
 
-The `[submit]` table of `config/harness/levels.toml` holds the owner's values (3 submits confirmed on 2026-12-29), read from `origin/main` once it is there.
+On 2026-12-29 at 14:28 the owner answered "照建議，繼續跑" (go on as advised) to a list that named the cap of 3 submits; nothing shows that they read this page.
+
+The `[submit]` table of `config/harness/levels.toml` holds these values, read from `origin/main` once it is there.
 
 | Value | Set | Why |
 |---|---|---|
