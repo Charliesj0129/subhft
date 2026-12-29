@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REGISTRY_PATH = Path("scripts/gates.toml")
 HARNESS_VIA = "harness-check"
 CORE_TESTS = (
+    "tests/unit/test_harness_reader.py",
     "tests/unit/test_harness_submit.py",
     "tests/unit/test_harness_check.py",
     "tests/unit/test_harness_card.py",

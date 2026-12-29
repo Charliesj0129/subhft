@@ -40,7 +40,7 @@ On top of that rule:
 - After an approval or a veto, only the owner approves. So a changed condition always comes back to the owner, also at the low levels.
 - An approval covers one set of conditions at one level. Freezing a different set voids it, even if the old text is then restored. A higher level, or a new judge mark, needs a new approval by the approver of that level.
 
-`approve --by model` records a model's approval, and like every approval it is refused inside an agent session. Before any approval a second model reads the frozen conditions and every hole it names is answered: `second-reader.md`.
+`approve --by model` records a model's approval, and like every approval it is refused inside an agent session. Before any approval a second model reads the frozen conditions and every hole it names is answered: [second-reader.md](second-reader.md).
 
 ## Commands
 
