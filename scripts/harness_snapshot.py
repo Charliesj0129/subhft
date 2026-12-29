@@ -39,11 +39,16 @@ NOT_RECORDED = (
     {"name": "user-settings.json", "reason": "owner decision pending; not read in this snapshot"},
 )
 SECRET_KEY = re.compile(r"(?i)token|secret|passw|credential|api[_-]?key|bearer|auth")
-SECRET_VALUE = re.compile(r"(?i)token|secret|passw|api[_-]?key|bearer|sk-[A-Za-z0-9]|ghp_|xox[bp]-|AKIA[0-9A-Z]{8}")
+SECRET_VALUE = re.compile(
+    r"(?i)token|secret|passw|api[_-]?key|bearer|sk-[A-Za-z0-9]|ghp_|xox[bp]-|AKIA[0-9A-Z]{8}|PRIVATE KEY"
+)
 SECRET_LINE = re.compile(
     r"sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bp]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY"
     r"|\b[A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|PRIVATE_KEY)[A-Z0-9_]*\s*[:=]\s*[\"']?[A-Za-z0-9+/_-]{8,}"
 )
+KEY_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY")
+KEY_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY")
 
 
 class SnapshotError(RuntimeError):
@@ -56,8 +61,10 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def _git(repo: Path, *args: str) -> bytes:
-    """Run git in repo and return stdout; raise SnapshotError on failure."""
-    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=False)
+    """Run git in repo, whatever GIT_* variable or replace ref points elsewhere; raise SnapshotError on failure."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    command = ["git", "--no-replace-objects", "-C", str(repo), *args]
+    proc = subprocess.run(command, capture_output=True, check=False, env=env)
     if proc.returncode != 0:
         detail = proc.stderr.decode(errors="replace").strip()
         raise SnapshotError(f"git {' '.join(args)} failed: {detail}")
@@ -90,11 +97,13 @@ def models_in_use(repo: Path, commit: str) -> dict[str, Any]:
 
 
 def cli_version(name: str) -> str | None:
-    """Return the first line of `name --version`, or None when the CLI is not on PATH."""
+    """Return the first line of `name --version`, None when the CLI is not on PATH, or how the call failed."""
     exe = shutil.which(name)
     if exe is None:
         return None
     proc = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60, check=False)
+    if proc.returncode != 0:
+        return f"unknown: exit {proc.returncode}"
     lines = (proc.stdout or proc.stderr).strip().splitlines()
     return lines[0] if lines else None
 
@@ -119,10 +128,14 @@ def _redact(value: Any, counter: list[int]) -> Any:
 
 
 def _redact_text(text: str, counter: list[int]) -> str:
-    """Replace each line that holds a token-shaped string with REDACTED; count the lines."""
+    """Replace each line that holds a token-shaped string, or is part of a private key, with REDACTED; count them."""
     lines = []
+    in_key = False
     for line in text.splitlines(keepends=True):
-        if SECRET_LINE.search(line):
+        in_key = in_key or bool(KEY_BEGIN.search(line))
+        hidden = in_key or bool(SECRET_LINE.search(line))
+        in_key = in_key and not KEY_END.search(line)
+        if hidden:
             counter[0] += 1
             lines.append("REDACTED\n")
         else:
@@ -135,6 +148,7 @@ def write_private(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as handle:
+        os.fchmod(fd, 0o600)
         handle.write(data)
 
 
@@ -202,6 +216,12 @@ def verify(worktree: Path, manifest: dict[str, Any]) -> list[str]:
             problems.append(f"missing: {entry['path']}")
         elif sha256_bytes(target.read_bytes()) != entry["sha256"]:
             problems.append(f"mismatch: {entry['path']}")
+    recorded = {entry["path"] for entry in manifest["tracked"]}
+    for folder in TRACKED_DIRS:
+        for target in sorted((worktree / folder).rglob("*")):
+            path = target.relative_to(worktree)
+            if not target.is_dir() and "__pycache__" not in path.parts and str(path) not in recorded:
+                problems.append(f"not recorded: {path}")
     for entry in manifest["private"]["files"]:
         if entry.get("status") != "stored":
             continue
@@ -238,7 +258,12 @@ def cmd_verify(args: argparse.Namespace) -> int:
         for line in problems:
             _say(f"FAIL {line}")
         return 1
-    _say(f"OK {len(manifest['tracked'])} tracked files and private copies match {manifest['commit']}")
+    private = manifest["private"]["files"]
+    stored = sum(entry.get("status") == "stored" for entry in private)
+    _say(f"OK {len(manifest['tracked'])} tracked files and {stored} private copies match {manifest['commit']}")
+    for entry in private:
+        if entry.get("status") != "stored":
+            _say(f"not compared: {entry['name']} ({entry.get('status')} when recorded)")
     return 0
 
 
