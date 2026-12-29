@@ -1,6 +1,6 @@
 # Level table
 
-Part of the agent harness; task T02 of stage 1. The owner released stage 1 on 2026-12-26 and decided that adding a test file does not need the owner. The owner accepted the placements under Disputable as they are on 2026-12-29.
+Part of the agent harness; task T02 of stage 1. The owner released stage 1 on 2026-12-26 and decided that adding a test file does not need the owner. On 2026-12-29 at 14:28 the owner answered "照建議，繼續跑" (go on as advised) to a list that named the placements under Disputable; nothing shows that they read this page.
 
 - Table: `config/harness/levels.toml`. The first rule that matches a path wins; a path no rule matches is an error.
 - Program: `scripts/harness_level.py`; tests: `tests/unit/test_harness_level.py`.
@@ -73,7 +73,7 @@ Table level, the first imported file that raised it (and how many more), and its
 
 ## Disputable placements
 
-Accepted by the owner on 2026-12-29. Alternatives were computed on the same 520 changes.
+They stand by the answer quoted at the top. Alternatives were computed on the same 520 changes.
 
 | Placement | Now | Why it could be otherwise |
 |---|---|---|
@@ -97,7 +97,7 @@ Accepted by the owner on 2026-12-29. Alternatives were computed on the same 520 
 
 ## Disagreements with the owner
 
-None recorded. The owner accepted the table as a whole on 2026-12-29 and has not gone through the computed levels one by one.
+None recorded. The table stands by the owner's answer quoted at the top. They have not gone through the computed levels one by one.
 
 ## Limits
 

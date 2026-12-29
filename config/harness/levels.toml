@@ -469,5 +469,5 @@ paths = [
 [submit]
 cap = 3
 mode = "shadow"
-test_paths = ["tests/unit", "tests/integration"]
+test_paths = ["tests/unit", "tests/integration", "tests/unit/research"]
 hidden_tests = ""

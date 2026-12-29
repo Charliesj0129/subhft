@@ -110,7 +110,17 @@ KINDS: dict[str, dict[str, Callable[[Any], bool]]] = {
     "cards": {
         "task_id": _text,
         "event": _one_of(
-            "opened", "split", "frozen", "read", "answered", "approved", "vetoed", "recomputed", "submitted", "attacked"
+            "opened",
+            "split",
+            "frozen",
+            "read",
+            "answered",
+            "approved",
+            "vetoed",
+            "recomputed",
+            "submitted",
+            "attacked",
+            "sorted",
         ),
         "by": _one_of("owner", "model", "program", "agent"),
         "level": _one_of("other", "operations", "data", "money"),
