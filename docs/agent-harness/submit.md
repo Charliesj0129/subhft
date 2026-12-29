@@ -63,7 +63,7 @@ A mismatch entry (`reconciliation mismatch`, kept in the `decisions` ledger) app
 
 ## After an accepted submit
 
-A second model tries to break the change before the owner's verdict; a break sends the card back to unverified. See `second-reader.md`.
+A second model tries to break the change before the owner's verdict; a break sends the card back to unverified. See [second-reader.md](second-reader.md).
 
 ## Submit limits
 
