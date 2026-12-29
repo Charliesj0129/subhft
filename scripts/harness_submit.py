@@ -54,6 +54,7 @@ JUDGE_FILES = (
     "scripts/harness_check.py",
     "scripts/harness_ledger.py",
     "scripts/harness_level.py",
+    "scripts/harness_reader.py",
     "scripts/harness_snapshot.py",
     "scripts/base_failures.py",
     "scripts/select_tests.py",
