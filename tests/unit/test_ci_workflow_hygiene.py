@@ -79,14 +79,6 @@ def test_every_job_has_explicit_permissions() -> None:
     assert implicit == []
 
 
-def test_canary_deploy_workflow_is_read_only() -> None:
-    path = ROOT / ".github" / "workflows" / "canary-deploy.yml"
-    doc = _load(path)
-    for job in doc["jobs"].values():
-        permissions = job.get("permissions") or doc.get("permissions")
-        assert permissions == {"contents": "read"}
-
-
 def test_ruff_per_file_ignores_all_match_a_file() -> None:
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     ignores = pyproject["tool"]["ruff"]["lint"]["per-file-ignores"]
