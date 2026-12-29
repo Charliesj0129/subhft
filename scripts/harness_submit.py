@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fcntl
 import json
 import os
 import re
@@ -62,6 +63,8 @@ JUDGE_FILES = (
     level.TABLE_PATH,
 )
 NODE_ID = re.compile(r"(?<![\w/])tests/[\w./-]+\.py(?:::[\w\[\]-]+)*")
+NAMED = re.compile(NODE_ID.pattern + r"(?:[.:\w\[\]-]*[\w\]])?")
+VOLATILE = re.compile(r"0x[0-9a-f]+|pytest-\d+|\b\d+\.\d+ ?m?s\b")
 OUTCOME = re.compile(r"^PASSED (tests/\S+?\.py(?:::.*)?)$", re.MULTILINE)
 SUMMARY_HEADER = "short test summary info"
 NATIVE = ("rust/", "rust_core/", "Cargo.toml", "Cargo.lock")
@@ -213,6 +216,20 @@ def checkouts(root: Path, base: str, changed: Sequence[str]) -> Iterator[Trees]:
             yield Trees(before, after, None)
 
 
+def _sections(output: str, test: str) -> list[str]:
+    """Every line pytest printed about a failed test."""
+    path, _, name = test.partition("::")
+    wanted = name.replace("::", ".")
+    lines: list[str] = []
+    heads = list(SECTION.finditer(output))
+    for head, after in zip(heads, [*heads[1:], None], strict=True):
+        title = head[1] or ""
+        body = output[head.end() : after.start() if after else len(output)].strip("\n")
+        if (title == wanted or re.fullmatch(rf"ERROR at \w+ of {re.escape(wanted)}", title)) and path in body:
+            lines += body.splitlines()
+    return lines
+
+
 def failure_text(output: str, test: str, reason: str) -> list[str]:
     """The reason of a failed test and the last lines of its traceback and output, without lines that hold a secret."""
     path, _, name = test.partition("::")
@@ -277,8 +294,8 @@ def pytest_run(tree: Path, targets: Sequence[str], settings: Settings, *extra: s
 
 
 def acceptance_tests(conditions: Sequence[str]) -> list[list[str]]:
-    """The test ids each frozen condition names."""
-    return [NODE_ID.findall(text) for text in conditions]
+    """The test ids each frozen condition names; one that is misspelt is given whole, not cut to what can be read."""
+    return [[match[0] for match in NAMED.finditer(text)] for text in conditions]
 
 
 def _overlay_tests(root: Path, tree: Path, changed: Sequence[str]) -> None:
@@ -300,6 +317,9 @@ def judge_acceptance(
             result.add(2, UNVERIFIED, f"condition {number} names no acceptance test")
     _overlay_tests(root, trees.before, change.files)
     for test in dict.fromkeys(t for tests in named for t in tests):
+        if not NODE_ID.fullmatch(test):
+            result.add(2, UNVERIFIED, f"{test}: not a test id (path.py::name)")
+            continue
         if not (trees.after / test.split("::")[0]).is_file():
             result.add(2, UNVERIFIED, f"{test}: the test file does not exist")
             continue
@@ -310,7 +330,7 @@ def judge_acceptance(
                 result.add(2, UNVERIFIED, f"{test} does not fail without the change")
             elif before.unreachable:
                 result.add(2, UNVERIFIED, f"{test}: environment red on the base, so failing before is not shown")
-            elif left := after.counted("skipped") + after.counted("xfailed"):
+            elif left := sum(map(after.counted, ("skipped", "xfailed", "xpassed"))):
                 result.add(2, UNVERIFIED, f"{test}: {left} of its tests were skipped or expected to fail")
             else:
                 result.covered.append(f"question 2: {test} fails on the base and passes on the change")
@@ -336,13 +356,20 @@ def _acceptance_red(
         result.add(2, UNVERIFIED, f"{test}: unsorted red, nothing links it to a changed file")
 
 
+def _red_signature(run: Run, test: str) -> str:
+    """A failure with its whole error text: the summary holds the first line only, and a list may have grown below."""
+    errors = [line for line in _sections(run.output, test) if line.startswith("E ")]
+    return check.signature(test, run.failed[test]) + "\n" + "\n".join(VOLATILE.sub("_", line) for line in errors)
+
+
 def _known_reds(tree: Path | None, tests: Sequence[str], settings: Settings) -> set[str]:
     if tree is None:
         return set()
     there = [t for t in tests if (tree / t.split("::")[0]).is_file()]
     if not there:
         return set()
-    return {check.signature(t, r) for t, r in pytest_run(tree, there, settings).failed.items()}
+    run = pytest_run(tree, there, settings)
+    return {_red_signature(run, t) for t in run.failed}
 
 
 def unrelated(tree: Path, test: str, changed: Sequence[str]) -> bool:
@@ -440,13 +467,13 @@ def judge_tests(result: Judgement, trees: Trees, change: check.Change, config: C
         f"question 3 compared: {', '.join(paths)}; {len(before.passed)} passed on the base, "
         f"{len(after.passed)} on the change"
     )
-    old = {check.signature(t, r) for t, r in before.failed.items()}
-    new = [t for t, r in after.failed.items() if check.signature(t, r) not in old]
+    old = {_red_signature(before, t) for t in before.failed}
+    new = [t for t in after.failed if _red_signature(after, t) not in old]
     old |= _known_reds(trees.main, new, settings)
-    base = check.Base(True, old)
     unsorted = []
     for test, reason in after.failed.items():
-        red = check.sort_test(test, reason, change, base)
+        known = {test} if _red_signature(after, test) in old else set()
+        red = check.sort_test(test, reason, change, check.Base(True, known))
         if check.TEST_ENVIRONMENT.search(reason):
             result.add(3, UNVERIFIED, f"{test}: environment red")
         elif red.cls == check.MAIN_RED:
@@ -508,8 +535,8 @@ def judge_hidden(result: Judgement, trees: Trees, source: str, settings: Setting
         runs.append(pytest_run(tree, [HIDDEN_DIR], settings))
         shutil.rmtree(tree / HIDDEN_DIR)
     before, after = runs
-    old = {check.signature(t, r) for t, r in before.failed.items()}
-    new = {t: r for t, r in after.failed.items() if check.signature(t, r) not in old}
+    old = {_red_signature(before, t) for t in before.failed}
+    new = {t: r for t, r in after.failed.items() if _red_signature(after, t) not in old}
     if after.unreachable or not after.complete or after.unread or any(map(check.TEST_ENVIRONMENT.search, new.values())):
         result.add(3, UNVERIFIED, "environment or unsorted red", hidden=True)
     elif new:
@@ -669,6 +696,22 @@ def _judge_change_problem(place: card.Place, base: str, changed: Sequence[str]) 
     return [p for p in changed if (p in existed or p.endswith("conftest.py")) and any(t.is_judge(p) for t in tables)]
 
 
+def _refuse_at_cap(found: card.Card, config: Config) -> None:
+    if card.submits(found) >= config.cap:
+        raise JudgeError(
+            f"refused: card {found.task_id} reached its cap of {config.cap} submits; it goes back to the owner, "
+            "see harness_card.py show"
+        )
+
+
+def _count_submit(place: card.Place, task_id: str, config: Config) -> None:
+    """Count one submit; two at the same time cannot both take the last one."""
+    with open(card.draft_path(place, task_id), encoding="utf-8") as only_one:
+        fcntl.flock(only_one, fcntl.LOCK_EX)
+        _refuse_at_cap(card.load(place, task_id), config)
+        card.record_submit(place, task_id, "agent" if ledger.AGENT_ENV in os.environ else "owner")
+
+
 def submit(
     place: card.Place,
     task_id: str,
@@ -683,14 +726,10 @@ def submit(
     if differs and config.mode != SHADOW:
         raise JudgeError(f"refused: the judge differs from origin/main: {', '.join(differs)}")
     opened = card.load(place, task_id)
-    if card.submits(opened) >= config.cap:
-        raise JudgeError(
-            f"refused: card {task_id} reached its cap of {config.cap} submits; it goes back to the owner, "
-            "see harness_card.py show"
-        )
+    _refuse_at_cap(opened, config)
     if siblings is not None:
         refuse_unknown_places(place.root, opened.opened["base"], siblings)
-    card.record_submit(place, task_id, "agent" if ledger.AGENT_ENV in os.environ else "owner")
+    _count_submit(place, task_id, config)
 
     result = Judgement(task_id)
     if differs:
@@ -707,6 +746,8 @@ def submit(
         result.add(1, UNVERIFIED, recomputed.problem)
     for path in recomputed.drift:
         result.add(1, UNVERIFIED, f"drift: {path} is outside the card's files")
+    for path in level.only_committed(level.Trees(place.root), base):
+        result.add(1, UNVERIFIED, f"{path} is changed in a commit or the index, but not in the files that were judged")
     breaker = current.broken_by(current._of("submitted")[-1]["digest"])
     if breaker:
         result.add(2, UNVERIFIED, f"a second model ({breaker}) broke this same code after an earlier submit")
@@ -795,8 +836,9 @@ def report(place: card.Place) -> Report:
     judge_last = {t: e["verdict"] for t, history in by_task.items() for e in history if e["by"] == "judge"}
     accepted = {t for t, verdict in judge_last.items() if verdict in ACCEPTED}
     carded = {e["task_id"] for e in card.cards(place) if e["event"] == "opened"}
+    ever = {t for t, history in by_task.items() for e in history if e["by"] == "judge" and e["verdict"] in ACCEPTED}
+    broken = tuple(f"{t}: {text}" for t in sorted(ever & carded) for text in card.load(place, t).breaks())
     loaded = {t: card.load(place, t) for t in sorted(accepted & carded)}
-    broken = tuple(f"{t}: {text}" for t, found in loaded.items() for text in found.breaks())
     clean = tuple(t for t, found in loaded.items() if (attack := found.attack()) is not None and not attack["items"])
     limited = tuple(t for t, found in loaded.items() if found.attack_limits())
     for task_id, history in by_task.items():
@@ -810,7 +852,7 @@ def report(place: card.Place) -> Report:
         if judge == UNVERIFIED:
             unverified.append(owner)
         else:
-            read = CODE_READ in history[owners[-1]]["reasons"]
+            read = history[owners[-1]]["reasons"][0] == CODE_READ
             settled[read].append(judge == owner or (judge in ACCEPTED and owner in ACCEPTED))
         if owner == WRONG and any(history[i]["verdict"] in ACCEPTED for i in judged):
             false_accepts.append(task_id)
