@@ -1,6 +1,6 @@
 # The second reader
 
-Part of the [agent harness](README.md); decided by the owner on 2026-12-29 (point 14 in `stage-1-status.md`). The reason and the first trials are in `judge-gap-proposal.md`: the judge accepted changes that met every condition and still broke the task text.
+Part of the [agent harness](README.md). On 2026-12-29 at 14:28 the owner answered "照建議，繼續跑" (go on as advised) to a list that named the second reader; nothing shows that they read this page. The reason and the first trials are in `judge-gap-proposal.md`: the judge accepted changes that met every condition and still broke the task text.
 
 - Program: `scripts/harness_reader.py`; tests: `tests/unit/test_harness_reader.py` and `tests/unit/test_harness_card.py`.
 - The program calls no model. It writes a question and the files for it, and records the answer. The reader is another model or session than the one that wrote the conditions or the change, and is told nothing else: not what others found, and not whether a fault is expected.
