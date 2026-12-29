@@ -1050,6 +1050,9 @@ class _PipelineHotpath:
     def policy_blocked(self, strategy):
         self.calls.append(("policy_blocked", strategy.strategy_id))
 
+    def on_event_skipped(self, event):
+        self.calls.append(("event_skipped", event))
+
     def after_strategy(self, strategy, event, intents, before):
         self.calls.append(("after", list(intents), before))
         return self.drops
@@ -1154,6 +1157,21 @@ async def test_hotpath_is_told_whether_its_strategy_may_run_and_which_strategies
     assert hotpath.calls[-1] == ("event_done",)
     ran = bool(strategy.calls)
     assert ran is (enabled and not broken and not quarantined)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_hotpath", [True, False])
+async def test_the_hotpath_is_told_about_an_event_discarded_as_stale(make_runner, with_hotpath):
+    runner, strategy = _registered(make_runner)
+    hotpath = _PipelineHotpath(strategy)
+    if with_hotpath:
+        runner.hotpath_assembly = hotpath
+    event = SimpleNamespace(symbol="TMFA6", ts=1)
+
+    await runner.process_event(event)
+
+    assert strategy.calls == []
+    assert hotpath.calls == ([("event_skipped", event)] if with_hotpath else [])
 
 
 @pytest.mark.asyncio

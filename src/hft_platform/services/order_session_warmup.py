@@ -148,6 +148,7 @@ class OrderSessionWarmup:
         "_exhausted_batches",
         "_reconnect_requested",
         "on_exhausted",
+        "on_expiring",
     )
 
     def __init__(
@@ -187,6 +188,7 @@ class OrderSessionWarmup:
         self._exhausted_batches = 0
         self._reconnect_requested = False
         self.on_exhausted = on_exhausted
+        self.on_expiring: Callable[[str], Awaitable[Any]] | None = None
 
     @property
     def clock(self) -> WarmupClock:
@@ -257,6 +259,8 @@ class OrderSessionWarmup:
                     self._bump("unknown")
                 else:
                     trading_now, trading_after_lead = window
+                    if trading_after_lead and not trading_now:
+                        await self._relogin_if_expiring()
                     plan = self._clock.decide(
                         trading_now=trading_now,
                         trading_after_lead=trading_after_lead,
@@ -277,6 +281,19 @@ class OrderSessionWarmup:
             except Exception as exc:  # noqa: BLE001 — one bad tick must not end the clock
                 logger.warning("order_session_warmup_tick_failed", error=str(exc))
             await asyncio.sleep(self._tick_s)
+
+    async def _relogin_if_expiring(self) -> None:
+        """Renew a token that would die inside the session about to open.
+
+        Checked on every pre-open tick, latched or not: a relogin that failed
+        leaves the old login time in place, so the next tick asks again.
+        """
+        expiring = getattr(self._client, "session_expires_before_next_close", None)
+        hook = self.on_expiring
+        if expiring is None or hook is None or expiring() is not True:
+            return
+        logger.warning("order_session_token_expiring")
+        await hook("order_token_expiring")
 
     async def _on_batch_exhausted(self) -> None:
         """Ask for a guarded relogin once enough probe batches have failed.

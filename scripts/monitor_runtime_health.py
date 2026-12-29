@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import re
 import time
 from typing import Dict, Iterable, List, Tuple
 
@@ -102,8 +103,11 @@ def _csv_env(name: str) -> set[str]:
     return {part.strip() for part in raw.split(",") if part.strip()}
 
 
+_TAIFEX_OPTION_CODE = re.compile(r"[A-Z0-9]{3}\d{4,6}[A-Z]\d")
+
+
 def _is_core_futures_symbol(symbol: str) -> bool:
-    if not symbol or not symbol[0].isalpha():
+    if not symbol or not symbol[0].isalpha() or _TAIFEX_OPTION_CODE.fullmatch(symbol):
         return False
     return not any(symbol.startswith(prefix) for prefix in _FEED_GAP_EXCLUDE_PREFIXES)
 

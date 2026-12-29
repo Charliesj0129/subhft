@@ -6,7 +6,7 @@ name: py314t Runtime
 # stops a merge. It exists to answer, on every change to src/ or the 3.14t lock,
 # "does the engine still import with the GIL off, and do the 3.14t-safe tests pass?".
 # Nothing is built or pushed; Dockerfile.engine-py314t is built by hand, see
-# docs/runbooks/py314t-engine-image.md.
+# docs/runbooks/README.md#runtime.
 #
 # To make it required (do all three, in this order):
 #   1. Remove the job-level `continue-on-error: true` below, so a failure turns the

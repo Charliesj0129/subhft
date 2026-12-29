@@ -281,3 +281,11 @@ def test_pending_failures_drops_a_container_that_is_no_longer_checked():
     checks = [hp.Check("egress:hft-bot", hp.STATUS_UNKNOWN, "stopped")]
     prev = {"state": "fail", "failing": ["hft-engine", "hft-bot"]}
     assert wd.pending_failures(prev, [], checks) == ["hft-bot"]
+
+
+def test_a_failed_check_logs_why_the_container_could_not_connect(tmp_path, capsys):
+    """THESHOW 2026-12-28 15:05: the log said only ``fail``, so the loss could not be explained."""
+    _tick(_runner(container_ok=False), _Sender(), tmp_path / "s.json", 0.0)
+
+    line = capsys.readouterr().out
+    assert "egress:hft-engine_error=" in line and "timed out" in line

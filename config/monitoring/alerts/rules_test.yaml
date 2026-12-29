@@ -452,7 +452,7 @@ tests:
             exp_annotations:
               summary: "Shioaji contract refresh thread is dead"
               description: "The contract-refresh thread of conn_id 2 has been gone for more than 15m. Nothing re-reads the SDK's contracts or rewrites config/contracts.json for that facade until it restarts, so the contract cache ages toward ContractCacheStale and the next universe roll reads it stale. Read the engine log for 'contract_refresh_loop_iteration_failed' and 'Exception in thread shioaji-contract-refresh', and contract_refresh_total by result."
-              runbook_url: "docs/runbooks/shioaji-contract-refresh-operations.md"
+              runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   - interval: 1m
     name: contract-refresh-thread-down stays quiet while the gauge is 1
@@ -513,7 +513,7 @@ tests:
                 contract settlement will not be followed. Read
                 hft_quote_pool_universe_roll_total by result and the
                 universe_roll_build_failed / universe_roll_refused log lines.
-              runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+              runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   - interval: 1m
     name: universe-roll-not-validating stays quiet while the roll validates every 10m
@@ -553,7 +553,7 @@ tests:
                 roll clock repairs this inside the session once a rebuild validates;
                 if this keeps firing, read universe_boot_on_canonical in the engine
                 log (its `why` field) and hft_quote_pool_universe_roll_total.
-              runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+              runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   - interval: 1m
     name: universe-on-canonical-fallback stays quiet on a rolled universe
@@ -594,7 +594,7 @@ tests:
                 dates). That is safe until the next settlement; it clears once a
                 rebuild validates and is adopted or matches. Read
                 universe_boot_on_last_good (`reason`) in the engine log.
-              runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+              runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   # ── Front-month invariant ───────────────────────────────────────
   - interval: 1m
@@ -624,7 +624,7 @@ tests:
                 on it sees no quotes. Read `front_month_mismatch` in the engine log
                 (`expected`), then hft_quote_pool_universe_roll_total by result and
                 `universe_roll_refused` for why the roll did not follow.
-              runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+              runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   - interval: 1m
     name: front-month-not-subscribed stays quiet outside trading hours
@@ -662,7 +662,7 @@ tests:
                 (`off_front`) in the engine log; the binding is moved by the 60 s
                 family clock (`shioaji_family_populator`), so a persisting mismatch
                 means that clock did not run or read a stale contract table.
-              runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+              runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   - interval: 1m
     name: strategy-off-front-month tolerates the 13:30 rebind minute
@@ -698,7 +698,7 @@ tests:
                 front_month_check_timestamp_seconds stopped advancing, so
                 FrontMonthNotSubscribed and StrategyOffFrontMonth are reading frozen
                 values. Look for `front_month_watch_failed` in the engine log.
-              runbook_url: "docs/runbooks/SymbolsYamlRegeneration.md"
+              runbook_url: "docs/runbooks/README.md#contracts-and-symbols"
 
   # ── DLQ source attribution ──────────────────────────────────────
   #

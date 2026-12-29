@@ -289,11 +289,11 @@ Use this section as the operator-facing review list during rollout.
 - [✅] [CE3-03] `FileClaimRegistry` + parallel loader processing (`recorder/shard_claim.py`, `recorder/loader.py`) + `tests/integration/test_wal_loader_scale_out.py`
 - [✅] [CE3-04] `ReplayContract` + strict-order/dedup/manifest restart safety tests (`recorder/replay_contract.py`, `tests/spec/test_replay_safety_contract.py`)
 - [✅] [CE3-06] WAL SLO metrics + alerts + dashboard (`observability/metrics.py`, `config/monitoring/alerts/rules.yaml`, `config/monitoring/dashboards/gateway_wal_slo.json`)
-- [✅] [CE3-07] Outage drill test suite + runbook (`tests/integration/test_wal_outage_drills.py`, `docs/runbooks/wal-first-outage-drills.md`)
+- [✅] [CE3-07] Outage drill test suite + runbook (`tests/integration/test_wal_outage_drills.py`, `docs/runbooks/README.md#recorder-and-disk`)
 
 **Hardening closeout (2026-03-05)**:
 - [✅] [CE2-07] Gateway metrics/SLO dashboard (`gateway_wal_slo.json`, alerts + metrics wiring).
-- [✅] [CE2-09] Gateway HA controller + leader lease adapter + failover runbook (`gateway/leader_lease.py`, `runbooks/gateway-ha-failover.md`).
+- [✅] [CE2-09] Gateway HA controller + leader lease adapter + failover runbook (`gateway/leader_lease.py`, `runbooks/README.md#runtime`).
 - [✅] [CE2-11] Quote schema guard (`v1`) + startup/runtime validation (`quote_runtime.py`, `test_shioaji_full_mock.py`).
 - [✅] [CE2-08] Multi-runner chaos test (`tests/integration/test_gateway_multi_runner.py`).
 

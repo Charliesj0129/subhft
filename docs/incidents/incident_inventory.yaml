@@ -58,10 +58,11 @@ incidents:
   evidence:
     sources:
     - kind: runbook
-      ref: docs/runbooks/ch-mv-pressure-tuning.md#appendix-a-incident-record-2026-03-03
+      ref: docs/runbooks/README.md#recorder-and-disk
     retained: partial
     note: >-
-      The runbook keeps the symptom, root causes and baseline numbers; the ClickHouse server state, memory limit
+      The full record (symptom, root causes, baseline numbers) is in git history, at
+      d139a1059:docs/runbooks/ch-mv-pressure-tuning.md; the runbook keeps the lesson only. The ClickHouse server state, memory limit
       and the compose file as deployed that night are not retained, so no input exists to replay.
   reconstruction:
     status: not_reconstructed
@@ -189,10 +190,10 @@ incidents:
   evidence:
     sources:
     - kind: runbook
-      ref: docs/runbooks/SymbolsYamlRegeneration.md
+      ref: docs/runbooks/README.md#contracts-and-symbols
     retained: partial
     note: >-
-      The runbook gives the mechanism; the cited .agent/library note and the shard files are not in this tree.
+      The full record is in git history, at d139a1059:docs/runbooks/SymbolsYamlRegeneration.md. The cited .agent/library note and the shard files are not in this tree.
   reconstruction:
     status: not_reconstructed
     reason: not_attempted

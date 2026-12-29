@@ -33,14 +33,11 @@ New here: start with [Getting Started](guides/getting-started.md).
 
 | Doc | Description |
 |-----|-------------|
-| [Production Deployment](runbooks/deployment.md) | The only way to change the production host |
-| [Stack From Scratch](operations/deployment.md) | Local and Docker deployment |
-| [Runbooks](runbooks/README.md) | Incident response and routine procedures |
+| [Deployment Lessons](runbooks/deployment.md) | What earlier production deploys cost |
+| [Operations Lessons](runbooks/README.md) | What incidents taught, by subject |
 | [Env Vars Reference](operations/env-vars-reference.md) | Every `HFT_*` variable |
 | [Observability](operations/observability.md) | Metrics and alerts |
 | [Troubleshooting](operations/troubleshooting.md) | Common issues and fixes |
-| [Change Control](operations/change-control.md) | Change approval process |
-| [Cron Setup](operations/cron-setup-remote.md) | Host cron templates |
 | [Data Retention](operations/data-retention-policy.md) | ClickHouse, Prometheus and log retention |
 | [Risk Register](operations/long-term-risk-register.md) | Long-term operational risks |
 

@@ -213,7 +213,7 @@ tests:
           - exp_labels:
               severity: "warning"
             exp_annotations:
-              runbook_url: "docs/runbooks/OrphanedFillDetected.md"
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
               summary: "Orphaned fills detected"
       - eval_time: 4m
         alertname: OrphanedFillDetected
@@ -221,7 +221,7 @@ tests:
           - exp_labels:
               severity: "warning"
             exp_annotations:
-              runbook_url: "docs/runbooks/OrphanedFillDetected.md"
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
               summary: "Orphaned fills detected"
       - eval_time: 5m
         alertname: OrphanedFillDetected
@@ -259,7 +259,7 @@ tests:
           - exp_labels:
               severity: "warning"
             exp_annotations:
-              runbook_url: "docs/runbooks/OrphanedFillDetected.md"
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
               summary: "Orphaned fills detected"
 
   - interval: 1m
