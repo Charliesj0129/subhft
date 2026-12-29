@@ -68,7 +68,9 @@ def changed_files(base: str) -> list[str]:
         print(f"no {base} in this clone: only uncommitted changes are selected", file=sys.stderr)
         base = "HEAD"
     start = _git("merge-base", base, "HEAD")[0]
-    return sorted({*_git("diff", "--name-only", start), *_git("ls-files", "--others", "--exclude-standard")})
+    return sorted(
+        {*_git("diff", "--name-only", "--no-renames", start), *_git("ls-files", "--others", "--exclude-standard")}
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -95,6 +95,10 @@ test-changed: ## Run the unit tests that import what this branch changed and mar
 	test -n "$$tests" || { echo "no unit test imports the changed files"; exit 0; }; \
 	$(BRIEF) $(PY) scripts/base_failures.py -- python -m pytest --no-cov -q --tb=short -n 8 --dist worksteal $$tests
 
+.PHONY: harness-verify
+harness-verify: ## Run the checks related to this change and sort every red (docs/agent-harness/check.md)
+	@$(PY) scripts/harness_check.py
+
 test-node: ## Run one pytest node without repository-wide coverage gate
 	@test -n "$(NODE)" || (echo "Usage: make test-node NODE=tests/unit/test_x.py::test_y" && exit 1)
 	@$(BRIEF) uv run pytest --no-cov $(NODE) -q
