@@ -23,13 +23,18 @@ from pathlib import Path
 DEFAULT_BASE = "origin/main"
 MAX_TESTS = 60
 TIMEOUT_S = 180
-SUMMARY = re.compile(r"^(?:FAILED|ERROR) (tests/\S+?\.py(?:::.*?)?)(?: - (.*))?$")
+SUMMARY = re.compile(r"^(?:FAILED|ERROR) (tests/\S+?\.py(?:::[^\[]*?(?:\[.*?\])?)?)(?: - (.*))?$")
 
 
 def failures(output: str) -> dict[str, str]:
-    """Test id -> reason, from the short summary."""
-    found = (SUMMARY.match(line) for line in output.splitlines())
-    return {match[1]: match[2] or "" for match in found if match}
+    """Test id -> reason, from the short summary; a test that failed and whose teardown failed too has both reasons."""
+    reasons: dict[str, list[str]] = {}
+    for line in output.splitlines():
+        if match := SUMMARY.match(line):
+            said = reasons.setdefault(match[1], [])
+            if match[2] and match[2] not in said:
+                said.append(match[2])
+    return {test: " | ".join(said) for test, said in reasons.items()}
 
 
 def _pytest(
