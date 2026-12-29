@@ -216,6 +216,8 @@ _SESSION_ESTABLISHMENT_PATTERNS: tuple[str, ...] = (
     "to be established",
 )
 
+_SESSION_EXPIRED_PATTERNS: tuple[str, ...] = ("token is expired",)
+
 
 class _TimeoutCancelled(Exception):
     """Raised inside the thread-pool wrapper when the attempt was cancelled."""
@@ -4378,17 +4380,29 @@ class OrderAdapter:
                 self._cancel_watch.pop(key, None)
         return len(due)
 
-    async def _retry_cancel(self, key: str, watch: _CancelWatch, trade: Any) -> None:
-        """One more cancel for an order the first one did not remove."""
+    async def _send_cancel_retry(self, key: str, watch: _CancelWatch, trade: Any) -> str:
         try:
             result = await self._call_api("cancel_order", self.client.cancel_order, trade, intent=watch.intent)
-            if result is _CANCEL_TIMED_OUT:
-                result_label = "timeout"
-            else:
-                result_label = "failed" if result is None or result is _GUARD_TIMEOUT else "sent"  # None: error
         except Exception as exc:  # noqa: BLE001 — a failed retry must not escape the task
             logger.warning("cancel_retry_error", target=key, error=str(exc))
-            result_label = "error"
+            return "error"
+        if result is _CANCEL_TIMED_OUT:
+            return "timeout"
+        return "failed" if result is None or result is _GUARD_TIMEOUT else "sent"
+
+    async def _retry_cancel(self, key: str, watch: _CancelWatch, trade: Any) -> None:
+        """One more cancel for an order the first one did not remove.
+
+        If the held handle is refused, once more with the broker's own listed
+        Trade: a relogin empties the SDK's trade cache, and the held handle then
+        names nothing.
+        """
+        result_label = await self._send_cancel_retry(key, watch, trade)
+        if result_label in {"failed", "error"}:
+            listed = await self._list_open_orders_once()
+            match = None if listed is None else self._match_stale_trade(key, trade, listed)
+            if match is not None and match is not _AMBIGUOUS_MATCH and self.live_orders.get(key) is trade:
+                result_label = await self._send_cancel_retry(key, watch, match)
         if result_label == "sent":
             self.rate_limiter.record()
             self.per_symbol_rate_limiter.record(watch.intent.symbol)
@@ -6582,6 +6596,10 @@ class OrderAdapter:
                         return False
                     if result is None or result is _GUARD_TIMEOUT:
                         self._clear_cancel_inflight(target_key)
+                        if result is None:
+                            self._watch_cancel(
+                                target_key, intent, int(cmd.cmd_id), confirm_s=self._cancel_timeout_confirm_s
+                            )
                         return False
                     self.metrics.order_actions_total.labels(type="cancel").inc()
                     self.rate_limiter.record()
@@ -7341,9 +7359,9 @@ class OrderAdapter:
 
     @staticmethod
     def _is_session_establishment_error(exc: Exception) -> bool:
-        """True when the broker refused because its session has not come up.
+        """True when the broker refused because its session is down or expired.
 
-        A strict subset of ``_is_transient_error``. Retrying is the right
+        A session that has not come up is also transient: retrying is the right
         immediate response and ``_call_api`` already does it, but a retry only
         helps a session that is *coming up*. The 2026-09-08 outage was a
         session that stayed down for 45 hours, and no number of retries fixes
@@ -7352,7 +7370,12 @@ class OrderAdapter:
         blipped" apart from "this session is gone", without treating an
         ordinary connection reset as a reason to re-authenticate.
         """
-        return any(p in str(exc).lower() for p in _SESSION_ESTABLISHMENT_PATTERNS)
+        err_str = str(exc).lower()
+        return any(p in err_str for p in (*_SESSION_ESTABLISHMENT_PATTERNS, *_SESSION_EXPIRED_PATTERNS))
+
+    def reset_session_errors(self) -> None:
+        """A relogin replaced the session the counted errors came from."""
+        self._consecutive_session_errors = 0
 
     @property
     def consecutive_session_errors(self) -> int:

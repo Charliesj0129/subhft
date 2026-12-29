@@ -252,8 +252,11 @@ def test_feedback_record_roundtrip_preserves_kind_order_and_market_boundary(pipe
     assert rig.eng.feedback.depth() == 0
 
 
+@pytest.mark.parametrize("loop_driven", [True, False])
 @pytest.mark.parametrize("status", [3, 4, 5])
-def test_router_feedback_settles_r47_and_ledger_once_on_duplicate_fill(pipeline, tmp_path, monkeypatch, status):
+def test_router_feedback_settles_r47_and_ledger_once_on_duplicate_fill(
+    pipeline, tmp_path, monkeypatch, status, loop_driven
+):
     import asyncio
     from types import SimpleNamespace
 
@@ -266,6 +269,7 @@ def test_router_feedback_settles_r47_and_ledger_once_on_duplicate_fill(pipeline,
     from hft_platform.risk.admission import SharedAdmission
 
     rig = pipeline
+    rig.assembly.loop_driven = loop_driven
     monkeypatch.setenv("HFT_FILL_DEDUP_PERSIST_PATH", str(tmp_path / "fills.jsonl"))
     store = PositionStore()
     records = []
@@ -365,8 +369,7 @@ def test_router_feedback_settles_r47_and_ledger_once_on_duplicate_fill(pipeline,
     assert len(shared) == 0
     assert [row["op"] for row in records].count("settle_external") == 1
     assert [row["op"] for row in records].count("terminal") == 1
-    assert len(rig.assembly._fills_applied) == 1
-    assert rig.assembly._fills_applied["order-1"] == 1
+    assert rig.assembly._fills_applied == ({} if loop_driven else {"order-1": 1})
 
 
 def test_mismatch_recovery_awaits_cancel_then_reseeds_and_rearms(pipeline, monkeypatch):

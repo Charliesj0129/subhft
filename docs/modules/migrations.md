@@ -15,7 +15,7 @@ Located in `src/hft_platform/migrations/clickhouse/`:
 |-------|-----|---------|
 | `hft.market_data` | 6 months | Tick and bid/ask events |
 | `hft.orders` | 365 DAY | Order lifecycle events |
-| `hft.fills` | 365 DAY | Trade execution records |
+| `hft.fills` | none, on purpose | Trade execution records |
 | `hft.trades` | 365 DAY | Trade records |
 | `audit.orders_log`, `audit.risk_log`, `audit.guardrail_log`, `audit.alpha_gate_log`, `audit.alpha_promotion_log`, `audit.alpha_canary_log` | 730 DAY | Audit trail |
 | `hft.backtest_runs` | 90 DAY | Backtest runs |

@@ -9,14 +9,20 @@ LOBStatsEvent reaches R47.
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from hft_platform.contracts.execution import FillEvent, OrderEvent, OrderStatus
 from hft_platform.contracts.strategy import RiskFeedback, Side
 from hft_platform.events import LOBStatsEvent
+from hft_platform.execution.normalizer import RawExecEvent
+from hft_platform.execution.router import ExecutionRouter
 from hft_platform.hotpath import assembly as A
+from hft_platform.hotpath import lockstep
 from hft_platform.hotpath import risk as R
 from tests.unit.hotpath.test_hotpath_assembly import DEC, Calls, _bind, _fake_assembly
 from tests.unit.hotpath.test_hotpath_p3_control import pipeline  # noqa: F401  (fixture)
@@ -286,3 +292,188 @@ def test_r47_reads_the_handed_clock_only_for_the_event_it_was_handed_with(pipeli
     assert strat._decision_now_ns(event) == wall_ns
     rig.advance(5_000_000)
     assert strat._decision_now_ns(_stats()) == rig.clock.wall
+
+
+# ---------------------------------------------------------------------------
+# Execution feedback: applied by the router first, delivered by the bus later
+# ---------------------------------------------------------------------------
+
+
+def _router(rig: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> ExecutionRouter:
+    monkeypatch.setenv("HFT_FILL_DEDUP_PERSIST_PATH", str(tmp_path / "fills.jsonl"))
+    bus = SimpleNamespace(publish_nowait=lambda _e: None, publish_many_nowait=lambda _e: None)
+    router = ExecutionRouter(bus, asyncio.Queue(), {}, rig.assembly.position_store, lambda _sid, _oid: None)
+    router.hotpath_assembly = rig.assembly
+    return router
+
+
+def _cancelled(rig: Any, side: Side) -> OrderEvent:
+    return OrderEvent(
+        order_id=f"order-{int(side)}",
+        strategy_id=rig.strat.strategy_id,
+        symbol=SYMBOL,
+        status=OrderStatus.CANCELLED,
+        submitted_qty=1,
+        filled_qty=0,
+        remaining_qty=1,
+        price=200_000_000,
+        side=side,
+        ingest_ts_ns=rig.clock.wall,
+        broker_ts_ns=rig.clock.wall,
+        client_order_id=f"{rig.strat.strategy_id}:{int(side)}",
+    )
+
+
+def _filled(rig: Any, side: Side) -> FillEvent:
+    return FillEvent(
+        fill_id=f"deal-{int(side)}",
+        account_id="test-account",
+        order_id=f"order-{int(side)}",
+        strategy_id=rig.strat.strategy_id,
+        symbol=SYMBOL,
+        side=side,
+        qty=1,
+        price=200_000_000,
+        fee=0,
+        tax=0,
+        ingest_ts_ns=rig.clock.wall,
+        match_ts_ns=rig.clock.wall,
+        client_order_id=f"{rig.strat.strategy_id}:{int(side)}",
+    )
+
+
+def _quoted_past_cooldown(rig: Any) -> None:
+    for index in range(5):
+        rig.advance(10_000_000)
+        rig._run(_python_book(rig, _book(rig, index)))
+    assert (rig.pstate()["pend_b"], rig.pstate()["pend_s"]) == (1, 1)
+    rig.advance(int(rig.strat._QUOTE_COOLDOWN_NS) + 1_000_000)
+
+
+def _assert_lockstep(rig: Any) -> None:
+    comparator = rig.assembly.stack.comparator
+    comparator.consume(rig.eng.take_decisions())
+    assert rig.state_diff() == {}
+    assert comparator.mismatches == 0
+    assert not comparator._python and not comparator._kernel
+
+
+@pytest.mark.parametrize("kind", ["fill", "cancelled", "cancelled_without_quantities"])
+def test_feedback_reaches_the_kernel_when_the_bus_delivers_it_not_when_the_router_applies_it(
+    pipeline: Any,  # noqa: F811
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    """A stats event already waiting in the bus is decided before the feedback on both sides."""
+    rig = pipeline
+    router = _router(rig, tmp_path, monkeypatch)
+    _quoted_past_cooldown(rig)
+    quotes = rig.strat._quotes_sent
+    make = _filled if kind == "fill" else _cancelled
+    events = [make(rig, side) for side in (Side.BUY, Side.SELL)]
+    status = {"order_quantity": 1, "cancel_quantity": 1} if kind == "cancelled" else {}
+    for event in events:
+        if kind == "fill":
+            router._admission_fill_applied(event, None)
+        else:
+            router._admission_order_terminal(event, RawExecEvent("order", {"status": status}, rig.clock.wall))
+
+    rig._run(_python_book(rig, _book(rig, 5)))
+    assert rig.strat._quotes_sent == quotes
+    _assert_lockstep(rig)
+
+    for event in events:
+        rig._run(rig.runner.process_event(event))
+    rig.advance(10_000_000)
+    rig._run(_python_book(rig, _book(rig, 7)))
+    assert rig.strat._quotes_sent > quotes
+    _assert_lockstep(rig)
+
+
+def test_a_cancel_after_a_ttl_release_is_skipped_on_both_sides(
+    pipeline: Any,  # noqa: F811
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = pipeline
+    router = _router(rig, tmp_path, monkeypatch)
+    _quoted_past_cooldown(rig)
+    event = _cancelled(rig, Side.BUY)
+    router._admission_order_terminal(event, RawExecEvent("order", {"status": {}}, rig.clock.wall))
+    rig.strat._ttl_released_keys.add(event.client_order_id)
+    rig._run(rig.runner.process_event(event))
+    assert rig.pstate()["pend_b"] == 1
+    rig._run(_python_book(rig, _book(rig, 5)))
+    _assert_lockstep(rig)
+
+
+def test_a_fill_r47_drops_as_a_duplicate_does_not_reach_the_kernel(pipeline: Any) -> None:  # noqa: F811
+    rig = pipeline
+    _quoted_past_cooldown(rig)
+    event = _filled(rig, Side.BUY)
+    for _ in range(2):
+        rig._run(rig.runner.process_event(event))
+    assert rig.pstate()["pos"] == 1
+    rig._run(_python_book(rig, _book(rig, 5)))
+    _assert_lockstep(rig)
+
+
+# ---------------------------------------------------------------------------
+# Events the runner discards as stale
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("skipped", "compared"), [("book", 20), ("stats", 20), ("feature_update", 21)])
+def test_a_stale_skipped_event_leaves_no_kernel_decision_without_a_partner(
+    pipeline: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    skipped: str,
+    compared: int,
+) -> None:
+    """Stats carry no local receive time unless HFT_LOB_LOCAL_TS is on, which the kernel refuses, so live it is the
+    book that is discarded while its stats still reach R47. The stats case stamps the time by hand."""
+    rig = pipeline
+    comparator = rig.assembly.stack.comparator
+    mono = [0]
+    monkeypatch.setattr(lockstep, "time", SimpleNamespace(monotonic_ns=lambda: mono[0]))
+    _quoted_past_cooldown(rig)
+    comparator.consume(rig.eng.take_decisions())
+    matched = comparator.matches
+    late_ns = rig.runner._stale_event_threshold_ns + 1_000_000
+    event = _book(rig, 5)
+    delivered: list[str] = []
+    before = rig.assembly.before_event
+
+    def record(received: Any, *args: Any) -> Any:
+        delivered.append(type(received).__name__)
+        return before(received, *args)
+
+    if skipped == "stats":
+        process = rig.lob.process_event
+        stamped = SimpleNamespace(
+            process_event=lambda e: dataclasses.replace(process(e), local_ts=e.meta.local_ts),
+        )
+        monkeypatch.setattr(rig, "lob", stamped)
+    monkeypatch.setattr(rig.assembly, "before_event", record)
+    if skipped == "book":
+        rig.advance(late_ns)
+    rig._run(_python_book(rig, event, gap_ns=late_ns))
+    assert (
+        delivered
+        == {
+            "book": ["LOBStatsEvent"],
+            "stats": ["BidAskEvent"],
+            "feature_update": ["BidAskEvent", "LOBStatsEvent"],
+        }[skipped]
+    )
+
+    for index in range(6, 26):
+        rig.advance(10_000_000)
+        rig._run(_python_book(rig, _book(rig, index)))
+        comparator.consume(rig.eng.take_decisions())
+        mono[0] += 100_000_000
+    _assert_lockstep(rig)
+    assert comparator.matches == matched + compared
+    assert rig.assembly.shadow_stale_resyncs == 1
+    assert rig.assembly.shadow_hook_errors == 0

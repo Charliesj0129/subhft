@@ -938,6 +938,22 @@ class HFTSystem:
             return 0.0
         return float(gap)
 
+    def _publish_feed_gaps(self, metrics: Any, gauge: Any) -> None:
+        """Set one gauge per tracked symbol and drop those no longer tracked.
+
+        A reconnect clears the tracker; a series left behind would report its
+        last gap for ever.
+        """
+        previous = getattr(self, "_feed_gap_published", set[str]())
+        published: set[str] = set()
+        for symbol, gap in self._get_feed_gaps_by_symbol(self.md_service).items():
+            capped = metrics.cap_symbol(symbol) if metrics else symbol
+            gauge.labels(symbol=capped).set(gap)
+            published.add(capped)
+        for stale in previous - published:
+            gauge.remove(stale)
+        self._feed_gap_published = published
+
     @staticmethod
     def _get_feed_gaps_by_symbol(md_service: Any) -> Dict[str, float]:
         """Return per-symbol feed gaps, or empty dict if unavailable."""
@@ -1547,7 +1563,7 @@ class HFTSystem:
                 # probe windows keep failing; it never reaches the broker itself.
                 warmup = getattr(self.registry, "order_session_warmup", None)
                 if warmup is not None:
-                    warmup.on_exhausted = self._reconnect_order_session
+                    self._attach_order_session_relogin(warmup)
 
                 # ── Checkpoint Writer (after recovery, before trading) ──
                 if self._recovery_halted:
@@ -2098,6 +2114,11 @@ class HFTSystem:
         except Exception as exc:
             logger.warning("Bootstrap teardown failed", error=str(exc))
 
+    def _attach_order_session_relogin(self, warmup: Any) -> None:
+        """Give the pre-open warm-up the guarded relogin, for both reasons it may ask."""
+        warmup.on_exhausted = self._reconnect_order_session
+        warmup.on_expiring = self._reconnect_order_session
+
     async def _order_session_watchdog(self):
         """Re-authenticate the order session when it stops answering.
 
@@ -2207,6 +2228,9 @@ class HFTSystem:
             return "no_callbacks"
 
         self.order_client.set_execution_callbacks(on_order=callbacks[0], on_deal=callbacks[1])
+        reset = getattr(getattr(self, "order_adapter", None), "reset_session_errors", None)
+        if reset is not None:
+            reset()
         metrics.order_session_reconnect_total.labels(result="ok").inc()
         metrics.order_session_down.set(0)
         logger.info("order_session_reconnected", previous_consecutive_errors=failures)
@@ -3008,9 +3032,7 @@ class HFTSystem:
             try:
                 feed_gap_metric = getattr(metrics, "feed_gap_by_symbol_seconds", None)
                 if feed_gap_metric is not None:
-                    for symbol, gap in self._get_feed_gaps_by_symbol(self.md_service).items():
-                        capped = metrics.cap_symbol(symbol) if metrics else symbol
-                        feed_gap_metric.labels(symbol=capped).set(gap)
+                    self._publish_feed_gaps(metrics, feed_gap_metric)
             except Exception as e:
                 logger.warning("StormGuard per-symbol metrics failed", error=str(e))
 
