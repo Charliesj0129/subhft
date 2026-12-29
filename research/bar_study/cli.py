@@ -57,9 +57,12 @@ def main(argv: list[str] | None = None) -> int:
             _print_study(judge.study(args.file, args.mechanism, Store(), judge.Ledger()))
         elif args.command == "open":
             row = judge.open_heldout(args.study, Store(), judge.Ledger())
-            print(f"study {row['study']}: HELD-OUT {'PASS' if row['passed'] else 'FAIL'}")
             if row["passed"]:
+                print(f"study {row['study']}: HELD-OUT PASS")
                 print({k: round(v, 4) for k, v in row["measured"].items()})
+            else:
+                print(f"study {row['study']}: HELD-OUT FAIL ({row['reason']})")
+                print(f"  {judge.FAIL_REASONS[row['reason']]}")
         else:
             state = judge.status(judge.Ledger())
             _print_status(state)
