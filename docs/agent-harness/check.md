@@ -42,7 +42,7 @@ A finding of a static check is main-already-red if the same finding (line number
 
 A dependency resolution error is environment, or unsorted if the change edits dependency files. A check that timed out, was killed, lacks a program or cannot reach a host is environment. Any other red is unsorted.
 
-## Past runs, sorting approved by the owner on 2026-12-29
+## Past runs, sorted by an agent
 
 The 20 newest failed pull-request runs of `ci.yml` on 2026-12-26, sorted by `scripts/harness_check.py --log` from `gh run view --log-failed`. The branch point is the last `main` run started before each one; where that run failed, its log is the comparison. CI tests the merge with `main`, so this is close to what ran but not certain to be the same.
 
@@ -81,7 +81,7 @@ Totals: 28 reds. unsorted 19, main-already-red 2, product 5, environment 2, test
 | 49458154327 | unsorted | `FAILED tests/unit/test_comment_ratchet.py::test_the_real_repository_is_within_its_baseline - AssertionError: assert 1 == 0` |  |  |
 | 49378413078 | unsorted | `FAILED tests/unit/test_latency_gate_bench_contract.py::test_bench_stub_adapter_has_every_member_the_gateway_calls_on_the_adapter - AssertionError: ass...` | product or test: the change edits the latency bench and adds this test | not verified which side is wrong |
 
-Decided by the owner on 2026-12-29: the classes stand as in the table and the rules stay as they are. So a test that reads a changed file, such as the compose parity test, does not count as linked, and a pytest timeout stays environment also when the change edits the code the test runs (run 50474577853).
+On 2026-12-29 at 14:28 the owner answered "照建議，繼續跑" (go on as advised) to a list that named the classes in the table; nothing shows that they read this page. The classes stand and the rules stay as they are. So a test that reads a changed file, such as the compose parity test, does not count as linked, and a pytest timeout stays environment also when the change edits the code the test runs (run 50474577853).
 
 ## Selected set against full set
 
