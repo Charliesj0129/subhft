@@ -1,6 +1,8 @@
 import datetime as dt
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from scripts.monitor_runtime_health import (
     _filtered_feed_gap_values,
     _is_core_futures_symbol,
@@ -66,3 +68,9 @@ def test_is_trading_hours_now_falls_back_on_import_error() -> None:
         # We can't easily force "weekend now", but the fallback must return a bool
         result = _is_trading_hours_now("future")
         assert isinstance(result, bool)
+
+
+@pytest.mark.parametrize("symbol", ["TXY36600X6", "TX538150X6", "TXO35500Q6"])
+def test_option_series_of_every_weekly_root_are_not_core_futures(symbol: str) -> None:
+    """THESHOW 2026-12-28: a frozen TXY36600X6 gauge raised feed_gap every 12 s."""
+    assert not _is_core_futures_symbol(symbol)

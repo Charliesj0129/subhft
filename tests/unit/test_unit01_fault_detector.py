@@ -43,6 +43,15 @@ class FakeLoop:
     def __init__(self) -> None:
         self.pending: list = []
         self.closed = False
+        self.timers: list = []
+
+    def call_later(self, delay, callback):
+        self.timers.append(callback)
+
+    def run_timers(self) -> None:
+        timers, self.timers = self.timers, []
+        for callback in timers:
+            callback()
 
     def call_soon_threadsafe(self, callback):
         if self.closed:
@@ -96,6 +105,28 @@ def test_pause_of_every_thread_between_two_pings_is_reported_once():
     loop.run_pending()
     clock.now += 0.02
     assert probe() == {}
+
+
+def test_late_detector_thread_is_not_a_stall_while_the_loop_keeps_beating():
+    """THESHOW 2026-12-28: 24,500 of 24,546 stall reports were only this detector's own thread running late."""
+    clock, loop = Clock(), FakeLoop()
+    probe = LoopStallProbe(loop, stall_s=0.05, clock=clock)
+    probe()
+    loop.run_pending()
+    for _ in range(3):
+        clock.now += 0.025
+        loop.run_timers()
+    assert probe() == {}
+
+
+def test_stall_the_loop_already_recovered_from_is_reported_with_a_late_detector():
+    clock, loop = Clock(), FakeLoop()
+    probe = LoopStallProbe(loop, stall_s=0.05, clock=clock)
+    probe()
+    loop.run_pending()
+    clock.now += 0.12
+    loop.run_timers()
+    assert probe() == {"all_python_threads": 100.0}
 
 
 def test_closed_loop_is_a_fault():

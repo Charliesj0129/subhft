@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from hft_platform.core import timebase
+from hft_platform.core.market_calendar import get_calendar
 from hft_platform.feed_adapter.shioaji._compat import resolve_trading_account
 from hft_platform.feed_adapter.shioaji.account_gateway import AccountGateway
 from hft_platform.feed_adapter.shioaji.client import ShioajiClient
@@ -11,6 +13,7 @@ from hft_platform.feed_adapter.shioaji.market_info_gateway import MarketInfoGate
 from hft_platform.feed_adapter.shioaji.ops_checks import TradeCacheHealthCheck
 from hft_platform.feed_adapter.shioaji.order_gateway import OrderGateway
 from hft_platform.feed_adapter.shioaji.scanner_gateway import ScannerGateway
+from hft_platform.feed_adapter.shioaji.session_expiry import expires_before_session_end
 
 
 class ShioajiClientFacade:
@@ -131,6 +134,10 @@ class ShioajiClientFacade:
     def warm_order_session(self) -> bool:
         """Establish the order connection's transport session ahead of an open."""
         return self.order_gateway.warm_session()
+
+    def session_expires_before_next_close(self) -> bool:
+        """True when this session's token cannot last through the next trading session."""
+        return expires_before_session_end(self._client._last_session_refresh_ts, timebase.now_s(), get_calendar())
 
     def check_trade_cache_health(self) -> str | None:
         """Read-only probe of the SDK's trade-cache health; blocking, so call it from a worker thread.
