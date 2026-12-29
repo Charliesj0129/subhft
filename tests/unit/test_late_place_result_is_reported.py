@@ -28,6 +28,7 @@ from hft_platform.core import timebase
 from hft_platform.order import adapter as adapter_module
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.risk.storm_guard import StormGuardState
+from tests.unit.late_broker_helper import LateBroker, call_arrives_first
 
 _STRATEGY = "R47_MAKER_TMF"
 
@@ -83,6 +84,8 @@ def _adapter(tmp_config: str, *, place_order: Any) -> OrderAdapter:
     adapter._audit_writer = MagicMock()
     adapter.set_rejection_sink(asyncio.Queue(maxsize=64))
     adapter._api_timeout_s = 0.05
+    if isinstance(place_order, LateBroker):
+        call_arrives_first(adapter, place_order)
     return adapter
 
 
@@ -120,22 +123,6 @@ async def _until(predicate: Any, timeout_s: float = 5.0) -> None:
     raise AssertionError("condition never became true")
 
 
-class _LateBroker:
-    """A place_order that answers only when released -- i.e. after the wrapper timed out."""
-
-    def __init__(self, outcome: Any) -> None:
-        self.release = threading.Event()
-        self.called = threading.Event()
-        self._outcome = outcome
-
-    def __call__(self, *_a: Any, **_kw: Any) -> Any:
-        self.called.set()
-        self.release.wait(timeout=5.0)
-        if isinstance(self._outcome, BaseException):
-            raise self._outcome
-        return self._outcome
-
-
 # --------------------------------------------------------------------------- #
 # End to end through _call_api                                                 #
 # --------------------------------------------------------------------------- #
@@ -143,7 +130,7 @@ class _LateBroker:
 
 @pytest.mark.asyncio
 async def test_late_place_result_is_reported_not_dropped(tmp_config):
-    broker = _LateBroker({"order": {"ordno": "A1B2C", "seqno": "000123"}})
+    broker = LateBroker({"order": {"ordno": "A1B2C", "seqno": "000123"}})
     adapter = _adapter(tmp_config, place_order=broker)
 
     ok = await adapter._dispatch_to_api(_command(intent_id=7))
@@ -165,7 +152,7 @@ async def test_late_place_result_is_reported_not_dropped(tmp_config):
 
 @pytest.mark.asyncio
 async def test_a_late_trade_without_broker_ids_is_reported_as_such(tmp_config):
-    broker = _LateBroker({})
+    broker = LateBroker({})
     adapter = _adapter(tmp_config, place_order=broker)
 
     await adapter._dispatch_to_api(_command())
@@ -177,7 +164,7 @@ async def test_a_late_trade_without_broker_ids_is_reported_as_such(tmp_config):
 
 @pytest.mark.asyncio
 async def test_a_late_broker_error_is_reported_with_its_type(tmp_config):
-    broker = _LateBroker(RuntimeError("Session error"))
+    broker = LateBroker(RuntimeError("Session error"))
     adapter = _adapter(tmp_config, place_order=broker)
 
     await adapter._dispatch_to_api(_command())
@@ -194,7 +181,7 @@ async def test_a_late_broker_error_is_reported_with_its_type(tmp_config):
 async def test_a_late_trade_without_ids_changes_no_state(tmp_config):
     """Nothing can be bound or cancelled without a broker id: no Trade is kept, no id
     is bound, nothing is cancelled and no pending slot is released by the answer."""
-    broker = _LateBroker({})
+    broker = LateBroker({})
     adapter = _adapter(tmp_config, place_order=broker)
     await adapter._dispatch_to_api(_command())
     sink = adapter._rejection_sink
@@ -338,7 +325,7 @@ async def test_a_trade_whose_ids_cannot_be_read_still_gets_its_report(tmp_config
         def __getattr__(self, name: str) -> Any:
             raise RuntimeError("SDK object refuses attribute access")
 
-    broker = _LateBroker(_Hostile())
+    broker = LateBroker(_Hostile())
     adapter = _adapter(tmp_config, place_order=broker)
 
     await adapter._dispatch_to_api(_command())
