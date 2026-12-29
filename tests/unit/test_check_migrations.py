@@ -136,6 +136,23 @@ def test_the_helper_table_of_an_exchange_is_not_a_lost_table(tmp_path: Path, col
     assert found == (["20260102_001_step.sql: rebuild of d.t lost column b"] if lost else [])
 
 
+@pytest.mark.parametrize("back", ["b String", "b String DEFAULT 'x'", "b String CODEC(ZSTD(3))"])
+@pytest.mark.parametrize(
+    "loss",
+    [
+        "ALTER TABLE d.t DROP COLUMN b;",
+        "CREATE TABLE d.new (a Int64) ENGINE = MergeTree() ORDER BY a;\nDROP TABLE d.t;\nRENAME TABLE d.new TO d.t;",
+    ],
+)
+def test_a_column_is_repaired_only_with_its_default_and_codec(tmp_path: Path, loss: str, back: str) -> None:
+    whole = "b String DEFAULT 'x' CODEC(ZSTD(3))"
+    create = f"CREATE TABLE d.t (a Int64, {whole}) ENGINE = MergeTree() ORDER BY a;"
+
+    assert cm.evaluate(_write(tmp_path, create, loss, f"ALTER TABLE d.t ADD COLUMN {whole};"))[0] == []
+    (found,) = cm.evaluate(_write(tmp_path, create, loss, f"ALTER TABLE d.t ADD COLUMN {back};"))[0]
+    assert found.endswith("column b")
+
+
 def test_a_table_of_an_earlier_file_that_is_dropped_is_lost(tmp_path: Path) -> None:
     found = cm.evaluate(_write(tmp_path, f"CREATE TABLE d.t {FULL}", "DROP TABLE d.t;"))[0]
     assert found == ["20260102_001_step.sql: table d.t dropped"]

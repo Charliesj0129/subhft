@@ -151,6 +151,7 @@ class Loss:
     table: str
     column: str = ""
     kind: str = ""
+    properties: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -168,10 +169,15 @@ class Schema:
     def lose(self, source: str, text: str, table: str, column: str = "", kind: str = "") -> None:
         self.losses.append((Loss(f"{source}: {text}", table, column, kind), source))
 
+    def lose_column(self, source: str, text: str, name: str, column: str, old: Table) -> None:
+        """A column is back only with the default and the codec it had."""
+        had = {key: value for key, value in old.properties.items() if key.startswith(f"{column} ")}
+        self.losses.append((Loss(f"{source}: {text}", name, column, old.columns[column], had), source))
+
     def compare(self, source: str, name: str, old: Table, new: Table) -> None:
         for column, old_type in old.columns.items():
             if column not in new.columns:
-                self.lose(source, f"rebuild of {name} lost column {column}", name, column, old_type)
+                self.lose_column(source, f"rebuild of {name} lost column {column}", name, column, old)
             elif new.columns[column] != old_type:
                 text = f"rebuild of {name} changed {column} from {old_type} to {new.columns[column]}"
                 self.lose(source, text, name, column, old_type)
@@ -359,7 +365,8 @@ def _alter_one(schema: Schema, source: str, name: str, command: str) -> None:
     elif dropped := re.match(rf"DROP\s+COLUMN\s+(IF\s+EXISTS\s+)?{_NAME}$", command, _FLAGS):
         column = dropped[2].strip("`")
         if column in table.columns:
-            schema.lose(source, f"{name} dropped column {column}", name, column, table.columns.pop(column))
+            schema.lose_column(source, f"{name} dropped column {column}", name, column, table)
+            del table.columns[column]
             for key in (f"{column} default", f"{column} codec"):
                 table.properties.pop(key, None)
         elif not dropped[1]:
@@ -506,7 +513,8 @@ def _repaired(schema: Schema, loss: Loss) -> bool:
         return table.ttl == loss.column
     if loss.kind.startswith("property:"):
         return table.properties.get(loss.column) == loss.kind.removeprefix("property:")
-    return table.columns.get(loss.column) == loss.kind
+    same = all(table.properties.get(key) == value for key, value in loss.properties.items())
+    return same and table.columns.get(loss.column) == loss.kind
 
 
 def evaluate(directory: Path) -> tuple[list[str], list[str], list[str]]:
