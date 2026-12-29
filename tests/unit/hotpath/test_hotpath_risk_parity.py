@@ -1231,7 +1231,7 @@ def test_publisher_accepts_the_production_validator_list(prod_engine):
     }
 
 
-def test_publisher_refuses_engine_built_with_fast_gate_enabled(monkeypatch):
+def test_publisher_refuses_engine_built_with_fast_gate_enabled(monkeypatch, own_kill_switch):
     hermetic_env(monkeypatch)
     monkeypatch.setenv("HFT_RISK_FAST_GATE", "1")
     engine = make_engine(config_for("prod", ROOT), StormGuard(), _Store())

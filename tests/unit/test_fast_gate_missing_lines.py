@@ -19,23 +19,13 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import numpy as np
 import pytest
 
+from hft_platform.risk import fast_gate
 from hft_platform.risk.fast_gate import (
-    KILL_SWITCH_SHM_NAME,
     FastGate,
     _check_order,
 )
 
-
-@pytest.fixture(autouse=True)
-def _cleanup_shm():
-    """Ensure kill switch SHM is cleaned up after each test."""
-    yield
-    try:
-        existing = shm.SharedMemory(name=KILL_SWITCH_SHM_NAME)
-        existing.close()
-        existing.unlink()
-    except FileNotFoundError:
-        pass
+pytestmark = pytest.mark.usefixtures("own_kill_switch")
 
 
 # ---------------------------------------------------------------------------
@@ -374,7 +364,7 @@ def test_init_partial_shm_state_cleaned_on_failure():
         nonlocal call_count
         call_count += 1
         # Create real SHM first so ks_shm is set
-        self.ks_shm = shm.SharedMemory(name=KILL_SWITCH_SHM_NAME, create=True, size=1)
+        self.ks_shm = shm.SharedMemory(name=fast_gate.KILL_SWITCH_SHM_NAME, create=True, size=1)
         # Then fail before completing
         raise ValueError("partial init failure")
 
@@ -392,7 +382,7 @@ def test_init_partial_shm_state_cleaned_on_failure():
 def test_init_shared_memory_file_exists_reattach():
     """FileExistsError during create=True triggers reattach."""
     # Pre-create the SHM
-    pre_shm = shm.SharedMemory(name=KILL_SWITCH_SHM_NAME, create=True, size=1)
+    pre_shm = shm.SharedMemory(name=fast_gate.KILL_SWITCH_SHM_NAME, create=True, size=1)
     pre_shm.buf[0] = 0
     try:
         # Now create_shm=True should hit FileExistsError and reattach

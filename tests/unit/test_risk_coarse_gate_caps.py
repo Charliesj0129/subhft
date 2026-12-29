@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
 import yaml
 
 from hft_platform.risk.engine import RiskEngine
+
+pytestmark = pytest.mark.usefixtures("own_kill_switch")
 
 
 def _make_config(global_defaults: dict | None = None) -> dict:

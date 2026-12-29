@@ -111,7 +111,7 @@ def test_wal_loader_non_market_tables(tmp_path):
     assert "hft.fills" in call_args
 
 
-def test_wal_loader_force_skips_mtime_check(tmp_path):
+def test_wal_loader_force_skips_mtime_check(tmp_path, monkeypatch):
     """Test that process_files(force=True) skips mtime check.
 
     Phase 12 P2 feature: force flush at market close.
@@ -138,8 +138,9 @@ def test_wal_loader_force_skips_mtime_check(tmp_path):
 
     fpath = wal_dir / "market_data_5.jsonl"
     fpath.write_text(json.dumps(row) + "\n")
-    # Touch file just now (would normally be skipped)
-    os.utime(fpath, None)
+    # The clock stands one second after the last write (would normally be skipped)
+    written = os.path.getmtime(fpath)
+    monkeypatch.setattr("hft_platform.recorder._loader_wal.timebase.now_s", lambda: written + 1.0)
 
     loader = WALLoaderService(wal_dir=str(wal_dir), archive_dir=str(archive_dir))
     loader.ch_client = MagicMock()
