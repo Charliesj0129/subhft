@@ -674,6 +674,9 @@ class SharedAdmission:
                 and guard() is True
             )
             return allowed
+        except TimeoutError:
+            logger.error("admission_confirm_timed_out", cmd_id=cmd_id)
+            return False
         except Exception as exc:
             self._hook_failed("authorize_send", exc)
             return False

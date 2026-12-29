@@ -493,9 +493,12 @@ class AutoRecoveryCoordinator:
         if self.positions_comparable and self.local_position_map() != final.position_map():
             self._guard.set_position_conflict("boot", True)
             unproven = await self._repair_from_deals(final)
+            compared = self._store.fill_generation
             refused = await self._refuse_unapproved_conflict(final, unproven) if unproven else ""
             if refused:
                 return self._fail(RESULT_POSITION_CONFLICT, refused, cancels)
+            if self._store.fill_generation != compared:
+                return self._fail(RESULT_FILL_DURING_SEED, "a fill was applied before seeding", cancels)
         self._conflicts = 0
         generation = self._store.fill_generation
         corrections = self.seed_store(final) if self.positions_comparable else []
@@ -695,6 +698,10 @@ class AutoRecoveryCoordinator:
         """Store net quantity per symbol, recovered lots included, flat symbols dropped."""
         totals = {sym: sum(int(p.net_qty) for p in entries) for sym, entries in self._local_by_symbol().items()}
         return {sym: qty for sym, qty in totals.items() if qty != 0}
+
+    def bind_account(self, account_id: str) -> None:
+        """Name the account the login gave; the coordinator is built before the broker login."""
+        self._account_id = account_id
 
     def seed_store(self, snapshot: BrokerSnapshot) -> list[dict[str, Any]]:
         """Make the store hold exactly the broker's net quantity for every symbol.

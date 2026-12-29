@@ -1737,6 +1737,9 @@ class HFTSystem:
                 consequence="no checkpoint stamped with an account is restored; recovery uses the broker snapshot",
             )
             return False
+        bind_account = getattr(getattr(self, "auto_recovery", None), "bind_account", None)
+        if callable(bind_account):
+            bind_account(account_id)
         return True
 
     def _on_startup_recovery_halt(

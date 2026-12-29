@@ -981,8 +981,9 @@ def test_terminal_tracking_is_bounded_and_forgets_the_oldest_completed_order():
     assert len(assembly._terminal_seen) == 10_000
 
 
-def test_an_unconfirmed_cancel_releases_in_shadow_and_is_only_counted_in_enforce():
-    shadow = make(MODE_SHADOW)
+@pytest.mark.parametrize("shadow_drive", [asm.SHADOW_DRIVE_LOOP, asm.SHADOW_DRIVE_TAP])
+def test_an_unconfirmed_cancel_releases_in_shadow_and_is_only_counted_in_enforce(shadow_drive):
+    shadow = make(MODE_SHADOW, shadow_drive=shadow_drive)
     shadow.on_terminal_unconfirmed(order_event(strategy_id="other"), order_quantity=None, cancel_quantity=None)
     assert shadow.terminals_unconfirmed == 0
     event = order_event(status=OrderStatus.CANCELLED, remaining=3)
@@ -992,6 +993,10 @@ def test_an_unconfirmed_cancel_releases_in_shadow_and_is_only_counted_in_enforce
     )
     assert shadow.terminals_unconfirmed == 2
     assert shadow._unconfirmed_shapes == {(None, 0)}
+    if shadow_drive == asm.SHADOW_DRIVE_LOOP:  # Released when the runner delivers the event to R47, not before.
+        assert shadow.stack.ingress.calls == []
+        for order_id in ("o-1", "o-2"):
+            shadow._execution_delivered(order_event(order_id=order_id, status=OrderStatus.CANCELLED, remaining=3))
     assert [call[0] for call in shadow.stack.ingress.calls] == [L.FBK_TERMINAL, L.FBK_TERMINAL]
     enforce = make()
     for index in range(20):

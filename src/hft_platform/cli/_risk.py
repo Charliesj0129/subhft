@@ -137,7 +137,8 @@ def _replace_damaged(args) -> bool:
 
 def cmd_risk_rearm(args):
     """Release or confirm one durable stop. The engine sees it on its next supervise tick."""
-    if args.latch not in manual_latches.LATCH_NAMES:
+    cause = halt_causes.stored().get(args.latch)
+    if args.latch not in manual_latches.LATCH_NAMES or (cause is not None and cause.token == args.token):
         _confirm_cause(args)
         return
     if manual_latches.tokens().get(args.latch) == args.token and _replace_damaged(args):

@@ -3708,17 +3708,20 @@ class OrderAdapter:
         """
         now_ns = timebase.now_ns()
         meta = self._get_order_id_meta()
-        known = self._attribution()
+        known = dict(self._attribution())
+        # The order path waits for this lock to register an order, so only the copy is taken under it.
         with self._order_id_map_lock:
-            for token, key in self.order_id_map.items():
-                held = known.get(token)
-                stamped = meta.get(token)
-                t_ns = stamped[0] if stamped else held[1] if held and held[0] == key else now_ns
-                known[token] = (key, t_ns)
-            if self._order_id_map_ttl_ns > 0:
-                oldest_ns = now_ns - self._order_id_map_ttl_ns
-                known = self._order_attribution = {t: row for t, row in known.items() if row[1] >= oldest_ns}
-            rows = list(known.items())
+            current = list(self.order_id_map.items())
+        for token, key in current:
+            held = known.get(token)
+            stamped = meta.get(token)
+            t_ns = stamped[0] if stamped else held[1] if held and held[0] == key else now_ns
+            known[token] = (key, t_ns)
+        if self._order_id_map_ttl_ns > 0:
+            oldest_ns = now_ns - self._order_id_map_ttl_ns
+            known = {t: row for t, row in known.items() if row[1] >= oldest_ns}
+        self._order_attribution = known
+        rows = list(known.items())
         path = self._order_attribution_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fd, tmp_path = tempfile.mkstemp(suffix=".tmp", dir=os.path.dirname(path))
@@ -4038,7 +4041,7 @@ class OrderAdapter:
         For the flattener: a FORCE_FLAT leaves out the lots of closes that may still trade, and an opening order
         that stays would reopen the position. A NEW still in a queue is dropped, a resting order is cancelled and
         asked again every second. The platform's own exits stay. Also waits for the fills of ended orders that the
-        broker reported and has not sent. Returns how many orders are still live.
+        broker reported and has not sent. Returns how many orders are still live, at least 1 while such a fill is due.
         """
         wanted = None if symbols is None else set(symbols)
         deadline = time.monotonic() + timeout_s
@@ -4053,10 +4056,11 @@ class OrderAdapter:
                     and key in self._live_order_intents
                     and self._flatten_ends(self._live_order_intents[key][0], wanted)
                 }
-            if time.monotonic() >= deadline or not (live or self._fills_outstanding(wanted)):
-                if live:
-                    logger.warning("cancel_for_symbols_incomplete", order_keys=list(live))
-                return len(live)
+            due = self._fills_outstanding(wanted)
+            if time.monotonic() >= deadline or not (live or due):
+                if live or due:
+                    logger.warning("cancel_for_symbols_incomplete", order_keys=list(live), fills_outstanding=due)
+                return len(live) or int(due)
             self._ask_flatten_cancels(live, next_ask_ns)
             await asyncio.sleep(0.02)
 
@@ -6498,7 +6502,7 @@ class OrderAdapter:
                     intent=sent_intent,
                     **force_flat_order_params,
                 )
-                if trade is None or trade is _GUARD_TIMEOUT:
+                if trade is None or trade is _GUARD_TIMEOUT or trade is _ADMISSION_REFUSED:
                     async with self._live_orders_lock:
                         self.live_orders.pop(order_key, None)
                         self._untrack_live_order_intent(order_key)
@@ -7226,6 +7230,7 @@ class OrderAdapter:
                 # for commands in ``_api_pending`` that we have not yet
                 # dispatched, so the same idempotency_key can be resubmitted
                 # cleanly on the next worker lifetime. Re-raise after cleanup.
+                await self._settle_cut_sends()
                 self._release_pending_on_cancel()
                 raise
             except Exception:
@@ -7246,6 +7251,21 @@ class OrderAdapter:
                     self._dedup_release(orphaned.intent.idempotency_key)
                     self._admission_release(orphaned)
                 self._api_inflight.clear()
+
+    async def _settle_cut_sends(self) -> None:
+        """Settle an order the worker had registered as in flight when it was stopped, as a send that failed.
+
+        HALT stops the worker. Left as it was, the order counted as a working close for ever, so no later close
+        and no FORCE_FLAT could leave. One the broker may have is kept as unconfirmed until it answers.
+        """
+        for item in list(self._api_inflight):
+            intent = item.intent
+            if self.live_orders.get(f"{intent.strategy_id}:{intent.intent_id}") is not _PENDING_SENTINEL:
+                continue
+            self._admission_release(item)
+            if await self._handle_dispatch_exception(intent=intent, cmd_id=item.cmd_id) is True:
+                self._resolve_gateway_reservation(item, "dispatch_failed")
+            self._api_inflight.remove(item)
 
     def _release_pending_on_cancel(self) -> None:
         """P1-4: release dedup slots + drop `_api_pending` AND `_api_inflight`
@@ -7405,6 +7425,10 @@ class OrderAdapter:
             logger.warning("API guard tripped", op=op)
             self.metrics.api_guard_timeout_total.inc()
             return _GUARD_TIMEOUT
+        except asyncio.CancelledError:
+            if op == "place_order" and intent is not None:
+                self._note_unsent(f"{intent.strategy_id}:{intent.intent_id}")
+            raise
 
         base_delay_s = 0.01  # 10ms initial backoff
         is_mutating = op in _MUTATING_OPS
@@ -7420,6 +7444,8 @@ class OrderAdapter:
                 and getattr(self, "_admission", None) is not None
                 and (intent is None or intent.intent_type != IntentType.FORCE_FLAT)
             ):
+                return _ADMISSION_REFUSED
+            elif op == "place_order" and intent is not None and self._position_conflict_refuses(intent):
                 return _ADMISSION_REFUSED
             for attempt in range(max_retries + 1):
                 # For mutating operations, wrap the broker call with a
