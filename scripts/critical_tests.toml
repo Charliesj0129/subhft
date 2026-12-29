@@ -62,6 +62,7 @@ files = [
     "tests/unit/test_backtest_risk_evaluator.py",
     "tests/unit/test_backtest_risk_integration.py",
     "tests/unit/test_blindspot_fixes.py",
+    "tests/unit/test_boot_broker_outage.py",
     "tests/unit/test_boot_halt_does_not_restart_into_trading.py",
     "tests/unit/test_bootstrap_build_flow.py",
     "tests/unit/test_bootstrap_coverage.py",

@@ -1495,7 +1495,7 @@ class HFTSystem:
                             mismatches=recovery.mismatches,
                             consequence="HALT held; the platform's own positions are not known",
                         )
-                        if recovery.source != "empty":
+                        if recovery.source not in ("empty", "checkpoint_only"):
                             await self._latch_unproven_recovery(recovery.source, recovery.mismatches)
                     logger.info(
                         "Position recovery complete",
