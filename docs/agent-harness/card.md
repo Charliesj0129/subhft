@@ -70,7 +70,7 @@ The owner should run these from a checkout the agent does not edit, with `--root
 
 Inside an agent session (`CLAUDECODE` set) the card program and the ledger program both refuse opening, splitting, approving and vetoing a card, and recording minutes. This stops mistakes, not intent.
 
-**"owner" in the ledger is the name of a role, not proof of a person.** Until 2026-12-29 a model outside an agent session also ran the owner's commands (open, approve, submit), on the owner's word. The ledger holds 45 approvals up to that day, all by "owner", and cannot tell who typed them; 8 of them are from 2026-12-28, after the owner had handed the approving to that model. Do not take any of the 45 for a person who read the conditions.
+**"owner" in the ledger is the name of a role, not proof of a person.** Until 2026-12-29 a model outside an agent session also ran the owner's commands (open, approve, submit), on the owner's word. The ledger holds 45 approvals up to that day, all by "owner", and cannot tell who typed them; 4 of them (S1-Q10B, S1-Q11B, S1-Q12B, S1-Q05B) are from after 2026-12-28 21:52 Taipei time, when the owner had handed the approving to that model. For the other 41 it is not known here. Do not take any of the 45 for a person who read the conditions.
 
 A process running as the same user can still:
 
