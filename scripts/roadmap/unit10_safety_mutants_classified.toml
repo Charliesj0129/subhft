@@ -1,0 +1,455 @@
+[mutant."adapter-refusals:OrderAdapter._record_fill_ledger:CALL_REMOVE:6b77e1cb2d"]
+status = "unkillable"
+reason = "Without the eviction the loop never ends, so every test that reaches it runs into the time limit; none passes."
+
+[mutant."adapter-refusals:OrderAdapter.note_unmatched_fill:CALL_REMOVE:71eaeca8c8"]
+status = "unkillable"
+reason = "Without the eviction the loop never ends, so every test that reaches it runs into the time limit; none passes."
+
+[mutant."daily-loss-latch:DailyLossLimitValidator._maybe_reset:CMP_BOUNDARY:7ba5305091"]
+status = "equivalent"
+reason = "At exactly 0 it assigns 0."
+
+[mutant."daily-loss-latch:DailyLossLimitValidator._maybe_reset:CONST_BOOL:1a9dd8c3b2"]
+status = "equivalent"
+reason = "The accumulator was just cleared, so the stored total equals the live sum; record_pnl or update_unrealized then renews both the flag and the total."
+
+[mutant."daily-loss-latch:DailyLossLimitValidator._maybe_reset:CONST_BOOL:3d7f76942e"]
+status = "equivalent"
+reason = "This branch runs only inside update_unrealized(complete=True), whose own release step then finds it pending and clears it with the latch already clear."
+
+[mutant."daily-loss-latch:DailyLossLimitValidator._maybe_reset:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "A soft-limit cooldown end of 1 ns and of 0 are both in the past for every epoch clock reading, and nothing tests the field for zero."
+
+[mutant."daily-loss-latch:DailyLossLimitValidator._maybe_reset:CONST_INT:c50673804d"]
+status = "equivalent"
+reason = "This branch runs only inside update_unrealized(complete=True), which overwrites the figure, and the total derived from it, before anything reads them."
+
+[mutant."fill-dedup:ExecutionRouter._is_legacy_fill_duplicate:BOOL_NOT_REMOVE:f89bce2970"]
+status = "equivalent"
+reason = "broker_id only selects between two branches that both count the duplicate and return True; the second also logs a warning."
+
+[mutant."fill-dedup:ExecutionRouter._is_legacy_fill_duplicate:BOOL_OP_SWAP:354bd1670c"]
+status = "equivalent"
+reason = "With an unrounded timestamp the rewritten id equals the old one; with an id that does not start with synth_ the inner comparison with a synth_ string is false."
+
+[mutant."fill-dedup:ExecutionRouter._is_legacy_fill_duplicate:BOOL_OP_SWAP:b1712e79da"]
+status = "equivalent"
+reason = "broker_id only selects between two branches that both count the duplicate and return True; the second also logs a warning."
+
+[mutant."fill-dedup:ExecutionRouter._is_legacy_fill_duplicate:CMP_BOUNDARY:ec8e5252fa"]
+status = "equivalent"
+reason = "10**17 is exactly representable as a float, so rounding it changes nothing."
+
+[mutant."fill-dedup:ExecutionRouter._is_legacy_fill_duplicate:CONST_INT:b41714fb64"]
+status = "equivalent"
+reason = "The only value added is 2**63, which a float represents exactly, so rounding it changes nothing."
+
+[mutant."fill-dedup:ExecutionRouter._load_fill_dedup:ARITH:30b1f98961"]
+status = "equivalent"
+reason = "Changes only a log line, how often it is logged, or the count printed in it."
+
+[mutant."fill-dedup:ExecutionRouter._load_fill_dedup:ARITH:bb9e082729"]
+status = "equivalent"
+reason = "Changes only a log line, how often it is logged, or the count printed in it."
+
+[mutant."fill-dedup:ExecutionRouter._load_fill_dedup:BOOL_OP_SWAP:2334266f48"]
+status = "equivalent"
+reason = "Changes only a log line, how often it is logged, or the count printed in it."
+
+[mutant."fill-dedup:ExecutionRouter._load_fill_dedup:COND_NEGATE:f49b23f998"]
+status = "equivalent"
+reason = "Changes only a log line, how often it is logged, or the count printed in it."
+
+[mutant."fill-dedup:ExecutionRouter._load_fill_dedup:CONST_INT:09f71bd7f1"]
+status = "equivalent"
+reason = "Changes only a log line, how often it is logged, or the count printed in it."
+
+[mutant."fill-dedup:ExecutionRouter._load_fill_dedup:CONST_INT:414671f2eb"]
+status = "equivalent"
+reason = "Changes only a log line, how often it is logged, or the count printed in it."
+
+[mutant."fill-dedup:ExecutionRouter._load_fill_dedup:CONST_INT:692f29e75e"]
+status = "equivalent"
+reason = "Changes only a log line, how often it is logged, or the count printed in it."
+
+[mutant."fill-dedup:ExecutionRouter._load_fill_dedup:CONST_INT:f28a62fb42"]
+status = "equivalent"
+reason = "Changes only a log line, how often it is logged, or the count printed in it."
+
+[mutant."gateway-policy:GatewayPolicy._gate_by_intent_type:CMP_BOUNDARY:cd76ad2b45"]
+status = "equivalent"
+reason = "At exactly 0 the next test, monotonic() < 0, is false, so nothing is held off either way."
+
+[mutant."gateway-policy:GatewayPolicy._reduces_position:CMP_BOUNDARY:1b8c8e40c8"]
+status = "equivalent"
+reason = "With qty 0 the final test abs(current) < abs(current) is false, the same answer as the early return."
+
+[mutant."manual-latches:_record:RETURN_VALUE:f9040e142b"]
+status = "equivalent"
+reason = "token_for maps None and the unreadable token to the same token, and every other reader treats anything that is not a dict as invalid."
+
+[mutant."order-dedup:IdempotencyStore.check_or_reserve:CALL_REMOVE:e047ae283c"]
+status = "equivalent"
+reason = "Eviction follows _evictable and _committed. The order of _records only orders uncommitted lines in the snapshot, and load gives those no eviction order."
+
+[mutant."order-dedup:IdempotencyStore.check_or_reserve_protected:CALL_REMOVE:e047ae283c"]
+status = "equivalent"
+reason = "Same as check_or_reserve: no eviction reads the order of _records."
+
+[mutant."order-dedup:IdempotencyStore.load:ARITH:30b1f98961"]
+status = "equivalent"
+reason = "Changes only a log line or the count printed in it."
+
+[mutant."order-dedup:IdempotencyStore.load:CALL_REMOVE:52d6cf7e09"]
+status = "equivalent"
+reason = "The key was just checked not to be in _records, and every key in _evictable is in _records, so there is nothing to pop."
+
+[mutant."order-dedup:IdempotencyStore.load:CMP_BOUNDARY:3f0b9d644a"]
+status = "equivalent"
+reason = "Changes only a log line or the count printed in it."
+
+[mutant."order-dedup:IdempotencyStore.load:CMP_NEGATE:aeb72e76fc"]
+status = "equivalent"
+reason = "Changes only a log line or the count printed in it."
+
+[mutant."order-dedup:IdempotencyStore.load:COND_NEGATE:f2d229992d"]
+status = "equivalent"
+reason = "Changes only a log line or the count printed in it."
+
+[mutant."order-dedup:IdempotencyStore.load:CONST_INT:11956f7787"]
+status = "equivalent"
+reason = "Changes only a log line or the count printed in it."
+
+[mutant."order-dedup:IdempotencyStore.load:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "Changes only a log line or the count printed in it."
+
+[mutant."order-dedup:RefusalReleaseLedger._advance_horizon:CMP_BOUNDARY:a5d631b4ea"]
+status = "equivalent"
+reason = "On equality it assigns the value already stored."
+
+[mutant."platform-reduce-only:PlatformDegradeController._enter_reduce_only_locally:CMP_BOUNDARY:99284ce77f"]
+status = "equivalent"
+reason = "Changes only a log line, how often it is logged, or the count printed in it."
+
+[mutant."platform-reduce-only:PlatformDegradeController._enter_reduce_only_locally:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "Changes only a log line, how often it is logged, or the count printed in it."
+
+[mutant."platform-reduce-only:PlatformDegradeController._exit_reduce_only_locally:CALL_REMOVE:61112217e6"]
+status = "equivalent"
+reason = "_reason_last_log_ns only limits how often a log line repeats."
+
+[mutant."platform-reduce-only:PlatformDegradeController._force_clear_locally:CALL_REMOVE:61112217e6"]
+status = "equivalent"
+reason = "_reason_last_log_ns only limits how often a log line repeats."
+
+[mutant."platform-reduce-only:PlatformDegradeController._force_clear_locally:CALL_REMOVE:d378113513"]
+status = "equivalent"
+reason = "_exit_reduce_only_locally, called at the end, clears the same set."
+
+[mutant."platform-reduce-only:PlatformDegradeController.check_auto_recovery:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "A reason that fired again is now active, so one of the two checks below sets the timer to 0 before it is read."
+
+[mutant."platform-reduce-only:PlatformDegradeController.check_auto_recovery_async:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "A reason that fired again is now active, so one of the two checks below sets the timer to 0 before it is read."
+
+[mutant."price-codec:PriceCodec._scale:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "The next line returns scale or 1, so 0 and 1 both give 1."
+
+[mutant."risk-engine:RiskEngine._begin_config_reload:ARITH:bee321a94d"]
+status = "equivalent"
+reason = "The generation is only compared for equality, and every reload still gets a value not used before."
+
+[mutant."risk-engine:RiskEngine._begin_config_reload:CONST_INT:11956f7787"]
+status = "equivalent"
+reason = "The generation is only compared for equality, and every reload still gets a value not used before."
+
+[mutant."risk-engine:RiskEngine._fast_path_exempt:CMP_BOUNDARY:1b8c8e40c8"]
+status = "equivalent"
+reason = "_reduces_with_pending reads intent.qty again: 0 gives False, and a missing or None quantity raises, which also gives False."
+
+[mutant."risk-engine:RiskEngine._fast_path_exempt:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "_reduces_with_pending reads intent.qty again: 0 gives False, and a missing or None quantity raises, which also gives False."
+
+[mutant."risk-engine:RiskEngine._fast_path_exempt:CONST_INT:c50673804d"]
+status = "equivalent"
+reason = "_reduces_with_pending reads intent.qty again: 0 gives False, and a missing or None quantity raises, which also gives False."
+
+[mutant."risk-engine:RiskEngine._revalidate_for_dlq:CONST_BOOL:2f701770a2"]
+status = "equivalent"
+reason = "Only reason_code of this decision is read, for the log line; the method returns False."
+
+[mutant."risk-engine:RiskEngine.evaluate:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "An intent without a price or quantity was refused above, and a CANCEL never reaches the fast gate."
+
+[mutant."risk-engine:RiskEngine.evaluate:CONST_INT:c50673804d"]
+status = "equivalent"
+reason = "An intent without a price or quantity was refused above, and a CANCEL never reaches the fast gate."
+
+[mutant."risk-engine:RiskEngine.evaluate:CMP_BOUNDARY:b2c5c7c959"]
+status = "equivalent"
+reason = "StormGuard gives a reduce-only reason only for a positive quantity."
+
+[mutant."gateway-exposure:ExposureStore._adjust_notional:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "Every caller admits the symbol or checks that its bucket exists first, so the default is never used."
+
+[mutant."gateway-exposure:ExposureStore._check_amend_impl:CMP_BOUNDARY:c3d75ba289"]
+status = "equivalent"
+reason = "A delta of 0 adds nothing to totals that no admitted order can push above a limit, so the checks pass."
+
+[mutant."gateway-exposure:ExposureStore.check_and_update_typed:CMP_BOUNDARY:b0313eb377"]
+status = "equivalent"
+reason = "A price of 0 was refused above as EXPOSURE_UNPRICED_ORDER."
+
+[mutant."gateway-exposure:ExposureStore._remember_released_locked:CALL_REMOVE:e54f4c1cc3"]
+status = "equivalent"
+reason = "It runs only for a reserved key, and reserving a key removes it from the released map, so there is nothing to pop."
+
+[mutant."gateway-exposure:ExposureStore._release_by_order_locked:BOOL_OP_SWAP:744f27d36b"]
+status = "equivalent"
+reason = "A reserved notional and its bucket are always stored together; a notional of 0 subtracts 0."
+
+[mutant."gateway-exposure:ExposureStore._release_by_order_locked:CMP_BOUNDARY:ba5be65f13"]
+status = "equivalent"
+reason = "A notional of 0 subtracts 0."
+
+[mutant."gateway-exposure:ExposureStore._rollback_amend:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "A pending amend key is always stored with its delta, so the default is never used."
+
+[mutant."gateway-exposure:ExposureStore.expire_stale_orders:CMP_BOUNDARY:451b4c5ef5"]
+status = "equivalent"
+reason = "The second check under the lock keeps an order of exactly the maximum age."
+
+[mutant."gateway-exposure:ExposureStore.expire_stale_orders:ARITH:022b4e9c0d"]
+status = "equivalent"
+reason = "It only selects more candidates; the second check under the lock repeats the age test on each."
+
+[mutant."gateway-exposure:ExposureStore.expire_stale_orders:CMP_BOUNDARY:c06fbb5a92"]
+status = "equivalent"
+reason = "An order reaches it only when older than the limit, or restamped at or after now, which makes its age at most 0, below the positive limit."
+
+[mutant."risk-validators:RiskValidator._contract_multiplier:CMP_BOUNDARY:e3739178b9"]
+status = "equivalent"
+reason = "At exactly 0 both branches give 0."
+
+[mutant."risk-validators:RiskValidator._contract_multiplier:CMP_BOUNDARY:a09ed2ee5c"]
+status = "equivalent"
+reason = "At exactly 0 both branches give 0."
+
+[mutant."risk-validators:PositionLimitValidator.check:CMP_BOUNDARY:1c6257857c"]
+status = "equivalent"
+reason = "From a flat position no result has a smaller size, so the first condition is already false."
+
+[mutant."risk-validators:PositionLimitValidator.check:CMP_BOUNDARY:7b1b7cd186"]
+status = "equivalent"
+reason = "From a flat position no result has a smaller size, so the first condition is already false."
+
+[mutant."position-accounting:Position.update:CMP_BOUNDARY:58bc839c24"]
+status = "equivalent"
+reason = "From flat, the closing branch closes 0 lots and then treats the fill as a flip, which sets the same quantity and average price as opening."
+
+[mutant."position-accounting:Position.update:CMP_BOUNDARY:5e295f5c72"]
+status = "equivalent"
+reason = "From flat, the closing branch closes 0 lots and then treats the fill as a flip, which sets the same quantity and average price as opening."
+
+[mutant."position-accounting:Position.update:CONST_INT:c50673804d"]
+status = "equivalent"
+reason = "It changes only the flat case, where the closing branch closes 0 lots and then sets the same quantity and average price as opening."
+
+[mutant."position-accounting:Position.update:CONST_INT:f28a62fb42"]
+status = "equivalent"
+reason = "It changes only the flat case, where the closing branch closes 0 lots and then sets the same quantity and average price as opening."
+
+[mutant."position-accounting:Position.update:CMP_BOUNDARY:9d1712f667"]
+status = "equivalent"
+reason = "Inside the closing branch the sign is 1 or -1, never 0."
+
+[mutant."position-accounting:Position.update:CMP_BOUNDARY:0891650bd0"]
+status = "equivalent"
+reason = "Inside the closing branch the sign is 1 or -1, never 0."
+
+[mutant."position-accounting:PositionStore._update_portfolio_aggregates:CMP_BOUNDARY:4e80a55a23"]
+status = "equivalent"
+reason = "When the two are equal it assigns the same value."
+
+[mutant."position-accounting:PositionStore._seed_from_recovery:COND_NEGATE:5ca307fc78"]
+status = "equivalent"
+reason = "It only decides whether a warning is logged."
+
+[mutant."position-accounting:PositionStore._seed_from_recovery:BOOL_OP_SWAP:252156b931"]
+status = "equivalent"
+reason = "It only decides whether a warning is logged."
+
+[mutant."position-accounting:PositionStore._seed_from_recovery:BOOL_NOT_REMOVE:b2f3ff39d2"]
+status = "equivalent"
+reason = "It only decides whether a warning is logged."
+
+[mutant."position-accounting:PositionStore._seed_from_recovery:CMP_BOUNDARY:a3c9c78140"]
+status = "equivalent"
+reason = "It only decides whether a warning is logged."
+
+[mutant."position-accounting:PositionStore._seed_from_recovery:CMP_NEGATE:3f04b5ae87"]
+status = "equivalent"
+reason = "It only decides whether a warning is logged."
+
+[mutant."position-accounting:PositionStore.clear_symbol_positions:COND_NEGATE:131db7e1e9"]
+status = "equivalent"
+reason = "It only decides whether a message is logged."
+
+[mutant."position-accounting:PositionStore.clear_symbol_positions:BOOL_OP_SWAP:31bd286bc2"]
+status = "equivalent"
+reason = "It only decides whether a message is logged."
+
+[mutant."storm-guard:StormGuard.observe_order_rtt_us:CMP_BOUNDARY:ba03621696"]
+status = "equivalent"
+reason = "A round trip of 0 raises no peak and is below every armed threshold."
+
+[mutant."storm-guard:StormGuard.observe_order_rtt_us:CMP_BOUNDARY:d7af0e73be"]
+status = "equivalent"
+reason = "When the two are equal it assigns the same value."
+
+[mutant."storm-guard:StormGuard.update:CMP_BOUNDARY:32cc485ccc"]
+status = "equivalent"
+reason = "observe_order_rtt_us ignores a round trip of 0."
+
+[mutant."storm-guard:StormGuard.update:CMP_BOUNDARY:a7e5a23a99"]
+status = "equivalent"
+reason = "When the two are equal it assigns the same value."
+
+[mutant."storm-guard:StormGuard.update:BOOL_OP_SWAP:42eda27d77"]
+status = "equivalent"
+reason = "It only restamps the WARM entry while going to STORM; that stamp is read only in WARM, and every way back to WARM sets it again."
+
+[mutant."storm-guard:StormGuard.update:CMP_BOUNDARY:c2d6b04e6b"]
+status = "equivalent"
+reason = "It only restamps the WARM entry while going to STORM; that stamp is read only in WARM, and every way back to WARM sets it again."
+
+[mutant."storm-guard:StormGuard.update:BOOL_OP_SWAP:be0d9a3437"]
+status = "equivalent"
+reason = "It only stamps the STORM entry while going to WARM; that stamp is read only in STORM, and every entry into STORM sets it again."
+
+[mutant."storm-guard:StormGuard.update:CMP_BOUNDARY:09039bc634"]
+status = "equivalent"
+reason = "In this branch the target is above the current state and at most STORM, so the state is never STORM."
+
+[mutant."storm-guard:StormGuard.update:CMP_BOUNDARY:5330c4c28c"]
+status = "equivalent"
+reason = "In this branch the target is below the current state, so from WARM it is never WARM."
+
+[mutant."storm-guard:StormGuard._enter_halt:CONST_BOOL:2f701770a2"]
+status = "equivalent"
+reason = "The value is always overwritten by _transition before it is read."
+
+[mutant."storm-guard:StormGuard._enter_halt:CMP_NEGATE:5136d9254a"]
+status = "equivalent"
+reason = "It only stamps the STORM entry while going to HALT; that stamp is read only in STORM, and leaving HALT resets it."
+
+[mutant."storm-guard:StormGuard.begin_dispatch:ARITH:79e04f86ff"]
+status = "equivalent"
+reason = "Ticket ids only have to differ from each other."
+
+[mutant."storm-guard:StormGuard.begin_dispatch:CONST_INT:11956f7787"]
+status = "equivalent"
+reason = "Ticket ids only have to differ from each other."
+
+[mutant."storm-guard:StormGuard.end_dispatch:CONST_BOOL:2da1457c20"]
+status = "equivalent"
+reason = "begin_dispatch always stores the halted flag, so the default is never used."
+
+[mutant."storm-guard:StormGuard._intent_reduces_position:CMP_BOUNDARY:1b8c8e40c8"]
+status = "equivalent"
+reason = "A quantity of 0 leaves the size unchanged, which the final strict comparison refuses."
+
+[mutant."storm-guard:StormGuard._intent_reduces_position:CMP_BOUNDARY:666f6822c5"]
+status = "equivalent"
+reason = "Here the quantity is 1 to the size of the position, so the size always changes."
+
+[mutant."storm-guard:StormGuard.set_reconciliation_hold:CMP_NEGATE:ef76b5e14c"]
+status = "equivalent"
+reason = "The hold is already set; it only decides whether a message is logged."
+
+[mutant."storm-guard:StormGuard.set_daily_loss_hold:CMP_NEGATE:ef76b5e14c"]
+status = "equivalent"
+reason = "The hold is already set; it only decides whether a message is logged."
+
+[mutant."storm-guard:StormGuard.set_kill_switch_hold:CMP_NEGATE:ef76b5e14c"]
+status = "equivalent"
+reason = "The hold is already set; it only decides whether a message is logged."
+
+[mutant."storm-guard:StormGuard.set_manual_latch_hold:CMP_NEGATE:ef76b5e14c"]
+status = "equivalent"
+reason = "The hold is already set; it only decides whether a message is logged."
+
+[mutant."storm-guard:StormGuard.release_boot_recovery_hold:COND_NEGATE:813cfcd2f8"]
+status = "equivalent"
+reason = "The hold is already cleared; it only decides whether a message is logged."
+
+[mutant."adapter-refusals:OrderAdapter._intent_opens_risk:CMP_BOUNDARY:eca460d478"]
+status = "equivalent"
+reason = "A position of 0 has already returned."
+
+[mutant."adapter-refusals:OrderAdapter._close_capacity:CMP_BOUNDARY:eca460d478"]
+status = "equivalent"
+reason = "At exactly 0 both branches give 0."
+
+[mutant."adapter-refusals:OrderAdapter._close_capacity:CMP_BOUNDARY:4f0bb6f6df"]
+status = "equivalent"
+reason = "At exactly 0 both branches give 0."
+
+[mutant."adapter-refusals:OrderAdapter._close_capacity:CONST_INT:c50673804d"]
+status = "equivalent"
+reason = "It adds only a position of 0, whose size is 0."
+
+[mutant."risk-validators:PositionLimitValidator.check:CONST_INT:f28a62fb42"]
+status = "equivalent"
+reason = "It adds only a flat position, from which no result has a smaller size, so the first condition is already false."
+
+[mutant."position-accounting:Position.update:CONST_INT:cc70344b3e"]
+status = "equivalent"
+reason = "Inside the closing branch the sign is 1 or -1, so below 1 and below 0 both mean -1."
+
+[mutant."position-accounting:PositionStore.net_qty_for_symbol:CONST_INT:11956f7787"]
+status = "equivalent"
+reason = "The text after the last colon is the same however many splits are allowed."
+
+[mutant."position-accounting:PositionStore.mark_to_market:CONST_INT:11956f7787"]
+status = "equivalent"
+reason = "The text after the last colon is the same however many splits are allowed."
+
+[mutant."position-accounting:PositionStore.snapshot_open_positions:CONST_INT:11956f7787"]
+status = "equivalent"
+reason = "The text after the last colon is the same however many splits are allowed."
+
+[mutant."position-accounting:PositionStore.mark_to_market:UNARY_MINUS_REMOVE:e667150343"]
+status = "equivalent"
+reason = "Position keys always contain a colon, so one split gives two parts and index 1 is the last."
+
+[mutant."position-accounting:PositionStore._alias_recovery_key_for:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "load_recovery always stores the quantity, so the default is never used."
+
+[mutant."daily-loss-latch:DailyLossLimitValidator._evaluate_soft_limit:CONST_INT:1f3e2d83ec"]
+status = "equivalent"
+reason = "A soft-limit cooldown end of 1 ns and of 0 are both in the past for every epoch clock reading, and nothing tests the field for zero."
+
+[mutant."platform-reduce-only:PlatformDegradeController.reference_net_qty_after_fills:CMP_BOUNDARY:9b827864ef"]
+status = "equivalent"
+reason = "With a reference of 0 both branches clamp the result to 0."
+
+[mutant."adapter-refusals:OrderAdapter._pending_close_qty:CONST_INT:692f29e75e"]
+status = "equivalent"
+reason = "The floor is never reached below 1: _drop_ended_unproven removes every order whose filled quantity reaches its intent quantity before this line runs."
+
+[mutant."position-accounting:PositionStore.net_qty_by_symbol:CONST_INT:11956f7787"]
+status = "equivalent"
+reason = "The last element of rsplit is the text after the last separator for any maxsplit of 1 or more."

@@ -56,6 +56,11 @@ from dataclasses import dataclass
 
 from structlog import get_logger
 
+from hft_platform.contracts.constants import (
+    LOSS_EXIT_REASON_PREFIX,
+    PLATFORM_EXIT_INTENT_ID_BASE,
+    is_platform_exit_intent_id,
+)
 from hft_platform.contracts.strategy import TIF, IntentType, OrderIntent, Side
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.risk.expiry import DEFAULT_EXPIRY_CUTOFF_MINUTE, expiry_window_ns
@@ -75,7 +80,7 @@ UNATTRIBUTED_STRATEGY_ID = "__loss_exit__"
 # Intent ids for platform exits start here so their order keys
 # (``strategy_id:intent_id``) cannot collide with a strategy's own counter,
 # which restarts daily and has reached ~50,000 on THESHOW. Below 2**31.
-INTENT_ID_BASE = 1_900_000_000
+INTENT_ID_BASE = PLATFORM_EXIT_INTENT_ID_BASE
 
 # An unpriced exit is retried every supervisor tick (1 Hz). Logging each retry
 # wrote ``loss_exit_unpriced`` 62,946 times on THESHOW 10/30-10/31 while the
@@ -86,7 +91,7 @@ UNPRICED_LOG_INTERVAL_NS = 60 * 1_000_000_000
 def is_platform_exit(order_key: str) -> bool:
     """Whether an order key (``strategy_id:intent_id``) names one of these exits."""
     _, _, tail = order_key.rpartition(":")
-    return tail.isdigit() and int(tail) >= INTENT_ID_BASE
+    return tail.isdecimal() and is_platform_exit_intent_id(int(tail))
 
 
 @dataclass(slots=True, frozen=True)
@@ -255,7 +260,7 @@ class LossExitController:
                     target_order_id=order_key,
                     timestamp_ns=now_ns,
                     source_ts_ns=now_ns,
-                    reason=f"loss_exit:{trigger}:cancel",
+                    reason=f"{LOSS_EXIT_REASON_PREFIX}{trigger}:cancel",
                 )
             )
             self._last_submit_ns[key] = now_ns
@@ -337,7 +342,7 @@ class LossExitController:
             tif=TIF.IOC,
             timestamp_ns=now_ns,
             source_ts_ns=now_ns,
-            reason=f"loss_exit:{trigger}",
+            reason=f"{LOSS_EXIT_REASON_PREFIX}{trigger}",
             idempotency_key=f"loss_exit:{strategy_id}:{symbol}:{intent_id}",
             decision_price=(bid + ask) // 2,
         )

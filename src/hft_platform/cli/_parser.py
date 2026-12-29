@@ -6,7 +6,6 @@ import argparse
 import os
 
 from hft_platform.cli_args.research_pipeline import add_common_research_pipeline_args
-from hft_platform.risk import manual_latches
 
 from ._alpha import (
     cmd_alpha_ab_compare,
@@ -410,13 +409,18 @@ def build_parser() -> argparse.ArgumentParser:
     risk_status_cmd = risk_sub.add_parser("status", help="Check kill switch status")
     risk_status_cmd.set_defaults(func=cmd_risk_status)
 
-    risk_latches = risk_sub.add_parser("latches", help="List durable manual latches (daily loss, reconciliation)")
+    risk_latches = risk_sub.add_parser("latches", help="List durable latches and every open halt cause")
     risk_latches.set_defaults(func=cmd_risk_latches)
 
-    risk_rearm = risk_sub.add_parser("rearm", help="Release one durable manual latch (audited)")
-    risk_rearm.add_argument("latch", choices=sorted(manual_latches.LATCH_NAMES))
+    risk_rearm = risk_sub.add_parser("rearm", help="Release or confirm one durable latch or halt cause (audited)")
+    risk_rearm.add_argument("latch", help="A latch or halt cause named by `hft risk latches`")
     risk_rearm.add_argument("--token", required=True, help="Token printed by `hft risk latches`")
     risk_rearm.add_argument("--reason", required=True, help="Why it is safe to resume")
+    risk_rearm.add_argument(
+        "--adopt-broker",
+        action="store_true",
+        help="reconciliation_mismatch only: also replace the platform's positions with the broker's",
+    )
     risk_rearm.set_defaults(func=cmd_risk_rearm)
 
     # ── Health Preflight ───────────────────────────────────────────────
@@ -464,6 +468,7 @@ def build_parser() -> argparse.ArgumentParser:
     alpha_search.add_argument("--population", type=int, default=40, help="Genetic search population")
     alpha_search.add_argument("--generations", type=int, default=10, help="Genetic search generations")
     alpha_search.add_argument("--seed", type=int, default=42, help="Random seed")
+    alpha_search.add_argument("--workers", type=int, default=1, help="Processes scoring expressions; same results")
     alpha_search.add_argument("--top", type=int, default=10, help="Top-N results in output")
     alpha_search.add_argument("--save-results", help="Optional path to persist result artifacts")
     alpha_search.add_argument("--out", help="Optional JSON output path")

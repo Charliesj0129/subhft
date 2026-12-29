@@ -8,7 +8,8 @@ from hft_platform.contracts.strategy import IntentType
 from hft_platform.gateway.exposure import ExposureKey, ExposureStore
 
 
-def test_unknown_order_reservation_is_released_after_ttl() -> None:
+def test_unknown_order_reservation_is_released_after_ttl(monkeypatch) -> None:
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "off")
     store = ExposureStore(global_max_notional=1_000_000)
     key = ExposureKey("default", "s1", "TX")
     assert store.check_and_update_typed(

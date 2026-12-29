@@ -168,7 +168,7 @@ def _clean_path(path: str) -> str:
 
 def _split_sections(text: str) -> tuple[int, dict[str, list[str]]]:
     lines = [line for line in text.splitlines() if line.strip()]
-    if not lines or not lines[0].strip().isdigit():
+    if not lines or not lines[0].strip().isdecimal():
         raise CollectionError("files capture does not start with the host epoch")
     sections: dict[str, list[str]] = {}
     current: str | None = None

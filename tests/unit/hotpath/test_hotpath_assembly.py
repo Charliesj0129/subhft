@@ -372,7 +372,12 @@ def test_off_builds_nothing_in_full_bootstrap_build(tmp_path: Any, monkeypatch: 
 @pytest.mark.parametrize(
     ("env", "settings", "ids", "match"),
     [
-        ({"HFT_ORDER_MODE": "live"}, ENFORCE_SETTINGS, ["R47_MAKER_TMF"], "HFT_PENDING_LEDGER"),
+        (
+            {"HFT_PENDING_LEDGER": "off", "HFT_ORDER_MODE": "live"},
+            ENFORCE_SETTINGS,
+            ["R47_MAKER_TMF"],
+            "HFT_PENDING_LEDGER",
+        ),
         (
             {"HFT_PENDING_LEDGER": "enforce", "HFT_ORDER_MODE": "disabled"},
             ENFORCE_SETTINGS,

@@ -77,7 +77,7 @@ def _boot_system() -> HFTSystem:
         storm_guard=StormGuard(),
         order_client=_Broker(),
         position_store=PositionStore(),
-        startup_verifier=SimpleNamespace(broker_is_truth=False),
+        startup_verifier=SimpleNamespace(keep_local_on_mismatch=False),
         registry=SimpleNamespace(account_id="ACC", broker_id="shioaji"),
         raw_exec_queue=asyncio.Queue(),
         strategy_runner=SimpleNamespace(strategies=[]),
@@ -93,7 +93,7 @@ def test_engage_boots_into_held_halt_when_enabled(monkeypatch: pytest.MonkeyPatc
 
     assert system.storm_guard.state == StormGuardState.HALT
     assert system.storm_guard.boot_recovery_hold is True
-    assert system.startup_verifier.broker_is_truth is True
+    assert system.startup_verifier.keep_local_on_mismatch is True
     assert system._auto_recovery_pending is True
     assert system.auto_recovery is not None
 
@@ -116,7 +116,7 @@ def test_engage_disabled_keeps_legacy_path(monkeypatch: pytest.MonkeyPatch) -> N
     assert system_module._engage_auto_recovery(system, "live") is False
 
     assert system.storm_guard.state == StormGuardState.NORMAL
-    assert system.startup_verifier.broker_is_truth is False
+    assert system.startup_verifier.keep_local_on_mismatch is False
     assert system._auto_recovery_pending is False
 
 
@@ -201,10 +201,12 @@ def test_boot_order_engage_before_login_and_coordinator_after_exec_router() -> N
     assert exec_router < start
 
 
-def _verifier(broker_is_truth: bool) -> tuple[StartupPositionVerifier, PositionStore]:
+def _verifier(keep_local: bool, order_mode: str = "live") -> tuple[StartupPositionVerifier, PositionStore]:
     store = PositionStore()
-    verifier = StartupPositionVerifier(client=_Broker(), position_store=store, checkpoint_path="", order_mode="live")
-    verifier.broker_is_truth = broker_is_truth
+    verifier = StartupPositionVerifier(
+        client=_Broker(), position_store=store, checkpoint_path="", order_mode=order_mode
+    )
+    verifier.keep_local_on_mismatch = keep_local
     return verifier, store
 
 
@@ -228,7 +230,7 @@ def _recovered(store: PositionStore) -> dict[str, tuple[int, int]]:
     }
 
 
-def test_checkpoint_mismatch_halts_without_broker_truth() -> None:
+def test_checkpoint_mismatch_halts_without_a_coordinator_to_defer_to() -> None:
     verifier, store = _verifier(False)
 
     result = verifier._recover_dual(_ckpt(2), {"TMFL6": 1}, "ACC", delivery_cutoff=date(2026, 1, 1))
@@ -237,29 +239,61 @@ def test_checkpoint_mismatch_halts_without_broker_truth() -> None:
     assert _recovered(store) == {}
 
 
-def test_checkpoint_mismatch_takes_broker_quantity_keeping_basis_same_side() -> None:
+@pytest.mark.parametrize("broker", [{"TMFL6": 1}, {"TMFL6": -1}, {"TMFL6": 3}, {}])
+def test_checkpoint_mismatch_restores_the_platforms_own_lots(broker: dict[str, int]) -> None:
+    """Nothing at boot proves the broker right, so its quantity is not written over the platform's."""
     verifier, store = _verifier(True)
 
-    result = verifier._recover_dual(_ckpt(2), {"TMFL6": 1}, "ACC", delivery_cutoff=date(2026, 1, 1))
+    result = verifier._recover_dual(_ckpt(2), broker, "ACC", delivery_cutoff=date(2026, 1, 1))
 
     assert result.halted is False
-    assert result.auto_corrected == 1
+    assert result.mismatches[0]["action"] == "kept_local_conflict"
+    assert _recovered(store) == {"r47": (2, 200_000_000)}
+
+
+def test_a_settled_contract_is_dropped_because_its_delivery_date_proves_it() -> None:
+    verifier, store = _verifier(True)
+
+    result = verifier._recover_dual(_ckpt(2), {}, "ACC", delivery_cutoff=date(2027, 1, 1))
+
+    assert result.mismatches[0]["action"] == "dropped_settled"
+    assert _recovered(store) == {}
+
+
+def test_a_lot_outside_a_paper_platform_is_loaded_at_the_account_quantity() -> None:
+    verifier, store = _verifier(True, order_mode="sim")
+
+    result = verifier._recover_dual({}, {"TMFL6": 2}, "ACC", delivery_cutoff=date(2026, 1, 1))
+
     assert result.mismatches[0]["action"] == "broker_truth"
-    assert _recovered(store) == {"r47": (1, 200_000_000)}
+    assert store.net_qty_for_symbol("TMFL6") == 2
 
 
-def test_checkpoint_mismatch_side_flip_gets_unknown_basis() -> None:
-    verifier, store = _verifier(True)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("checkpoint", [None, "not json"])
+async def test_broker_lots_without_a_platform_record_are_not_adopted(tmp_path: Path, checkpoint: str | None) -> None:
+    path = tmp_path / "checkpoint.json"
+    if checkpoint is not None:
+        path.write_text(checkpoint, encoding="utf-8")
+    store = PositionStore()
+    broker = SimpleNamespace(get_positions=lambda: [{"code": "TMFL6", "quantity": 1}])
+    verifier = StartupPositionVerifier(
+        client=broker, position_store=store, checkpoint_path=str(path), order_mode="live"
+    )
+    verifier.keep_local_on_mismatch = True
 
-    result = verifier._recover_dual(_ckpt(1), {"TMFL6": -1}, "ACC", delivery_cutoff=date(2026, 1, 1))
+    result = await verifier.recover(account_id="ACC")
 
-    assert result.halted is False
-    assert _recovered(store) == {"r47": (-1, -1)}
+    assert (result.halted, result.source) == (True, "no_local_book")
+    assert store.net_qty_for_symbol("TMFL6") == 0
 
 
-def test_checkpoint_mismatch_growth_gets_unknown_basis() -> None:
-    verifier, store = _verifier(True)
+@pytest.mark.asyncio
+async def test_no_checkpoint_and_a_flat_account_is_a_first_boot(tmp_path: Path) -> None:
+    broker = SimpleNamespace(get_positions=lambda: [])
+    verifier = StartupPositionVerifier(
+        client=broker, position_store=PositionStore(), checkpoint_path=str(tmp_path / "none.json"), order_mode="live"
+    )
+    verifier.keep_local_on_mismatch = True
 
-    verifier._recover_dual(_ckpt(1), {"TMFL6": 2}, "ACC", delivery_cutoff=date(2026, 1, 1))
-
-    assert _recovered(store) == {"r47": (2, -1)}
+    assert (await verifier.recover(account_id="ACC")).halted is False

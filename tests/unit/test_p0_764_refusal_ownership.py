@@ -121,7 +121,7 @@ def _register_live(adapter: OrderAdapter, intent: OrderIntent) -> str:
 
 
 def _halt(adapter: OrderAdapter) -> None:
-    adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT, is_halt_exempt=lambda _: False)
+    adapter._storm_guard = SimpleNamespace(state=StormGuardState.HALT)
 
 
 def test_ledger_claims_an_intent_once_and_each_identity_separately():
@@ -382,7 +382,6 @@ def _gateway_queued_new(adapter: OrderAdapter, reason: str):
     adapter._gateway_exposure = exposure
     adapter._storm_guard = SimpleNamespace(
         state=StormGuardState.HALT if reason == "halt" else StormGuardState.NORMAL,
-        is_halt_exempt=lambda _: False,
     )
     adapter._backpressure_blocks = lambda _: reason == "backpressure"
     adapter._dispatch_to_api = AsyncMock()

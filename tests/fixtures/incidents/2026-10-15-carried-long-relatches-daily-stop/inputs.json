@@ -1,0 +1,30 @@
+{
+  "strategy_id": "R47_MAKER_TMF",
+  "symbol": "TMFJ6",
+  "limits": {
+    "global_defaults": {
+      "max_daily_loss": 500000000
+    },
+    "intraday_pnl": {
+      "scope": "global",
+      "soft_limit_ntd": 500,
+      "hard_limit_ntd": 5000,
+      "peak_drawdown_pct": 0.4,
+      "soft_recovery_ntd": 300,
+      "drawdown_recovery_pct": 0.2,
+      "soft_limit_cooldown_s": 60,
+      "peak_drawdown_min_peak_ntd": 700,
+      "price_scale": 10000,
+      "point_value": 10
+    }
+  },
+  "trip": {
+    "realized_ntd": -5100
+  },
+  "carried_since_entry_unrealized_ntd": -5200,
+  "retained_facts": "record: one TMFJ6 long, carried overnight, re-latched the 5,000 NTD daily stop at every 05:00 reset; the stop was latched by the carried position's unrealized loss at the reset",
+  "minimised_inputs": [
+    "the carried loss figure is not in the record; -5,200 NTD since entry is chosen so the since-entry loss is beyond the 5,000 NTD stop (inferred)",
+    "the restart that the record also lists is not replayed; only the reset re-latch is"
+  ]
+}

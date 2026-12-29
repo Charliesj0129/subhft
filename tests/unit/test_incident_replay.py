@@ -78,8 +78,15 @@ class TestInventory:
     def test_replays_with_inferred_inputs_are_declared(self):
         inferred = {r["id"] for r in REPLAY_RECORDS if r["evidence"]["inputs"] == "inferred"}
         assert inferred == {
-            "INC-20260907-pending-slot-freeze-breaker-open",
+            "INC-20260427-tmfe6-missing-from-symbols-price-cap",
+            "INC-20260725-quote-facade-stranded",
+            "INC-20260810-order-event-dict-not-serializable",
             "INC-20260823-unbound-family-read-as-wildcard",
+            "INC-20260828-restart-turned-realized-pnl-into-drawdown",
+            "INC-20260907-pending-slot-freeze-breaker-open",
+            "INC-20260908-exported-drawdown-gauge-diverged",
+            "INC-20260908-storm-pinned-by-frozen-drawdown",
+            "INC-20261015-carried-long-relatches-daily-stop",
         }
 
     def test_the_population_covers_every_incident_report_in_the_repository(self):
@@ -169,6 +176,29 @@ class TestValidation:
 
     def test_an_empty_inventory_is_rejected(self):
         assert ir.validate_inventory({"incidents": []})
+
+
+class TestReplayRequirements:
+    def test_a_missing_tool_keeps_the_record_out_of_the_reconstructed_count(self, tmp_path):
+        record = record_of()
+        record["reconstruction"]["requires"] = ["no-such-incident-tool"]
+        outcome = ir.replay(record, tmp_path / "trees", tmp_path / "run")
+        assert outcome.result in {"tool_unavailable", "pre_fix_tree_unavailable"}
+        assert not outcome.reconstructed
+
+    @pytest.mark.parametrize(
+        "path", ["/etc/passwd.txt", "../outside.yaml", "config/settings.py", "deploy/.env.prod", "config"]
+    )
+    def test_extra_tree_paths_cannot_leave_the_repository_or_name_secrets(self, path):
+        record = record_of()
+        record["reconstruction"]["tree_paths"] = [path]
+        assert any("tree_paths" in p for p in ir.validate_inventory(inventory_with(record)))
+
+    @pytest.mark.parametrize("limit", [0, ir.MAX_SCENARIO_TIMEOUT_S + 1, "900"])
+    def test_a_scenario_timeout_is_bounded(self, limit):
+        record = record_of()
+        record["reconstruction"]["timeout_s"] = limit
+        assert any("timeout_s" in p for p in ir.validate_inventory(inventory_with(record)))
 
 
 class TestComparison:
@@ -265,12 +295,21 @@ class TestTreeIsolation:
             ir.run_scenario(scenario["scenario"], empty, scenario["fixture"], tmp_path / "run")
 
 
-@pytest.mark.timeout(240)
-@pytest.mark.parametrize("record", REPLAY_RECORDS, ids=[r["id"] for r in REPLAY_RECORDS])
+def replay_param(record):
+    """One replay case; a record with its own scenario limit gets a test timeout covering its three trees."""
+    limit = record["reconstruction"].get("timeout_s")
+    marks = [pytest.mark.timeout(3 * limit if limit else 240)]
+    return pytest.param(record, id=record["id"], marks=marks)
+
+
+@pytest.mark.parametrize("record", [replay_param(r) for r in REPLAY_RECORDS])
 class TestReplay:
     def test_incident_reproduces_on_the_pre_fix_tree_and_is_absent_with_the_fix(self, record, trees, tmp_path):
         if shallow_clone_for(record):
             pytest.skip("fix commit or its parent is not in this clone")
+        missing = ir.missing_tools(record["reconstruction"].get("requires") or [])
+        if missing:
+            pytest.skip(f"local tools not available: {missing}")
         outcome = ir.replay(record, trees, tmp_path / "run")
         assert outcome.mismatches == []
         assert outcome.result in {"reconstructed", ir.INFERRED_RESULT}

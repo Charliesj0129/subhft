@@ -630,6 +630,8 @@ class RiskEngine:
                 intent: OrderIntent = await self.intent_queue.get()
                 intent_dequeued = True
                 first_sight = self._first_sight(intent)
+                if self._tracing():
+                    self._emit_trace("order_intent", intent, {"intent_id": getattr(intent, "intent_id", 0)})
 
                 # TTL expiry check — reject stale intents before evaluation
                 if intent.ttl_ns > 0 and intent.timestamp_ns > 0:
@@ -684,20 +686,14 @@ class RiskEngine:
                     # returns ``(True, "HALT_REDUCE_ONLY")`` -- and every
                     # validator returns ``REDUCE_ONLY_BYPASS``; this gate then
                     # rejected them anyway, because it only counted
-                    # CANCEL/FORCE_FLAT/halt-exempt. Nothing is halt-exempt in
-                    # any shipped config, so a strategy holding a position
+                    # CANCEL/FORCE_FLAT, so a strategy holding a position
                     # during HALT could not unwind it. That is the deadlock the
                     # comment on ``set_position_provider`` says the wiring was
                     # added to prevent; the layer above StormGuard reimposed it.
-                    _is_safety_order = (
-                        cmd.intent.intent_type
-                        in (
-                            IntentType.CANCEL,
-                            IntentType.FORCE_FLAT,
-                        )
-                        or self._is_halt_exempt(intent.strategy_id)
-                        or self._cmd_reduces_position(cmd)
-                    )
+                    _is_safety_order = cmd.intent.intent_type in (
+                        IntentType.CANCEL,
+                        IntentType.FORCE_FLAT,
+                    ) or self._cmd_reduces_position(cmd)
                     if self.storm_guard.state == StormGuardState.HALT and not _is_safety_order:
                         logger.warning(
                             "risk_engine_blocked_by_halt",
@@ -710,6 +706,9 @@ class RiskEngine:
                         except Exception:
                             pass
                         self._emit_reject_metric(intent.strategy_id, "HALT_BLOCKED_POST_APPROVE")
+                        self._emit_trace(
+                            "risk_reject", intent, {"stage": "post_approve", "reason": "HALT_BLOCKED_POST_APPROVE"}
+                        )
                         if self._rejection_sink is not None and self._may_send_feedback(
                             intent, first_sight, "HALT_BLOCKED_POST_APPROVE"
                         ):
@@ -884,6 +883,7 @@ class RiskEngine:
         With pending admission enforced, the command's reservation is released
         first: every caller passes a command that will never be sent.
         """
+        self._emit_trace("risk_reject", cmd.intent, {"stage": "order_dlq", "reason": reason})
         admission = getattr(self, "_admission", None)
         if admission is not None:
             admission.release(cmd)
@@ -1066,6 +1066,8 @@ class RiskEngine:
             self.metrics.risk_dlq_drained_total.inc(drained)
 
     def evaluate(self, intent: Any) -> RiskDecision:  # noqa: C901
+        if self._tracing():
+            self._emit_trace("risk_check", intent, {"intent_type": getattr(intent, "intent_type", None)})
         config_generation = self._config_generation
         price = getattr(intent, "price", None)
         if price is not None and (isinstance(price, bool) or not isinstance(price, int)):
@@ -1306,6 +1308,7 @@ class RiskEngine:
             reason=reason,
         )
         self._emit_reject_metric(intent.strategy_id, reason)
+        self._emit_trace("risk_reject", intent, {"stage": "admission", "reason": reason})
         if self._rejection_sink is not None and self._may_send_feedback(intent, first_sight, reason):
             try:
                 self._rejection_sink.put_nowait(
@@ -1321,20 +1324,6 @@ class RiskEngine:
             except asyncio.QueueFull:
                 self.metrics.rejection_sink_overflow_total.inc()
         return False
-
-    def _is_halt_exempt(self, strategy_id: str) -> bool:
-        """Check if a strategy is halt-exempt via StormGuard's public API.
-
-        ``StormGuard.is_halt_exempt`` is the canonical entry point; the prior
-        ``getattr(sg, "_halt_exempt_strategies", ...)`` fallback was a
-        compatibility relic from before the public method existed and reached
-        through the slot wall, defeating future refactors of the storage
-        format. Removed 2026-04-27 alongside RC-3.
-        """
-        sg = self.storm_guard
-        if sg is None:
-            return False
-        return bool(sg.is_halt_exempt(strategy_id))
 
     def _emit_reject_metric(self, strategy_id: str, reason: str) -> None:
         metrics = self.metrics
@@ -1366,7 +1355,9 @@ class RiskEngine:
         return decision
 
     def _audit_risk_decision(self, intent: Any, decision: RiskDecision) -> None:
-        """Non-blocking audit log of risk evaluation result."""
+        """Trace and audit the one result every evaluation ends with, without blocking."""
+        if self._tracing():
+            self._emit_trace("risk_decision", intent, {"approved": decision.approved, "reason": decision.reason_code})
         try:
             from hft_platform.recorder.audit import get_audit_writer
 
@@ -1384,6 +1375,11 @@ class RiskEngine:
             )
         except Exception as exc:
             logger.debug("audit_risk_decision_failed", error=str(exc))
+
+    def _tracing(self) -> bool:
+        """Whether a trace record would be kept, so that a payload is only built when it is."""
+        sampler = getattr(self, "_trace_sampler", None)
+        return sampler is not None and getattr(sampler, "enabled", True) is True
 
     def _emit_trace(self, stage: str, intent: Any, payload: dict[str, Any]) -> None:
         sampler = getattr(self, "_trace_sampler", None)
@@ -1413,6 +1409,13 @@ class RiskEngine:
             if isinstance(v, DailyLossLimitValidator):
                 v.record_pnl(strategy_id, pnl_delta)
                 return
+
+    def daily_loss_boundary_ns(self) -> int:
+        """Start of the trading day the daily loss counts; 0 without that validator."""
+        for v in self.validators:
+            if isinstance(v, DailyLossLimitValidator):
+                return max(int(v.export_state()["boundary_ns"]), v._current_boundary_ns())
+        return 0
 
     def update_unrealized_pnl(self, unrealized_scaled: int, *, complete: bool = False) -> None:
         """Forward unrealized PnL to the DailyLossLimitValidator.

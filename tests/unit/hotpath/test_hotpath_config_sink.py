@@ -1,10 +1,8 @@
-"""Kernel parity for two Python states the kernel must see at the moment they change.
+"""Kernel parity for a Python state the kernel must see at the moment it changes.
 
-Subject: hotpath.risk.risk_decide_new over the ctl words RiskPublisher keeps in step with
-  * RiskEngine's config-reload state (K_CONFIG_STATE, set by RiskEngine.set_config_state_sink when a reload
-    begins, cleared only by a publish cycle that republished every limit from the reloaded config), and
-  * StormGuard's halt-exemption set (K_HALT_EXEMPT, cleared by StormGuard.set_halt_exempt_sink before
-    revoke_halt_exemption returns; K_EXEMPT_SYNC_FAULT when that sink fails).
+Subject: hotpath.risk.risk_decide_new over the ctl word RiskPublisher keeps in step with RiskEngine's
+config-reload state (K_CONFIG_STATE, set by RiskEngine.set_config_state_sink when a reload begins, cleared
+only by a publish cycle that republished every limit from the reloaded config).
 Reference: RiskEngine.evaluate (RISK_CONFIG_RELOAD_FAILED / RISK_CONFIG_CHANGED) and StormGuard.validate
 on the same state, from the rig test_hotpath_slowcode_parity builds.
 """
@@ -12,13 +10,10 @@ on the same state, from the rig test_hotpath_slowcode_parity builds.
 from __future__ import annotations
 
 import copy
-import threading
 from collections import Counter
-from types import SimpleNamespace
 
 import pytest
 
-from hft_platform.hotpath import control as control_mod
 from hft_platform.hotpath import risk as hr
 from hft_platform.hotpath.control import RiskPublisher, UnsupportedRiskConfigError
 from hft_platform.risk.storm_guard import StormGuard
@@ -29,7 +24,6 @@ pytestmark = pytest.mark.timeout(func_only=True)
 
 Case = base.Case
 SID = base.SID
-OTHER = "OTHER_EXEMPT_STRATEGY"
 RELOAD_FAILED = "RISK_CONFIG_RELOAD_FAILED"
 CHANGED = "RISK_CONFIG_CHANGED"
 
@@ -83,7 +77,7 @@ def _consistent_rig_after_each_test(rig):
     yield
     _reload_ok(rig)
     assert p5.decide(rig, Case()).code == hr.R_OK
-    assert _word(rig, hr.K_CONFIG_STATE) == 0 and _word(rig, hr.K_EXEMPT_SYNC_FAULT) == 0
+    assert _word(rig, hr.K_CONFIG_STATE) == 0 and _word(rig, hr.K_CONFLICT_SYNC_FAULT) == 0
 
 
 @pytest.fixture
@@ -92,11 +86,10 @@ def engine(monkeypatch):
     return base.make_engine(base.config_for("prod", base.ROOT), StormGuard(), base._Store())
 
 
-def test_new_reason_codes_follow_the_last_two_taken_and_carry_the_engine_text():
-    assert (hr.R_CONFIG_RELOAD, hr.R_EXEMPT_SYNC) == (41, 42)
+def test_the_reload_reason_code_carries_the_engine_text():
+    assert hr.R_CONFIG_RELOAD == 41
     assert hr.REASON_TEXT[hr.R_CONFIG_RELOAD] == RELOAD_FAILED
-    assert hr.REASON_TEXT[hr.R_EXEMPT_SYNC] == "HOTPATH_HALT_EXEMPT_SYNC_FAILED"
-    assert {hr.K_CONFIG_STATE, hr.K_EXEMPT_SYNC_FAULT} == {25, 26}
+    assert {hr.K_CONFIG_STATE, hr.K_CONFLICT_SYNC_FAULT} == {25, 26}
 
 
 def test_kernel_rejects_new_the_moment_a_reload_fails_before_any_publish(rig, monkeypatch):
@@ -280,144 +273,3 @@ def test_publisher_refuses_an_engine_without_a_config_state_sink(engine):
     engine.set_config_state_sink = None
     with pytest.raises(UnsupportedRiskConfigError, match="config state sink"):
         RiskPublisher(base.make_hot_path(), engine, SID)
-
-
-def test_publisher_refuses_a_stormguard_without_a_halt_exempt_sink(engine):
-    engine.storm_guard = SimpleNamespace(broker_silence_ns=lambda: 0, set_state_sink=lambda sink: None)
-    with pytest.raises(UnsupportedRiskConfigError, match="halt-exempt sink"):
-        RiskPublisher(base.make_hot_path(), engine, SID)
-
-
-def test_revoke_halt_exemption_runs_the_sink_after_the_set_changed_and_before_returning():
-    guard = StormGuard(halt_exempt_strategies=frozenset({SID, OTHER}))
-    seen: list[tuple[str, bool]] = []
-    guard.set_halt_exempt_sink(lambda strategy_id: seen.append((strategy_id, guard.is_halt_exempt(strategy_id))))
-    assert guard.revoke_halt_exemption(SID) is True
-    assert seen == [(SID, False)]
-    assert guard.is_halt_exempt(OTHER) is True
-
-
-def test_revoke_halt_exemption_of_a_strategy_that_is_not_exempt_does_not_call_the_sink():
-    guard = StormGuard(halt_exempt_strategies=frozenset({SID}))
-    seen: list[str] = []
-    guard.set_halt_exempt_sink(seen.append, seen.append)
-    assert guard.revoke_halt_exemption(OTHER) is False
-    assert seen == []
-
-
-def test_revoke_halt_exemption_completes_and_reports_when_the_sink_raises():
-    guard = StormGuard(halt_exempt_strategies=frozenset({SID}))
-    failed: list[str] = []
-
-    def broken(strategy_id: str) -> None:
-        raise OSError("sink failed")
-
-    guard.set_halt_exempt_sink(broken, failed.append)
-    assert guard.revoke_halt_exemption(SID) is True
-    assert guard.is_halt_exempt(SID) is False
-    assert failed == [SID]
-
-
-def test_revoke_halt_exemption_completes_when_the_failure_sink_raises_too():
-    guard = StormGuard(halt_exempt_strategies=frozenset({SID}))
-
-    def broken(strategy_id: str) -> None:
-        raise OSError("sink failed")
-
-    guard.set_halt_exempt_sink(broken, broken)
-    assert guard.revoke_halt_exemption(SID) is True
-    assert guard.is_halt_exempt(SID) is False
-
-
-def test_revoked_exemption_rejects_the_very_next_decision_without_a_publish(rig):
-    case = Case(sg_state=3, exempt=True)
-    out = p5.decide(rig, case)
-    assert out.code == hr.R_OK and out.decision.approved
-    assert _word(rig, hr.K_HALT_EXEMPT) == 1
-    assert rig.sg.revoke_halt_exemption(SID) is True
-    assert _word(rig, hr.K_HALT_EXEMPT) == 0
-    assert _kernel(rig, case) == hr.R_STORM_HALT
-    decision = _evaluate(rig, case)
-    assert not decision.approved and decision.reason_code == hr.REASON_TEXT[hr.R_STORM_HALT]
-    rig.publish(case)
-    assert _kernel(rig, case) == hr.R_STORM_HALT
-
-
-def test_revoking_another_strategys_exemption_leaves_this_strategys_exemption_in_the_kernel(rig):
-    case = Case(sg_state=3, exempt=True)
-    assert p5.decide(rig, case).code == hr.R_OK
-    rig.sg.grant_halt_exemption(OTHER)
-    assert rig.sg.revoke_halt_exemption(OTHER) is True
-    assert _word(rig, hr.K_HALT_EXEMPT) == 1
-    assert _word(rig, hr.K_EXEMPT_SYNC_FAULT) == 0
-    assert _kernel(rig, case) == hr.R_OK
-
-
-class _ReadHook(frozenset):
-    """A frozenset that runs hook once, on the first membership test, before answering."""
-
-    def __new__(cls, items, hook):
-        obj = super().__new__(cls, items)
-        obj.hook = hook
-        return obj
-
-    def __contains__(self, item):
-        hook, self.hook = self.hook, None
-        if hook is not None:
-            hook()
-        return super().__contains__(item)
-
-
-def test_publish_cycle_that_read_the_exemption_before_a_revoke_cannot_write_it_back(rig):
-    """The hook revokes on another thread while the cycle is reading the set, then waits at most 50 ms for it.
-
-    With the mirror under StormGuard's lock the revoke blocks until the cycle finished (the wait times out,
-    the 50 ms is that unavoidable bounded wait) and its sink clears the word last; without the lock the revoke
-    finishes inside the wait and the cycle writes the stale 1 over it.
-    """
-    case = Case(sg_state=3, exempt=True)
-    assert p5.decide(rig, case).code == hr.R_OK
-    revoked = threading.Event()
-    results: list[bool] = []
-
-    def revoke() -> None:
-        results.append(rig.sg.revoke_halt_exemption(SID))
-        revoked.set()
-
-    worker = threading.Thread(target=revoke)
-
-    def hook() -> None:
-        worker.start()
-        revoked.wait(0.05)
-
-    rig.sg._halt_exempt_strategies = _ReadHook(frozenset({SID}), hook)
-    rig.pub.publish_state(rig.clock.wall, rig.clock.mono)
-    worker.join(5)
-    assert results == [True]
-    assert _word(rig, hr.K_HALT_EXEMPT) == 0
-    assert _kernel(rig, case) == hr.R_STORM_HALT
-
-
-def test_failing_exemption_sink_rejects_new_until_the_next_publish_rewrites_the_exemption(rig, monkeypatch):
-    case = Case(sg_state=3, exempt=True)
-    assert p5.decide(rig, case).code == hr.R_OK
-    real = control_mod._store_word
-
-    def failing(ctl, k, value):
-        if k == hr.K_HALT_EXEMPT:
-            raise OSError("store failed")
-        real(ctl, k, value)
-
-    with monkeypatch.context() as m:
-        m.setattr(control_mod, "_store_word", failing)
-        assert rig.sg.revoke_halt_exemption(SID) is True
-    assert rig.sg.is_halt_exempt(SID) is False
-    assert _word(rig, hr.K_HALT_EXEMPT) == 1
-    assert _word(rig, hr.K_EXEMPT_SYNC_FAULT) == 1
-    assert _kernel(rig, case) == hr.R_EXEMPT_SYNC
-    control_mod.store_sg_state(rig.hp.ctl, 0)
-    assert _kernel(rig, case) == hr.R_EXEMPT_SYNC
-    rig.publish(case)
-    assert _word(rig, hr.K_HALT_EXEMPT) == 0
-    assert _word(rig, hr.K_EXEMPT_SYNC_FAULT) == 0
-    assert _kernel(rig, case) == hr.R_STORM_HALT

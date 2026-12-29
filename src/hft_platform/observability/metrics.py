@@ -1,9 +1,12 @@
 import os
 import threading
 
-from prometheus_client import REGISTRY, Counter, Gauge, Histogram
+from prometheus_client import REGISTRY
 
+from hft_platform.observability.buffered_metrics import metric_types
 from hft_platform.observability.code_identity import running_code_sha
+
+Counter, Gauge, Histogram = metric_types()
 
 _METRICS_PREFIX = os.getenv("HFT_METRICS_PREFIX", "")
 
@@ -228,7 +231,6 @@ class MetricsRegistry:
                 _pn("stormguard_latency_input_armed"),
                 _pn("stormguard_latency_input_max_us"),
                 _pn("drift_burst_detected_total"),
-                _pn("stormguard_halt_exempt_bypass_total"),
                 _pn("halt_drain_safety_intent_lost_total"),
                 _pn("loss_exit_orders_total"),
                 _pn("loss_exit_unpriced_total"),
@@ -777,10 +779,6 @@ class MetricsRegistry:
             _pn("stormguard_transitions_total"),
             "StormGuard state transitions",
             ["direction"],  # "escalation" or "de_escalation"
-        )
-        self.stormguard_halt_exempt_bypass_total = Counter(
-            _pn("stormguard_halt_exempt_bypass_total"),
-            "StormGuard halt-exempt bypass events (strategy allowed through HALT)",
         )
         self.halt_drain_safety_intent_lost_total = Counter(
             _pn("halt_drain_safety_intent_lost_total"),

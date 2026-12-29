@@ -25,6 +25,8 @@ import pytest
 
 from hft_platform.risk import pending_exposure as pending
 
+pytestmark = pytest.mark.timeout(120)
+
 CAPACITY = 10_000
 LIMIT = 50_000
 BUY = ("a", "s", "X", "BUY")

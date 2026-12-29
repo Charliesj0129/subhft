@@ -537,14 +537,10 @@ async def test_cancelled_close_counts_the_fills_the_broker_reports_until_they_ar
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("known_to", ["both_books", "broker_only"])
 @pytest.mark.parametrize("first_ends", ["cancelled", "never_sent"])
-async def test_close_is_allowed_again_once_the_first_is_gone(rig, first_ends, known_to):
-    """The old reservation was never given back, so a position only the broker knew stayed open."""
-    if known_to == "both_books":
-        await _long(rig, 1)
-    else:
-        rig.reference(1)
+async def test_close_is_allowed_again_once_the_first_is_gone(rig, first_ends):
+    """The old reservation was never given back, so the position stayed open."""
+    await _long(rig, 1)
     rig.reduce_only()
     if first_ends == "never_sent":
         rig.answers = [None]

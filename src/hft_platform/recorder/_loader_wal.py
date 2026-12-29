@@ -16,6 +16,8 @@ import tempfile
 from typing import Any
 
 from hft_platform.recorder._loader_common import (
+    SEGMENT_SUFFIX,
+    WAL_SUFFIXES,
     _loads,
     logger,
     timebase,
@@ -58,7 +60,7 @@ def prune_manifest(svc: Any) -> int:
     Returns the number of entries removed.
     """
     try:
-        live = {f for f in os.listdir(svc.wal_dir) if f.endswith(".jsonl")}
+        live = {f for f in os.listdir(svc.wal_dir) if f.endswith(WAL_SUFFIXES)}
     except OSError:
         return 0  # cannot enumerate WAL dir -> never prune blind
     archive_dir = getattr(svc, "archive_dir", None)
@@ -66,7 +68,7 @@ def prune_manifest(svc: Any) -> int:
         try:
             # Archiving preserves the basename (shutil.move into archive_dir),
             # so archived entries must survive pruning until retention deletes them.
-            live |= {f for f in os.listdir(archive_dir) if f.endswith(".jsonl")}
+            live |= {f for f in os.listdir(archive_dir) if f.endswith(WAL_SUFFIXES)}
         except OSError:
             return 0
     with svc._manifest_lock:
@@ -98,7 +100,7 @@ def load_manifest(svc: Any) -> None:
 
     # EC-5: Detect stuck files still in WAL dir but marked as processed
     try:
-        pending = {f for f in os.listdir(svc.wal_dir) if f.endswith(".jsonl")}
+        pending = {f for f in os.listdir(svc.wal_dir) if f.endswith(WAL_SUFFIXES)}
         stuck = svc._manifest & pending
         if stuck:
             logger.warning(
@@ -204,7 +206,7 @@ def extract_file_ts(fname: str) -> int:
                 return int(parts[1])
         parts = base.rsplit("_", 2)
 
-        if len(parts) == 3 and parts[-1].isdigit() and parts[-2].isdigit() and int(parts[-2]) >= 10**17:
+        if len(parts) == 3 and parts[-1].isdecimal() and parts[-2].isdecimal() and int(parts[-2]) >= 10**17:
             return int(parts[-2])
         ts_str = parts[-1]
         return int(ts_str)
@@ -218,12 +220,12 @@ def get_new_files(svc: Any) -> list[str]:
     Returns full file paths sorted by embedded nanosecond timestamp.
     """
     if not svc._manifest_enabled:
-        files = glob.glob(os.path.join(svc.wal_dir, "*.jsonl"))
+        files = [path for suffix in WAL_SUFFIXES for path in glob.glob(os.path.join(svc.wal_dir, f"*{suffix}"))]
         files.sort(key=lambda p: extract_file_ts(os.path.basename(p)))
         return files
 
     try:
-        current = {f for f in os.listdir(svc.wal_dir) if f.endswith(".jsonl")}
+        current = {f for f in os.listdir(svc.wal_dir) if f.endswith(WAL_SUFFIXES)}
     except OSError:
         return []
 
@@ -257,7 +259,7 @@ def parse_table_from_filename(fname: str) -> str:
     stem = os.path.splitext(fname)[0]
     parts = stem.split("_")
     for index, part in enumerate(parts[:-1]):
-        if part.isdigit() and int(part) >= 10**17:
+        if part.isdecimal() and int(part) >= 10**17:
             stem = "_".join(parts[: index + 1])
             break
     for audit_table in _AUDIT_TABLES:
@@ -398,13 +400,25 @@ def process_single_file(svc: Any, fpath: str, force: bool = False) -> bool:
         logger.debug("WAL file already claimed, skipping", file=fname)
         return False
 
+    loaded = False
     try:
-        return _process_single_file_inner(svc, fpath, fname, force)
+        loaded = _process_single_file_inner(svc, fpath, fname, force)
+        return loaded
     except ConnectionError:
         logger.error("WAL file processing failed due to ClickHouse connection error", file=fname)
         return False
     finally:
+        _note_retained(svc, fpath, fname, loaded)
         svc._claim_registry.release_claim(fname)
+
+
+def _note_retained(svc: Any, fpath: str, fname: str, loaded: bool) -> None:
+    """Remember a file that was tried and kept, so its retry is not taken for a late arrival."""
+    with svc._loader_stats_lock:
+        if not loaded and os.path.exists(fpath):
+            svc._retained_files.add(fname)
+        else:
+            svc._retained_files.discard(fname)
 
 
 def _process_single_file_inner(svc: Any, fpath: str, fname: str, force: bool) -> bool:
@@ -435,7 +449,8 @@ def _process_single_file_inner(svc: Any, fpath: str, fname: str, force: bool) ->
         file_ts = extract_file_ts(fname)
         with svc._loader_stats_lock:
             last_ts_snapshot = svc._last_processed_ts
-        if file_ts and file_ts < last_ts_snapshot:
+            retained = fname in svc._retained_files
+        if file_ts and file_ts < last_ts_snapshot and not retained:
             logger.warning(
                 "WAL file timestamp out of order, quarantining (strict mode)",
                 file=fname,
@@ -450,7 +465,59 @@ def _process_single_file_inner(svc: Any, fpath: str, fname: str, force: bool) ->
             return False
 
     logger.info("Loading file", file=fname)
+    replay = _replay_segment_file if fname.endswith(SEGMENT_SUFFIX) else _replay_json_file
+    if not replay(svc, fpath, fname):
+        return False
 
+    # Move to archive
+    try:
+        _archive_without_overwrite(fpath, archive_path)
+        logger.info("Archived file", file=fname)
+        mark_processed(svc, fpath)
+
+        file_ts = extract_file_ts(fname)
+        with svc._loader_stats_lock:
+            if file_ts > svc._last_processed_ts:
+                svc._last_processed_ts = file_ts
+            svc._processed_files_total += 1
+        return True
+    except FileNotFoundError:
+        return False
+    except FileExistsError:
+        logger.error("WAL archive destination exists; retaining source", file=fname)
+        return False
+
+
+def _replay_segment_file(svc: Any, fpath: str, fname: str) -> bool:
+    """Insert one binary market data segment; False keeps or quarantines the file."""
+    from hft_platform.recorder._loader_ch import insert_block_with_dedup
+    from hft_platform.recorder.wal_native import market_data_block
+    from hft_platform.recorder.wal_segment import SegmentCorrupt, verify_segment
+
+    try:
+        with open(fpath, "rb") as f:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                logger.debug("File locked by writer, skipping", file=fname)
+                return False
+            blob = f.read()
+    except FileNotFoundError:
+        return False
+    try:
+        segment = verify_segment(blob)
+        cols, block = market_data_block(segment)
+    except SegmentCorrupt as exc:
+        svc._quarantine_corrupt_file(fpath, fname, str(exc))
+        return False
+    if not insert_block_with_dedup(svc, "market_data", cols, block, segment.content_hash, fname):
+        logger.error("WAL insert failed; retaining file for retry", file=fname, table="market_data")
+        return False
+    return True
+
+
+def _replay_json_file(svc: Any, fpath: str, fname: str) -> bool:
+    """Insert every section of one JSON lines file; False keeps or quarantines the file."""
     # Read all lines from file
     all_lines: list = []
     raw_lines: list[str] = []
@@ -538,24 +605,7 @@ def _process_single_file_inner(svc: Any, fpath: str, fname: str, force: bool) ->
         if not success:
             logger.error("WAL insert failed; retaining file for retry", file=fname, table=target_table)
             return False
-
-    # Move to archive
-    try:
-        _archive_without_overwrite(fpath, archive_path)
-        logger.info("Archived file", file=fname)
-        mark_processed(svc, fpath)
-
-        file_ts = extract_file_ts(fname)
-        with svc._loader_stats_lock:
-            if file_ts > svc._last_processed_ts:
-                svc._last_processed_ts = file_ts
-            svc._processed_files_total += 1
-        return True
-    except FileNotFoundError:
-        return False
-    except FileExistsError:
-        logger.error("WAL archive destination exists; retaining source", file=fname)
-        return False
+    return True
 
 
 def _archive_contents_match(source: str, destination: str) -> bool:

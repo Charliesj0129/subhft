@@ -203,14 +203,16 @@ async def test_unknown_requery_handles_retirement_and_deferred_settlement(adapte
     assert adapter._unknown_escalated == {3}
 
 
-def test_terminal_eviction_preserves_reused_live_trace(adapter):
+def test_terminal_eviction_preserves_reused_live_trace(adapter, monkeypatch):
+    """The clock reads 5 s after boot: an expired entry is one older than the TTL, not one stamped -1."""
+    monkeypatch.setattr("hft_platform.order.adapter.time.monotonic", lambda: 5.0)
     adapter._recently_terminal_max = 1
     for key in ("first", "second"):
         adapter.live_orders[key] = object()
         adapter._cmd_trace_id_map[key] = "active"
         adapter._record_recent_terminal(key, "done")
     assert "first" not in adapter._recently_terminal_orders
-    adapter._recently_terminal_orders["second"] = (-1, "done")
+    adapter._recently_terminal_orders["second"] = (5.0 - adapter._recently_terminal_ttl_s - 1, "done")
     assert not adapter._is_recently_terminal("second")
     assert adapter._cmd_trace_id_map == {"first": "active", "second": "active"}
 

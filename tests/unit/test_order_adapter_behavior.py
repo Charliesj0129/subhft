@@ -165,8 +165,9 @@ async def test_api_worker_coalesces_new(mock_load):
     await adapter._enqueue_api(_cmd(intent1))
     await adapter._enqueue_api(_cmd(intent2))
 
-    await asyncio.sleep(adapter._api_coalesce_window_s + 0.01)
-    await asyncio.sleep(0.01)
+    async with asyncio.timeout(30):
+        while client.place_order.call_count < 2:
+            await asyncio.sleep(0.001)
 
     adapter.running = False
     worker.cancel()

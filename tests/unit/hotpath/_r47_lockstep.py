@@ -39,6 +39,7 @@ from hft_platform.hotpath import r47 as K
 from hft_platform.hotpath import risk as R
 from hft_platform.hotpath.engine import HotPathEngine
 from hft_platform.hotpath.ingest import QuotePacker
+from hft_platform.hotpath.kernel import emit_intents
 from hft_platform.hotpath.ring import HEAD
 from hft_platform.strategy.runner import StrategyRunner
 
@@ -50,6 +51,7 @@ MS = 1_000_000
 
 T0_NS = int(dt.datetime(2026, 11, 25, 1, 0, tzinfo=dt.timezone.utc).timestamp()) * 1_000_000_000
 MONO0_NS = 1_000_000_000_000
+T0_PRICE = 23000 * PRICE_SCALE
 
 SIDE_OF = {0: Side.BUY, 1: Side.SELL}
 
@@ -194,6 +196,32 @@ def warm_kernels() -> None:
     eng.drain()
     eng.cmds.cursors[HEAD] = 1
     eng.take_commands()
+    R.risk_decide_new(eng.ctl, eng.rk, 0, 0, T0_PRICE, 1, T0_NS, MONO0_NS, 0, 0)
+    R.p5_post_approve_code(eng.ctl, eng.rk, 0, 0, 1, R.SG_NORMAL)
+    emit_new(eng, 0, 0, T0_PRICE, 1, T0_NS, MONO0_NS)
+
+
+def emit_new(eng: HotPathEngine, symbol_id: int, side: int, price: int, qty: int, wall: int, mono: int) -> None:
+    """Let the compiled kernel decide and write one NEW, called from Python with the types warm_kernels compiled."""
+    ib = eng.state["ib"]
+    ib[0, K.IB_KIND], ib[0, K.IB_SIDE], ib[0, K.IB_PRICE], ib[0, K.IB_QTY] = K.IBK_NEW, side, price, qty
+    emit_intents(
+        1,
+        ib,
+        eng.books,
+        eng.state["st"],
+        eng.state["g"],
+        eng.cf,
+        eng.ctl,
+        eng.rk,
+        eng.cmds.slots,
+        eng.cmds.cursors,
+        eng.cmds.mask,
+        symbol_id,
+        wall,
+        mono,
+        0,
+    )
 
 
 def open_risk(eng: HotPathEngine) -> None:

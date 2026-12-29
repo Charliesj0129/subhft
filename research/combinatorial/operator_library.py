@@ -29,7 +29,30 @@ except Exception:  # pragma: no cover - optional dependency
 
 if njit is not None:
 
-    @njit(cache=True)
+    @njit(cache=True, nogil=True)
+    def _ts_total_numba_kernel(csum: np.ndarray, w: int, mean: bool, target: np.ndarray) -> None:
+        """Rolling totals from numpy's running sum; numba's own starts from 0.0 and so loses a leading -0.0."""
+        head = min(w, csum.size)
+        for i in range(head):
+            target[i] = csum[i] / (i + 1) if mean else csum[i] - 0.0
+        if mean:
+            for i in range(head, csum.size):
+                target[i] = (csum[i] - csum[i - w]) / w
+        else:
+            for i in range(head, csum.size):
+                target[i] = csum[i] - csum[i - w]
+
+    @njit(cache=True, nogil=True)
+    def _ts_rank_numba_kernel(arr: np.ndarray, w: int, target: np.ndarray) -> None:
+        for i in range(arr.size):
+            start = max(0, i - w + 1)
+            last = arr[i]
+            at_or_below = 0
+            for j in range(start, i + 1):
+                at_or_below += arr[j] <= last
+            target[i] = at_or_below / (i - start + 1)
+
+    @njit(cache=True, nogil=True)
     def _ts_std_numba_kernel(arr: np.ndarray, w: int, target: np.ndarray) -> None:
         n = arr.size
         if n == 0:
@@ -47,7 +70,7 @@ if njit is not None:
             var = (total2 / count) - (mean * mean)
             target[i] = np.sqrt(var) if var > 0.0 else 0.0
 
-    @njit(cache=True)
+    @njit(cache=True, nogil=True)
     def _ts_corr_numba_kernel(lhs: np.ndarray, rhs: np.ndarray, w: int, target: np.ndarray) -> None:
         n = lhs.size
         if n == 0:
@@ -82,7 +105,7 @@ if njit is not None:
                 continue
             target[i] = cov_num / denom
 
-    @njit(cache=True)
+    @njit(cache=True, nogil=True)
     def _zscore_roll_numba_kernel(arr: np.ndarray, w: int, target: np.ndarray) -> None:
         n = arr.size
         if n == 0:
@@ -104,6 +127,8 @@ if njit is not None:
                 sigma = np.sqrt(var)
                 target[i] = 0.0 if sigma <= 1e-12 else (arr[i] - mean) / sigma
 else:  # pragma: no cover - no numba available
+    _ts_total_numba_kernel = None
+    _ts_rank_numba_kernel = None
     _ts_std_numba_kernel = None
     _ts_corr_numba_kernel = None
     _zscore_roll_numba_kernel = None
@@ -115,6 +140,9 @@ def ts_mean(x: np.ndarray, window: int, *, out: np.ndarray | None = None) -> np.
     w = max(1, int(window))
     target = _target(out, arr.shape)
     csum = np.cumsum(arr, dtype=np.float64)
+    if _NUMBA_ENABLED and _ts_total_numba_kernel is not None:
+        _ts_total_numba_kernel(csum, w, True, target)
+        return target
     for i in range(arr.size):
         start = max(0, i - w + 1)
         total = csum[i] - (csum[start - 1] if start > 0 else 0.0)
@@ -152,6 +180,9 @@ def ts_sum(x: np.ndarray, window: int, *, out: np.ndarray | None = None) -> np.n
     w = max(1, int(window))
     target = _target(out, arr.shape)
     csum = np.cumsum(arr, dtype=np.float64)
+    if _NUMBA_ENABLED and _ts_total_numba_kernel is not None:
+        _ts_total_numba_kernel(csum, w, False, target)
+        return target
     for i in range(arr.size):
         start = max(0, i - w + 1)
         target[i] = csum[i] - (csum[start - 1] if start > 0 else 0.0)
@@ -174,6 +205,9 @@ def ts_rank(x: np.ndarray, window: int, *, out: np.ndarray | None = None) -> np.
     arr = _as_1d(x)
     w = max(1, int(window))
     target = _target(out, arr.shape)
+    if _NUMBA_ENABLED and _ts_rank_numba_kernel is not None:
+        _ts_rank_numba_kernel(arr, w, target)
+        return target
     for i in range(arr.size):
         start = max(0, i - w + 1)
         view = arr[start : i + 1]

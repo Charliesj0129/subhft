@@ -457,6 +457,10 @@ jobs:
     services:
       clickhouse:
         image: clickhouse/clickhouse-server:25.12.11.4
+        # Without a user setup choice the image disables network access for 'default', so every client from the
+        # runner fails to authenticate: the writer smoke skipped and the recorder CK drill timed the WAL fallback.
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: "1"
         ports:
           - 8123:8123
           - 9000:9000
@@ -511,6 +515,10 @@ jobs:
     services:
       clickhouse:
         image: clickhouse/clickhouse-server:25.12.11.4
+        # Without a user setup choice the image disables network access for 'default', so every client from the
+        # runner fails to authenticate: the writer smoke skipped and the recorder CK drill timed the WAL fallback.
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: "1"
         ports:
           - 8123:8123
           - 9000:9000

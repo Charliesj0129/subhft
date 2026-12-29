@@ -392,7 +392,7 @@ def _promql_metric_names(expr: str) -> set[str]:
         name = m.group(0)
         tail = text[m.end() :].lstrip()
         before = text[: m.start()]
-        if tail.startswith("(") or name in PROMQL_WORDS or re.search(r"[\d.]$", before) or name[0].isdigit():
+        if tail.startswith("(") or name in PROMQL_WORDS or re.search(r"[\d.]$", before) or name[0].isdecimal():
             continue
         names.add(name)
     return names

@@ -10,6 +10,8 @@ import pytest
 
 from hft_platform.hotpath import ring
 from hft_platform.hotpath.engine import _cmd_head, _cmd_release, _fb_push
+from hft_platform.hotpath.kernel import emit_intents
+from hft_platform.hotpath.risk import p5_post_approve_code, risk_decide_new
 from tests.unit.hotpath import _numba_warm as warm
 
 pytestmark = pytest.mark.timeout(func_only=True)
@@ -59,6 +61,15 @@ def test_a_waiter_gives_up_when_the_lock_holder_never_finishes(tmp_path: Path) -
                 pass
 
 
-def test_warm_kernels_loads_the_host_side_helpers(compiled_kernels: None) -> None:
-    for helper in (_fb_push, _cmd_head, _cmd_release, ring.ring_claim, ring.ring_commit):
+def test_warm_kernels_loads_every_entry_point_a_test_calls_from_python(compiled_kernels: None) -> None:
+    for helper in (
+        risk_decide_new,
+        p5_post_approve_code,
+        emit_intents,
+        _fb_push,
+        _cmd_head,
+        _cmd_release,
+        ring.ring_claim,
+        ring.ring_commit,
+    ):
         assert helper.signatures, helper.py_func.__name__

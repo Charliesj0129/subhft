@@ -15,7 +15,10 @@ after the detection are outside it too.
 ``feed_silence`` is timed from the moment the silence threshold is crossed.
 ``event_loop_gil_held`` blocks the GIL itself, which stops every Python thread.
 It is reported and must be detected, but it has no 100 ms bound: the detector
-cannot run before the GIL is released.
+cannot run before the GIL is released. With ``--watcher`` the same injections are
+also timed as the watcher process sees them, from the onset until its evidence
+line has been written. That row, ``gil_held_seen_outside``, has the 100 ms bound.
+Stalls the watcher reports without an injection are counted as well.
 
 Run it on an idle machine. Exit status 1 means a missed fault, a counter that
 does not equal the number of injections, a detection of a fault that was not
@@ -120,6 +123,8 @@ class Bench:
         self.onset_ns = 0
         self.detected_ns = 0
         self.unexpected = 0
+        self.outside: list[int] = []
+        self.outside_missed = 0
         self.caught = threading.Event()
         self.task_release: asyncio.Event | None = None
         self.thread_release = threading.Event()
@@ -306,25 +311,45 @@ def _wait_cleared(bench: Bench, fault: str) -> None:
         time.sleep(0.001)
 
 
+def _time_outside(bench: Bench, stalls_before: int) -> None:
+    """Read when the watcher had reported the stall that just ended; it must be exactly one report."""
+    watcher = bench.detector.watcher
+    if watcher.stalls == stalls_before + 1:
+        bench.outside.append(watcher.reported_at_ns - bench.onset_ns)
+    else:
+        bench.outside_missed += 1
+
+
 def _measure(bench: Bench, injection: Injection, samples: int) -> tuple[list[int], int, int]:
     counter = bench.metrics.critical_fault_detected_total.labels(fault=injection.fault)
     counted_before = counter._value.get()
     delays: list[int] = []
     missed = 0
     bench.expected = injection.fault
+    watched = bench.detector.watcher is not None and injection.inject is _hold_gil
     injection.prepare(bench)
     for _ in range(samples):
         time.sleep(CHECK_INTERVAL_S * (1 + bench.random.random()))
         bench.onset_ns = 0
         bench.caught.clear()
+        stalls = bench.detector.watcher.stalls if watched else 0
         injection.inject(bench)
         if bench.caught.wait(WAIT_S):
             delays.append(bench.detected_ns - bench.onset_ns)
+            if watched:
+                _time_outside(bench, stalls)
         else:
             missed += 1
         injection.clear(bench)
         _wait_cleared(bench, injection.fault)
     return delays, missed, int(counter._value.get() - counted_before)
+
+
+def _order(seed: int) -> list[tuple[str, Injection]]:
+    """Start each worker at another fault, so that the workers do not all spin at the same time."""
+    faults = list(INJECTIONS.items())
+    first = seed % len(faults)
+    return faults[first:] + faults[:first]
 
 
 def _quiet_logs() -> None:
@@ -336,22 +361,31 @@ def _quiet_logs() -> None:
     )
 
 
-def run_worker(samples: int, seed: int) -> dict[str, Any]:
+def run_worker(samples: int, seed: int, watcher: bool = False) -> dict[str, Any]:
     os.environ["HFT_FAULT_DETECT_ENABLED"] = "1"
+    os.environ["HFT_FAULT_WATCHER_ENABLED"] = str(int(watcher))
     with tempfile.TemporaryDirectory(prefix="unit01-fault-") as directory:
         os.environ["HFT_FAULT_EVIDENCE_DIR"] = os.path.join(directory, "evidence")
         previous = trace_module._SAMPLER, trace_module.WRITER_ERROR_BACKOFF_S
         bench = Bench(seed, directory)
         bench.detector.start()
+        deadline = time.monotonic() + 10.0
+        while watcher and not bench.detector.watcher.ready and time.monotonic() < deadline:
+            time.sleep(0.01)
+        stalls = 0
         try:
             results = {
-                name: _measure(bench, injection, samples if injection.bounded else min(samples, GIL_SAMPLE_CAP))
-                for name, injection in INJECTIONS.items()
+                name: _measure(bench, injection, samples if injection.bounded or watcher else min(samples, GIL_SAMPLE_CAP))
+                for name, injection in _order(seed)
             }
+            stalls = bench.detector.watcher.stalls if watcher else 0
         finally:
             bench.close()
             trace_module._SAMPLER, trace_module.WRITER_ERROR_BACKOFF_S = previous
-    return {"results": results, "unexpected": bench.unexpected}
+    if watcher:
+        results["gil_held_seen_outside"] = (bench.outside, bench.outside_missed, len(bench.outside))
+    extra = stalls - len(bench.outside)
+    return {"results": results, "unexpected": bench.unexpected, "watcher_unexpected": extra}
 
 
 def _summary(name: str, parts: list[tuple[list[int], int, int]]) -> dict[str, Any]:
@@ -362,22 +396,24 @@ def _summary(name: str, parts: list[tuple[list[int], int, int]]) -> dict[str, An
         "missed": missed,
         "early": int((delays < 0).sum()),
         "counted": sum(part[2] for part in parts),
-        "bounded": INJECTIONS[name].bounded,
+        "bounded": name not in INJECTIONS or INJECTIONS[name].bounded,
     }
     if delays.size:
-        p50, p99, p9999 = np.percentile(delays, [50, 99, 99.99])
-        row |= {"p50_ms": p50, "p99_ms": p99, "p99_99_ms": p9999, "max_ms": delays.max(), "min_ms": delays.min()}
+        p50, p99, p999, p9999 = np.percentile(delays, [50, 99, 99.9, 99.99])
+        row |= {"p50_ms": p50, "p99_ms": p99, "p99_9_ms": p999, "p99_99_ms": p9999}
+        row |= {"max_ms": delays.max(), "min_ms": delays.min(), "over_target": int((delays > TARGET_MS).sum())}
     return {key: round(float(value), 3) if key.endswith("_ms") else value for key, value in row.items()}
 
 
-def run(samples: int, workers: int, seed: int) -> dict[str, Any]:
+def run(samples: int, workers: int, seed: int, watcher: bool = False) -> dict[str, Any]:
     """Run ``samples`` injections of every fault, split over ``workers`` separate processes."""
     started = time.monotonic()
     shares = [samples // workers + (n < samples % workers) for n in range(workers)]
-    context = multiprocessing.get_context("spawn")
+    context = multiprocessing.get_context("forkserver")
+    context.set_forkserver_preload([__name__ if __name__ != "__main__" else "__main__"])
     with ProcessPoolExecutor(max_workers=workers, mp_context=context, initializer=_quiet_logs) as pool:
-        parts = list(pool.map(run_worker, shares, range(seed, seed + workers)))
-    faults = {name: _summary(name, [part["results"][name] for part in parts]) for name in INJECTIONS}
+        parts = list(pool.map(run_worker, shares, range(seed, seed + workers), [watcher] * workers))
+    faults = {name: _summary(name, [part["results"][name] for part in parts]) for name in parts[0]["results"]}
     pooled = [np.asarray(p["results"][n][0]) for p in parts for n in INJECTIONS if INJECTIONS[n].bounded]
     merged = np.concatenate(pooled) / 1e6
     return {
@@ -386,6 +422,7 @@ def run(samples: int, workers: int, seed: int) -> dict[str, Any]:
         "bounded_samples": int(merged.size),
         "bounded_p99_ms": round(float(np.percentile(merged, 99)), 3) if merged.size else None,
         "unexpected_detections": sum(part["unexpected"] for part in parts),
+        "watcher_unexpected_stalls": sum(part["watcher_unexpected"] for part in parts),
         "target_ms": TARGET_MS,
         "workers": workers,
         "load_average_1m": os.getloadavg()[0],
@@ -423,8 +460,9 @@ def main() -> int:
         "--workers", type=_positive, default=1, help="independent processes; use at most half the cores"
     )
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--watcher", action="store_true", help="also run and time the watcher process")
     args = parser.parse_args()
-    report = run(args.samples, min(args.workers, args.samples), args.seed)
+    report = run(args.samples, min(args.workers, args.samples), args.seed, args.watcher)
     report["problems"] = problems(report)
     sys.stdout.write(json.dumps(report, sort_keys=True, indent=1) + "\n")
     return int(bool(report["problems"]))

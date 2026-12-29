@@ -114,6 +114,7 @@ async def test_gateway_metadata_market_order_is_not_dispatched(monkeypatch, tmp_
 @pytest.mark.parametrize("reuse_key", [False, True])
 async def test_queued_market_rejection_releases_only_its_command_reservation(monkeypatch, tmp_config, reuse_key):
     monkeypatch.setenv("HFT_GATEWAY_ENABLED", "1")
+    monkeypatch.setenv("HFT_PENDING_LEDGER", "off")
     client = MagicMock(mode="simulation")
     adapter = OrderAdapter(
         config_path=tmp_config, order_queue=asyncio.Queue(), broker_client=client, broker_codec=ShioajiOrderCodec()

@@ -92,21 +92,6 @@ def loop_thread():
     loop.close()
 
 
-def test_halt_exemption_is_false_when_the_engine_has_no_storm_guard(tmp_path):
-    engine = _engine(tmp_path)
-    engine.storm_guard = None
-
-    assert engine._is_halt_exempt("maker") is False
-
-
-def test_halt_exemption_follows_the_guard_when_one_is_wired(tmp_path):
-    engine = _engine(tmp_path)
-
-    assert engine._is_halt_exempt("maker") is False
-    engine.storm_guard.grant_halt_exemption("maker")
-    assert engine._is_halt_exempt("maker") is True
-
-
 def test_daily_loss_hold_sync_is_a_noop_without_a_storm_guard(tmp_path):
     engine = _engine(tmp_path)
     engine.storm_guard = None

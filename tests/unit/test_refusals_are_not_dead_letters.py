@@ -140,7 +140,6 @@ class TestRefusalsSkipTheDeadLetterQueue:
         adapter = _make_adapter(tmp_path)
         storm_guard = MagicMock()
         storm_guard.state = StormGuardState.HALT
-        storm_guard.is_halt_exempt.return_value = False
         storm_guard._intent_reduces_position = MagicMock(return_value=False)
         adapter._storm_guard = storm_guard
 

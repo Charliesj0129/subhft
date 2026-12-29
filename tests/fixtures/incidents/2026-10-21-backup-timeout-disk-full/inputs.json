@@ -1,0 +1,31 @@
+{
+  "description": "ClickHouse BACKUP DATABASE that outlives the HTTP client read timeout; nine older backups already exist.",
+  "retain_days": 7,
+  "backup_read_timeout_s": 300,
+  "server_backup_duration_s": 559,
+  "old_backup_ages_days": [
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17
+  ],
+  "retained_config": {
+    "from_record": [
+      "300 s HTTP read timeout",
+      "559 s backup duration on 2026-10-20",
+      "nine backups piled up",
+      "retain_days 7"
+    ],
+    "minimised": [
+      "each backup is an empty directory with one 1-byte file instead of 13-16 GiB",
+      "database size reported as 0 bytes, so the 10 GiB free-space reserve is checked against the real disk",
+      "disk-full end state not modelled"
+    ],
+    "retained_from_source": "ClickHouse BACKUP/system.backups statuses and error class taken from the fix commit message and diff"
+  }
+}

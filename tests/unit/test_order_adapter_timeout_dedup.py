@@ -92,7 +92,7 @@ def _make_intent() -> OrderIntent:
 async def test_place_order_timeout_no_retry(tmp_config):
     """When place_order times out, _call_api must NOT retry to avoid duplicates."""
     adapter = _make_adapter(tmp_config)
-    adapter._api_timeout_s = 0.05
+    adapter._api_timeout_s = 0.5
     adapter._api_guard_timeout_s = 5.0
 
     call_count = 0
@@ -100,7 +100,7 @@ async def test_place_order_timeout_no_retry(tmp_config):
     def slow_place_order(**kwargs: Any) -> dict[str, str]:
         nonlocal call_count
         call_count += 1
-        time.sleep(0.2)  # Exceeds timeout
+        time.sleep(1.0)  # Exceeds timeout
         return {"seq_no": "A1", "ord_no": "B2"}
 
     result = await adapter._call_api(
@@ -119,7 +119,7 @@ async def test_place_order_timeout_no_retry(tmp_config):
 async def test_update_order_timeout_no_retry(tmp_config):
     """update_order is also mutating and must not retry on timeout."""
     adapter = _make_adapter(tmp_config)
-    adapter._api_timeout_s = 0.05
+    adapter._api_timeout_s = 0.5
     adapter._api_guard_timeout_s = 5.0
 
     call_count = 0
@@ -127,7 +127,7 @@ async def test_update_order_timeout_no_retry(tmp_config):
     def slow_update(**kwargs: Any) -> dict[str, str]:
         nonlocal call_count
         call_count += 1
-        time.sleep(0.2)
+        time.sleep(1.0)
         return {"result": "ok"}
 
     result = await adapter._call_api(
@@ -148,7 +148,7 @@ async def test_update_order_timeout_no_retry(tmp_config):
 async def test_list_positions_timeout_retries_normally(tmp_config):
     """Read-only operations like list_positions still retry on timeout."""
     adapter = _make_adapter(tmp_config)
-    adapter._api_timeout_s = 0.05
+    adapter._api_timeout_s = 0.5
     adapter._api_guard_timeout_s = 5.0
 
     call_count = 0
@@ -157,7 +157,7 @@ async def test_list_positions_timeout_retries_normally(tmp_config):
         nonlocal call_count
         call_count += 1
         if call_count < 3:
-            time.sleep(0.2)  # Times out on first two attempts
+            time.sleep(1.0)  # Times out on first two attempts
         return [{"symbol": "2330", "qty": 10}]
 
     result = await adapter._call_api(
@@ -182,7 +182,7 @@ async def test_cancel_order_timeout_is_not_retried_and_is_flagged_as_timed_out(t
     from hft_platform.order import adapter as adapter_module
 
     adapter = _make_adapter(tmp_config)
-    adapter._api_timeout_s = 0.05
+    adapter._api_timeout_s = 0.5
     adapter._api_guard_timeout_s = 5.0
 
     call_count = 0
@@ -190,7 +190,7 @@ async def test_cancel_order_timeout_is_not_retried_and_is_flagged_as_timed_out(t
     def slow_cancel() -> dict[str, str]:
         nonlocal call_count
         call_count += 1
-        time.sleep(0.2)
+        time.sleep(1.0)
         return {"status": "cancelled"}
 
     result = await adapter._call_api(
@@ -206,7 +206,7 @@ async def test_cancel_order_timeout_is_not_retried_and_is_flagged_as_timed_out(t
 @pytest.mark.asyncio
 async def test_cancel_order_transient_non_timeout_error_still_retries(tmp_config):
     adapter = _make_adapter(tmp_config)
-    adapter._api_timeout_s = 1.0
+    adapter._api_timeout_s = 0.5
     adapter._api_guard_timeout_s = 5.0
 
     call_count = 0
@@ -235,7 +235,7 @@ async def test_cancel_order_transient_non_timeout_error_still_retries(tmp_config
 async def test_place_order_success_unaffected(tmp_config):
     """Normal successful place_order returns result immediately."""
     adapter = _make_adapter(tmp_config)
-    adapter._api_timeout_s = 1.0
+    adapter._api_timeout_s = 0.5
     adapter._api_guard_timeout_s = 5.0
 
     result = await adapter._call_api(
@@ -251,7 +251,7 @@ async def test_place_order_success_unaffected(tmp_config):
 async def test_place_order_transient_non_timeout_still_retries(tmp_config):
     """place_order with non-timeout transient errors (ConnectionError) still retries."""
     adapter = _make_adapter(tmp_config)
-    adapter._api_timeout_s = 1.0
+    adapter._api_timeout_s = 0.5
     adapter._api_guard_timeout_s = 5.0
 
     call_count = 0
@@ -287,7 +287,7 @@ async def test_cancellation_guard_prevents_late_broker_call(tmp_config):
     one, so it never reached the guard and failed on slow CI runners.
     """
     adapter = _make_adapter(tmp_config)
-    adapter._api_timeout_s = 0.05
+    adapter._api_timeout_s = 0.5
     adapter._api_guard_timeout_s = 5.0
 
     broker_actually_called = threading.Event()

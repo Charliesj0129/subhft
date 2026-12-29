@@ -17,6 +17,16 @@ shape = "count-map"
 bootstrap = true
 
 [[baseline]]
+path = "scripts/bandit_baseline.json"
+shape = "count-map"
+bootstrap = true
+
+[[baseline]]
+path = "scripts/fixed_sleep_baseline.json"
+shape = "count-map"
+bootstrap = true
+
+[[baseline]]
 path = "scripts/silent_except_baseline.json"
 shape = "count-map"
 bootstrap = true

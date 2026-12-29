@@ -32,7 +32,7 @@ class TestDrain:
     async def test_drain_empties_queue(self):
         a = _make()
         for _ in range(3):
-            await a.order_queue.put(MagicMock())
+            await a.order_queue.put(MagicMock(deadline_ns=0))
         assert a.order_queue.qsize() == 3
         await a.drain_and_cancel(0.5)
         assert a.order_queue.empty()

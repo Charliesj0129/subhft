@@ -237,7 +237,7 @@ async def test_force_flat_preregisters_pending_fill_and_custom_field_token(tmp_c
     client = _make_client()
     adapter = _make_adapter(tmp_config, client)
     adapter.position_store = SimpleNamespace(
-        positions={"p1": SimpleNamespace(symbol="2330", net_qty=2, avg_price_scaled=100_0000)}
+        positions={"p1": SimpleNamespace(symbol="2330", strategy_id="strat1", net_qty=2, avg_price_scaled=100_0000)}
     )
 
     def _place_order(**kwargs):
@@ -576,7 +576,7 @@ async def test_api_worker_halt_skip_sends_dlq_and_metric(tmp_config):
     # Set StormGuard to HALT
     sg = MagicMock()
     sg.state = StormGuardState.HALT
-    sg.is_halt_exempt.return_value = False
+    sg._intent_reduces_position.return_value = False
     adapter._storm_guard = sg
 
     # Disable coalesce window to keep the test fast

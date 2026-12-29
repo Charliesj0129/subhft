@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-from hook_common import event_cwd, project_root, read_event, warn
+from hook_common import event_cwd, read_event, warn
 
 
 def main() -> None:
@@ -15,11 +15,11 @@ def main() -> None:
     path = (e.get("tool_input") or {}).get("file_path") or ""
     if "src/hft_platform/" not in path or not path.endswith(".py"):
         sys.exit(0)
-    root = project_root(event_cwd(e))
+    target = path if os.path.isabs(path) else os.path.join(event_cwd(e), path)
+    root = target.rpartition("src/hft_platform/")[0]
     checker = os.path.join(root, "scripts/check_discipline.py")
     if not os.path.exists(checker):
         sys.exit(0)  # fail-open outside the repo
-    target = path if os.path.isabs(path) else os.path.join(event_cwd(e), path)
     try:
         r = subprocess.run(
             [sys.executable, checker, "--files", os.path.relpath(target, root)],

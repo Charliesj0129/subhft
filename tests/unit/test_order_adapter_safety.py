@@ -325,7 +325,6 @@ async def test_live_stormguard_halt_rejects_even_if_cmd_stamped_normal(tmp_path)
     # while proving nothing about HALT.
     mock_sg = MagicMock()
     mock_sg.state = StormGuardState.HALT
-    mock_sg.is_halt_exempt.return_value = False
     mock_sg._intent_reduces_position = MagicMock(return_value=False)
     adapter._storm_guard = mock_sg
 
@@ -348,7 +347,6 @@ async def test_live_stormguard_halt_allows_halt_flatten(tmp_path):
 
     mock_sg = MagicMock()
     mock_sg.state = StormGuardState.HALT
-    mock_sg.is_halt_exempt.return_value = False
     # Pinned so the pass comes from FORCE_FLAT's own exemption, not from a
     # MagicMock answering "yes, this reduces the position".
     mock_sg._intent_reduces_position = MagicMock(return_value=False)
@@ -504,13 +502,13 @@ async def test_new_order_still_rejected_by_rate_limiter(tmp_path):
 
 @pytest.mark.asyncio
 async def test_api_worker_skips_new_orders_during_halt(tmp_path):
-    """_api_worker must skip NEW orders when StormGuard is HALT (I-4 fix)."""
+    """_api_worker must skip NEW orders that close nothing when StormGuard is HALT (I-4 fix)."""
     adapter = _make_adapter(tmp_path)
     adapter.running = True
 
     mock_sg = MagicMock()
+    mock_sg._intent_reduces_position.return_value = False
     mock_sg.state = StormGuardState.HALT
-    mock_sg.is_halt_exempt.return_value = False
     adapter._storm_guard = mock_sg
 
     dispatched = []
@@ -545,7 +543,6 @@ async def test_api_worker_allows_cancel_during_halt(tmp_path):
 
     mock_sg = MagicMock()
     mock_sg.state = StormGuardState.HALT
-    mock_sg.is_halt_exempt.return_value = False
     adapter._storm_guard = mock_sg
 
     dispatched = []
@@ -579,7 +576,6 @@ async def test_api_worker_allows_force_flat_during_halt(tmp_path):
 
     mock_sg = MagicMock()
     mock_sg.state = StormGuardState.HALT
-    mock_sg.is_halt_exempt.return_value = False
     adapter._storm_guard = mock_sg
 
     dispatched = []

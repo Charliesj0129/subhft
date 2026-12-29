@@ -264,7 +264,7 @@ def _is_expired_contract(code: str, all_codes: set[str]) -> bool:
     if not month_char.isalpha():
         return False
     year_char = code[-1]
-    if not year_char.isdigit():
+    if not year_char.isdecimal():
         return False
     prefix = code[:-2]
     month_ord = ord(month_char.upper())
@@ -281,11 +281,11 @@ def _is_expired_contract(code: str, all_codes: set[str]) -> bool:
 
 def _infer_product_type(code: str) -> str:
     """Infer product_type from symbol code pattern."""
-    if code.isdigit():
+    if code.isdecimal():
         return "stock"
     # Futures/options: TX, MX, TM, TXO, etc.
     if any(code.upper().startswith(p) for p in ("TX", "MX", "TM", "SI", "ZE")):
         return "future"
-    if "O" in code.upper() and any(c.isdigit() for c in code):
+    if "O" in code.upper() and any(c.isdecimal() for c in code):
         return "option"
     return "future"  # default for unknown alpha-prefix codes

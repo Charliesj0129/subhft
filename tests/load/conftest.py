@@ -70,6 +70,13 @@ class MockOrderAdapter:
         self._api_queue: asyncio.Queue[OrderCommand] = asyncio.Queue(maxsize=maxsize)
         self.dispatched: list[OrderCommand] = []
 
+    async def execute(self, cmd: OrderCommand) -> bool:
+        try:
+            self._api_queue.put_nowait(cmd)
+        except asyncio.QueueFull:
+            return False
+        return True
+
 
 def make_intent(
     intent_id: int,

@@ -21,6 +21,7 @@ from structlog import get_logger
 
 from hft_platform.core import timebase
 from hft_platform.core.timebase import now_ns
+from hft_platform.execution.fill_identity import AppliedFills
 from hft_platform.utils import jsonfast
 
 if TYPE_CHECKING:
@@ -67,6 +68,23 @@ def checkpoint_identity_mismatch(data: Dict[str, Any], expected: Optional[Dict[s
     if not isinstance(stored, dict):
         return []
     return sorted(k for k, v in expected.items() if stored.get(k) != v)
+
+
+def checkpoint_applied_fills(data: Dict[str, Any]) -> Optional[AppliedFills]:
+    """Which deals the checkpoint's positions contain; None when it does not say so in full."""
+    record = data.get("applied_fills")
+    if (
+        not isinstance(record, dict)
+        or type(record.get("cut_ns")) is not int
+        or not isinstance(record.get("fills"), list)
+    ):
+        return None
+    fills: Dict[str, int] = {}
+    for row in record["fills"]:
+        if not isinstance(row, list) or len(row) != 2 or not isinstance(row[0], str) or type(row[1]) is not int:
+            return None
+        fills[row[0]] = row[1]
+    return AppliedFills(record["cut_ns"], fills)
 
 
 def _taifex_trading_date() -> str:
@@ -165,7 +183,12 @@ class PositionCheckpointWriter:
         between the position copy and an unlocked aggregate read otherwise
         produces an internally inconsistent checkpoint.
         """
-        snapshot, recovery, peak_equity, total_realized_pnl = self._store.snapshot_checkpoint_state()
+        applied: Optional[AppliedFills] = None
+        if callable(getattr(type(self._store), "snapshot_for_checkpoint", None)):
+            state, applied = self._store.snapshot_for_checkpoint()
+        else:
+            state = self._store.snapshot_checkpoint_state()
+        snapshot, recovery, peak_equity, total_realized_pnl = state
 
         positions_payload: Dict[str, Any] = {}
         for key, pos in snapshot.items():
@@ -206,6 +229,11 @@ class PositionCheckpointWriter:
         }
         if self.identity:
             body_obj["identity"] = dict(self.identity)
+        if applied is not None:
+            body_obj["applied_fills"] = {
+                "cut_ns": applied.cut_ns,
+                "fills": [list(row) for row in applied.fills.items()],
+            }
         body_bytes = _dumps(body_obj)
         sha = hashlib.sha256(body_bytes).hexdigest()
 

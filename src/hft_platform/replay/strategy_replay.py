@@ -69,7 +69,7 @@ def _deterministic_clock() -> Iterator[dict]:
     def _now() -> int:
         return state["now"]
 
-    with patch("hft_platform.core.timebase.now_ns", side_effect=_now):
+    with patch("hft_platform.core.timebase.now_ns", new=_now):
         yield state
 
 
@@ -80,21 +80,19 @@ def _zip_book(prices: Any, vols: Any) -> np.ndarray:
     n = min(len(prices), len(vols)) if vols else 0
     if n == 0:
         return np.empty((0, 2), dtype=np.int64)
-    out = np.empty((n, 2), dtype=np.int64)
-    for i in range(n):
-        out[i, 0] = int(prices[i])
-        out[i, 1] = int(vols[i])
-    return out
+    return np.array([(int(price), int(vol)) for price, vol in zip(prices, vols, strict=False)], dtype=np.int64)
 
 
 def _book_stats(bids: np.ndarray, asks: np.ndarray) -> BookStats | None:
     """Compute backward-compat ``BookStats`` from L1 of bids/asks."""
     if bids.shape[0] == 0 or asks.shape[0] == 0:
         return None
-    best_bid = int(bids[0, 0])
-    best_ask = int(asks[0, 0])
-    bid_depth = int(bids[:, 1].sum())
-    ask_depth = int(asks[:, 1].sum())
+    bid_levels = bids.tolist()
+    ask_levels = asks.tolist()
+    best_bid = bid_levels[0][0]
+    best_ask = ask_levels[0][0]
+    bid_depth = sum([level[1] for level in bid_levels])
+    ask_depth = sum([level[1] for level in ask_levels])
     mid_x2 = best_bid + best_ask
     spread = best_ask - best_bid
     total = bid_depth + ask_depth

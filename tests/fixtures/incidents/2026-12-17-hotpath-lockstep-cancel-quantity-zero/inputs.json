@@ -1,0 +1,12 @@
+{
+  "symbol": "TMFL6",
+  "strategy_id": "R47_MAKER_TMF",
+  "cancel_status": {
+    "order_quantity": 0,
+    "cancel_quantity": 1
+  },
+  "retained_facts": "record 2026-12-17: a SIM cancel carried order_quantity=0; kernel pending stuck; shadow diverged from Python R47 on every later quote. Fix commit 27df2e6cc message and its test file give the quotes shape",
+  "minimised_inputs": [
+    "one bid/ask level per side, both sides quoted and cancelled with order_quantity 0 and cancel_quantity 1"
+  ]
+}

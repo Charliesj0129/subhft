@@ -22,7 +22,7 @@ def latch_dir(tmp_path, monkeypatch):
 def test_latches_command_reports_none_when_nothing_is_latched(latch_dir, capsys):
     _risk.cmd_risk_latches(Namespace())
 
-    assert capsys.readouterr().out == "Manual latches: none\n"
+    assert capsys.readouterr().out == "Manual latches: none\nHalt causes: none\n"
 
 
 def test_latches_command_lists_each_latch_with_reason_and_token(latch_dir, capsys):
@@ -36,6 +36,7 @@ def test_latches_command_lists_each_latch_with_reason_and_token(latch_dir, capsy
         f"Manual latches ({latch_dir}):\n"
         f"  daily_loss: lost too much  token={tokens['daily_loss']}\n"
         f"  reconciliation_mismatch: books differ  token={tokens['reconciliation_mismatch']}\n"
+        "Halt causes: none\n"
     )
 
 
@@ -86,7 +87,7 @@ def test_rearm_of_an_unknown_latch_name_is_refused(latch_dir, capsys):
         _risk.cmd_risk_rearm(Namespace(latch="no_such_latch", token="x", reason="why"))
 
     assert exc.value.code == 1
-    assert "unknown manual latch 'no_such_latch'" in capsys.readouterr().err
+    assert "No latch or halt cause no_such_latch found" in capsys.readouterr().err
 
 
 def test_rearm_of_an_absent_latch_says_so_and_changes_nothing(latch_dir, capsys):

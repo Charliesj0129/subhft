@@ -391,7 +391,7 @@ class MarketDataReconnectMixin:
             threshold = overrides.get(symbol)
             if threshold is None:
                 prefix_threshold = _prefix_gap_threshold(symbol, prefix_defaults)
-                if prefix_threshold is None and symbol.isdigit():
+                if prefix_threshold is None and symbol.isdecimal():
                     # TSE equities are numeric codes, so no product root can key
                     # them and they sat on the strict futures threshold. Their
                     # measured p99.9 inter-arrival is 24 s against a 6 s

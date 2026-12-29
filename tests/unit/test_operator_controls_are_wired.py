@@ -466,17 +466,17 @@ class TestReleaseIsSerializedWithNewStops:
         assert kill_switch.read_reason() == "TELEGRAM: real"
 
     def test_a_manual_latch_raised_during_its_release_survives_it(self):
-        name = manual_latches.RECONCILIATION_MISMATCH
-        manual_latches.activate(name, "first mismatch", actor="engine")
+        name = manual_latches.DAILY_LOSS
+        manual_latches.activate(name, "first loss", actor="engine")
         token = manual_latches.tokens()[name]
         started, patch = _during_audit(
-            manual_latches, lambda: manual_latches.activate(name, "second mismatch", actor="engine")
+            manual_latches, lambda: manual_latches.activate(name, "second loss", actor="engine")
         )
         with patch:
-            manual_latches.release(name, token=token, reason="books agree", actor="cli:op")
+            manual_latches.release(name, token=token, reason="reviewed", actor="cli:op")
         started[0].join()
 
-        assert manual_latches.active() == {name: "second mismatch"}
+        assert manual_latches.active() == {name: "second loss"}
 
     def test_a_platform_degradation_recorded_during_a_rearm_survives_it(self, tmp_path):
         from hft_platform.ops import manual_rearm

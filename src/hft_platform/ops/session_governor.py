@@ -21,6 +21,7 @@ import structlog
 import yaml
 
 from hft_platform.core.background_tasks import spawn_retained
+from hft_platform.ops.position_flattener import flatten_error
 
 logger = structlog.get_logger("ops.session_governor")
 
@@ -373,12 +374,14 @@ class SessionGovernor:
 
     _MAX_FLATTEN_RETRIES: int = 2
 
-    def _on_flatten_task_done(self, task: asyncio.Task[None]) -> None:
-        """Log errors from fire-and-forget flatten tasks; retry up to _MAX_FLATTEN_RETRIES times."""
+    def _on_flatten_task_done(self, task: asyncio.Task[Any]) -> None:
+        """Log a flatten that raised or left something open; retry up to _MAX_FLATTEN_RETRIES times."""
         if task.cancelled():
             logger.warning("session_flatten_task_cancelled")
             return
         exc = task.exception()
+        if exc is None:
+            exc = flatten_error(task.result())
         if exc is not None:
             retry_count = getattr(task, "_flatten_retry_count", 0)
             track_name = getattr(task, "_flatten_track_name", "unknown")
