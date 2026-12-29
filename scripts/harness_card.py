@@ -438,7 +438,7 @@ class Recomputed:
 def changed_files(trees: level.Trees, base: str) -> tuple[level.Sides, list[str]]:
     """Old and new paths changed since the base, committed or not, without the card files."""
     sides = tuple(
-        (rev, [p for p in paths if not p.startswith(CARD_DIR + "/")])
+        (rev, [p for p in paths if not (p.startswith(CARD_DIR + "/") and p.endswith(".json"))])
         for rev, paths in level.diff_sides(trees, base, None)
     )
     return sides, sorted({p for _, paths in sides for p in paths})
@@ -467,7 +467,7 @@ def content_digest(place: Place, task_id: str) -> str:
     for path in changed:
         file = place.root / path
         data = os.readlink(file).encode() if file.is_symlink() else file.read_bytes() if file.is_file() else b""
-        mode = "x" if file.is_file() and os.access(file, os.X_OK) else "-"
+        mode = "l" if file.is_symlink() else "x" if file.is_file() and os.access(file, os.X_OK) else "-"
         contents += [path, mode + hashlib.sha256(data).hexdigest() if os.path.lexists(file) else "removed"]
     return digest(contents)
 
@@ -578,7 +578,12 @@ def render(place: Place, task_id: str) -> str:
             if e["task_id"] == task_id
         ),
     ]
-    return "\n".join(lines) + "\n"
+    return "\n".join(map(_one_line, lines)) + "\n"
+
+
+def _one_line(text: str) -> str:
+    """Characters that move the cursor or start a line are shown, so that no text can pass for a line of this page."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
 
 
 def _parser() -> argparse.ArgumentParser:
