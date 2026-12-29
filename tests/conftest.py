@@ -18,6 +18,7 @@ from tests import fast_yaml, module_isolation, named_files, numba_cache_switch, 
 
 fast_yaml.install()
 numba_cache_switch.install()
+module_isolation.private_kill_switch()
 pytest_configure = named_files.pytest_configure
 pytest_collection_modifyitems = run_guards.shuffle_items
 pytest_sessionstart = run_guards.remember_state_files
@@ -387,6 +388,13 @@ def _restore_environment():
 def _end_order_token_heartbeats():
     """No heartbeat thread of a finished test meets the file faults that a later test injects."""
     with module_isolation.order_heartbeats_ended():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _end_broker_loops():
+    """No broker client of a finished test logs in, or logs, while a later test runs."""
+    with module_isolation.broker_loops_ended():
         yield
 
 
