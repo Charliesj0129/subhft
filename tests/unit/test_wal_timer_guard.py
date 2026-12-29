@@ -18,7 +18,7 @@ import pytest
 from hft_platform.recorder import wal as wal_module
 from hft_platform.recorder.wal import WALBatchWriter
 from tests.unit import wal_timer_guard
-from tests.unit.wal_timer_guard import TIMER_THREAD_NAME, guard_wal_timer_threads
+from tests.unit.wal_timer_guard import TIMER_THREAD_NAME, guard_wal_timer_threads, join_thread
 
 LONG_INTERVAL_MS = "60000"
 PROMPT_STOP_S = 2.0
@@ -58,10 +58,29 @@ def test_a_thread_other_than_the_timer_sleeps_for_real() -> None:
 
     worker = threading.Thread(target=nap, name="not-the-wal-timer")
     worker.start()
-    worker.join(timeout=2.0)
+    join_thread(worker, 2.0)
 
     assert not worker.is_alive()
     assert elapsed and elapsed[0] >= 0.025
+
+
+def test_join_goes_on_when_a_timed_join_ends_early() -> None:
+    class EarlyJoin(threading.Thread):
+        joins = 0
+
+        def join(self, timeout: float | None = None) -> None:
+            self.joins += 1
+            if self.joins > 1:
+                release.set()
+                super().join(timeout)
+
+    release = threading.Event()
+    thread = EarlyJoin(target=release.wait, daemon=True)
+    thread.start()
+    join_thread(thread, 5.0)
+
+    assert not thread.is_alive()
+    assert thread.joins > 1
 
 
 def test_guard_rebinds_only_the_wal_module_clock() -> None:
@@ -105,6 +124,6 @@ def test_guard_reports_a_timer_thread_it_cannot_stop(monkeypatch: pytest.MonkeyP
             next(nested)
     finally:
         release.set()
-        stuck.join(timeout=2.0)
+        join_thread(stuck, 2.0)
 
     assert not stuck.is_alive()
