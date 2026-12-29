@@ -407,6 +407,15 @@ def test_benchmark_smoke_detects_every_injected_fault():
     assert {unit01_fault_detection.INJECTIONS[name].fault for name in report["faults"]} == set(CRITICAL_FAULTS)
 
 
+def test_benchmark_goes_on_waiting_when_a_timed_wait_ends_early():
+    from scripts.roadmap import unit01_fault_detection
+
+    answers = [False, True]
+    bench = SimpleNamespace(caught=SimpleNamespace(wait=lambda timeout: answers.pop(0)))
+    assert unit01_fault_detection._wait_caught(bench)
+    assert answers == []
+
+
 def test_increase_probe_reports_a_total_that_grew_before_the_first_check():
     totals = {"lost": 2.0}
     probe = module.IncreaseProbe(lambda: totals)

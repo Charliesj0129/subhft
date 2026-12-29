@@ -45,7 +45,7 @@ import pytest
 from hft_platform.recorder import wal as wal_module
 from hft_platform.recorder.wal import WALBatchWriter
 
-__all__ = ["guard_wal_timer_threads"]
+__all__ = ["guard_wal_timer_threads", "join_thread"]
 
 TIMER_THREAD_NAME = "wal-batch-timer"
 JOIN_TIMEOUT_S = 5.0
@@ -53,6 +53,13 @@ JOIN_TIMEOUT_S = 5.0
 _REAL_SLEEP = _real_time.sleep
 _PASSTHROUGH = tuple(name for name in dir(_real_time) if not name.startswith("_") and name != "sleep")
 _WAL_MODULE_NAME = "hft_platform.recorder.wal"
+
+
+def join_thread(thread: threading.Thread, timeout_s: float) -> None:
+    """Join on the monotonic clock: one timed join can end early when the wall clock is stepped forward."""
+    deadline = _real_time.monotonic() + timeout_s
+    while thread.is_alive() and (left := deadline - _real_time.monotonic()) > 0:
+        thread.join(timeout=left)
 
 
 def guard_wal_timer_threads(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
@@ -103,6 +110,6 @@ def guard_wal_timer_threads(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
             writer.stop()
     leaked = [t for t in threading.enumerate() if t.name == TIMER_THREAD_NAME and t not in before]
     for thread in leaked:
-        thread.join(timeout=JOIN_TIMEOUT_S)
+        join_thread(thread, JOIN_TIMEOUT_S)
     still_alive = [t.name for t in leaked if t.is_alive()]
     assert not still_alive, f"WAL timer thread outlived its test: {still_alive}"
