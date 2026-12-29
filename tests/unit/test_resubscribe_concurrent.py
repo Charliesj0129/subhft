@@ -43,6 +43,7 @@ These tests assert:
 from __future__ import annotations
 
 import threading
+import time
 import unittest.mock as mock
 
 import pytest
@@ -50,6 +51,21 @@ import pytest
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
+
+
+def _wait(event: threading.Event, seconds: float) -> bool:
+    """Wait on the monotonic clock: one timed wait can end early when the wall clock is stepped forward."""
+    deadline = time.monotonic() + seconds
+    while not event.wait(max(0.0, deadline - time.monotonic())):
+        if time.monotonic() >= deadline:
+            return False
+    return True
+
+
+def _join(thread: threading.Thread, seconds: float) -> None:
+    deadline = time.monotonic() + seconds
+    while thread.is_alive() and time.monotonic() < deadline:
+        thread.join(max(0.0, deadline - time.monotonic()))
 
 
 def _make_client() -> mock.MagicMock:
@@ -105,7 +121,7 @@ class TestResubscribeLock:
         def slow_subscribe(*args: object, **kwargs: object) -> None:
             body_entered.set()
             # Hold the lock on first thread until the other has tried.
-            proceed.wait(timeout=2.0)
+            _wait(proceed, 5.0)
 
         c._quote_api.return_value.subscribe.side_effect = slow_subscribe
 
@@ -125,15 +141,15 @@ class TestResubscribeLock:
         t2 = threading.Thread(target=worker, args=("t2",), daemon=True)
         t1.start()
         # Wait until t1 is inside the body (lock held, doing slow subscribe).
-        assert body_entered.wait(timeout=2.0), "first worker never entered body"
+        assert _wait(body_entered, 2.0), "first worker never entered body"
         t2.start()
         # Give t2 time to attempt and bounce off the lock.
-        t2.join(timeout=1.0)
+        _join(t2, 1.0)
         # t2 must have returned without blocking on t1's slow subscribe.
         assert not t2.is_alive(), "second worker blocked instead of skipping"
         # Now release t1.
         proceed.set()
-        t1.join(timeout=2.0)
+        _join(t1, 2.0)
         assert not t1.is_alive(), "first worker never finished"
 
         # t2 took the lock-skip path. t1 ran the body and made >=1 broker
@@ -237,7 +253,7 @@ class TestResubscribeLock:
 
         def slow_subscribe(*args: object, **kwargs: object) -> None:
             body_entered.set()
-            proceed.wait(timeout=2.0)
+            _wait(proceed, 5.0)
 
         c._quote_api.return_value.subscribe.side_effect = slow_subscribe
         mgr = SubscriptionManager(c)
@@ -247,14 +263,14 @@ class TestResubscribeLock:
 
         t1 = threading.Thread(target=worker, daemon=True)
         t1.start()
-        assert body_entered.wait(timeout=2.0)
+        assert _wait(body_entered, 2.0)
         # Second caller must skip and bump metric.
         mgr._resubscribe_all()
         after_skip = _value()
         assert after_skip >= before + 1, f"metric did not increment on skip: before={before} after={after_skip}"
 
         proceed.set()
-        t1.join(timeout=2.0)
+        _join(t1, 2.0)
 
         # Reference prom to silence unused-import lints.
         assert prom is not None

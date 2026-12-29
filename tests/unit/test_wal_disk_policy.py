@@ -4,6 +4,8 @@ import os
 import tempfile
 from unittest.mock import MagicMock, patch
 
+from hft_platform.recorder import wal, wal_first
+
 
 class TestWALPolicy:
     def test_default_halt(self):
@@ -11,9 +13,6 @@ class TestWALPolicy:
             os.environ.pop("HFT_WAL_DISK_PRESSURE_POLICY", None)
             with patch("hft_platform.recorder.wal.MetricsRegistry") as m:
                 m.get.return_value = MagicMock()
-                import importlib
+                assert wal.WALWriter(tempfile.mkdtemp())._disk_pressure_policy == "halt"
 
-                import hft_platform.recorder.wal as w
-
-                importlib.reload(w)
-                assert w.WALWriter(tempfile.mkdtemp())._disk_pressure_policy == "halt"
+        assert wal_first.WALBatchWriter is wal.WALBatchWriter, "the module was loaded again; later tests see two copies"

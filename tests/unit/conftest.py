@@ -6,6 +6,7 @@ import asyncio
 import functools
 import inspect
 import sys
+import uuid
 from collections.abc import Callable, Iterator
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -366,3 +367,21 @@ def _reset_fubon_connection_slots() -> Iterator[None]:
     quote_runtime = sys.modules.get("hft_platform.feed_adapter.fubon.quote_runtime")
     if quote_runtime is not None:
         quote_runtime._reset_connection_slots()
+
+
+@pytest.fixture
+def own_kill_switch(monkeypatch):
+    """A kill switch of this test only: the real name is one for the whole machine, a running platform included."""
+    from multiprocessing import shared_memory
+
+    from hft_platform.risk import fast_gate
+
+    name = f"hft_test_{uuid.uuid4().hex[:12]}"
+    monkeypatch.setattr(fast_gate, "KILL_SWITCH_SHM_NAME", name)
+    yield name
+    try:
+        left = shared_memory.SharedMemory(name=name)
+    except FileNotFoundError:
+        return
+    left.close()
+    left.unlink()

@@ -63,9 +63,11 @@ class TestDataWriterRetry(unittest.TestCase):
         writer = DataWriter()
         writer._jitter_factor = 0.5
 
-        delays = [writer._compute_backoff_delay(0) for _ in range(10)]
-        # With jitter, delays should vary
-        self.assertGreater(max(delays) - min(delays), 0.01)
+        # The two ends of random.random(): the delay moves by the jitter factor, never below 0.1 s
+        with patch("hft_platform.recorder.writer.random.random", side_effect=[0.0, 0.5, 1.0]):
+            delays = [writer._compute_backoff_delay(1) for _ in range(3)]
+        for delay, expected in zip(delays, (0.1, 0.2, 0.3), strict=True):
+            self.assertAlmostEqual(delay, expected)
 
     def test_compute_backoff_delay_minimum(self):
         """Test backoff delay has minimum of 0.1s."""

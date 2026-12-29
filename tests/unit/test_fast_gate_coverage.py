@@ -7,29 +7,16 @@ and error codes.
 
 from __future__ import annotations
 
-import multiprocessing.shared_memory as shm
-
 import numpy as np
 import pytest
 
 from hft_platform.risk.fast_gate import (
     DEFAULT_PRICE_SCALE,
-    KILL_SWITCH_SHM_NAME,
     FastGate,
     _check_order,
 )
 
-
-@pytest.fixture
-def _cleanup_shm():
-    """Ensure kill switch SHM is cleaned up after each test."""
-    yield
-    try:
-        existing = shm.SharedMemory(name=KILL_SWITCH_SHM_NAME)
-        existing.close()
-        existing.unlink()
-    except FileNotFoundError:
-        pass
+pytestmark = pytest.mark.usefixtures("own_kill_switch")
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +85,7 @@ def test_check_order_zero_qty():
 # ---------------------------------------------------------------------------
 
 
-def test_fast_gate_init_and_check(_cleanup_shm):
+def test_fast_gate_init_and_check():
     gate = FastGate(create_shm=True)
     try:
         ok, code = gate.check(100_000_000, 1)
@@ -109,7 +96,7 @@ def test_fast_gate_init_and_check(_cleanup_shm):
         gate.close()
 
 
-def test_fast_gate_default_price_scale(_cleanup_shm):
+def test_fast_gate_default_price_scale():
     gate = FastGate(create_shm=True)
     try:
         assert gate.price_scale == DEFAULT_PRICE_SCALE
@@ -123,7 +110,7 @@ def test_fast_gate_default_price_scale(_cleanup_shm):
 # ---------------------------------------------------------------------------
 
 
-def test_fast_gate_kill_switch(_cleanup_shm):
+def test_fast_gate_kill_switch():
     gate = FastGate(create_shm=True)
     try:
         gate.set_kill_switch(True)
@@ -145,7 +132,7 @@ def test_fast_gate_kill_switch(_cleanup_shm):
 # ---------------------------------------------------------------------------
 
 
-def test_fast_gate_context_manager(_cleanup_shm):
+def test_fast_gate_context_manager():
     with FastGate(create_shm=True) as gate:
         ok, code = gate.check(100_000_000, 1)
         assert ok is True
@@ -159,7 +146,7 @@ def test_fast_gate_context_manager(_cleanup_shm):
 # ---------------------------------------------------------------------------
 
 
-def test_fast_gate_close(_cleanup_shm):
+def test_fast_gate_close():
     gate = FastGate(create_shm=True)
     gate.unlink()
     gate.close()
@@ -167,7 +154,7 @@ def test_fast_gate_close(_cleanup_shm):
     assert gate.ks_array is None
 
 
-def test_fast_gate_double_close(_cleanup_shm):
+def test_fast_gate_double_close():
     gate = FastGate(create_shm=True)
     gate.unlink()
     gate.close()
@@ -175,7 +162,7 @@ def test_fast_gate_double_close(_cleanup_shm):
     assert gate.ks_shm is None
 
 
-def test_fast_gate_unlink_missing(_cleanup_shm):  # noqa: no-assert
+def test_fast_gate_unlink_missing():  # noqa: no-assert
     gate = FastGate(create_shm=True)
     gate.unlink()
     gate.unlink()  # should not raise even if already unlinked
@@ -187,7 +174,7 @@ def test_fast_gate_unlink_missing(_cleanup_shm):  # noqa: no-assert
 # ---------------------------------------------------------------------------
 
 
-def test_fast_gate_check_raises_when_not_initialized(_cleanup_shm):
+def test_fast_gate_check_raises_when_not_initialized():
     gate = FastGate(create_shm=True)
     gate.unlink()
     gate.close()
@@ -195,7 +182,7 @@ def test_fast_gate_check_raises_when_not_initialized(_cleanup_shm):
         gate.check(100_000_000, 1)
 
 
-def test_fast_gate_set_kill_switch_raises_when_not_initialized(_cleanup_shm):
+def test_fast_gate_set_kill_switch_raises_when_not_initialized():
     gate = FastGate(create_shm=True)
     gate.unlink()
     gate.close()
@@ -208,7 +195,7 @@ def test_fast_gate_set_kill_switch_raises_when_not_initialized(_cleanup_shm):
 # ---------------------------------------------------------------------------
 
 
-def test_fast_gate_destructor(_cleanup_shm):
+def test_fast_gate_destructor():
     gate = FastGate(create_shm=True)
     gate.unlink()
     gate.__del__()  # should not raise
@@ -220,7 +207,7 @@ def test_fast_gate_destructor(_cleanup_shm):
 # ---------------------------------------------------------------------------
 
 
-def test_fast_gate_existing_shm(_cleanup_shm):
+def test_fast_gate_existing_shm():
     gate1 = FastGate(create_shm=True)
     try:
         # Second create=True should handle FileExistsError
@@ -238,7 +225,7 @@ def test_fast_gate_existing_shm(_cleanup_shm):
 # ---------------------------------------------------------------------------
 
 
-def test_fast_gate_auto_create_fallback(_cleanup_shm):
+def test_fast_gate_auto_create_fallback():
     """When create_shm=False but SHM does not exist, auto-create for dev mode."""
     gate = FastGate(create_shm=False)
     try:

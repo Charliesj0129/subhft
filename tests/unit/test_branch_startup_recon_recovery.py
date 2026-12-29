@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -187,9 +189,22 @@ def test_checkpoint_date_that_is_missing_or_malformed_is_never_within_tolerance(
     assert StartupPositionVerifier._ckpt_date_within_tolerance(ckpt_td, TRADING_DATE) is False
 
 
-def test_checkpoint_date_that_parses_to_the_same_day_is_within_tolerance_even_if_spelled_differently():
+def _clock_at(monkeypatch, hour, minute):
+    """Pin the wall clock: from 05:00 to 05:05 in Taipei the check also accepts the adjacent date."""
+    now = datetime(2026, 1, 1, hour, minute, tzinfo=ZoneInfo("Asia/Taipei")).timestamp()
+    monkeypatch.setattr(startup_recon_module.timebase, "now_s", lambda: now)
+
+
+def test_checkpoint_date_that_parses_to_the_same_day_is_within_tolerance_even_if_spelled_differently(monkeypatch):
+    _clock_at(monkeypatch, 12, 0)
     assert StartupPositionVerifier._ckpt_date_within_tolerance("20260101", "2026011") is True
     assert StartupPositionVerifier._ckpt_date_within_tolerance("20260101", "2026012") is False
+
+
+@pytest.mark.parametrize(("hour", "minute", "accepted"), [(4, 59, False), (5, 0, True), (5, 5, True), (5, 6, False)])
+def test_the_adjacent_date_is_accepted_only_around_the_handover(monkeypatch, hour, minute, accepted):
+    _clock_at(monkeypatch, hour, minute)
+    assert StartupPositionVerifier._ckpt_date_within_tolerance("20260101", "20260102") is accepted
 
 
 @pytest.mark.parametrize(
