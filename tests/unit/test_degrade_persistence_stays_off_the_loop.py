@@ -22,7 +22,7 @@ import pytest
 
 from hft_platform.ops.evidence import AutonomyEvidenceWriter
 from hft_platform.ops.platform_degrade import PlatformDegradeController
-from hft_platform.ops.runtime_state_store import locked_state
+from hft_platform.ops.runtime_state_store import exclusive_lock
 
 # Long enough that a blocking implementation cannot finish inside it, short
 # enough to stay well under the lock's own 2 s deadline so the write still
@@ -73,11 +73,15 @@ def _hold_the_lock(path: Path, seconds: float) -> threading.Thread:
     lock *file* to appear does not work: the file outlives every acquisition, so
     after any earlier write the check is vacuous and the test races -- which is
     how an earlier version of this file passed against blocking code.
+
+    The holder writes nothing. A write under the lock ends with fsync, which a
+    busy disk can stretch past the 2 s the product waits for the lock; the test
+    then failed on the disk of the machine, not on the loop.
     """
     holding = threading.Event()
 
     def hold() -> None:
-        with locked_state(path):
+        with exclusive_lock(path):
             holding.set()
             time.sleep(seconds)
 
