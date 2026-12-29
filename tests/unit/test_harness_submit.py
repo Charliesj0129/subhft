@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -233,9 +234,9 @@ def test_a_break_outside_the_selected_tests_is_found_by_the_full_run(
 
 
 def test_the_judge_runs_the_research_unit_tests() -> None:
-    config = submit.load_config(REPO)
+    table = tomllib.loads((REPO / "config/harness/levels.toml").read_text(encoding="utf-8"))
 
-    assert "tests/unit/research" in config.test_paths
+    assert "tests/unit/research" in table["submit"]["test_paths"]
 
 
 def test_a_folder_inside_another_is_run_although_pytest_skips_its_name(
