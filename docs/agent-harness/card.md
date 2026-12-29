@@ -1,6 +1,6 @@
 # Task card
 
-Part of the [agent harness](README.md); task T07 of [stage 1](stages/stage-1.md). The card is described in [loop.md](design/loop.md). The owner approved the fields and the approvers below on 2026-12-29.
+Part of the [agent harness](README.md); task T07 of [stage 1](stages/stage-1.md). The card is described in [loop.md](design/loop.md). On 2026-12-29 at 14:28 the owner answered "照建議，繼續跑" (go on as advised) to a list that named the fields and the approvers below; nothing shows that they read this page.
 
 - Program: `scripts/harness_card.py`; tests: `tests/unit/test_harness_card.py`.
 - Fixed fields: the `cards`, `findings` and `minutes` ledgers of [ledgers.md](ledgers.md), in the private store.
@@ -40,7 +40,7 @@ On top of that rule:
 - After an approval or a veto, only the owner approves. So a changed condition always comes back to the owner, also at the low levels.
 - An approval covers one set of conditions at one level. Freezing a different set voids it, even if the old text is then restored. A higher level, or a new judge mark, needs a new approval by the approver of that level.
 
-`approve --by model` records a model's approval, and like every approval it is refused inside an agent session. Before any approval a second model reads the frozen conditions and every hole it names is answered: `second-reader.md`.
+`approve --by model` records a model's approval, and like every approval it is refused inside an agent session. Before any approval a second model reads the frozen conditions and every hole it names is answered: [second-reader.md](second-reader.md).
 
 ## Commands
 
@@ -68,7 +68,11 @@ The owner should run these from a checkout the agent does not edit, with `--root
 
 ## What is refused, and what one account cannot refuse
 
-Inside an agent session (`CLAUDECODE` set) the card program and the ledger program both refuse opening, splitting, approving and vetoing a card, and recording minutes. This stops mistakes, not intent. A process running as the same user can still:
+Inside an agent session (`CLAUDECODE` set) the card program and the ledger program both refuse opening, splitting, approving and vetoing a card, and recording minutes. This stops mistakes, not intent.
+
+**"owner" in the ledger is the name of a role, not proof of a person.** Until 2026-12-29 a model outside an agent session also ran the owner's commands (open, approve, submit), on the owner's word. The ledger holds 45 approvals up to that day, all by "owner", and cannot tell who typed them; 4 of them (S1-Q10B, S1-Q11B, S1-Q12B, S1-Q05B) are from after 2026-12-28 21:52 Taipei time, when the owner had handed the approving to that model. For the other 41 it is not known here. Do not take any of the 45 for a person who read the conditions.
+
+A process running as the same user can still:
 
 - unset `CLAUDECODE` and run any owner command, including an approval under either name. Agents that do not set it, other vendors' included, are not recognised at all;
 - change `harness_card.py`, `harness_ledger.py` or `harness_level.py` in a checkout the owner later runs;
