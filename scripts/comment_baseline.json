@@ -147,7 +147,6 @@
  "research/tools/synth_lob_gen.py": 58,
  "scripts/alert_test.py": 3,
  "scripts/audit_broad_except.py": 6,
- "scripts/auto_release_orchestrator.py": 5,
  "scripts/backfill_historical_ticks.py": 9,
  "scripts/benchmark_gate.py": 4,
  "scripts/callback_latency_guard.py": 1,
