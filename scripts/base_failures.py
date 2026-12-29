@@ -11,12 +11,13 @@ Exit code: always the command's own. The comparison only adds lines; it never tu
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 DEFAULT_BASE = "origin/main"
@@ -40,8 +41,9 @@ def _pytest(
     )
 
 
-def on_base(root: Path, base: str, tests: Sequence[str]) -> dict[str, str]:
-    """The failures of these tests at the merge base; reasons name files as if they were in this checkout."""
+@contextlib.contextmanager
+def base_checkout(root: Path, base: str) -> Iterator[Path]:
+    """A temporary clone at the merge base with ``base``; the working tree is never touched."""
 
     def git(*args: str) -> str:
         return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
@@ -53,6 +55,12 @@ def on_base(root: Path, base: str, tests: Sequence[str]) -> dict[str, str]:
         clone = Path(directory) / "base"
         git("clone", "--quiet", "--shared", "--no-checkout", str(root), str(clone))
         git("-C", str(clone), "checkout", "--quiet", "--detach", start)
+        yield clone
+
+
+def on_base(root: Path, base: str, tests: Sequence[str]) -> dict[str, str]:
+    """The failures of these tests at the merge base; reasons name files as if they were in this checkout."""
+    with base_checkout(root, base) as clone:
         there = [test for test in tests if (clone / test.split("::")[0]).is_file()]
         if not there:
             return {}
@@ -68,6 +76,13 @@ def verdicts(here: dict[str, str], base: dict[str, str]) -> list[str]:
     if old:
         lines += [f"FAIL only with your change: {test}" for test in mine]
     return [*lines, f"FAIL {len(mine)} only with your change, {len(old)} also without it"]
+
+
+def comparison(output: str) -> set[str] | None:
+    """Read back what verdicts() printed: the tests that fail the same way at the base, or None if not compared."""
+    if not re.search(r"^FAIL \d+ only with your change, \d+ also without it$", output, re.MULTILINE):
+        return None
+    return set(re.findall(r"^FAIL also without your change: (.+)$", output, re.MULTILINE))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
