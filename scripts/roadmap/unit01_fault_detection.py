@@ -12,6 +12,9 @@ the names the platform uses. Broker, network and disk delays before a signal
 changes are outside this measurement. Scrape, alert rule and notification delays
 after the detection are outside it too.
 
+A thread is stopped only after a check has seen it alive. The detector never reports
+one that dies before its first check, and this benchmark does not show that.
+
 ``feed_silence`` is timed from the moment the silence threshold is crossed.
 ``event_loop_gil_held`` blocks the GIL itself, which stops every Python thread.
 It is reported and must be detected, but it has no 100 ms bound: the detector
@@ -157,10 +160,19 @@ class Bench:
         self.loop_thread.join(timeout=5)
 
 
+def _wait_caught(bench: Bench) -> bool:
+    """Wait up to ``WAIT_S``; a single timed wait can end early when the wall clock is stepped forward."""
+    deadline = time.monotonic() + WAIT_S
+    while not bench.caught.wait(max(0.0, deadline - time.monotonic())):
+        if time.monotonic() >= deadline:
+            return False
+    return True
+
+
 def _stall_sleep(bench: Bench) -> None:
     def block() -> None:
         bench.mark_onset()
-        bench.caught.wait(WAIT_S)
+        _wait_caught(bench)
 
     bench.on_loop(block)
 
@@ -311,6 +323,13 @@ def _wait_cleared(bench: Bench, fault: str) -> None:
         time.sleep(0.001)
 
 
+def _wait_checked(bench: Bench, fault: str) -> None:
+    """Wait for one whole check, which has then seen the healthy state: only a thread seen alive is missed later."""
+    since = time.monotonic()
+    while bench.detector._last_ok[fault] < since and time.monotonic() < since + WAIT_S:
+        time.sleep(0.001)
+
+
 def _time_outside(bench: Bench, stalls_before: int) -> None:
     """Read when the watcher had reported the stall that just ended; it must be exactly one report."""
     watcher = bench.detector.watcher
@@ -329,12 +348,13 @@ def _measure(bench: Bench, injection: Injection, samples: int) -> tuple[list[int
     watched = bench.detector.watcher is not None and injection.inject is _hold_gil
     injection.prepare(bench)
     for _ in range(samples):
+        _wait_checked(bench, injection.fault)
         time.sleep(CHECK_INTERVAL_S * (1 + bench.random.random()))
         bench.onset_ns = 0
         bench.caught.clear()
         stalls = bench.detector.watcher.stalls if watched else 0
         injection.inject(bench)
-        if bench.caught.wait(WAIT_S):
+        if _wait_caught(bench):
             delays.append(bench.detected_ns - bench.onset_ns)
             if watched:
                 _time_outside(bench, stalls)
