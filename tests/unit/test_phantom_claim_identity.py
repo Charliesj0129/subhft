@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
-import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -29,6 +28,7 @@ from hft_platform.core import timebase
 from hft_platform.order.adapter import OrderAdapter
 from hft_platform.risk.storm_guard import StormGuardState
 from tests.metrics_registry import reset_metrics
+from tests.unit.late_broker_helper import LateBroker, call_arrives_first
 
 _STRATEGY = "R47_MAKER_TMF"
 _KEY = f"{_STRATEGY}:6816"
@@ -70,19 +70,7 @@ def _mock_infra():
         yield
 
 
-class _LateBroker:
-    """A place_order that answers only when released -- after the wrapper timed out."""
-
-    def __init__(self, outcome: Any) -> None:
-        self.release = threading.Event()
-        self._outcome = outcome
-
-    def __call__(self, *_a: Any, **_kw: Any) -> Any:
-        self.release.wait(timeout=5.0)
-        return self._outcome
-
-
-def _adapter(tmp_config: str, broker: _LateBroker) -> OrderAdapter:
+def _adapter(tmp_config: str, broker: LateBroker) -> OrderAdapter:
     client = MagicMock()
     client.get_exchange = MagicMock(return_value="TAIFEX")
     client.place_order = broker
@@ -98,6 +86,7 @@ def _adapter(tmp_config: str, broker: _LateBroker) -> OrderAdapter:
     adapter._audit_writer = MagicMock()
     adapter.set_rejection_sink(asyncio.Queue(maxsize=64))
     adapter._api_timeout_s = 0.05
+    call_arrives_first(adapter, broker)
     return adapter
 
 
@@ -148,6 +137,13 @@ def _feedback(adapter: OrderAdapter) -> list[Any]:
     return [sink.get_nowait() for _ in range(sink.qsize())]
 
 
+async def _timed_out_dispatch(adapter: OrderAdapter) -> bool:
+    """The order times out; the calls after it, such as the cancel, have time to be answered."""
+    sent = await adapter._dispatch_to_api(_command())
+    adapter._api_timeout_s = 5.0
+    return sent
+
+
 async def _until(predicate: Any, timeout_s: float = 5.0) -> None:
     for _ in range(int(timeout_s / 0.005)):
         if predicate():
@@ -163,9 +159,9 @@ async def _until(predicate: Any, timeout_s: float = 5.0) -> None:
 
 @pytest.mark.asyncio
 async def test_misattributed_claim_cancels_the_working_order_0334(tmp_config):
-    broker = _LateBroker(_trade("0A1234"))  # 6816's own ordno is not the fill's
+    broker = LateBroker(_trade("0A1234"))  # 6816's own ordno is not the fill's
     adapter = _adapter(tmp_config, broker)
-    assert await adapter._dispatch_to_api(_command()) is False  # timed out: phantom 6816
+    assert await _timed_out_dispatch(adapter) is False  # timed out: phantom 6816
     _feedback(adapter)
 
     assert adapter.resolve_phantom_fill(_fill()) == _STRATEGY, "the fill is still booked to R47"
@@ -194,9 +190,9 @@ async def test_misattributed_claim_cancels_the_working_order_0334(tmp_config):
 @pytest.mark.asyncio
 async def test_claim_with_matching_ordno_but_later_order_datetime_is_misattributed(tmp_config):
     """The broker stamped the order after the fill it was given: it cannot be that fill's order."""
-    broker = _LateBroker(_trade("0A11FF"))
+    broker = LateBroker(_trade("0A11FF"))
     adapter = _adapter(tmp_config, broker)
-    assert await adapter._dispatch_to_api(_command()) is False
+    assert await _timed_out_dispatch(adapter) is False
     adapter.resolve_phantom_fill(_fill("0A11FF"))
 
     broker.release.set()
@@ -208,9 +204,9 @@ async def test_claim_with_matching_ordno_but_later_order_datetime_is_misattribut
 
 @pytest.mark.asyncio
 async def test_claim_of_a_fill_without_ordno_is_misattributed(tmp_config):
-    broker = _LateBroker(_trade("0A1234", order_datetime=dt.datetime(2026, 11, 12, 11, 34, 0)))
+    broker = LateBroker(_trade("0A1234", order_datetime=dt.datetime(2026, 11, 12, 11, 34, 0)))
     adapter = _adapter(tmp_config, broker)
-    assert await adapter._dispatch_to_api(_command()) is False
+    assert await _timed_out_dispatch(adapter) is False
     adapter.resolve_phantom_fill(_fill(ordno=""))
 
     broker.release.set()
@@ -228,9 +224,9 @@ async def test_claim_of_a_fill_without_ordno_is_misattributed(tmp_config):
 
 @pytest.mark.asyncio
 async def test_claim_confirmed_by_identity_skips_the_cancel(tmp_config):
-    broker = _LateBroker(_trade("0A11FF", order_datetime=dt.datetime(2026, 11, 12, 11, 34, 2, 100000)))
+    broker = LateBroker(_trade("0A11FF", order_datetime=dt.datetime(2026, 11, 12, 11, 34, 2, 100000)))
     adapter = _adapter(tmp_config, broker)
-    assert await adapter._dispatch_to_api(_command()) is False
+    assert await _timed_out_dispatch(adapter) is False
     adapter.resolve_phantom_fill(_fill("0A11FF"))
 
     broker.release.set()
@@ -246,9 +242,9 @@ async def test_claim_confirmed_by_identity_skips_the_cancel(tmp_config):
 
 @pytest.mark.asyncio
 async def test_expired_ledger_claim_pages_once_at_claim_not_again_on_confirm(tmp_config):
-    broker = _LateBroker(_trade("0A11FF", order_datetime=dt.datetime(2026, 11, 12, 11, 34, 2)))
+    broker = LateBroker(_trade("0A11FF", order_datetime=dt.datetime(2026, 11, 12, 11, 34, 2)))
     adapter = _adapter(tmp_config, broker)
-    assert await adapter._dispatch_to_api(_command()) is False
+    assert await _timed_out_dispatch(adapter) is False
     assert await adapter.release_stale_phantom_pendings(ttl_s=0.0) == 1  # TTL ran out, no lister
 
     assert adapter.resolve_phantom_fill(_fill("0A11FF")) == _STRATEGY
@@ -264,9 +260,9 @@ async def test_expired_ledger_claim_pages_once_at_claim_not_again_on_confirm(tmp
 
 @pytest.mark.asyncio
 async def test_expired_ledger_claim_with_other_ordno_pages_at_claim_and_cancels(tmp_config):
-    broker = _LateBroker(_trade("0A1234"))
+    broker = LateBroker(_trade("0A1234"))
     adapter = _adapter(tmp_config, broker)
-    assert await adapter._dispatch_to_api(_command()) is False
+    assert await _timed_out_dispatch(adapter) is False
     assert await adapter.release_stale_phantom_pendings(ttl_s=0.0) == 1
 
     with patch("hft_platform.order.adapter.logger") as log:
@@ -287,9 +283,9 @@ async def test_expired_ledger_claim_with_other_ordno_pages_at_claim_and_cancels(
 
 @pytest.mark.asyncio
 async def test_claimed_phantom_at_ttl_keeps_its_claim_for_a_late_trade_without_a_second_release(tmp_config):
-    broker = _LateBroker(_trade("0A1234"))
+    broker = LateBroker(_trade("0A1234"))
     adapter = _adapter(tmp_config, broker)
-    assert await adapter._dispatch_to_api(_command()) is False
+    assert await _timed_out_dispatch(adapter) is False
     _feedback(adapter)
     adapter.resolve_phantom_fill(_fill())
 
@@ -310,9 +306,9 @@ async def test_claimed_phantom_at_ttl_keeps_its_claim_for_a_late_trade_without_a
 async def _claimed_then_ttl_then_trade(tmp_config: str, trade: Any) -> OrderAdapter:
     """6816 claims a fill, its TTL runs out with no Trade (record dropped), then the
     Trade comes back late -- after the 300 s TTL in production (ttl 0 here)."""
-    broker = _LateBroker(trade)
+    broker = LateBroker(trade)
     adapter = _adapter(tmp_config, broker)
-    assert await adapter._dispatch_to_api(_command()) is False
+    assert await _timed_out_dispatch(adapter) is False
     _feedback(adapter)
     assert adapter.resolve_phantom_fill(_fill("0A11FF")) == _STRATEGY
     assert await adapter.release_stale_phantom_pendings(ttl_s=0.0) == 0
@@ -346,7 +342,7 @@ async def test_trade_after_ttl_refutes_a_dropped_claim_and_cancels_without_a_sec
 
 
 def test_a_claimed_record_does_not_claim_a_second_fill(tmp_config):
-    adapter = _adapter(tmp_config, _LateBroker(None))
+    adapter = _adapter(tmp_config, LateBroker(None))
     with adapter._phantom_lock:
         adapter._register_phantom(_command().intent)
 
@@ -581,7 +577,7 @@ def test_prune_forgets_an_old_claim_stored_behind_a_fresh_one(tmp_config):
     from hft_platform.order import adapter as adapter_module
     from hft_platform.order.adapter import _PhantomClaim
 
-    adapter = _adapter(tmp_config, _LateBroker(None))
+    adapter = _adapter(tmp_config, LateBroker(None))
     now = _time.monotonic()
     old = now - adapter_module._EXPIRED_PHANTOM_RETENTION_S - 10.0
     adapter._stash_expired_claim("R47_MAKER_TMF:1", _PhantomClaim("0A0001", 1, 0, now))
@@ -598,7 +594,7 @@ def test_restashing_a_key_counts_the_overwritten_claim_unverified(tmp_config):
 
     from hft_platform.order.adapter import _PhantomClaim
 
-    adapter = _adapter(tmp_config, _LateBroker(None))
+    adapter = _adapter(tmp_config, LateBroker(None))
     now = _time.monotonic()
     adapter._stash_expired_claim(_KEY, _PhantomClaim("0A0001", 1, 0, now))
 
@@ -623,9 +619,9 @@ async def test_trade_after_its_claim_was_evicted_cancels_without_a_second_releas
     from hft_platform.order import adapter as adapter_module
     from hft_platform.order.adapter import _PhantomClaim
 
-    broker = _LateBroker(_trade("0A1234"))
+    broker = LateBroker(_trade("0A1234"))
     adapter = _adapter(tmp_config, broker)
-    assert await adapter._dispatch_to_api(_command()) is False
+    assert await _timed_out_dispatch(adapter) is False
     _feedback(adapter)
     adapter.resolve_phantom_fill(_fill("0A11FF"))
     assert await adapter.release_stale_phantom_pendings(ttl_s=0.0) == 0
