@@ -296,6 +296,9 @@ def backups(archive: Path) -> list[Path]:
 
 
 def _check_names(layout: Layout) -> None:
+    beside = set(os.listdir(layout.base)) - {"entries", "heads", "lock"} if layout.base.is_dir() else set()
+    if beside:
+        raise LedgerError(f"{layout.base} holds {len(beside)} file(s) this program did not write")
     for folder, suffix, spare in ((layout.entries, ".jsonl", ""), (layout.heads, ".json", ".json.tmp")):
         allowed = {f"{kind}{end}" for kind in KINDS for end in (suffix, spare or suffix)}
         try:
@@ -496,6 +499,26 @@ def records(store: Path, archive: Path, kind: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in chain.data.splitlines()]
 
 
+def _warnings(layout: Layout, chains: Mapping[str, Chain]) -> list[str]:
+    """What a store that verifies still has to say."""
+    found = [
+        f"warning: {kind}: an append was interrupted before the head record was updated"
+        for kind, chain in chains.items()
+        if chain.head_behind
+    ]
+    found += [
+        f"warning: {kind}: an entry was announced but is not there; its append was interrupted or it was removed"
+        for kind, chain in chains.items()
+        if chain.entry_missing
+    ]
+    found += [
+        f"warning: {kind}: the file mode allows writing"
+        for kind in KINDS
+        if stat.S_IMODE(layout.entry_file(kind).stat().st_mode) & 0o222
+    ]
+    return found
+
+
 def verify(store: Path, archive: Path) -> list[str]:
     """One line per ledger, then warnings; raises LedgerError naming every broken chain."""
     layout = store_layout(store)
@@ -503,21 +526,7 @@ def verify(store: Path, archive: Path) -> list[str]:
         last_backup = _last(archive)
         chains = _check(layout, last_backup)
         report = [f"{kind}: {len(chain.hashes)} entries, chain intact" for kind, chain in chains.items()]
-        report += [
-            f"warning: {kind}: an append was interrupted before the head record was updated"
-            for kind, chain in chains.items()
-            if chain.head_behind
-        ]
-        report += [
-            f"warning: {kind}: an entry was announced but is not there; its append was interrupted or it was removed"
-            for kind, chain in chains.items()
-            if chain.entry_missing
-        ]
-        report += [
-            f"warning: {kind}: the file mode allows writing"
-            for kind in KINDS
-            if stat.S_IMODE(layout.entry_file(kind).stat().st_mode) & 0o222
-        ]
+        report += _warnings(layout, chains)
     if last_backup is None:
         report.append(f"warning: no backup under {archive}, so nothing was compared with one")
     else:
@@ -525,12 +534,14 @@ def verify(store: Path, archive: Path) -> list[str]:
     return report
 
 
-def backup(store: Path, archive: Path) -> Path:
-    """Verify, then copy the store into a new numbered folder under ``archive``."""
+def backup(store: Path, archive: Path, warnings: list[str] | None = None) -> Path:
+    """Verify, then copy the store into a new numbered folder under ``archive``; ``warnings`` gets those of verify."""
     layout = store_layout(store)
     with _locked(layout):
         last_backup = _last(archive)
         chains = _check(layout, last_backup)
+        if warnings is not None:
+            warnings += _warnings(layout, chains)
         previous = BACKUP_NAME.fullmatch(last_backup.name) if last_backup else None
         number = int(previous[1]) + 1 if previous else 1
         archive.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -585,9 +596,15 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    if len(dict(pairs)) != len(pairs):
+        raise LedgerError("refused: a field is given twice (not echoed)")
+    return dict(pairs)
+
+
 def _read_payload() -> Mapping[str, Any]:
     try:
-        payload = json.loads(sys.stdin.read())
+        payload = json.loads(sys.stdin.read(), object_pairs_hook=_once)
     except ValueError:
         payload = None
     if not isinstance(payload, dict):
@@ -606,7 +623,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "verify":
             lines = verify(args.store, args.archive)
         elif args.command == "backup":
-            lines = [f"backed up to {backup(args.store, args.archive)}"]
+            warnings: list[str] = []
+            target = backup(args.store, args.archive, warnings)
+            lines = [*warnings, f"backed up to {target}"]
         else:
             used = restore(args.archive, args.dest, args.name)
             lines = [f"restored {used.name} to {args.dest}; every chain verifies there"]

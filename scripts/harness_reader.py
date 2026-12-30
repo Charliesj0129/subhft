@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import posixpath
 import shutil
 import subprocess
 import sys
@@ -121,7 +122,11 @@ def ask_conditions(place: card.Place, task_id: str, out: Path) -> Path:
         raise ReaderError("refused: freeze the conditions first")
     trees, base = level.Trees(place.root), found.opened["base"]
     planned = [level._glob(p) for p in found.opened["items"]]
-    files = [p for p in sorted(trees.files(base)) if any(g.match(p) for g in planned)]
+    there = trees.files(base)
+    files = [p for p in sorted(there) if any(g.match(p) for g in planned)]
+    for name in found.opened["items"]:
+        if posixpath.normpath(name) != name or any(p.startswith(name + "/") for p in there):
+            raise ReaderError(f"refused: {name!r} is a folder or not a path as git names it, so nothing would be shown")
     _new_folder(out)
     for path in files:
         target = out / "before" / path
@@ -153,6 +158,8 @@ def ask_change(place: card.Place, task_id: str, out: Path) -> Path:
     _, changed = card.changed_files(level.Trees(place.root), base)
     _new_folder(out)
     with submit.checkouts(place.root, base, changed) as trees:
+        if card.digest_of(trees.after, changed) != code:
+            raise ReaderError("refused: the files changed while they were copied, or git no longer tracks one of them")
         for name, tree in (("before", trees.before), ("after", trees.after)):
             shutil.copytree(tree, out / name, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     question = CHANGE_QUESTION.format(

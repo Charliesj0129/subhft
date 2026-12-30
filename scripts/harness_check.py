@@ -67,7 +67,8 @@ DISCIPLINE = re.compile(r"^(?:CRITICAL|HIGH|MEDIUM|WARNING): \[(HFT-\w+)\] (\S+?
 FINDINGS = (
     re.compile(r"^Would reformat: (\S+)"),
     re.compile(r"^([\w./-]+\.py): \d+ comment line"),
-    re.compile(r"^([\w./-]+\.\w+):\d+(?::\d+)?: (?:error: |[A-Z]+\d+ )"),
+    re.compile(r"^([\w./-]+\.\w+):\d+(?::\d+)?: (?:error: |[A-Z]+\d+ |invalid-syntax\b)"),
+    re.compile(r"^error: Failed to (?:parse|format) ([\w./-]+\.\w+)"),
 )
 PATHLESS = (
     re.compile(r"^[\w.-]+ +\d[\w.]* +(?:CVE|GHSA|PYSEC)-\S+"),
@@ -195,11 +196,12 @@ def sort_findings(check: str, found: Sequence[tuple[str, str]], change: Change, 
 
 def sort_output(check: str, output: str, code: int, change: Change, base: Base) -> list[Red]:
     """Every red of one check; a failed check in which no rule finds anything is one unsorted red."""
-    if code == 0:
-        return []
     failed = base_failures.failures(output)
     if failed:
-        return [sort_test(test, reason, change, base) for test, reason in failed.items()]
+        reds = [sort_test(test, reason, change, base) for test, reason in failed.items()]
+        return reds + sort_findings(check, findings(output), change, base)
+    if code == 0:
+        return []
     lines = output.splitlines()
     resolution = next((line for line in lines if RESOLUTION.match(line)), None)
     if resolution:
@@ -247,7 +249,8 @@ def sort_log(text: str, change: Change, base: Base) -> list[Red]:
     summaries = {job for job, output in jobs.items() if "SHARDS_RESULT: failure" in output}
     reds: dict[tuple[str, str], Red] = {}
     for job, output in jobs.items():
-        if job in summaries and len(jobs) > len(summaries):
+        states_a_red = base_failures.failures(output) or findings(output)
+        if job in summaries and len(jobs) > len(summaries) and not states_a_red:
             continue
         for red in sort_output(job, output, 1, change, base):
             reds.setdefault((red.cls, red.evidence), red)
@@ -257,6 +260,7 @@ def sort_log(text: str, change: Change, base: Base) -> list[Red]:
 def run(command: Sequence[str], cwd: Path, timeout: float = TIMEOUT_S) -> tuple[str, int]:
     """Output and exit code; a timeout, a kill or a missing program comes back as a line the rules read."""
     env = {**os.environ, "FULL": "1", "COLUMNS": "400", "PYTHONPATH": str(cwd / "src")}
+    env.pop("MAKEFLAGS", None)
     try:
         process = subprocess.Popen(
             command,

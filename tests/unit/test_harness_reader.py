@@ -416,3 +416,69 @@ def test_holes_and_an_empty_answer_take_no_sorting(place: card.Place, tmp_path: 
     folder = _folder(place, "conditions", tmp_path, [HOLE])
     assert _record_sorted(place, folder, _sorting(tmp_path, (HOLE, "limit"))) == 1
     assert card.load(place, "T1").holes() == []
+
+
+def test_an_empty_second_reading_does_not_clear_the_limits_of_the_first(place: card.Place, tmp_path: Path) -> None:
+    _judged(place, submit.PROVISIONAL)
+    code = card.content_digest(place, "T1")
+    card.record_attack(place, "T1", "m1", ["[] gives 0"], code)
+    card.record_sorting(place, "T1", ["[] gives 0"], [(card.LIMIT, "a reader", "known")], code)
+    card.record_attack(place, "T1", "m2", [], code)
+
+    found = submit.report(place)
+
+    assert found.nothing_found == ()
+    assert found.limits_only == ("T1",)
+
+
+def test_a_try_on_other_code_does_not_count_for_the_last_submit(place: card.Place) -> None:
+    _judged(place, submit.PROVISIONAL)
+    card.record_attack(place, "T1", "m", [], "0" * 64)
+
+    assert card.load(place, "T1").attack() is None
+
+
+@pytest.mark.parametrize("scope", ["pkg", "./a.py"])
+def test_a_scope_that_shows_nothing_is_not_called_a_new_file(place: card.Place, tmp_path: Path, scope: str) -> None:
+    (place.root / "pkg").mkdir()
+    (place.root / "pkg/m.py").write_text("m = 1\n", encoding="utf-8")
+    _git(place.root, "add", "-A")
+    _git(place.root, "commit", "-q", "-m", "pkg")
+    card.open_card(place, "T2", "text", [scope])
+    card.draft_path(place, "T2").write_text(json.dumps({"conditions": ["c"]}), encoding="utf-8")
+    card.freeze(place, "T2")
+
+    assert _cli(place, "conditions", "T2", "--out", str(tmp_path / "q2")) == 1
+
+
+def test_a_hole_the_secret_scan_refuses_still_stops_the_approval(place: card.Place, tmp_path: Path) -> None:
+    hole = {"input": "a volume of 1000000", "breaks": "it gives 0"}
+
+    assert _record(place, _folder(place, "conditions", tmp_path, [hole])) == 0
+
+    assert card.load(place, "T1").holes() == ["1 hole(s), text withheld by the secret scan"]
+    assert "holes without an answer" in str(card.load(place, "T1").reading_problem())
+
+
+def test_the_reader_is_not_shown_code_that_changed_during_the_copy(
+    place: card.Place, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _judged(place, submit.PROVISIONAL)
+    real = submit.checkouts
+
+    def edited(root: Path, base: str, changed: list[str]):
+        (root / "a.py").write_text("other = 1\n", encoding="utf-8")
+        return real(root, base, changed)
+
+    monkeypatch.setattr(submit, "checkouts", edited)
+
+    assert _cli(place, "change", "T1", "--out", str(tmp_path / "q")) == 1
+
+
+def test_a_link_is_not_the_code_of_a_file_with_its_target_as_text(place: card.Place) -> None:
+    (place.root / "a.py").write_text("b.py", encoding="utf-8")
+    before = card.content_digest(place, "T1")
+    (place.root / "a.py").unlink()
+    (place.root / "a.py").symlink_to("b.py")
+
+    assert card.content_digest(place, "T1") != before
