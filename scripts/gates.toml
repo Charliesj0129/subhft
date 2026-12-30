@@ -193,3 +193,9 @@ reason = "release operation on a running deployment"
 script = "scripts/audit_broad_except.py"
 ci = false
 reason = "report-only inventory (docs/architecture/hot-path-broad-except-inventory.md); HFT-D001/D003 gate the same code"
+
+[gate.migration-check]
+script = "scripts/check_migrations.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/test_check_migrations.py"]
