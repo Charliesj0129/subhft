@@ -1,12 +1,13 @@
 """Evidence for a repaired test, which the judge leaves unverified without it.
 
 A change of tests only cannot fail without the change, so nothing shows that the repaired test still catches errors. Here
-errors are planted instead. The proof holds when, for every test the change touches,
+the program plants errors in the product: small changes of the lines that the old test runs, chosen by a hash and not by the
+author. The proof holds when, for every test the change touches,
 
-  - every assertion of the old test is still there, no new condition holds it, and the test has no new way out: no
-    `return`, skip or second try, and no more errors swallowed than before;
+  - the new test fails with every one of these errors that the old test fails with, and at least three times by an assertion;
   - the old test trips over a named disturbance and the new one stands it;
-  - at least three different errors in the product each make an assertion of the new test fail;
+  - what the old test wrote down is still there: its assertions under no new condition, its `raises` blocks, literal values,
+    decorators and parameters; and it has no new way out: no `return`, skip, loop or second try, no more errors swallowed;
   - everything else in the file is as it was.
 
 The lines this proves leave the findings of the judge and stand among what was covered. Nothing here makes a verdict better in
@@ -14,11 +15,10 @@ any other way: a wrong stays a wrong, a line without evidence stays, and evidenc
 
 The evidence is a JSON file whose SHA-256 stands in an approved condition ("evidence: <sha256>"), so the approval covers it:
 
-  {"faults": [{"test": id, "path": product file, "old": text, "new": text}, ...],
-   "disturbances": [{"test": id, "plugin": source of a pytest plugin}]}
+  {"disturbances": [{"test": id, "plugin": source of a pytest plugin}]}
 
-Not shown by it: that the planted errors are the ones that matter, and that the disturbance is fair, since their author picks
-them. So a new test gets nothing here: there the picked errors were enough to accept two versions known to be wrong.
+Not shown by it: that the disturbance is fair, since its author picks it, and that errors of a kind the program does not plant
+are still caught, timing above all. A new test gets nothing here, because there is no old one to compare it with.
 """
 
 from __future__ import annotations
@@ -30,25 +30,86 @@ import re
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-
-from scripts import harness_check as check
 
 if TYPE_CHECKING:
     from scripts import harness_submit as submit
 
 LEAST_FAULTS = 3
+MOST_FAULTS = 60
+RUN_S = 120.0
 UNFAILING = "{} does not fail without the change"
-PLUGIN = "evidence_disturbance"
+PLUGIN = "evidence_plugin"
+TRACED = "evidence_lines.json"
 ASSERTED = re.compile(r"^(?:AssertionError|assert\b|Failed: DID NOT )")
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+LOOPS = (ast.For, ast.AsyncFor, ast.While)
 HOLDING = (*FUNCTIONS, ast.If, ast.For, ast.AsyncFor, ast.While, ast.Match, ast.ExceptHandler, ast.IfExp, ast.Lambda)
 WAYS_OUT = {"suppress", "skip", "skipif", "importorskip", "xfail", "flaky", "exit"}
 
 
+TRACER = f"""import json, sys
+from pathlib import Path
+
+ROOT = Path.cwd().resolve()
+PRODUCT = tuple(str(ROOT / name) + "/" for name in ("src", "scripts"))
+SEEN = set()
+WATCH = sys.monitoring
+
+
+def _line(code, line):
+    if code.co_filename.startswith(PRODUCT):
+        SEEN.add((str(Path(code.co_filename).relative_to(ROOT)), line))
+    return WATCH.DISABLE
+
+
+def pytest_collection_finish():
+    WATCH.use_tool_id(4, "evidence")
+    WATCH.register_callback(4, WATCH.events.LINE, _line)
+    WATCH.set_events(4, WATCH.events.LINE)
+
+
+def pytest_unconfigure():
+    WATCH.set_events(4, 0)
+    (ROOT / {TRACED!r}).write_text(json.dumps(sorted(SEEN)))
+"""
+SWAPS: Mapping[type, tuple[type, ...]] = {
+    ast.Lt: (ast.LtE, ast.GtE),
+    ast.LtE: (ast.Lt, ast.Gt),
+    ast.Gt: (ast.GtE, ast.LtE),
+    ast.GtE: (ast.Gt, ast.Lt),
+    ast.Eq: (ast.NotEq,),
+    ast.NotEq: (ast.Eq,),
+    ast.Is: (ast.IsNot,),
+    ast.IsNot: (ast.Is,),
+    ast.In: (ast.NotIn,),
+    ast.NotIn: (ast.In,),
+    ast.Add: (ast.Sub,),
+    ast.Sub: (ast.Add,),
+    ast.Mult: (ast.Add,),
+    ast.Div: (ast.Mult,),
+    ast.FloorDiv: (ast.Mult,),
+    ast.Mod: (ast.Mult,),
+    ast.And: (ast.Or,),
+    ast.Or: (ast.And,),
+}
+
+
 class NotShown(Exception):
     """Why a piece of evidence does not prove its line."""
+
+
+@dataclass(frozen=True)
+class Error:
+    """One small change of a product file: the bytes from `start` to `end` give way to `new`."""
+
+    path: str
+    line: int
+    start: int
+    end: int
+    new: str
 
 
 def read(path: Path, conditions: Sequence[str]) -> Mapping[str, Any]:
@@ -69,20 +130,67 @@ def _forget(path: Path) -> None:
 
 
 @contextmanager
-def planted(tree: Path, error: Mapping[str, str]) -> Iterator[None]:
+def planted(tree: Path, error: Error) -> Iterator[None]:
     """The error in a file of the tree while the block runs."""
-    path = tree / error["path"]
+    path = tree / error.path
     kept = path.read_bytes()
-    text = kept.decode("utf-8")
-    if error["old"] == error["new"] or text.count(error["old"]) != 1:
-        raise NotShown(f"{error['path']} does not hold the text to change exactly once")
-    path.write_text(text.replace(error["old"], error["new"]), encoding="utf-8")
+    path.write_bytes(kept[: error.start] + error.new.encode("utf-8") + kept[error.end :])
     _forget(path)
     try:
         yield
     finally:
         path.write_bytes(kept)
         _forget(path)
+
+
+def _changes(node: ast.AST) -> Iterator[str]:
+    """What the source of a node can read instead: a turned comparison or sum, another value, a step left out."""
+    if isinstance(node, ast.Compare) and len(node.ops) == 1:
+        for new in SWAPS.get(type(node.ops[0]), ()):
+            yield f"({ast.unparse(ast.Compare(node.left, [new()], node.comparators))})"
+    elif isinstance(node, ast.BinOp):
+        for new in SWAPS.get(type(node.op), ()):
+            yield f"({ast.unparse(ast.BinOp(node.left, new(), node.right))})"
+    elif isinstance(node, ast.BoolOp):
+        for new in SWAPS[type(node.op)]:
+            yield f"({ast.unparse(ast.BoolOp(new(), node.values))})"
+    elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        yield f"({ast.unparse(node.operand)})"
+    elif isinstance(node, ast.Constant) and isinstance(node.value, (bool, int, float, str)):
+        value = node.value
+        yield repr(not value if isinstance(value, bool) else value + "x" if isinstance(value, str) else value + 1)
+    elif isinstance(node, ast.Return) and node.value is not None:
+        yield "return None"
+    elif isinstance(node, (ast.Raise, ast.AugAssign)) or (
+        isinstance(node, ast.Expr) and not isinstance(node.value, (ast.Constant, ast.Yield, ast.YieldFrom))
+    ):
+        yield "pass"
+
+
+def errors_in(tree: Path, path: str, lines: set[int]) -> list[Error]:
+    """Every small error the program can put into those lines of a file, inside functions only."""
+    raw = (tree / path).read_bytes()
+    starts = [0]
+    for line in raw.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    found: list[Error] = []
+
+    def take(node: ast.AST, inside: bool) -> None:
+        if isinstance(node, ast.JoinedStr) or (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)):
+            return
+        line = getattr(node, "lineno", 0)
+        if inside and line in lines:
+            start, end = starts[line - 1] + node.col_offset, starts[node.end_lineno - 1] + node.end_col_offset  # type: ignore[attr-defined]
+            found.extend(Error(path, line, start, end, new) for new in _changes(node))
+        for name, value in ast.iter_fields(node):
+            if name in ("decorator_list", "args", "returns", "annotation") and isinstance(node, (*FUNCTIONS, ast.AnnAssign)):
+                continue
+            for child in value if isinstance(value, list) else [value]:
+                if isinstance(child, ast.AST):
+                    take(child, inside or isinstance(node, FUNCTIONS))
+
+    take(ast.parse(raw), False)
+    return found
 
 
 def _parts(path: Path) -> tuple[dict[str, str], str]:
@@ -110,12 +218,15 @@ def _parts(path: Path) -> tuple[dict[str, str], str]:
     return tests, ast.dump(tree)
 
 
-def _tops(path: Path, name: str) -> list[ast.AST]:
-    """The test function that is given as `Class::test`, once for every time the file defines it."""
-    found: list[ast.AST] = [ast.parse(path.read_text(encoding="utf-8"))]
+def _top(path: Path, name: str) -> ast.AST:
+    """The test function that is given as `Class::test`, where the file defines it, not a namesake elsewhere."""
+    found: ast.AST = ast.parse(path.read_text(encoding="utf-8"))
     for part in name.split("::"):
-        kinds = (*FUNCTIONS, ast.ClassDef)
-        found = [n for node in found for n in ast.walk(node) if isinstance(n, kinds) and n.name == part]
+        body = getattr(found, "body", [])
+        named = [n for n in body if isinstance(n, (*FUNCTIONS, ast.ClassDef)) and n.name == part]
+        if not named:
+            raise NotShown(f"{name} does not stand where its id says")
+        found = named[-1]
     return found
 
 
@@ -125,37 +236,73 @@ def _called(node: ast.AST) -> str:
     return node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
 
 
-def _asserts(path: Path, name: str) -> tuple[Counter[str], Counter[str]]:
-    """The assertions of a test function as syntax: all of them, and those that no condition, loop or inner function holds.
+@dataclass(frozen=True)
+class Written:
+    """What a test function says, as syntax without line numbers."""
 
-    `pytest.raises` and the `assert_...` of a mock count too.
-    """
-    every: Counter[str] = Counter()
+    asserts: Counter[str]
+    always: Counter[str]
+    """The assertions that no condition, loop or inner function holds."""
+    values: Counter[str]
+    marks: Counter[str]
+    parameters: Counter[str]
+    ways_out: int
+    """How often it can end early, be left out, go round, or swallow an error."""
+
+
+def _literal(node: ast.AST) -> bool:
+    if isinstance(node, ast.UnaryOp):
+        return isinstance(node.operand, ast.Constant)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return all(map(_literal, node.elts))
+    if isinstance(node, ast.Dict):
+        return all(_literal(item) for item in (*filter(None, node.keys), *node.values))
+    return isinstance(node, ast.Constant)
+
+
+def _written(path: Path, name: str) -> Written:
+    top = _top(path, name)
+    asserts: Counter[str] = Counter()
     always: Counter[str] = Counter()
+    values: Counter[str] = Counter()
+    ways_out = 0
 
-    def take(node: ast.AST, held: bool) -> None:
-        if isinstance(node, ast.Assert) or _called(node) == "raises" or _called(node).startswith("assert"):
-            text = ast.dump(node.test if isinstance(node, ast.Assert) else node)
-            every[text] += 1
-            always[text] += not held
+    def take(node: ast.AST, held: bool, own: bool) -> None:
+        nonlocal ways_out
+        raising = isinstance(node, (ast.With, ast.AsyncWith)) and any(
+            _called(item.context_expr) in ("raises", "warns") for item in node.items
+        )
+        if raising or isinstance(node, ast.Assert) or _called(node).startswith("assert"):
+            asserts[ast.dump(node)] += 1
+            always[ast.dump(node)] += not held
+        if _literal(node):
+            values[ast.dump(node)] += 1
+        word = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
+        ways_out += isinstance(node, (*LOOPS, ast.ExceptHandler)) or word in WAYS_OUT
+        ways_out += own and isinstance(node, ast.Return)
         for child in ast.iter_child_nodes(node):
-            take(child, held or isinstance(node, HOLDING))
+            take(child, held or isinstance(node, HOLDING), own and not isinstance(node, (*FUNCTIONS, ast.Lambda)))
 
-    for top in _tops(path, name):
-        for child in ast.iter_child_nodes(top):
-            take(child, False)
-    return every, always
+    for child in ast.iter_child_nodes(top):
+        take(child, False, True)
+    marks = Counter(map(ast.dump, getattr(top, "decorator_list", [])))
+    given = getattr(top, "args", None)
+    parameters = Counter(node.arg for node in ast.walk(given) if isinstance(node, ast.arg)) if given else Counter()
+    return Written(asserts, always, values, marks, parameters, ways_out)
 
 
-def _ways_out(path: Path, name: str) -> int:
-    """How often a test function can end early, be left out, run again or swallow an error."""
-
-    def count(node: ast.AST) -> int:
-        named = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
-        own = isinstance(node, (ast.ExceptHandler, ast.Return)) or named in WAYS_OUT
-        return own + sum(count(child) for child in ast.iter_child_nodes(node) if not isinstance(child, FUNCTIONS))
-
-    return sum(count(top) for top in _tops(path, name))
+def _still_written(old: Written, new: Written) -> None:
+    for was, now, text in (
+        (old.asserts, new.asserts, "an assertion of the old test is gone or reads differently"),
+        (old.always, new.always, "an assertion of the old test now depends on a condition or a loop"),
+        (old.values, new.values, "a value written in the old test is gone or reads differently"),
+        (old.marks, new.marks, "a decorator of the old test is gone or reads differently"),
+        (old.parameters, new.parameters, "a parameter of the old test is gone"),
+    ):
+        if was - now:
+            raise NotShown(text)
+    if new.ways_out > old.ways_out:
+        raise NotShown("the new test can end early, be skipped, go round or swallow an error where the old one could not")
 
 
 def _runs(tree: Path, test: str, settings: submit.Settings, *extra: str) -> submit.Run:
@@ -164,34 +311,66 @@ def _runs(tree: Path, test: str, settings: submit.Settings, *extra: str) -> subm
     return harness_submit.pytest_run(tree, [test], settings, *extra)
 
 
-def _catches(tree: Path, test: str, fault: Mapping[str, str], settings: submit.Settings) -> bool:
-    """Whether an assertion of the test fails with the fault. A crash is no catch: any test would see it."""
-    with planted(tree, fault):
-        run = _runs(tree, test, settings)
-    if not run.complete or any("::" not in name for name in run.failed):
-        raise NotShown(f"the fault in {fault['path']} breaks the run and not the behaviour")
-    reasons = list(run.failed.values())
-    if any(check.TEST_ENVIRONMENT.search(reason) for reason in reasons):
-        raise NotShown(f"environment red with the fault in {fault['path']}")
-    if reasons and not any(ASSERTED.match(reason) for reason in reasons):
-        raise NotShown(f"with the fault in {fault['path']} the test crashes and no assertion fails")
-    return run.code == 1 and bool(reasons)
+def _with_plugin(tree: Path, test: str, plugin: str, settings: submit.Settings) -> submit.Run:
+    source = tree / f"{PLUGIN}.py"
+    source.write_text(plugin, encoding="utf-8")
+    try:
+        return _runs(tree, test, settings, "-p", PLUGIN)
+    finally:
+        source.unlink()
+
+
+def _errors(tree: Path, test: str, settings: submit.Settings) -> list[Error]:
+    """Errors in the product lines the test runs: first in the files its module names, and within those by a hash."""
+    log = tree / TRACED
+    try:
+        run = _with_plugin(tree, test, TRACER, settings)
+        if run.code != 0 or not run.passed or not log.is_file():
+            raise NotShown("the old test does not pass on a calm machine, so there is nothing to compare")
+        lines: dict[str, set[int]] = {}
+        for path, line in json.loads(log.read_text(encoding="utf-8")):
+            lines.setdefault(path, set()).add(line)
+    finally:
+        log.unlink(missing_ok=True)
+    text = (tree / test.partition("::")[0]).read_text(encoding="utf-8")
+
+    def rank(error: Error) -> tuple[bool, str]:
+        key = f"{test} {error.path} {error.start} {error.new}"
+        return Path(error.path).stem not in text, hashlib.sha256(key.encode()).hexdigest()
+
+    return sorted((e for path in lines for e in errors_in(tree, path, lines[path])), key=rank)[:MOST_FAULTS]
+
+
+def _as_sharp(trees: submit.Trees, test: str, settings: submit.Settings) -> str:
+    """Every planted error that turns the old test red turns the new one red too."""
+
+    def passes(tree: Path, error: Error) -> tuple[bool, bool]:
+        with planted(tree, error):
+            run = _runs(tree, test, settings)
+        return run.code == 0 and bool(run.passed), any(ASSERTED.match(why) for why in run.failed.values())
+
+    errors = _errors(trees.before, test, settings)
+    caught = asserted = 0
+    for error in errors:
+        if passes(trees.before, error)[0]:
+            continue
+        missed, by_assertion = passes(trees.after, error)
+        # an unstable test can fail by itself, so a red of the old one counts against the new one only when it comes twice
+        if missed and not passes(trees.before, error)[0]:
+            raise NotShown(f"the old test catches an error that the new one misses: {error.path}:{error.line} {error.new}")
+        caught += not missed
+        asserted += by_assertion
+    if asserted < LEAST_FAULTS:
+        raise NotShown(f"only {asserted} of {len(errors)} planted errors make an assertion fail, {LEAST_FAULTS} are needed")
+    return f"{caught} of {len(errors)} planted errors turn the old test red, and all of them the new one"
 
 
 def _stands(trees: submit.Trees, test: str, plugin: str, settings: submit.Settings) -> None:
     """The old test trips over the disturbance and the new one does not."""
-    codes = []
-    for tree in (trees.before, trees.after):
-        source = tree / f"{PLUGIN}.py"
-        source.write_text(plugin, encoding="utf-8")
-        try:
-            run = _runs(tree, test, settings, "-p", PLUGIN)
-        finally:
-            source.unlink()
-        codes.append((run.code, bool(run.failed), bool(run.passed)))
-    if codes[0][:2] != (1, True):
+    old, new = (_with_plugin(tree, test, plugin, settings) for tree in (trees.before, trees.after))
+    if old.code != 1 or not old.failed:
         raise NotShown("the old test does not trip over the disturbance")
-    if codes[1] != (0, False, True):
+    if new.code != 0 or new.failed or not new.passed:
         raise NotShown("the new test does not stand the disturbance")
 
 
@@ -200,31 +379,16 @@ def show_test(trees: submit.Trees, changed: Sequence[str], test: str, data: Mapp
     if not all(path.startswith("tests/") for path in changed):
         raise NotShown("the change holds more than tests")
     path, _, name = test.partition("::")
-    name = name.split("[")[0]
+    if "[" in name:
+        raise NotShown("evidence is for a whole test function, not for one of its parameters")
     if name not in _parts(trees.before / path)[0]:
-        raise NotShown("the test is new, and errors that its author picks prove nothing for a new test")
-    faults = [f for f in data.get("faults", []) if f["test"] == test]
-    plugins = [d["plugin"] for d in data.get("disturbances", []) if d["test"] == test]
-    if len({(f["path"], f["old"], f["new"]) for f in faults}) < LEAST_FAULTS:
-        raise NotShown(f"fewer than {LEAST_FAULTS} different faults")
-    if any(not f["path"].startswith(("src/", "scripts/")) for f in faults):
-        raise NotShown("a fault outside src/ and scripts/")
-    if not plugins:
-        raise NotShown("no disturbance shows what was wrong with the old test")
-    old, old_always = _asserts(trees.before / path, name)
-    new, new_always = _asserts(trees.after / path, name)
-    if old - new:
-        raise NotShown("an assertion of the old test is gone or reads differently")
-    if old_always - new_always:
-        raise NotShown("an assertion of the old test now depends on a condition or a loop")
-    if _ways_out(trees.after / path, name) > _ways_out(trees.before / path, name):
-        raise NotShown("the new test can end early, be skipped, run again or swallow an error where the old one could not")
-    for plugin in plugins:
-        _stands(trees, test, plugin, settings)
-    for fault in faults:
-        if not _catches(trees.after, test, fault, settings):
-            raise NotShown(f"the test passes with the fault in {fault['path']}")
-    return f"{len(faults)} planted faults caught, and it stands what the old test tripped over"
+        raise NotShown("the test is new, so there is no old one to compare it with")
+    _still_written(_written(trees.before / path, name), _written(trees.after / path, name))
+    settings = replace(settings, timeout_s=min(settings.timeout_s, RUN_S))
+    for disturbance in data["disturbances"]:
+        if disturbance["test"] == test:
+            _stands(trees, test, disturbance["plugin"], settings)
+    return f"it stands what the old test tripped over; {_as_sharp(trees, test, settings)}"
 
 
 def rewritten(trees: submit.Trees, path: str) -> list[str]:
@@ -270,7 +434,7 @@ def weigh(
     """Take every proven line out of the judgement, and give the judge-class files that are left without proof."""
     try:
         data = read(proof, conditions)
-        named = list(dict.fromkeys(f["test"] for f in data.get("faults", [])))
+        named = list(dict.fromkeys(d["test"] for d in data.get("disturbances", [])))
     except (OSError, KeyError, TypeError, ValueError, NotShown) as why:
         result.notes.append(f"the evidence was not used: {why!r}")
         return list(guarded)
