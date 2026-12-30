@@ -73,7 +73,7 @@ def test_a_repair_that_stands_the_disturbance_and_catches_errors_is_shown(
     result = _judge(place, settings, _repaired(), _data())
 
     assert result.state == submit.PROVISIONAL, base._text(result)
-    assert "it stands what the old test tripped over; 3 of 3 planted errors turn the old test red" in base._text(result)
+    assert "it stands what the old test tripped over; 4 of 5 planted errors turn the old test red" in base._text(result)
     assert (place.root / HALF).read_text(encoding="utf-8") == base.FILES[HALF]
 
 
@@ -212,9 +212,10 @@ def test_the_program_plants_errors_only_in_the_lines_that_ran_inside_functions(t
     )
     base._put(tmp_path, HALF, source)
 
-    found = evidence.errors_in(tmp_path, HALF, {1, 5, 6, 7, 8, 9})
+    found = evidence.errors_in(tmp_path, HALF, {1, 5, 6, 7, 8, 9, 10})
 
     assert sorted((error.line, error.new) for error in found) == [
+        (6, "(not (size < LIMIT and book))"),
         (6, "(size < LIMIT or book)"),
         (6, "(size <= LIMIT)"),
         (6, "(size >= LIMIT)"),
@@ -223,6 +224,9 @@ def test_the_program_plants_errors_only_in_the_lines_that_ran_inside_functions(t
         (7, "pass"),
         (8, "(book)"),
         (9, "pass"),
+        (10, "(size) and None"),
+        (10, "(size) or 1"),
+        (10, "None"),
     ]
     for error in found:
         with evidence.planted(tmp_path, error):

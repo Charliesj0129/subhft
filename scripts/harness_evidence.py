@@ -143,28 +143,34 @@ def planted(tree: Path, error: Error) -> Iterator[None]:
         _forget(path)
 
 
-def _changes(node: ast.AST) -> Iterator[str]:
-    """What the source of a node can read instead: a turned comparison or sum, another value, a step left out."""
+def _changes(node: ast.AST) -> Iterator[tuple[Any, str]]:
+    """A part of a node and what it can read instead: a turned condition or sum, another value, a step left out.
+
+    An error that shows only when a result is empty, or only when it is not, finds a test that lost one of its cases.
+    """
     if isinstance(node, ast.Compare) and len(node.ops) == 1:
         for new in SWAPS.get(type(node.ops[0]), ()):
-            yield f"({ast.unparse(ast.Compare(node.left, [new()], node.comparators))})"
+            yield node, f"({ast.unparse(ast.Compare(node.left, [new()], node.comparators))})"
     elif isinstance(node, ast.BinOp):
         for new in SWAPS.get(type(node.op), ()):
-            yield f"({ast.unparse(ast.BinOp(node.left, new(), node.right))})"
+            yield node, f"({ast.unparse(ast.BinOp(node.left, new(), node.right))})"
     elif isinstance(node, ast.BoolOp):
         for new in SWAPS[type(node.op)]:
-            yield f"({ast.unparse(ast.BoolOp(new(), node.values))})"
+            yield node, f"({ast.unparse(ast.BoolOp(new(), node.values))})"
     elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-        yield f"({ast.unparse(node.operand)})"
+        yield node, f"({ast.unparse(node.operand)})"
     elif isinstance(node, ast.Constant) and isinstance(node.value, (bool, int, float, str)):
-        value = node.value
-        yield repr(not value if isinstance(value, bool) else value + "x" if isinstance(value, str) else value + 1)
+        old = node.value
+        yield node, repr(not old if isinstance(old, bool) else old + "x" if isinstance(old, str) else old + 1)
     elif isinstance(node, ast.Return) and node.value is not None:
-        yield "return None"
+        value = ast.unparse(node.value)
+        yield from ((node.value, new) for new in ("None", f"({value}) or 1", f"({value}) and None"))
+    elif isinstance(node, (ast.If, ast.While, ast.IfExp)) and not isinstance(node.test, (ast.Compare, ast.UnaryOp)):
+        yield node.test, f"(not ({ast.unparse(node.test)}))"
     elif isinstance(node, (ast.Raise, ast.AugAssign)) or (
         isinstance(node, ast.Expr) and not isinstance(node.value, (ast.Constant, ast.Yield, ast.YieldFrom))
     ):
-        yield "pass"
+        yield node, "pass"
 
 
 def errors_in(tree: Path, path: str, lines: set[int]) -> list[Error]:
@@ -175,13 +181,15 @@ def errors_in(tree: Path, path: str, lines: set[int]) -> list[Error]:
         starts.append(starts[-1] + len(line))
     found: list[Error] = []
 
+    def at(line: int, column: int) -> int:
+        return starts[line - 1] + column
+
     def take(node: ast.AST, inside: bool) -> None:
         if isinstance(node, ast.JoinedStr) or (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)):
             return
-        line = getattr(node, "lineno", 0)
-        if inside and line in lines:
-            start, end = starts[line - 1] + node.col_offset, starts[node.end_lineno - 1] + node.end_col_offset  # type: ignore[attr-defined]
-            found.extend(Error(path, line, start, end, new) for new in _changes(node))
+        if inside and getattr(node, "lineno", 0) in lines:
+            for part, new in _changes(node):
+                found.append(Error(path, part.lineno, at(part.lineno, part.col_offset), at(part.end_lineno, part.end_col_offset), new))
         for name, value in ast.iter_fields(node):
             if name in ("decorator_list", "args", "returns", "annotation") and isinstance(node, (*FUNCTIONS, ast.AnnAssign)):
                 continue
