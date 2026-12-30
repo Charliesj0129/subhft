@@ -58,6 +58,12 @@ def _git(*args: str) -> list[str]:
     return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.splitlines()
 
 
+def _names(*args: str) -> list[str]:
+    """File names as they are: without -z git puts a name with other than ASCII letters in quotes."""
+    done = subprocess.run(["git", *args, "-z"], capture_output=True, text=True, check=True)
+    return [name for name in done.stdout.split("\0") if name]
+
+
 def _exists(ref: str) -> bool:
     return not subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref], capture_output=True).returncode
 
@@ -69,7 +75,7 @@ def changed_files(base: str) -> list[str]:
         base = "HEAD"
     start = _git("merge-base", base, "HEAD")[0]
     return sorted(
-        {*_git("diff", "--name-only", "--no-renames", start), *_git("ls-files", "--others", "--exclude-standard")}
+        {*_names("diff", "--name-only", "--no-renames", start), *_names("ls-files", "--others", "--exclude-standard")}
     )
 
 

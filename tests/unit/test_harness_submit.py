@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -814,3 +815,116 @@ def test_an_accepting_submit_prints_the_break_of_an_earlier_version(
     assert submit.main([*options, "submit", "T1"]) == 0
 
     assert "an earlier version was broken by m: double(None) raises" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", [f"{ACCEPTANCE}::TestD.test_down", f"{ACCEPTANCE}:test_down"])
+def test_a_misspelt_test_id_is_not_cut_to_a_wider_one(place: card.Place, settings: submit.Settings, name: str) -> None:
+    _open(place, [f"rounds down: {name}"])
+    _fix(place)
+
+    result = submit.submit(place, "T1", settings=settings)
+
+    assert f"question 2: {name}: not a test id" in _text(result)
+    assert "fails on the base and passes on the change" not in _text(result)
+
+
+def test_a_sentence_may_end_after_a_test_id() -> None:
+    found = submit.acceptance_tests([f"it works ({ACCEPTANCE}::test_a[1-x]), {ACCEPTANCE}::test_b."])
+
+    assert found == [[f"{ACCEPTANCE}::test_a[1-x]", f"{ACCEPTANCE}::test_b"]]
+
+
+def test_an_expected_failure_that_passes_is_not_proof(place: card.Place, settings: submit.Settings) -> None:
+    _open(place, [f"double works: {ACCEPTANCE}"])
+    _fix(place)
+    known = "\n\n@pytest.mark.xfail(reason='known')\ndef test_more():\n    assert double(-1) == -2\n"
+    _put(place.root, ACCEPTANCE, "import pytest\n" + _test_of("calc") + known)
+
+    result = submit.submit(place, "T1", settings=settings)
+
+    assert "1 of its tests were skipped or expected to fail" in _text(result)
+
+
+def test_a_red_of_main_does_not_excuse_a_longer_list(
+    place: card.Place, settings: submit.Settings, tmp_path: Path
+) -> None:
+    rule = (
+        "from pathlib import Path\n\n\ndef test_banned():\n"
+        "    bad = [p.name for p in sorted(Path('src').rglob('*.py')) if 'eval(' in p.read_text()]\n"
+        "    assert not bad, 'banned call in:\\n' + '\\n'.join(bad)\n"
+    )
+    _put(place.root, "tests/unit/test_banned.py", rule)
+    _put(place.root, "src/hft_platform/legacy.py", "x = eval('1')\n")
+    _git(place.root, "add", "-A")
+    _git(place.root, "commit", "-q", "-m", "red on main")
+    _git(place.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _open(place)
+    siblings = _siblings(tmp_path, "src/hft_platform/calc.py::double")
+
+    _fix(place)
+    same = submit.submit(place, "T1", siblings=siblings, settings=settings)
+    _fix(place, FIXED + "y = eval('2')\n")
+    longer = submit.submit(place, "T1", siblings=siblings, settings=settings)
+
+    assert same.state == submit.PROVISIONAL, _text(same)
+    assert "test_banned: main-already-red" in _text(same)
+    assert longer.state != submit.PROVISIONAL
+    assert "test_banned: main-already-red" not in _text(longer)
+
+
+def test_a_change_that_only_a_commit_holds_is_not_accepted(
+    place: card.Place, settings: submit.Settings, tmp_path: Path
+) -> None:
+    _open(place)
+    _fix(place)
+    _put(place.root, "src/hft_platform/other.py", "def half(x):\n    return 0\n")
+    _git(place.root, "commit", "-qam", "other")
+    _put(place.root, "src/hft_platform/other.py", FILES["src/hft_platform/other.py"])
+
+    listed = _siblings(tmp_path, "src/hft_platform/calc.py::double")
+    result = submit.submit(place, "T1", siblings=listed, settings=settings)
+
+    assert result.state == submit.UNVERIFIED
+    assert "src/hft_platform/other.py is changed in a commit or the index" in _text(result)
+
+
+def test_the_report_keeps_a_break_after_the_verdict_fell(place: card.Place) -> None:
+    _open(place)
+    _fix(place)
+    card.record_submit(place, "T1", "agent")
+    submit._record_verdict(place, "T1", "judge", submit.PROVISIONAL, ["x"])
+    card.record_attack(place, "T1", "m", ["double(None) raises"], card.content_digest(place, "T1"))
+    submit._record_verdict(place, "T1", "judge", submit.UNVERIFIED, ["broken"])
+
+    found = submit.report(place)
+
+    assert found.broken_before == ("T1: m: double(None) raises",)
+    assert found.nothing_found == ()
+
+
+def test_the_words_of_the_owner_do_not_turn_unread_code_into_read(place: card.Place) -> None:
+    _open(place)
+    submit._record_verdict(place, "T1", "judge", submit.PROVISIONAL, ["x"])
+    submit.owner_verdict(place, "T1", "correct", submit.CODE_READ, code_read=False)
+
+    found = submit.report(place)
+
+    assert (found.read, found.not_read) == ((0, 0), (1, 1))
+
+
+def test_two_submits_at_once_cannot_both_take_the_last_one(place: card.Place) -> None:
+    _open(place)
+    config = submit.Config(cap=1, mode="shadow", test_paths=(), hidden_tests="")
+
+    def take(_: int) -> bool:
+        try:
+            submit._count_submit(place, "T1", config)
+        except submit.JudgeError:
+            return False
+        return True
+
+    with ThreadPoolExecutor(4) as pool:
+        taken = list(pool.map(take, range(4)))
+
+    assert taken.count(True) == 1
+    assert card.submits(card.load(place, "T1")) == 1

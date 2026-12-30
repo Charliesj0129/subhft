@@ -20,6 +20,8 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -27,6 +29,7 @@ import tomllib
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,6 +39,7 @@ MONEY = "money"
 PACKAGES = ("src/", "scripts/", "tests/", "config/")
 IMPORT_ROOTS = (("src/", ""), ("scripts/", "scripts."), ("research/", "research."))
 SEED_PREFIX = "src/"
+TABLE_KEYS = {"rule", "judge", "submit"}
 
 
 class LevelError(Exception):
@@ -73,6 +77,12 @@ class Table:
         return any(p.match(path) for p in self.free_when_added)
 
 
+def _globs(patterns: object) -> tuple[re.Pattern[str], ...]:
+    if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+        raise LevelError(f"{TABLE_PATH}: paths is a list of patterns, not {patterns!r}")
+    return tuple(map(_glob, patterns))
+
+
 def parse_table(text: str) -> Table:
     try:
         data = tomllib.loads(text)
@@ -80,9 +90,12 @@ def parse_table(text: str) -> Table:
         for rule in data["rule"]:
             if rule["level"] not in LEVELS:
                 raise LevelError(f"{TABLE_PATH}: unknown level {rule['level']!r}")
-            rules.append((rule["level"], tuple(_glob(p) for p in rule["paths"])))
-        judge = tuple(_glob(p) for group in data["judge"] for p in group["paths"])
-        free = tuple(_glob(p) for group in data["judge"] for p in group.get("free_when_added", []))
+            rules.append((rule["level"], _globs(rule["paths"])))
+        judge = tuple(g for group in data["judge"] for g in _globs(group["paths"]))
+        free = tuple(g for group in data["judge"] for g in _globs(group.get("free_when_added", [])))
+        unknown = data.keys() - TABLE_KEYS
+        if unknown:
+            raise LevelError(f"{TABLE_PATH}: unknown part {', '.join(sorted(unknown))}")
     except (tomllib.TOMLDecodeError, KeyError, TypeError) as exc:
         raise LevelError(f"{TABLE_PATH}: {exc!r}") from exc
     return Table(tuple(rules), judge, free)
@@ -96,9 +109,10 @@ def load_table(root: Path) -> Table:
 
 
 def _git(root: Path, *args: str, stdin: str | None = None) -> bytes:
-    done = subprocess.run(
-        ["git", "-C", str(root), *args], input=stdin.encode() if stdin else None, capture_output=True, check=False
-    )
+    """Git in this checkout, whatever GIT_* variable points elsewhere."""
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    command = ["git", "-C", str(root), *args]
+    done = subprocess.run(command, input=stdin.encode() if stdin else None, capture_output=True, check=False, env=env)
     if done.returncode:
         raise LevelError(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()}")
     return done.stdout
@@ -149,19 +163,23 @@ def imported_names(source: str, module: str, is_package: bool) -> frozenset[str]
     return frozenset(found)
 
 
+def _there(path: Path) -> bool:
+    return path.is_file() or path.is_symlink()
+
+
 class Trees:
     """Files and imports of the working tree (rev None) or of a revision, parsed once per content."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
         self._parsed: dict[tuple[str, str], frozenset[str]] = {}
-        self._money: dict[str | None, Mapping[str, str]] = {}
+        self._money: dict[tuple[str | None, Table], Mapping[str, str]] = {}
 
     def files(self, rev: str | None) -> dict[str, str]:
         """Path to blob id; the working tree has no blob ids and includes untracked files."""
         if rev is None:
             out = _git(self.root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-            return {p: "" for p in out.decode().split("\0") if p and (self.root / p).is_file()}
+            return {p: "" for p in out.decode().split("\0") if p and _there(self.root / p)}
         out = _git(self.root, "ls-tree", "-r", "-z", "--full-tree", rev)
         entries = (line.split("\t", 1) for line in out.decode().split("\0") if line)
         return {path: meta.split()[2] for meta, path in entries}
@@ -201,9 +219,10 @@ class Trees:
 
     def money_by_import(self, rev: str | None, table: Table) -> Mapping[str, str]:
         """Path the table puts below money but a money module imports, to the module that imports it."""
-        if rev not in self._money:
-            self._money[rev] = money_closure(self.graph(rev), table)
-        return self._money[rev]
+        key = (rev, table)
+        if key not in self._money:
+            self._money[key] = money_closure(self.graph(rev), table)
+        return self._money[key]
 
 
 def resolve(name: str, modules: Mapping[str, object]) -> str:
@@ -336,20 +355,54 @@ def split_name_status(fields: Sequence[str]) -> tuple[list[str], list[str]]:
     return old, new
 
 
+def _changed(root: Path, *revs: str) -> tuple[list[str], list[str]]:
+    out = _git(root, "diff", "--ignore-submodules=none", "--name-status", "-z", "-M", *revs, "--")
+    return split_name_status(out.decode().split("\0"))
+
+
+def _refuse_unseen(root: Path) -> None:
+    """Files git was told not to compare, and repositories inside this one, would be missing from every list."""
+    flagged = [line[2:] for line in _git(root, "ls-files", "-v", "-z").decode().split("\0") if line[:1] in "Shmrck"]
+    untracked = _git(root, "ls-files", "-z", "--others", "--exclude-standard").decode().split("\0")
+    unseen = [p for p in flagged if p] + [p for p in untracked if p.endswith("/")]
+    if unseen:
+        raise LevelError(f"git does not show what changed in: {', '.join(sorted(unseen)[:10])}")
+
+
+def only_committed(trees: Trees, base: str) -> list[str]:
+    """Files a commit or the index changes since the base while the working tree holds them as they were."""
+    start = _git(trees.root, "merge-base", base, "HEAD").decode().strip()
+    shown = {p for _, paths in diff_sides(trees, base, None)[:2] for p in paths}
+    stored = {
+        p for revs in ((start, "HEAD"), ("--cached", start)) for side in _changed(trees.root, *revs) for p in side
+    }
+    return sorted(stored - shown)
+
+
 def diff_sides(trees: Trees, base: str, head: str | None) -> Sides:
+    """The base and the head; for the working tree also what only a commit or the index holds, as a third side."""
     start = _git(trees.root, "merge-base", base, head or "HEAD").decode().strip()
-    revs = [start, head] if head else [start]
-    out = _git(trees.root, "diff", "--name-status", "-z", "-M", *revs, "--")
-    old, new = split_name_status(out.decode().split("\0"))
-    if head is None:
-        untracked = _git(trees.root, "ls-files", "-z", "--others", "--exclude-standard")
-        new += [p for p in untracked.decode().split("\0") if p]
-    return ((start, old), (head, new))
+    if head:
+        old, new = _changed(trees.root, start, head)
+        return ((start, old), (head, new))
+    _refuse_unseen(trees.root)
+    old, new = _changed(trees.root, start)
+    untracked = _git(trees.root, "ls-files", "-z", "--others", "--exclude-standard")
+    new += [p for p in untracked.decode().split("\0") if p]
+    committed = _changed(trees.root, start, "HEAD")
+    staged = _changed(trees.root, "--cached", start)
+    stored = {p for side in (*committed, *staged) for p in side} - {*old, *new}
+    return ((start, old), (None, new), ("HEAD", sorted(stored))) if stored else ((start, old), (None, new))
 
 
 def history(trees: Trees, table: Table, since: str, branch: str) -> list[tuple[str, str, ChangeLevel]]:
-    start = f"{since}T00:00:00" if len(since) == len("2026-01-01") else since
-    log = _git(trees.root, "log", "--first-parent", f"--since={start}", "--format=%H%x09%P%x09%s", branch)
+    try:
+        start = datetime.fromisoformat(since).isoformat()
+    except ValueError:
+        raise LevelError(f"--history takes a date like 2026-01-31, not {since!r}") from None
+    if _git(trees.root, "rev-parse", "--is-shallow-repository").strip() != b"false":
+        raise LevelError("a shallow clone does not hold every change; run git fetch --unshallow")
+    log = _git(trees.root, "log", "--first-parent", f"--since-as-filter={start}", "--format=%H%x09%P%x09%s", branch)
     results, unmatched = [], []
     for line in log.decode().splitlines():
         commit, parents, subject = line.split("\t", 2)
@@ -426,6 +479,9 @@ def _run(args: argparse.Namespace, root: Path) -> str:
     if args.diff:
         sides = diff_sides(trees, args.diff, args.head)
         return _report(change_level(trees, table, sides, sides[0][0]), args.json)
+    for path in args.paths:
+        if posixpath.normpath(path) != path or path.startswith(("/", "..")) or (root / path).is_dir():
+            raise LevelError(f"{path}: give a file as git names it, such as src/a/b.py")
     return _report(change_level(trees, table, ((None, args.paths),)), args.json)
 
 
@@ -434,6 +490,8 @@ def main(argv: Sequence[str] | None = None, root: Path = ROOT) -> int:
     args = parser.parse_args(argv)
     if bool(args.paths) == bool(args.diff or args.check or args.history):
         parser.error("give either paths or one of --diff, --check, --history")
+    if args.head and not args.diff:
+        parser.error("--head goes with --diff")
     try:
         sys.stdout.write(_run(args, root))
     except UnmatchedError as exc:

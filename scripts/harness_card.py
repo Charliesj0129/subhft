@@ -122,10 +122,21 @@ class Card:
         still_open = [str(n) for n, hole in enumerate(self.holes(), start=1) if self.answer(hole) is None]
         return f"holes without an answer: {', '.join(still_open)}" if still_open else None
 
+    def _attacks(self) -> list[Mapping[str, Any]]:
+        """Every try to break the code of the last submit, once one followed it; a try on other code says nothing."""
+        numbers = [n for n, e in enumerate(self.history) if e["event"] == "submitted"]
+        if not numbers:
+            return []
+        code = self.history[numbers[-1]]["digest"]
+        tries = [(n, e) for n, e in enumerate(self.history) if e["event"] == "attacked"]
+        after = [e for n, e in tries if n > numbers[-1] and code in ("", e["digest"])]
+        earlier = [e for n, e in tries if n < numbers[-1] and code and e["digest"] == code]
+        return [*earlier, *after] if after else []
+
     def attack(self) -> Mapping[str, Any] | None:
-        """The last try of a second model to break the change of the last submit."""
-        events = [e for e in self.history if e["event"] in ("submitted", "attacked")]
-        return events[-1] if events and events[-1]["event"] == "attacked" else None
+        """The last try that broke the change of the last submit, or the last try if none did."""
+        tries = self._attacks()
+        return next((e for e in reversed(tries) if e["items"]), tries[-1] if tries else None)
 
     def sorted_breaks(self) -> list[tuple[Mapping[str, Any], str, str]]:
         """Every break as (its attack, the reader's words, how it was sorted), oldest first.
@@ -156,9 +167,9 @@ class Card:
         return found[-1] if found else None
 
     def attack_limits(self) -> list[str]:
-        """The breaks of the last submit's last attack, if there are any and every one was sorted as a limit."""
-        attack = self.attack()
-        breaks = [(item, how) for e, item, how in self.sorted_breaks() if e is attack]
+        """The breaks of the last submitted code, if there are any and every one was sorted as a limit."""
+        tries = self._attacks()
+        breaks = [(item, how) for e, item, how in self.sorted_breaks() if any(e is t for t in tries)]
         return [f"{item} [{how}]" for item, how in breaks] if all(is_limit(how) for _, how in breaks) else []
 
     def approval_problem(self, drafted: str) -> str | None:
@@ -375,7 +386,14 @@ def record_reading(place: Place, task_id: str, model: str, holes: Sequence[str],
         raise CardError("refused: the reader was shown conditions that were never frozen for this card")
     if not model.strip():
         raise CardError("refused: name the model that read the conditions")
-    _record(place, task_id, "read", by="model", text=model, items=list(holes), digest=frozen)
+    fields = {"by": "model", "text": model, "digest": frozen}
+    try:
+        _record(place, task_id, "read", items=list(holes), **fields)
+    except ledger.LedgerError as exc:
+        if "looks like" not in str(exc):
+            raise
+        withheld = [f"{len(holes)} hole(s), text withheld by the secret scan"]
+        _record(place, task_id, "read", items=withheld, **fields)
 
 
 def answer_hole(place: Place, task_id: str, number: int, *, condition: int = 0, why_not: str = "") -> None:
@@ -438,7 +456,7 @@ class Recomputed:
 def changed_files(trees: level.Trees, base: str) -> tuple[level.Sides, list[str]]:
     """Old and new paths changed since the base, committed or not, without the card files."""
     sides = tuple(
-        (rev, [p for p in paths if not p.startswith(CARD_DIR + "/")])
+        (rev, [p for p in paths if not (p.startswith(CARD_DIR + "/") and p.endswith(".json"))])
         for rev, paths in level.diff_sides(trees, base, None)
     )
     return sides, sorted({p for _, paths in sides for p in paths})
@@ -463,11 +481,15 @@ def recompute(place: Place, task_id: str) -> Recomputed:
 def content_digest(place: Place, task_id: str) -> str:
     """The changed files with their content, so that a later reading is tied to the code that was judged."""
     _, changed = changed_files(level.Trees(place.root), load(place, task_id).opened["base"])
+    return digest_of(place.root, changed)
+
+
+def digest_of(root: Path, changed: Sequence[str]) -> str:
     contents = []
     for path in changed:
-        file = place.root / path
+        file = root / path
         data = os.readlink(file).encode() if file.is_symlink() else file.read_bytes() if file.is_file() else b""
-        mode = "x" if file.is_file() and os.access(file, os.X_OK) else "-"
+        mode = "l" if file.is_symlink() else "x" if file.is_file() and os.access(file, os.X_OK) else "-"
         contents += [path, mode + hashlib.sha256(data).hexdigest() if os.path.lexists(file) else "removed"]
     return digest(contents)
 
@@ -578,7 +600,12 @@ def render(place: Place, task_id: str) -> str:
             if e["task_id"] == task_id
         ),
     ]
-    return "\n".join(lines) + "\n"
+    return "\n".join(map(_one_line, lines)) + "\n"
+
+
+def _one_line(text: str) -> str:
+    """Characters that move the cursor or start a line are shown, so that no text can pass for a line of this page."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
 
 
 def _parser() -> argparse.ArgumentParser:

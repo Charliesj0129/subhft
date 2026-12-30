@@ -221,3 +221,37 @@ def test_the_command_sorts_a_saved_log_and_prints_json(tmp_path):
 def test_a_deleted_product_file_still_calls_for_the_whole_tree_checks(tmp_path):
     names = [name for name, _ in harness_check.static_checks(tmp_path, ["src/hft_platform/gone.py"])]
     assert names == ["comment ratchet", "discipline", "mypy"]
+
+
+def test_a_new_failure_beside_an_old_teardown_error_is_not_old():
+    old = f"ERROR {TEST_ID} - AssertionError: old leak\n"
+    at_base = harness_check.base_from_log(old)
+    [red] = harness_check.sort_output("tests", f"FAILED {TEST_ID} - value broke\n{old}", 1, change(), at_base)
+    assert red.cls == PRODUCT and "value broke" in red.evidence
+
+
+def test_a_syntax_error_and_a_lint_finding_are_not_hidden_by_other_reds():
+    known = f"{SOURCE}:3:1: F401 unused\n"
+    broken = f"{UNIT}:1:7: invalid-syntax: Expected ')'\nerror: Failed to parse {UNIT}:1:7: Expected ')'\n"
+    at_base = harness_check.base_from_log(known + f"FAILED {TEST_ID} - boom\n")
+    reds = harness_check.sort_output("ruff", known + broken, 1, change(SOURCE, UNIT), at_base)
+    assert [red.cls for red in reds] == [MAIN_RED, TEST, TEST]
+    mixed = f"FAILED {TEST_ID} - boom\n{SOURCE}:9:1: F841 unused\n"
+    assert [red.cls for red in harness_check.sort_log(mixed, change(), at_base)] == [MAIN_RED, PRODUCT]
+
+
+def test_a_job_that_sums_up_keeps_a_failure_of_its_own():
+    log = f"shard 1\tstep\t2026-01-01T00:00:00Z FAILED {TEST_ID} - boom\n"
+    log += f"all shards\tstep\t2026-01-01T00:00:00Z FAILED {UNIT}::test_only_here - boom\n"
+    log += "all shards\tstep\t2026-01-01T00:00:00Z SHARDS_RESULT: failure\n"
+    assert {red.id for red in harness_check.sort_log(log, change(), CLEAN_BASE)} == {
+        TEST_ID,
+        f"{UNIT}::test_only_here",
+    }
+
+
+def test_a_named_failure_is_red_whatever_the_exit_code(tmp_path, monkeypatch):
+    assert harness_check.sort_output("tests", f"FAILED {TEST_ID} - boom\n", 0, change(), CLEAN_BASE)
+    (tmp_path / "Makefile").write_text("all:\n\tfalse\n")
+    monkeypatch.setenv("MAKEFLAGS", "-i")
+    assert harness_check.run(["make"], tmp_path)[1] != 0
