@@ -385,6 +385,7 @@ paths = [
     "scripts/harness_tests.py",
     "scripts/harness_submit.py",
     "scripts/harness_check.py",
+    "scripts/harness_evidence.py",
     "scripts/harness_card.py",
     "scripts/harness_ledger.py",
     "scripts/base_failures.py",

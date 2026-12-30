@@ -24,6 +24,7 @@ CORE_TESTS = (
     "tests/unit/test_harness_reader.py",
     "tests/unit/test_harness_submit.py",
     "tests/unit/test_harness_check.py",
+    "tests/unit/test_harness_evidence.py",
     "tests/unit/test_harness_card.py",
     "tests/unit/test_harness_ledger.py",
     "tests/unit/test_harness_snapshot.py",

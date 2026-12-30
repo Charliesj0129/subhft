@@ -56,10 +56,27 @@ Environment reds and reds that also fail without the change never make a task wr
 ## Levels
 
 - Money-class is always unverified: there is no replay evidence. So no money-class card can pass now.
-- Judge-class: unverified when a check, test or guard that existed at the base is changed or removed, or a `conftest.py` is changed, because nothing shows the known errors are still caught. Adding a new test file does not count.
+- Judge-class: unverified when a check, test or guard that existed at the base is changed or removed, or a `conftest.py` is changed, because nothing shows the known errors are still caught. Adding a new test file does not count. A repaired test can show it with the evidence below.
 - A change under `rust/`, `rust_core/` or `Cargo.*` is unverified: the judge does not rebuild native code.
 
 A mismatch entry (`reconciliation mismatch`, kept in the `decisions` ledger) appends an unverified judge verdict to every money-class task accepted since the last `match` entry. Nothing writes these entries by itself yet.
+
+## Evidence for a repaired test
+
+On 2026-12-30 at 15:15 the owner answered "收新的證據" (take the new evidence) to a post that offered a judge which accepts planted errors for test cards and replay results for money cards. This part is the first one; replay is not accepted yet.
+
+A change of tests only passes without the change as well, so until now it always ended as unverified. `submit ID --evidence FILE` lets it show what it is worth. Every test function that the change touches needs all of this:
+
+- each assertion of the old test is still there, word for word, and the test swallows no more errors than before;
+- the old test fails under a named disturbance, a small pytest plugin, and the new one passes under it;
+- at least 3 different errors, planted one by one in `src/` or `scripts/`, each make an assertion of the new test fail. A crash does not count;
+- the rest of the file is as it was, and the change holds nothing but tests.
+
+The file is JSON (its form is at the top of `scripts/harness_evidence.py`). Its SHA-256 has to stand in an approved condition as `evidence: <sha256>`, so the approval covers it. What holds takes away "does not fail without the change" and the judge-class line of that file, and is listed under what was covered. What does not hold is named, and the verdict stays the one of today. A "wrong" stays wrong.
+
+**Not covered, and still unverified:** a new test alone, a changed check, a changed fixture or `conftest.py`, a removed test. A draft took errors that the author picks for a new test too, and it accepted two versions of S1-28 that are known to be wrong.
+
+**Weaker than before:** the author picks the errors and the disturbance, and whoever approves the card has to read them. And a submit that is wrong for a reason no condition names was sometimes stopped by one of the two lines above; with evidence that luck is gone.
 
 ## After an accepted submit
 

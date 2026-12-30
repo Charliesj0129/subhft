@@ -39,6 +39,7 @@ if str(ROOT) not in sys.path:
 from scripts import base_failures, select_tests  # noqa: E402 - needs ROOT on sys.path
 from scripts import harness_card as card  # noqa: E402 - needs ROOT on sys.path
 from scripts import harness_check as check  # noqa: E402 - needs ROOT on sys.path
+from scripts import harness_evidence as evidence  # noqa: E402 - needs ROOT on sys.path
 from scripts import harness_ledger as ledger  # noqa: E402 - needs ROOT on sys.path
 from scripts import harness_level as level  # noqa: E402 - needs ROOT on sys.path
 
@@ -53,6 +54,7 @@ JUDGE_FILES = (
     "scripts/harness_submit.py",
     "scripts/harness_card.py",
     "scripts/harness_check.py",
+    "scripts/harness_evidence.py",
     "scripts/harness_ledger.py",
     "scripts/harness_level.py",
     "scripts/harness_reader.py",
@@ -719,6 +721,7 @@ def submit(
     siblings: Path | None = None,
     claim: str = "",
     settings: Settings = Settings(),
+    proof: Path | None = None,
 ) -> Judgement:
     """Rerun all evidence, give one state with reasons and record it. Nothing the submitter says is evidence."""
     config = load_config(settings.judge_root)
@@ -751,6 +754,7 @@ def submit(
     breaker = current.broken_by(current._of("submitted")[-1]["digest"])
     if breaker:
         result.add(2, UNVERIFIED, f"a second model ({breaker}) broke this same code after an earlier submit")
+    guarded = _judge_change_problem(place, base, changed)
     if not changed:
         result.add(2, UNVERIFIED, "nothing changed since the card was opened")
     else:
@@ -762,12 +766,13 @@ def submit(
             judge_static(result, trees, change)
             judge_hidden(result, trees, config.hidden_tests, settings)
             judge_siblings(result, trees, changed, siblings)
+            if proof is not None and result.state != WRONG:
+                guarded = evidence.weigh(result, trees, changed, guarded, conditions, proof, settings)
 
     if current.level == level.MONEY:
         result.add(3, UNVERIFIED, "money-class: there is no replay evidence")
         if last_reconciliation(place)[0] == "mismatch":
             result.add(3, UNVERIFIED, "money-class: a reference or statement mismatch is open")
-    guarded = _judge_change_problem(place, base, changed)
     if guarded:
         result.add(3, UNVERIFIED, f"judge-class: nothing shows the known errors are still caught: {', '.join(guarded)}")
     if any(p.startswith(NATIVE) for p in changed):
@@ -871,6 +876,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("task")
     sub.add_argument("--siblings", type=Path, help="owner only: JSON list of sibling places")
     sub.add_argument("--claim", default="", help="recorded as ignored; it is not evidence")
+    sub.add_argument("--evidence", type=Path, help="JSON file that an approved condition names by its SHA-256")
     sub = commands.add_parser("verdict")
     sub.add_argument("task")
     sub.add_argument("verdict", choices=STATES)
@@ -886,7 +892,7 @@ def _parser() -> argparse.ArgumentParser:
 def _run(args: argparse.Namespace) -> tuple[int, str]:
     place = card.Place(args.root.resolve(), args.store, args.archive)
     if args.command == "submit":
-        result = submit(place, args.task, siblings=args.siblings, claim=args.claim)
+        result = submit(place, args.task, siblings=args.siblings, claim=args.claim, proof=args.evidence)
         lines = [f"shadow verdict for {args.task}: {result.state}", *(f"  {r}" for r in result.reasons())]
         for test, message in result.messages.items():
             lines += [
