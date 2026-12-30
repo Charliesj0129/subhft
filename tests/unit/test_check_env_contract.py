@@ -57,7 +57,9 @@ def _copy() -> dict:
     return yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
 
 
+@pytest.mark.timeout(60)
 def test_todays_tree_passes() -> None:
+    """It reads every module of every service: about 5 s here, more than the 10 s of CI on a slow runner."""
     assert cec.evaluate(ROOT)[0] == []
 
 

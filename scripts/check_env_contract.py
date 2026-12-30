@@ -20,7 +20,7 @@ import runpy
 import sys
 import tomllib
 from collections.abc import Callable, Iterable, Sequence
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +71,12 @@ def _imports(tree: ast.Module, module: str, is_package: bool) -> Iterable[str]:
             yield from (f"{prefix}.{alias.name}" for alias in node.names)
 
 
+@lru_cache(maxsize=None)
+def _parse(text: str) -> ast.Module:
+    """One tree per text: the services share most of their modules, and nobody changes a tree."""
+    return ast.parse(text)
+
+
 def closure(root: Path, entries: Sequence[str]) -> list[Path]:
     """Files an entry imports. An entry is a module, `package.*` for every module in it, or a .py path."""
     pending: list[str] = []
@@ -80,7 +86,7 @@ def closure(root: Path, entries: Sequence[str]) -> list[Path]:
             path = root / entry
             if not path.is_file():
                 raise ValueError(f"entry {entry} is not a file")
-            files[path] = ast.parse(path.read_text(encoding="utf-8"))
+            files[path] = _parse(path.read_text(encoding="utf-8"))
             pending.extend(_imports(files[path], path.stem, False))
         elif entry.endswith(".*"):
             folder = root / "src" / Path(*entry[:-2].split("."))
@@ -100,7 +106,7 @@ def closure(root: Path, entries: Sequence[str]) -> list[Path]:
         path = _module_file(root, module)
         if path is None:
             continue
-        files[path] = ast.parse(path.read_text(encoding="utf-8"))
+        files[path] = _parse(path.read_text(encoding="utf-8"))
         parts = module.split(".")
         pending.extend(".".join(parts[:i]) for i in range(1, len(parts)))
         pending.extend(_imports(files[path], module, path.name == "__init__.py"))
@@ -180,6 +186,11 @@ class _Source:
         return []
 
 
+@lru_cache(maxsize=None)
+def _source(root: Path, path: Path, text: str) -> _Source:
+    return _Source(root, path, _parse(text))
+
+
 class _Names:
     def __init__(self, root: Path, files: Sequence[Path]) -> None:
         self.root = root
@@ -189,8 +200,7 @@ class _Names:
 
     def load(self, path: Path) -> _Source:
         if path not in self.sources:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            self.sources[path] = _Source(self.root, path, tree)
+            self.sources[path] = _source(self.root, path, path.read_text(encoding="utf-8"))
         return self.sources[path]
 
     def module(self, name: str) -> _Source | None:
