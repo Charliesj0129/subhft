@@ -199,3 +199,15 @@ script = "scripts/check_migrations.py"
 ci = true
 via = "harness-check"
 tests = ["tests/unit/test_check_migrations.py"]
+
+[gate.env-contract-check]
+script = "scripts/check_env_contract.py"
+ci = true
+via = "harness-check"
+tests = ["tests/unit/test_check_env_contract.py"]
+
+[gate.config-removal-check]
+script = "scripts/check_config_removals.py"
+ci = false
+reason = "The base is the deployed commit, which CI does not know; the owner runs it before a deploy (docs/agent-harness/deploy-checks.md). Its tests run in harness-check."
+tests = ["tests/unit/test_check_config_removals.py"]
