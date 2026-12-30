@@ -67,7 +67,7 @@ On 2026-12-30 at 15:15 the owner answered "收新的證據" (take the new eviden
 
 A change of tests only passes without the change as well, so until now it always ended as unverified. `submit ID --evidence FILE` lets it show what it is worth. Every test function that the change touches needs all of this:
 
-- each assertion of the old test is still there, word for word, and the test swallows no more errors than before;
+- each assertion of the old test is still there, word for word, under no new condition or loop, and the test has no new way out (`return`, skip, xfail, a second try, a swallowed error);
 - the old test fails under a named disturbance, a small pytest plugin, and the new one passes under it;
 - at least 3 different errors, planted one by one in `src/` or `scripts/`, each make an assertion of the new test fail. A crash does not count;
 - the rest of the file is as it was, and the change holds nothing but tests.

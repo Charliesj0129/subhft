@@ -3,7 +3,8 @@
 A change of tests only cannot fail without the change, so nothing shows that the repaired test still catches errors. Here
 errors are planted instead. The proof holds when, for every test the change touches,
 
-  - every assertion of the old test is still there, and no more errors are swallowed than before;
+  - every assertion of the old test is still there, no new condition holds it, and the test has no new way out: no
+    `return`, skip or second try, and no more errors swallowed than before;
   - the old test trips over a named disturbance and the new one stands it;
   - at least three different errors in the product each make an assertion of the new test fail;
   - everything else in the file is as it was.
@@ -42,6 +43,8 @@ UNFAILING = "{} does not fail without the change"
 PLUGIN = "evidence_disturbance"
 ASSERTED = re.compile(r"^(?:AssertionError|assert\b|Failed: DID NOT )")
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+HOLDING = (*FUNCTIONS, ast.If, ast.For, ast.AsyncFor, ast.While, ast.Match, ast.ExceptHandler, ast.IfExp, ast.Lambda)
+WAYS_OUT = {"suppress", "skip", "skipif", "importorskip", "xfail", "flaky", "exit"}
 
 
 class NotShown(Exception):
@@ -107,13 +110,13 @@ def _parts(path: Path) -> tuple[dict[str, str], str]:
     return tests, ast.dump(tree)
 
 
-def _nodes(path: Path, name: str) -> list[ast.AST]:
-    """Everything inside a test function that is given as `Class::test`."""
+def _tops(path: Path, name: str) -> list[ast.AST]:
+    """The test function that is given as `Class::test`, once for every time the file defines it."""
     found: list[ast.AST] = [ast.parse(path.read_text(encoding="utf-8"))]
     for part in name.split("::"):
         kinds = (*FUNCTIONS, ast.ClassDef)
         found = [n for node in found for n in ast.walk(node) if isinstance(n, kinds) and n.name == part]
-    return [n for top in found for n in ast.walk(top)]
+    return found
 
 
 def _called(node: ast.AST) -> str:
@@ -122,18 +125,37 @@ def _called(node: ast.AST) -> str:
     return node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
 
 
-def _asserts(path: Path, name: str) -> Counter[str]:
-    """Every assertion of a test function, as syntax; `pytest.raises` and the `assert_...` of a mock count too."""
-    return Counter(
-        ast.dump(node.test if isinstance(node, ast.Assert) else node)
-        for node in _nodes(path, name)
-        if isinstance(node, ast.Assert) or _called(node) == "raises" or _called(node).startswith("assert")
-    )
+def _asserts(path: Path, name: str) -> tuple[Counter[str], Counter[str]]:
+    """The assertions of a test function as syntax: all of them, and those that no condition, loop or inner function holds.
+
+    `pytest.raises` and the `assert_...` of a mock count too.
+    """
+    every: Counter[str] = Counter()
+    always: Counter[str] = Counter()
+
+    def take(node: ast.AST, held: bool) -> None:
+        if isinstance(node, ast.Assert) or _called(node) == "raises" or _called(node).startswith("assert"):
+            text = ast.dump(node.test if isinstance(node, ast.Assert) else node)
+            every[text] += 1
+            always[text] += not held
+        for child in ast.iter_child_nodes(node):
+            take(child, held or isinstance(node, HOLDING))
+
+    for top in _tops(path, name):
+        for child in ast.iter_child_nodes(top):
+            take(child, False)
+    return every, always
 
 
-def _swallowed(path: Path, name: str) -> int:
-    """How many places of a test function catch an error, and so could try again until it passes."""
-    return sum(isinstance(node, ast.ExceptHandler) or _called(node) == "suppress" for node in _nodes(path, name))
+def _ways_out(path: Path, name: str) -> int:
+    """How often a test function can end early, be left out, run again or swallow an error."""
+
+    def count(node: ast.AST) -> int:
+        named = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
+        own = isinstance(node, (ast.ExceptHandler, ast.Return)) or named in WAYS_OUT
+        return own + sum(count(child) for child in ast.iter_child_nodes(node) if not isinstance(child, FUNCTIONS))
+
+    return sum(count(top) for top in _tops(path, name))
 
 
 def _runs(tree: Path, test: str, settings: submit.Settings, *extra: str) -> submit.Run:
@@ -189,10 +211,14 @@ def show_test(trees: submit.Trees, changed: Sequence[str], test: str, data: Mapp
         raise NotShown("a fault outside src/ and scripts/")
     if not plugins:
         raise NotShown("no disturbance shows what was wrong with the old test")
-    if _asserts(trees.before / path, name) - _asserts(trees.after / path, name):
+    old, old_always = _asserts(trees.before / path, name)
+    new, new_always = _asserts(trees.after / path, name)
+    if old - new:
         raise NotShown("an assertion of the old test is gone or reads differently")
-    if _swallowed(trees.after / path, name) > _swallowed(trees.before / path, name):
-        raise NotShown("the new test swallows more errors than the old one")
+    if old_always - new_always:
+        raise NotShown("an assertion of the old test now depends on a condition or a loop")
+    if _ways_out(trees.after / path, name) > _ways_out(trees.before / path, name):
+        raise NotShown("the new test can end early, be skipped, run again or swallow an error where the old one could not")
     for plugin in plugins:
         _stands(trees, test, plugin, settings)
     for fault in faults:

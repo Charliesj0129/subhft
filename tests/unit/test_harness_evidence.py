@@ -113,7 +113,15 @@ RETRY = """import os
         (STEADY, "", _data(news=[*FAULTS[:2], "x / 0"]), "the test crashes"),
         (STEADY, "", _data(news=[*FAULTS[:2], "x / ("]), "breaks the run"),
         (STEADY.replace("== 2", "in (2, 3)"), "", _data(), "an assertion of the old test is gone"),
-        (RETRY, "", _data(), "swallows more errors"),
+        (RETRY, "", _data(), "depends on a condition"),
+        (STEADY.replace("    assert", "    if half(9):\n        assert"), "", _data(), "depends on a condition"),
+        (STEADY.replace("    assert", "    if not half(9):\n        return\n    assert"), "", _data(), "end early"),
+        (
+            STEADY.replace("    assert", "    if not half(9):\n        pytest.skip()\n    assert"),
+            "",
+            _data(),
+            "end early",
+        ),
         (STEADY, "\n\nLIMIT = 1\n", _data(), "the part outside its tests"),
         (STEADY, "", {**_data(), "disturbances": []}, "no disturbance shows"),
         (STEADY, "", {"faults": [{"path": HALF}]}, "the evidence was not used"),
@@ -154,6 +162,26 @@ def test_evidence_never_turns_a_wrong_into_anything_else(place: card.Place, sett
     result = _judge(place, settings, change, _data())
 
     assert result.state == submit.WRONG and "evidence" not in base._text(result)
+
+
+def test_a_helper_inside_the_test_may_choose_and_return(place: card.Place, settings: submit.Settings) -> None:
+    helper = (
+        "\n\n    def own(x):\n        if x:\n            return half(x)\n        return 0\n\n    assert own(4) == 2"
+    )
+
+    result = _judge(place, settings, _repaired(STEADY + helper), _data())
+
+    assert result.state == submit.PROVISIONAL, base._text(result)
+
+
+@pytest.mark.parametrize(
+    "mark", ["@pytest.mark.flaky(reruns=3)", "@pytest.mark.skipif(True, reason='x')", "@pytest.mark.xfail"]
+)
+def test_a_mark_that_leaves_a_test_out_is_a_way_out(mark: str, tmp_path: Path) -> None:
+    base._put(tmp_path, OLD, f"{mark}\ndef test_a():\n    assert 1\n\n\ndef test_b():\n    assert 1\n")
+
+    assert evidence._ways_out(tmp_path / OLD, "test_a") == 1
+    assert evidence._ways_out(tmp_path / OLD, "test_b") == 0
 
 
 def test_a_planted_error_runs_even_when_a_compiled_file_looks_current(tmp_path: Path) -> None:
