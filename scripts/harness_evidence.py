@@ -7,7 +7,7 @@ author. The proof holds when, for every test the change touches,
   - the new test fails with every one of these errors that the old test fails with, and at least three times by an assertion;
   - the old test trips over a named disturbance and the new one stands it;
   - what the old test wrote down is still there: its assertions under no new condition, its `raises` blocks, literal values,
-    decorators and parameters; and it has no new way out: no `return`, skip, loop or second try, no more errors swallowed;
+    decorators and parameters, and its steps in their order; and it has no new way out: no `return`, skip, loop or second try, no more errors swallowed;
   - everything else in the file is as it was.
 
 The lines this proves leave the findings of the judge and stand among what was covered. Nothing here makes a verdict better in
@@ -238,7 +238,7 @@ def _top(path: Path, name: str) -> ast.AST:
     return found
 
 
-def _called(node: ast.AST) -> str:
+def _called(node: ast.AST | None) -> str:
     if not isinstance(node, ast.Call):
         return ""
     return node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
@@ -254,6 +254,8 @@ class Written:
     values: Counter[str]
     marks: Counter[str]
     parameters: Counter[str]
+    steps: tuple[str, ...]
+    """Its assertions, and the calls that are a statement or give a name its value, by the name called, in their order."""
     ways_out: int
     """How often it can end early, be left out, go round, or swallow an error."""
 
@@ -273,6 +275,7 @@ def _written(path: Path, name: str) -> Written:
     asserts: Counter[str] = Counter()
     always: Counter[str] = Counter()
     values: Counter[str] = Counter()
+    steps: list[str] = []
     ways_out = 0
 
     def take(node: ast.AST, held: bool, own: bool) -> None:
@@ -283,6 +286,10 @@ def _written(path: Path, name: str) -> Written:
         if raising or isinstance(node, ast.Assert) or _called(node).startswith("assert"):
             asserts[ast.dump(node)] += 1
             always[ast.dump(node)] += not held
+        step = getattr(node, "value", None) if isinstance(node, (ast.Expr, ast.Assign, ast.AnnAssign)) else None
+        step = step.value if isinstance(step, ast.Await) else step
+        if isinstance(node, ast.Assert) or _called(step):
+            steps.append(ast.dump(node) if isinstance(node, ast.Assert) else _called(step))
         if _literal(node):
             values[ast.dump(node)] += 1
         word = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
@@ -296,7 +303,7 @@ def _written(path: Path, name: str) -> Written:
     marks = Counter(map(ast.dump, getattr(top, "decorator_list", [])))
     given = getattr(top, "args", None)
     parameters = Counter(node.arg for node in ast.walk(given) if isinstance(node, ast.arg)) if given else Counter()
-    return Written(asserts, always, values, marks, parameters, ways_out)
+    return Written(asserts, always, values, marks, parameters, tuple(steps), ways_out)
 
 
 def _still_written(old: Written, new: Written) -> None:
@@ -309,6 +316,9 @@ def _still_written(old: Written, new: Written) -> None:
     ):
         if was - now:
             raise NotShown(text)
+    left = iter(new.steps)
+    if not all(step in left for step in old.steps if step in new.steps):
+        raise NotShown("the calls and assertions of the old test stand in another order")
     if new.ways_out > old.ways_out:
         raise NotShown("the new test can end early, be skipped, go round or swallow an error where the old one could not")
 
@@ -350,7 +360,10 @@ def _errors(tree: Path, test: str, settings: submit.Settings) -> list[Error]:
 
 
 def _as_sharp(trees: submit.Trees, test: str, settings: submit.Settings) -> str:
-    """Every planted error that turns the old test red turns the new one red too."""
+    """Every planted error that turns the old test red turns the new one red too.
+
+    An unstable old test can fail by itself, so its red counts against the new one only when it comes twice.
+    """
 
     def passes(tree: Path, error: Error) -> tuple[bool, bool]:
         with planted(tree, error):
@@ -363,7 +376,6 @@ def _as_sharp(trees: submit.Trees, test: str, settings: submit.Settings) -> str:
         if passes(trees.before, error)[0]:
             continue
         missed, by_assertion = passes(trees.after, error)
-        # an unstable test can fail by itself, so a red of the old one counts against the new one only when it comes twice
         if missed and not passes(trees.before, error)[0]:
             raise NotShown(f"the old test catches an error that the new one misses: {error.path}:{error.line} {error.new}")
         caught += not missed

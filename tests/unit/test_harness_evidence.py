@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import py_compile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -190,6 +191,23 @@ def test_what_the_old_test_wrote_down_has_to_stay(old: str, new: str, said: str,
     evidence._still_written(before, before)
     with pytest.raises(evidence.NotShown, match=said):
         evidence._still_written(before, evidence._written(tmp_path / NEW, "test_a"))
+
+
+def test_the_steps_of_the_old_test_stay_in_their_order(tmp_path: Path) -> None:
+    before = "def test_a():\n    clone = make()\n    time.sleep(1)\n    add(clone)\n    assert one(clone)\n"
+    base._put(tmp_path, "old.py", before)
+    base._put(tmp_path, "fine.py", before.replace("time.sleep(1)", "event = watch()\n    await_it(event)"))
+    base._put(
+        tmp_path,
+        "early.py",
+        "def test_a():\n    clone = make()\n    assert one(clone)\n    time.sleep(1)\n    add(clone)\n",
+    )
+    old, fine, early = (evidence._written(tmp_path / f"{name}.py", "test_a") for name in ("old", "fine", "early"))
+    old = replace(old, values=fine.values)
+
+    evidence._still_written(old, fine)
+    with pytest.raises(evidence.NotShown, match="another order"):
+        evidence._still_written(old, early)
 
 
 def test_an_assertion_parked_in_a_namesake_is_gone(tmp_path: Path) -> None:

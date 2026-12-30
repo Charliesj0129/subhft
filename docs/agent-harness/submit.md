@@ -69,7 +69,7 @@ A change of tests only passes without the change as well, so until now it always
 
 - the program plants errors in the product, small changes of the lines the old test runs, up to 60, chosen by a hash. The new test fails with every one that the old test fails with, and at least 3 times by an assertion;
 - the old test fails under a named disturbance, a small pytest plugin, and the new one passes under it;
-- what the old test wrote down is still there: its assertions under no new condition or loop, its `raises` blocks, literal values, decorators and parameters. It has no new way out: `return`, skip, xfail, a loop, a second try, a swallowed error;
+- what the old test wrote down is still there: its assertions under no new condition or loop, its `raises` blocks, literal values, decorators and parameters, and its steps in their order. It has no new way out: `return`, skip, xfail, a loop, a second try, a swallowed error;
 - the rest of the file is as it was, and the change holds nothing but tests.
 
 The file is JSON with the disturbances (its form is at the top of `scripts/harness_evidence.py`). Its SHA-256 has to stand in an approved condition as `evidence: <sha256>`, so the approval covers it. What holds takes away "does not fail without the change" and the judge-class line of that file, and is listed under what was covered. What does not hold is named, and the verdict stays the one of today. A "wrong" stays wrong. One test function takes a few minutes.
