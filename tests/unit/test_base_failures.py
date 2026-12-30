@@ -77,3 +77,14 @@ def test_passing_tests_are_not_run_again(branch, capsys):
     (branch / MODULE).write_text("def total(n):\n    return {2: 4, 0: 1, 1: 5}[n]\n")
     assert _run("tests") == 0
     assert "your change" not in capsys.readouterr().out
+
+
+def test_a_parameter_with_a_dash_stays_in_its_id():
+    output = (
+        "FAILED tests/a.py::test_p[x - old] - boom\nFAILED tests/a.py::test_p[x - new]\nERROR tests/b.py - bad - end\n"
+    )
+    assert base_failures.failures(output) == {
+        "tests/a.py::test_p[x - old]": "boom",
+        "tests/a.py::test_p[x - new]": "",
+        "tests/b.py": "bad - end",
+    }

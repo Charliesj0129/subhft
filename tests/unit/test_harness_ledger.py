@@ -453,3 +453,33 @@ def test_a_head_record_of_another_shape_fails_verify(box: tuple[Path, Path], cha
 
     with pytest.raises(ledger.LedgerError, match="tasks: the head record is damaged"):
         ledger.verify(*box)
+
+
+def test_a_field_given_twice_is_refused(box: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    store, archive = box
+    text = json.dumps(TASK)[:-1] + ', "level": "other"}'
+    monkeypatch.setattr(sys, "stdin", io.StringIO(text))
+
+    assert ledger.main(["--store", str(store), "--archive", str(archive), "append", "tasks"]) == 1
+    assert ledger.verify(store, archive)[0] == "tasks: 0 entries, chain intact"
+
+
+@pytest.mark.parametrize("name", ["tasks.jsonl.old", "entries.bak/decisions.jsonl"])
+def test_a_foreign_file_beside_the_folders_fails_verify(box: tuple[Path, Path], name: str) -> None:
+    store, archive = box
+    base = ledger.store_layout(store).base
+    os.chmod(base, 0o700)
+    (base / name).parent.mkdir(exist_ok=True)
+    (base / name).write_text("{}")
+
+    with pytest.raises(ledger.LedgerError, match="did not write"):
+        ledger.verify(store, archive)
+
+
+def test_backup_says_what_verify_warns_about(box: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
+    store, archive = box
+    _add(box)
+    os.chmod(ledger.store_layout(store).entry_file("tasks"), 0o600)
+
+    assert ledger.main(["--store", str(store), "--archive", str(archive), "backup"]) == 0
+    assert "warning: tasks: the file mode allows writing" in capsys.readouterr().out

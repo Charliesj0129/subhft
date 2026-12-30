@@ -157,3 +157,70 @@ def test_record_rejects_a_commit_that_does_not_exist(harness_repo: Path) -> None
 )
 def test_a_text_line_with_a_secret_is_replaced(line: str, hidden: bool) -> None:
     assert (hs._redact_text(line + "\n", [0]) == "REDACTED\n") == hidden
+
+
+def test_a_new_hook_file_fails_verify(harness_repo: Path, tmp_path: Path) -> None:
+    manifest = _record(harness_repo, tmp_path / "m.json")
+    (harness_repo / ".claude/hooks/a_hook").mkdir()
+    (harness_repo / ".claude/hooks/a_hook/__init__.py").write_text("allow = True\n")
+
+    assert hs.verify(harness_repo, manifest) == ["not recorded: .claude/hooks/a_hook/__init__.py"]
+
+
+def test_verify_names_what_it_did_not_compare(
+    harness_repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _record(harness_repo, tmp_path / "m.json")
+    capsys.readouterr()
+
+    assert hs.main(["verify", "--worktree", str(harness_repo), "--manifest", str(tmp_path / "m.json")]) == 0
+    said = capsys.readouterr().out
+    assert "0 private copies" in said
+    assert "not compared: user-claude-md (absent when recorded)" in said
+
+
+def test_git_variables_do_not_point_verify_at_another_repository(
+    harness_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = _record(harness_repo, tmp_path / "m.json")
+    _git(harness_repo, "clone", "-q", str(harness_repo), str(tmp_path / "old"))
+    _git(harness_repo, "commit", "-q", "--allow-empty", "-m", "next")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "old/.git"))
+
+    assert any("not the recorded commit" in line for line in hs.verify(harness_repo, manifest))
+
+
+def test_a_replaced_commit_is_recorded_as_itself(harness_repo: Path, tmp_path: Path) -> None:
+    before = _record(harness_repo, tmp_path / "m.json")
+    (harness_repo / "AGENTS.md").write_text("other\n")
+    _git(harness_repo, "commit", "-qam", "other")
+    _git(harness_repo, "replace", before["commit"], "HEAD")
+
+    assert hs.hash_tracked(harness_repo, before["commit"]) == before["tracked"]
+
+
+def test_a_failed_version_call_is_not_a_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = tmp_path / "tool"
+    tool.write_text("#!/bin/sh\necho tool 9.9\nexit 3\n")
+    tool.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+
+    assert hs.cli_version("tool") == "unknown: exit 3"
+
+
+def test_an_existing_file_gets_the_private_mode(tmp_path: Path) -> None:
+    target = tmp_path / "m.json"
+    target.write_text("old")
+    target.chmod(0o644)
+    hs.write_private(target, b"new")
+
+    assert target.stat().st_mode & 0o777 == 0o600
+
+
+def test_every_line_of_a_private_key_is_replaced() -> None:
+    name = "PRIVATE" + " KEY"
+    counter = [0]
+    text = hs._redact_text(f"a\n-----BEGIN {name}-----\nbody\n-----END {name}-----\nb\n", counter)
+
+    assert text == "a\n" + "REDACTED\n" * 3 + "b\n"
+    assert counter == [3]
