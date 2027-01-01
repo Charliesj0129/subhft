@@ -339,7 +339,7 @@ class StormGuard:
         self._halt_cooldown_s: float = float(os.getenv("HFT_STORMGUARD_HALT_COOLDOWN_S", "60"))  # precision-time
         self._halt_entry_ts: float = 0.0  # precision-time
         self._hold_log_key: tuple[str, int] | None = None
-        self._hold_log_ts: float = 0.0  # precision-time
+        self._hold_log_ts: float = 0.0  # precision-ok: monotonic seconds, not money
         self._hold_log_skipped: int = 0
         self.halt_episode: int = 0
         # P4 (2026-04-28): WARM cooldown — see __slots__ comment for context.
@@ -766,7 +766,7 @@ class StormGuard:
             return StormGuardState.WARM, f"Order RTT Warning {order_rtt_us}us"
         return StormGuardState.NORMAL, ""
 
-    def _warn_hold_blocks(self, event: str, target: StormGuardState, now: float) -> None:  # precision-time
+    def _warn_hold_blocks(self, event: str, target: StormGuardState, now: float) -> None:  # precision-ok: seconds
         """Log that a hold keeps HALT: at once for a new hold or HALT, then every ``_HOLD_LOG_INTERVAL_S``."""
         key = (event, self.halt_episode)
         if key == self._hold_log_key and now - self._hold_log_ts < _HOLD_LOG_INTERVAL_S:
