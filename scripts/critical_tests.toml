@@ -271,6 +271,7 @@ files = [
     "tests/unit/test_live_order_stale_verify.py",
     "tests/unit/test_live_order_ttl_pending_release.py",
     "tests/unit/test_loss_exit.py",
+    "tests/unit/test_loss_exit_blind.py",
     "tests/unit/test_loss_exit_wiring.py",
     "tests/unit/test_manual_strategy_constant.py",
     "tests/unit/test_mark_to_market.py",
