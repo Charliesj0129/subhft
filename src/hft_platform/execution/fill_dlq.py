@@ -237,6 +237,12 @@ class OrphanedFillDLQ:
     def count(self) -> int:
         return len(self._queue)
 
+    @property
+    def unresolved_count(self) -> int:
+        """Every fill still without an owner, evicted and unreadable ones included; never 0 after a failed load."""
+        waiting = len(self._queue) + len(self._overflow_evicted) + len(self._unparsed_rows)
+        return max(waiting, 1) if self._load_failed else waiting
+
     def drain(self) -> list[Any]:
         """Remove and return every fill except those held for reconciliation, which stay queued."""
         held = self._pending_reconciliation
