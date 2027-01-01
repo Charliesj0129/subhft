@@ -121,6 +121,7 @@ class LossExitController:
         "_window_ns_cache",
         "_unpriced_logged_ns",
         "_blind",
+        "_blind_told",
     )
 
     def __init__(self, *, protection_ticks: int = 5, retry_interval_s: float = 10.0) -> None:
@@ -132,7 +133,8 @@ class LossExitController:
         self._window_ns_cache: dict[tuple[str, int], tuple[int, int]] = {}
         # symbol -> when ``loss_exit_unpriced`` was last logged for it.
         self._unpriced_logged_ns: dict[str, int] = {}
-        self._blind: dict[tuple[str, str], list[int]] = {}
+        self._blind: dict[tuple[str, str], int] = {}
+        self._blind_told: dict[tuple[str, str], list[int]] = {}
 
     def _expiry_passed(self, symbol: str, now_ns: int, cutoff_minute: int) -> bool:
         key = (symbol, cutoff_minute)
@@ -239,30 +241,41 @@ class LossExitController:
     def _report_blind(self, blind: dict[tuple[str, str], str], now_ns: int) -> None:
         """Name each position the per-position loss limit cannot judge, and for how long. Decides nothing.
 
-        ``_blind`` holds (strategy, symbol) -> [blind since, last logged].
+        ``_blind`` holds (strategy, symbol) -> blind since; ``_blind_told`` -> [last warning, blind periods since then].
+        The warning interval spans periods, and only a period that was warned about is told to have ended, so a price
+        that comes and goes every second costs two lines per interval. The gauge is current throughout.
         """
         gauge = MetricsRegistry.get().position_loss_exit_blind_seconds
         for key in [k for k in self._blind if k not in blind]:
-            since, _ = self._blind.pop(key)
+            since = self._blind.pop(key)
             with metric_write:
                 gauge.remove(*key)
-            blind_s = (now_ns - since) // 1_000_000_000
-            logger.info("position_loss_exit_sees_again", strategy_id=key[0], symbol=key[1], blind_s=blind_s)
+            if self._blind_told[key][0] >= since:
+                blind_s = (now_ns - since) // 1_000_000_000
+                logger.info("position_loss_exit_sees_again", strategy_id=key[0], symbol=key[1], blind_s=blind_s)
         for key, reason in blind.items():
-            seen = self._blind.setdefault(key, [now_ns, now_ns - BLIND_LOG_INTERVAL_NS])
-            blind_s = max(0, now_ns - seen[0]) // 1_000_000_000
+            told = self._blind_told.setdefault(key, [now_ns - BLIND_LOG_INTERVAL_NS, 0])
+            if key not in self._blind:
+                self._blind[key] = now_ns
+                told[1] += 1
+            blind_s = max(0, now_ns - self._blind[key]) // 1_000_000_000
             with metric_write:
                 gauge.labels(strategy=key[0], symbol=key[1]).set(blind_s)
-            if now_ns - seen[1] >= BLIND_LOG_INTERVAL_NS:
-                seen[1] = now_ns
+            if now_ns - told[0] >= BLIND_LOG_INTERVAL_NS:
                 logger.warning(
-                    "position_loss_exit_blind", strategy_id=key[0], symbol=key[1], reason=reason, blind_s=blind_s
+                    "position_loss_exit_blind",
+                    strategy_id=key[0],
+                    symbol=key[1],
+                    reason=reason,
+                    blind_s=blind_s,
+                    periods=max(1, told[1]),
                 )
+                told[:] = [now_ns, 0]
 
     def forget_blind(self) -> None:
         """Drop the blind records: the automatic exit is switched off, so nothing is watched."""
         if self._blind:
-            self._report_blind({}, max(since for since, _ in self._blind.values()))
+            self._report_blind({}, max(self._blind.values()))
 
     def cancel_intents(
         self, orders: Iterable[tuple[str, str, str]], now_ns: int, *, trigger: str = TRIGGER_OPERATOR
