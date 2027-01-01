@@ -520,6 +520,7 @@ files = [
     "tests/unit/test_startup_recovery_ordering.py",
     "tests/unit/test_storm_guard.py",
     "tests/unit/test_storm_guard_feature_failure.py",
+    "tests/unit/test_storm_guard_hold_log_rate.py",
     "tests/unit/test_storm_guard_lock.py",
     "tests/unit/test_storm_guard_split_failure.py",
     "tests/unit/test_stormguard_atomic_gate.py",
