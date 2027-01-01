@@ -234,6 +234,7 @@ class MetricsRegistry:
                 _pn("halt_drain_safety_intent_lost_total"),
                 _pn("loss_exit_orders_total"),
                 _pn("loss_exit_unpriced_total"),
+                _pn("position_loss_exit_blind_seconds"),
                 _pn("startup_recon_status"),
                 _pn("startup_recon_positions_loaded"),
                 _pn("startup_recon_auto_corrected"),
@@ -798,6 +799,12 @@ class MetricsRegistry:
             _pn("loss_exit_unpriced_total"),
             "Exit triggers that could not be priced (no two-sided book), by trigger",
             ["trigger"],
+        )
+        self.position_loss_exit_blind_seconds = Gauge(
+            _pn("position_loss_exit_blind_seconds"),
+            "Seconds an open position has been outside the per-position loss limit for want of a price "
+            "or an entry price; no sample while it is protected or flat",
+            ["strategy", "symbol"],
         )
         self.trace_buffer_dropped_total = Counter(
             _pn("trace_buffer_dropped_total"),

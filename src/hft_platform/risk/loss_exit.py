@@ -62,6 +62,7 @@ from hft_platform.contracts.constants import (
     is_platform_exit_intent_id,
 )
 from hft_platform.contracts.strategy import TIF, IntentType, OrderIntent, Side
+from hft_platform.observability.metric_write import metric_write
 from hft_platform.observability.metrics import MetricsRegistry
 from hft_platform.risk.expiry import DEFAULT_EXPIRY_CUTOFF_MINUTE, expiry_window_ns
 
@@ -86,6 +87,7 @@ INTENT_ID_BASE = PLATFORM_EXIT_INTENT_ID_BASE
 # wrote ``loss_exit_unpriced`` 62,946 times on THESHOW 10/30-10/31 while the
 # HALT waited for a book; the counter still counts every tick.
 UNPRICED_LOG_INTERVAL_NS = 60 * 1_000_000_000
+BLIND_LOG_INTERVAL_NS = 600 * 1_000_000_000
 
 
 def is_platform_exit(order_key: str) -> bool:
@@ -118,6 +120,7 @@ class LossExitController:
         "_next_intent_id",
         "_window_ns_cache",
         "_unpriced_logged_ns",
+        "_blind",
     )
 
     def __init__(self, *, protection_ticks: int = 5, retry_interval_s: float = 10.0) -> None:
@@ -129,6 +132,7 @@ class LossExitController:
         self._window_ns_cache: dict[tuple[str, int], tuple[int, int]] = {}
         # symbol -> when ``loss_exit_unpriced`` was last logged for it.
         self._unpriced_logged_ns: dict[str, int] = {}
+        self._blind: dict[tuple[str, str], list[int]] = {}
 
     def _expiry_passed(self, symbol: str, now_ns: int, cutoff_minute: int) -> bool:
         key = (symbol, cutoff_minute)
@@ -179,6 +183,7 @@ class LossExitController:
 
         intents: list[OrderIntent] = []
         due: set[str] = set()
+        blind: dict[tuple[str, str], str] = {}
         for symbol, (net_qty, signed_cost, holders, basis_known) in by_symbol.items():
             if net_qty == 0:
                 continue
@@ -186,6 +191,8 @@ class LossExitController:
             book = l1(symbol)
             bid, ask = book if book is not None else (0, 0)
             priced = bid > 0 and ask > 0
+            if position_loss_limit_scaled > 0 and not (priced and basis_known):
+                blind[(strategy_id, symbol)] = "no_entry_price" if priced else "no_price"
             trigger = self._trigger(
                 symbol=symbol,
                 net_qty=net_qty,
@@ -226,7 +233,36 @@ class LossExitController:
             del self._last_submit_ns[key]
         for key in [k for k in self._unpriced_logged_ns if k not in due]:
             del self._unpriced_logged_ns[key]
+        self._report_blind(blind, now_ns)
         return intents
+
+    def _report_blind(self, blind: dict[tuple[str, str], str], now_ns: int) -> None:
+        """Name each position the per-position loss limit cannot judge, and for how long. Decides nothing.
+
+        ``_blind`` holds (strategy, symbol) -> [blind since, last logged].
+        """
+        gauge = MetricsRegistry.get().position_loss_exit_blind_seconds
+        for key in [k for k in self._blind if k not in blind]:
+            since, _ = self._blind.pop(key)
+            with metric_write:
+                gauge.remove(*key)
+            blind_s = (now_ns - since) // 1_000_000_000
+            logger.info("position_loss_exit_sees_again", strategy_id=key[0], symbol=key[1], blind_s=blind_s)
+        for key, reason in blind.items():
+            seen = self._blind.setdefault(key, [now_ns, now_ns - BLIND_LOG_INTERVAL_NS])
+            blind_s = max(0, now_ns - seen[0]) // 1_000_000_000
+            with metric_write:
+                gauge.labels(strategy=key[0], symbol=key[1]).set(blind_s)
+            if now_ns - seen[1] >= BLIND_LOG_INTERVAL_NS:
+                seen[1] = now_ns
+                logger.warning(
+                    "position_loss_exit_blind", strategy_id=key[0], symbol=key[1], reason=reason, blind_s=blind_s
+                )
+
+    def forget_blind(self) -> None:
+        """Drop the blind records: the automatic exit is switched off, so nothing is watched."""
+        if self._blind:
+            self._report_blind({}, max(since for since, _ in self._blind.values()))
 
     def cancel_intents(
         self, orders: Iterable[tuple[str, str, str]], now_ns: int, *, trigger: str = TRIGGER_OPERATOR
