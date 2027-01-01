@@ -996,9 +996,12 @@ class ExecutionRouter:
             if not self.running:
                 break
             try:
-                from hft_platform.execution.fill_dlq import _dlq
+                from hft_platform.execution.fill_dlq import get_orphaned_fill_dlq
 
-                if _dlq is None or not _dlq.count or self._dlq_retry_tick_pending:
+                dlq = get_orphaned_fill_dlq()
+                with metric_write:
+                    self.metrics.orphaned_fills_pending.set(dlq.unresolved_count)
+                if not dlq.count or self._dlq_retry_tick_pending:
                     continue
                 tick = RawExecEvent(topic="_dlq_retry_tick", data={}, ingest_ts_ns=timebase.now_ns())
                 try:

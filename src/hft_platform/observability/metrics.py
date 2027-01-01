@@ -454,6 +454,7 @@ class MetricsRegistry:
                 _pn("risk_dlq_revalidation_rejected_total"),
                 _pn("risk_dlq_overflow_total"),
                 _pn("fill_dlq_overflow_total"),
+                _pn("orphaned_fills_pending"),
                 _pn("fill_dlq_persist_failed_total"),
                 _pn("deferred_terminal_overflow_total"),
                 _pn("audit_dropped_total"),
@@ -2138,6 +2139,10 @@ class MetricsRegistry:
         self.fill_dlq_overflow_total = Counter(
             _pn("fill_dlq_overflow_total"),
             "Orphaned fill DLQ overflow evictions (oldest fill silently dropped)",
+        )
+        self.orphaned_fills_pending = Gauge(
+            _pn("orphaned_fills_pending"),
+            "Fills still waiting for an owner, including those a restart loaded from disk",
         )
         self.fill_dlq_persist_failed_total = Counter(
             _pn("fill_dlq_persist_failed_total"),
