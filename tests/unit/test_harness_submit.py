@@ -928,3 +928,124 @@ def test_two_submits_at_once_cannot_both_take_the_last_one(place: card.Place) ->
 
     assert taken.count(True) == 1
     assert card.submits(card.load(place, "T1")) == 1
+
+
+SAMPLES = "VALUES = {}\n"
+LEAVES_A_SAMPLE = """from hft_platform import calc, samples
+
+
+def test_a_long_wait_is_shown():
+    samples.VALUES["old position"] = calc.double(2)
+    assert samples.VALUES["old position"] == 4
+"""
+WANTS_NO_SAMPLE = """from hft_platform import calc, samples
+
+
+def test_a_flat_book_shows_nothing():
+    assert calc.double(0) == 0
+    assert samples.VALUES == {}
+"""
+LEAVES_A_THREAD = """import threading
+
+from hft_platform import calc
+
+GO_ON = threading.Event()
+
+
+def _named():
+    return [t for t in threading.enumerate() if t.name == "hotpath"]
+
+
+def test_shutdown_leaves_no_thread():
+    own = threading.Thread(target=lambda: None, name="hotpath")
+    own.start()
+    own.join(20)
+    assert calc.double(1) == 2
+    assert _named() == []
+
+
+def test_the_worker_starts():
+    threading.Thread(target=GO_ON.wait, name="hotpath", daemon=True).start()
+    assert len(_named()) == 1
+"""
+NEEDS_ANOTHER_FIRST = """from hft_platform import calc
+
+MADE = []
+
+
+def test_make():
+    MADE.append(calc.double(1))
+
+
+def test_use():
+    assert MADE == [2]
+"""
+
+
+@pytest.mark.parametrize(
+    ("files_of_change", "blamed"),
+    [
+        (
+            {"tests/unit/test_a_blind.py": WANTS_NO_SAMPLE},
+            "test_a_blind.py::test_a_flat_book_shows_nothing: it passed in the full run and fails backwards",
+        ),
+        (
+            {"tests/unit/test_threads.py": LEAVES_A_THREAD},
+            "test_threads.py::test_shutdown_leaves_no_thread: it passed in the full run and fails backwards",
+        ),
+        (
+            {"tests/unit/test_pair.py": NEEDS_ANOTHER_FIRST},
+            "test_pair.py::test_use: it passed among the others and not",
+        ),
+    ],
+    ids=["sample-left-by-another-file", "thread-left-by-another-test", "needs-another-test-first"],
+)
+def test_a_test_that_hangs_on_the_order_is_not_accepted(
+    place: card.Place,
+    settings: submit.Settings,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    files_of_change: dict[str, str],
+    blamed: str,
+) -> None:
+    """Small copies of two that happened: 8 tests of 49d6fe0f2 failed after test_loss_exit.py had left samples of a
+    metric, and the shutdown test repaired in 81042f319 counted threads that another test had left. The third is made up.
+    Without the check all are accepted."""
+    _put(place.root, "src/hft_platform/samples.py", SAMPLES)
+    _put(place.root, "tests/unit/test_exit.py", LEAVES_A_SAMPLE.replace("== 4", "in (2, 4)"))
+    _git(place.root, "add", "-A")
+    _git(place.root, "commit", "-q", "-m", "a test that leaves a sample")
+    _git(place.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _open(place, scope=[*SCOPE, *files_of_change])
+    _fix(place)
+    for path, text in files_of_change.items():
+        _put(place.root, path, text)
+    siblings = _siblings(tmp_path, "src/hft_platform/calc.py::double")
+
+    result = submit.submit(place, "T1", siblings=siblings, settings=settings)
+
+    assert result.state == submit.UNVERIFIED
+    assert blamed in _text(result)
+
+    monkeypatch.setattr(submit, "judge_order", lambda *args: None)
+    unchecked = submit.submit(place, "T1", siblings=siblings, settings=settings)
+    assert unchecked.state == submit.PROVISIONAL, _text(unchecked)
+
+
+def test_an_old_order_problem_that_the_change_did_not_bring_is_only_noted(
+    place: card.Place, settings: submit.Settings, tmp_path: Path
+) -> None:
+    _put(place.root, "tests/unit/test_old_pair.py", NEEDS_ANOTHER_FIRST.replace("[2]", "[calc.double(1)]"))
+    _git(place.root, "add", "-A")
+    _git(place.root, "commit", "-q", "-m", "an old pair")
+    _git(place.root, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _open(place)
+    _fix(place)
+
+    result = submit.submit(
+        place, "T1", siblings=_siblings(tmp_path, "src/hft_platform/calc.py::double"), settings=settings
+    )
+
+    assert result.state == submit.PROVISIONAL, _text(result)
+    assert "test_old_pair.py::test_use: fails backwards without the change too" in _text(result)
+    assert "1 new tests alone" in _text(result)

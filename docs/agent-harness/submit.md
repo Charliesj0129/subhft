@@ -29,12 +29,15 @@ Nothing the submitter says or leaves behind is read as evidence. `--claim` is re
 | 1. asked | `harness_card.py recompute`: level, approval, drift | not frozen, not approved, or a file outside the card changed |
 | 2. changed | runs each test id named in the frozen conditions on the base (with the change's test files) and on the change | a condition names no test; a test passes on the base; a test it names is skipped or expected to fail |
 | 3. unchanged | runs the whole of each `test_paths` folder on the base and on the change, never a selection; runs the static checks of `make harness-verify` on both | a red that is not product; a test that passed on the base and no longer runs; pytest counts a failure it does not name, such as a subtest |
+| 3. order | runs each new test alone; then the changed test files and the files that import a changed module in one process, forwards and backwards | a test passes in the full run and not alone, or fails in one of the two orders |
 | 4. siblings | reads the list given with `--siblings` | no list (the flow map of T12 does not exist), or a listed place is not handled. A place is a file or `file::name`, a method `file::Class::method`; a place that neither version has is refused before the submit is counted, in an agent session too |
 | 5. operation | nothing yet | always |
 
 An acceptance condition names its tests in its text, for example `the size is rounded down: tests/unit/test_size.py::test_rounds_down`. The ids are frozen and approved with the condition.
 
 The reasons list the folders and static checks compared, the number of passing tests on each side and the changed files.
+
+**Order** (a draft of 2027-01-02, not decided by the owner). The full run shares the tests out among workers, so a test that needs another one first, or that breaks on what another one left, passes or fails by luck. Two that happened: 8 tests of `49d6fe0f2` failed after `test_loss_exit.py` had left samples of a metric, and a shutdown test counted threads another test had left (repaired in `81042f319`). The check can only add "unverified". A test that fails in the same order without the change is noted and does not block. Not seen: a test disturbed by a file that neither changed nor imports a changed module (run on the change of `81042f319` the check finds nothing, with the whole folder of the test added too; what left the threads was not found), one that needs three tests in a certain order, and a changed old test run alone (it runs forwards and backwards only).
 
 ## Sibling list
 
