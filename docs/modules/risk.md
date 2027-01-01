@@ -59,6 +59,9 @@ at 1,000,000 NTD: one TMF lot passes, one TXF lot does not.
   `risk_thresholds_effective` line: notional caps, position lots, price caps,
   daily-loss limits in NTD, `loss_exit`, `expiry_guard` and StormGuard's
   thresholds after env overrides. Read it instead of the YAML.
+- `price_band.active` in that line is `false`, with a `risk_price_band_inactive`
+  warning, while no order book is wired to `PriceBandValidator`: an order far from
+  the market is then bounded only by the price and notional caps.
 - Every RiskEngine decision goes to `audit.risk_log`. OrderAdapter's own
   pre-dispatch refusals (platform reduce-only, circuit breaker, rate limit,
   HALT, idempotency) go there too, with `reason_code` prefixed `ADAPTER_`.
