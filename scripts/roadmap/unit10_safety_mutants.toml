@@ -450,6 +450,7 @@ tests = [
     "tests/unit/test_branch_risk_manual_latches_release_edges.py",
     "tests/unit/test_durable_manual_latches.py",
     "tests/unit/test_operator_controls_are_wired.py",
+    "tests/unit/test_position_conflict.py",
     "tests/unit/test_reconciliation_latch_ends_when_books_agree.py",
     "tests/unit/test_roadmap_tier3_regressions.py",
     "tests/unit/test_startup_event_fixes.py",
