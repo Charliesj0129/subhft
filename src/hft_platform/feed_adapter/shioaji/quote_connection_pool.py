@@ -866,13 +866,28 @@ class QuoteConnectionPool:
         return result
 
     def logout(self) -> None:
-        """Logout and close all connections."""
-        for i, facade in enumerate(self._clients):
+        """Logout and close all connections, each on its own thread so that a stuck one does not hold up the rest.
+
+        The start is logged: a logout that never returns leaves no other trace of which connection it was.
+        """
+
+        def _close(conn_id: int, facade: Any) -> None:
+            log = logger.bind(conn_id=conn_id)
+            log.info("Connection logout started")
             try:
                 facade.close(logout=True)
-                logger.bind(conn_id=i).info("Connection closed")
+                log.info("Connection closed")
             except Exception as exc:
-                logger.bind(conn_id=i).error("Close failed", error=str(exc))
+                log.error("Close failed", error=str(exc))
+
+        threads = [
+            threading.Thread(target=_close, args=(i, facade), name=f"quote-logout-{i}", daemon=True)
+            for i, facade in enumerate(self._clients)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
         self.cleanup_shards()
 
     def close(self, logout: bool = False) -> None:
