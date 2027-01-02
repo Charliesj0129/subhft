@@ -57,6 +57,13 @@ class _SpyGauge:
         self.values[self._label] = value
 
 
+async def _one_tick(system: HFTSystem) -> None:
+    """A tick and the save it may leave running: closing the loop here would cancel a save no thread has picked up."""
+    await system._sync_manual_latches()
+    if system._daily_loss_save is not None and not system._daily_loss_save.done():
+        await asyncio.wait({system._daily_loss_save})
+
+
 def _system(validator: DailyLossLimitValidator | None = None) -> HFTSystem:
     system = object.__new__(HFTSystem)
     guard = StormGuard()
@@ -259,7 +266,7 @@ class TestSupervisorSync:
         _latch_daily(v)
         system = _system(v)
 
-        asyncio.run(system._sync_manual_latches())
+        asyncio.run(_one_tick(system))
 
         assert manual_latches.active() == {"daily_loss": "DAILY_LOSS_LIMIT"}
         assert system.storm_guard.state == StormGuardState.HALT
@@ -271,7 +278,7 @@ class TestSupervisorSync:
         _latch_daily(v, "PEAK_DRAWDOWN")
         system = _system(v)
 
-        asyncio.run(system._sync_manual_latches())
+        asyncio.run(_one_tick(system))
 
         assert manual_latches.active() == {}
         assert system.storm_guard.manual_latch_hold is False
@@ -280,11 +287,11 @@ class TestSupervisorSync:
         v = _validator()
         _latch_daily(v)
         system = _system(v)
-        asyncio.run(system._sync_manual_latches())
+        asyncio.run(_one_tick(system))
 
         token = manual_latches.tokens()["daily_loss"]
         manual_latches.release(manual_latches.DAILY_LOSS, token=token, reason="reviewed", actor="cli:op")
-        asyncio.run(system._sync_manual_latches())
+        asyncio.run(_one_tick(system))
 
         assert manual_latches.active() == {}
         assert system.storm_guard.manual_latch_hold is False
@@ -294,11 +301,11 @@ class TestSupervisorSync:
         v = _validator()
         _latch_daily(v)
         system = _system(v)
-        asyncio.run(system._sync_manual_latches())
+        asyncio.run(_one_tick(system))
 
         v.halt_triggered = False
         v._halt_reason = ""
-        asyncio.run(system._sync_manual_latches())
+        asyncio.run(_one_tick(system))
 
         assert manual_latches.active() == {"daily_loss": "DAILY_LOSS_LIMIT"}
         assert system.storm_guard.manual_latch_hold is True
@@ -316,10 +323,10 @@ class TestSupervisorSync:
         v = _validator()
         _latch_daily(v)
         system = _system(v)
-        asyncio.run(system._sync_manual_latches())
+        asyncio.run(_one_tick(system))
 
         self._roll_the_day(v)
-        asyncio.run(system._sync_manual_latches())
+        asyncio.run(_one_tick(system))
 
         assert manual_latches.active() == {}
         assert system.storm_guard.manual_latch_hold is False
@@ -333,11 +340,11 @@ class TestSupervisorSync:
         v = _validator()
         _latch_daily(v)
         system = _system(v)
-        asyncio.run(system._sync_manual_latches())
+        asyncio.run(_one_tick(system))
 
         self._roll_the_day(v)
         _latch_daily(v)  # roll seen, but no complete snapshot yet
-        asyncio.run(system._sync_manual_latches())
+        asyncio.run(_one_tick(system))
 
         assert "daily_loss" in manual_latches.active()
         assert system.storm_guard.manual_latch_hold is True
@@ -351,7 +358,7 @@ class TestSupervisorSync:
         system._apply_manual_latches(manual_latches.active())
         v._current_reset_boundary_ns += 86_400 * 1_000_000_000
 
-        asyncio.run(system._sync_manual_latches())
+        asyncio.run(_one_tick(system))
 
         assert manual_latches.active() == {"daily_loss": "unreadable"}
         assert system.storm_guard.manual_latch_hold is True
@@ -364,7 +371,7 @@ class TestSupervisorSync:
             raise OSError("EIO")
 
         monkeypatch.setattr(manual_latches, "active", _boom)
-        asyncio.run(system._sync_manual_latches())
+        asyncio.run(_one_tick(system))
 
         assert system.storm_guard.manual_latch_hold is True
 
@@ -373,7 +380,7 @@ class TestSupervisorSync:
         v.record_pnl("R47", -160_000_000)
         _latch_daily(v)
         first = _system(v)
-        asyncio.run(first._sync_manual_latches())
+        asyncio.run(_one_tick(first))
         assert daily_loss_state.state_path().exists()
 
         # New process: fresh validator, fresh StormGuard; only the disk carries over.

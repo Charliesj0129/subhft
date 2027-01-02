@@ -351,6 +351,8 @@ files = [
     "tests/unit/test_order_session_warmup_reconnect.py",
     "tests/unit/test_risk_price_band_reported.py",
     "tests/unit/test_orphaned_fills_pending.py",
+    "tests/unit/test_risk_tick_does_not_wait_for_the_disk.py",
+    "tests/unit/test_daily_loss_survives_every_stop.py",
     "tests/unit/test_risk_wiring_assembled.py",
     "tests/unit/test_session_token_expiry.py",
     "tests/unit/test_order_timeout_is_unknown_not_failed.py",
