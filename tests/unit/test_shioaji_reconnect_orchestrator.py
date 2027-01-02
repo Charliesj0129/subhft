@@ -157,9 +157,20 @@ class TestQuoteEventFSM:
     def test_on_quote_event_code_4_schedules_resubscribe(self, client):
         """Event code 4 should schedule a resubscribe."""
         client._resubscribe_scheduled = False
+        client._resubscribe_delay_s = 0.0
+        may_go, done = threading.Event(), threading.Event()
+        client.tick_callback = MagicMock()
+        client._ensure_callbacks = MagicMock(side_effect=lambda callback: may_go.wait(20))
+        client._resubscribe_all = MagicMock(side_effect=done.set)
+
         client._on_quote_event(0, 4, "reset", "quote_reset")
-        # schedule_resubscribe sets _resubscribe_scheduled
-        assert client._resubscribe_scheduled is True
+        scheduled_while_it_runs = client._resubscribe_scheduled
+        may_go.set()
+
+        assert scheduled_while_it_runs is True
+        assert done.wait(20), "the scheduled thread did not resubscribe"
+        client._resubscribe_thread.join(20)
+        assert client._resubscribe_scheduled is False
 
 
 class TestTradingHoursGuard:
