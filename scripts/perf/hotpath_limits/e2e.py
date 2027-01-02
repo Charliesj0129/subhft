@@ -93,7 +93,7 @@ def _build_stream(n_events: int, n_sym: int, seed: int):
     return rows, dt, wall0
 
 
-def make_engine(n_sym: int, profile: str):
+def make_engine(n_sym: int, profile: str, manual: bool = True):
     import hft_platform.hotpath.engine as E
 
     defaults = {
@@ -123,7 +123,7 @@ def make_engine(n_sym: int, profile: str):
         event_capacity=1 << 12,
         command_capacity=1 << 14,
         feedback_capacity=1 << 14,
-        manual_clock=True,
+        manual_clock=manual,
     )
     return eng, time.perf_counter() - t0
 
@@ -152,6 +152,7 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--cpu", type=int, default=None)
+    ap.add_argument("--clock", default="manual", choices=("manual", "tsc"), help="tsc: the real TSC clock; the digest then depends on timing")
     ap.add_argument("--dump", default=None, help="write the digested command rows to this .npy")
     args = ap.parse_args()
     sys.path.insert(0, str(HERE))
@@ -164,11 +165,21 @@ def main() -> None:
     from hft_platform.hotpath import risk as R
     from hft_platform.hotpath.ring import ring_put_many
 
-    eng, compile_s = make_engine(args.symbols, args.profile)
+    manual = args.clock == "manual"
+    eng, compile_s = make_engine(args.symbols, args.profile, manual)
     rows, dt, wall0 = build_stream(args.events, args.symbols, args.seed)
     mono0 = 10**12
+    if not manual:
+        # exchange and local stamps shifted to now, so nothing reads as stale against the real clock
+        shift = time.time_ns() - wall0
+        rows = rows.copy()
+        for col in (L.EV_EXCH_TS, L.EV_LOCAL_TS):
+            rows[:, col] += shift
+        wall0 += shift
+        mono0 = time.monotonic_ns()
     wall, mono = wall0, mono0
-    eng.use_manual_clock(wall, mono)
+    if manual:
+        eng.use_manual_clock(wall, mono)
     publish_risk(eng, wall, mono)
     for s_ in range(args.symbols):
         eng.push_feedback(L.FBK_SYMBOL_ENABLE, s_, 0, 0, 0, 0, 1, 0, 0)
@@ -190,8 +201,13 @@ def main() -> None:
         # the manual clock is one value per drain: advance it to the batch's last event
         wall += int(dt[b0 : b0 + args.batch].sum())
         mono += int(dt[b0 : b0 + args.batch].sum())
-        eng.set_clock(wall, mono)
-        eng.ctl[R.K_PUBLISH_MONO] = mono
+        if manual:
+            eng.set_clock(wall, mono)
+            eng.ctl[R.K_PUBLISH_MONO] = mono
+        else:
+            # the publisher ran about 1 ms ago, not this instant: a kernel clock a few ns behind must not read as "before the publish"
+            eng.reanchor_clock()
+            eng.ctl[R.K_PUBLISH_MONO] = time.monotonic_ns() - 1_000_000
         n_put = ring_put_many(ev.slots, ev.cursors, ev.mask, chunk)
         assert n_put == len(chunk)
         n = K.drain_timed(*args_k, len(chunk), lat, svc_ring, len(lat) - 1, done_total)
@@ -252,6 +268,8 @@ def main() -> None:
                 "events": args.events,
                 "digest": h.hexdigest(),
                 "commands": len(cmd_arr),
+                "g": {"stats": int(eng.state["g"][0]), "spread_blk": int(eng.state["g"][3]), "quotes": int(eng.state["g"][4]), "nonpos": int(eng.state["g"][5]), "stale_skip": int(eng.state["g"][12]), "cmd_full": int(eng.state["g"][13]), "events": int(eng.state["g"][14])},
+                "reject_reasons": {int(r): int(c) for r, c in zip(*np.unique(cmd_arr[cmd_arr[:, 0] == L.OP_REJECT][:, keep.index(L.CMD_REASON)], return_counts=True))} if len(cmd_arr) else {},
                 "ops": ops,
                 "svc_tsc": pct(warm),
                 "r47_tsc": pct(stage["r47"]),
