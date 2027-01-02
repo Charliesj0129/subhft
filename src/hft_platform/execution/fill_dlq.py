@@ -10,6 +10,7 @@ from typing import Any
 from structlog import get_logger
 
 from hft_platform.core import timebase
+from hft_platform.execution.fill_identity import fill_digest
 from hft_platform.execution.fill_validation import validate_fill
 from hft_platform.observability.metric_write import metric_write
 from hft_platform.observability.metrics import MetricsRegistry
@@ -21,9 +22,20 @@ _DEFAULT_PERSIST_PATH = ".state/fill_dlq.jsonl"
 _MAX_QUARANTINE_TRACKED = 10_000
 _RETRY_BATCH_SIZE = 128
 _PENDING_RECONCILIATION_KEY = "_pending_reconciliation"
+_LEFT_QUEUE_KEY = "_left_queue"
 
 
 class OrphanedFillDLQ:
+    """Fills without an owner, in memory and on disk.
+
+    :meth:`persist` writes them all at a graceful shutdown. A crash skips that, so every arrival and every
+    departure is also appended to ``<persist_path>.arrivals`` at once, and :meth:`load` replays that file
+    over the main one. A row ``{"_left_queue": <fill digest>}`` cancels the arrival of that fill. An append reaches
+    the page cache, which survives the process; :meth:`sync` makes it survive a power cut. A replay keeps one
+    copy per ``fill_digest``, the identity the router dedups on, so a crash between the two files cannot double
+    a fill.
+    """
+
     __slots__ = (
         "_queue",
         "_max_size",
@@ -36,7 +48,9 @@ class OrphanedFillDLQ:
         "_unparsed_rows",
         "_load_failed",
         "_append_unsafe",
+        "_arrivals_unsynced",
         "_pending_reconciliation",
+        "_being_applied",
         "last_unrecovered",
     )
 
@@ -60,7 +74,9 @@ class OrphanedFillDLQ:
         self._unparsed_rows: list[bytes] = []
         self._load_failed = False
         self._append_unsafe = False
+        self._arrivals_unsynced = False
         self._pending_reconciliation: dict[int, Any] = {}
+        self._being_applied: dict[int, Any] = {}
         # Fills the last persist() could neither write to the main file nor keep durably in the sidecar.
         self.last_unrecovered = 0
 
@@ -82,6 +98,8 @@ class OrphanedFillDLQ:
                 overflow_evicted=len(self._overflow_evicted),
             )
         self._queue.append(fill_event)
+        self._being_applied.pop(id(fill_event), None)
+        self._record_arrival(fill_event)
         logger.warning(
             "Orphaned fill added to DLQ", symbol=getattr(fill_event, "symbol", ""), dlq_size=len(self._queue)
         )
@@ -93,12 +111,12 @@ class OrphanedFillDLQ:
         fill is neither resolved by :meth:`retry` nor returned by :meth:`drain`: it stays
         counted in :attr:`count`, is persisted with a marker, and is loaded back as held.
         It leaves only by an explicit operator action on the persisted file. Holding a
-        fill that is already held is a no-op.
+        fill that is already held is a no-op. It is marked before ``add``, whose row carries the marker.
         """
         if id(fill_event) in self._pending_reconciliation:
             return
-        self.add(fill_event)
         self._pending_reconciliation[id(fill_event)] = fill_event
+        self.add(fill_event)
         logger.error(
             "fill_dlq_fill_held_for_reconciliation",
             fill_id=getattr(fill_event, "fill_id", ""),
@@ -116,6 +134,67 @@ class OrphanedFillDLQ:
         if id(fill_event) in self._pending_reconciliation:
             row[_PENDING_RECONCILIATION_KEY] = True
         return row
+
+    @property
+    def _arrivals_path(self) -> str:
+        return self._persist_path + ".arrivals"
+
+    def _record_arrival(self, fill_event: Any) -> None:
+        """A failure loses nothing yet: the fill is in memory, and persist() writes or quarantines it."""
+        try:
+            self._append_arrivals(jsonfast.dumps(self._row(fill_event)))
+        except (OSError, TypeError, ValueError) as exc:
+            logger.error("fill_dlq_arrival_not_on_disk", fill_id=getattr(fill_event, "fill_id", ""), error=str(exc))
+
+    def _record_departures(self, fills: list[Any]) -> None:
+        """After a failure a crash brings the fill back, and the router's dedup window refuses it."""
+        try:
+            for fill in fills:
+                self._append_arrivals(jsonfast.dumps({_LEFT_QUEUE_KEY: fill_digest(fill)}))
+        except (OSError, TypeError, ValueError) as exc:
+            logger.error("fill_dlq_departure_not_on_disk", count=len(fills), error=str(exc))
+
+    def _append_arrivals(self, row: bytes) -> None:
+        """Append one row without fsync. The leading newline ends whatever a torn earlier append left behind."""
+        path = self._arrivals_path
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "ab") as f:
+            self._write_complete(f, b"\n" + row + b"\n")
+        self._arrivals_unsynced = True
+
+    @property
+    def needs_sync(self) -> bool:
+        return self._arrivals_unsynced
+
+    def sync(self) -> None:
+        """Make the arrivals rows survive a power cut. Blocking; run it off the event loop.
+
+        The flag is cleared before the fsync, so that an append during it asks for another one.
+        """
+        if not self._arrivals_unsynced:
+            return
+        self._arrivals_unsynced = False
+        try:
+            with open(self._arrivals_path, "rb") as f:
+                os.fsync(f.fileno())
+            self._fsync_dir(os.path.dirname(self._arrivals_path))
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            self._arrivals_unsynced = True
+            logger.error("fill_dlq_sync_failed", error=str(exc))
+
+    def _clear_arrivals(self, unrecovered: int = 0) -> None:
+        """Remove the arrivals once the main file holds every waiting fill."""
+        if unrecovered:
+            return
+        self._arrivals_unsynced = False
+        try:
+            os.unlink(self._arrivals_path)
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            logger.error("fill_dlq_arrivals_not_removed", error=str(exc))
 
     def _persist_single(self, fill_event: Any) -> None:
         """Append a single fill to the DLQ file (best-effort, no fsync)."""
@@ -237,6 +316,12 @@ class OrphanedFillDLQ:
     def count(self) -> int:
         return len(self._queue)
 
+    @property
+    def unresolved_count(self) -> int:
+        """Every fill still without an owner, evicted and unreadable ones included; never 0 after a failed load."""
+        waiting = len(self._queue) + len(self._overflow_evicted) + len(self._unparsed_rows)
+        return max(waiting, 1) if self._load_failed else waiting
+
     def drain(self) -> list[Any]:
         """Remove and return every fill except those held for reconciliation, which stay queued."""
         held = self._pending_reconciliation
@@ -244,10 +329,15 @@ class OrphanedFillDLQ:
         kept = [fill for fill in self._queue if id(fill) in held]
         self._queue.clear()
         self._queue.extend(kept)
+        self._record_departures(items)
         return items
 
     def retry(self, resolver_fn: Any) -> tuple[list[Any], list[Any]]:
-        """Resolve at most 128 fills, rotating unresolved fills behind the backlog."""
+        """Resolve at most 128 fills, rotating unresolved fills behind the backlog.
+
+        A resolved fill leaves the queue but stays on disk: a crash before its position changed must bring it
+        back. The caller ends that with :meth:`settle`, :meth:`add` or :meth:`hold_for_reconciliation`.
+        """
         initial_count = len(self._queue)
         items = list(islice(self._queue, _RETRY_BATCH_SIZE))
         held = self._pending_reconciliation
@@ -267,11 +357,24 @@ class OrphanedFillDLQ:
         for _ in items:
             self._queue.popleft()
         self._queue.extend(unresolved)
+        self._being_applied.update((id(fill), fill) for fill in resolved)
         return resolved, list(self._queue)
+
+    def settle(self, fill: Any) -> None:
+        """Take a resolved fill off the disk: the position contains it.
+
+        Call it before the dedup key is registered. A key saved while the fill still waits here would
+        refuse the replay of a fill that the restored position lacks.
+        """
+        self._being_applied.pop(id(fill), None)
+        self._record_departures([fill])
+
+    def _unsettled(self) -> list[Any]:
+        return [*self._overflow_evicted, *self._being_applied.values(), *self._queue]
 
     def _persist_after_failed_load(self) -> tuple[int, int]:
         self._sync_sidecar()
-        snapshot = list(self._overflow_evicted) + list(self._queue)
+        snapshot = self._unsettled()
         if snapshot:
             self._quarantine(snapshot)
         self.last_unrecovered = max(1, len(snapshot))
@@ -292,11 +395,12 @@ class OrphanedFillDLQ:
             return self._persist_after_failed_load()
         path = self._persist_path
         self._sync_sidecar()
-        snapshot = list(self._overflow_evicted) + list(self._queue)
+        snapshot = self._unsettled()
         if not snapshot and not self._unparsed_rows:
             # Remove stale file if queue is empty
             if os.path.exists(path):
                 os.unlink(path)
+            self._clear_arrivals()
             self.last_unrecovered = 0
             return (0, 0)
         written = 0
@@ -366,6 +470,7 @@ class OrphanedFillDLQ:
             self.last_unrecovered = unrecovered
             return (0, len(snapshot) + len(self._unparsed_rows))
         self.last_unrecovered = unrecovered
+        self._clear_arrivals(unrecovered)
         return (written, len(failed) + len(self._unparsed_rows))
 
     @classmethod
@@ -393,15 +498,83 @@ class OrphanedFillDLQ:
                 return False
         return False
 
+    @staticmethod
+    def _fill_from(obj: dict[str, Any]) -> tuple[Any, bool]:
+        """The fill of one row, and whether it is held for reconciliation. Raises on a malformed row."""
+        from hft_platform.contracts.execution import FillEvent
+        from hft_platform.contracts.strategy import Side
+
+        held = obj.pop(_PENDING_RECONCILIATION_KEY, False)
+        if not isinstance(held, bool):
+            raise ValueError("pending reconciliation marker is not a boolean")
+        if type(obj["side"]) is not int:
+            raise ValueError("non-integer fill side")
+        obj["side"] = Side(obj["side"])
+        fill = FillEvent(**obj)
+        validate_fill(fill)
+        return fill, held
+
+    def _enqueue_loaded(self, fill: Any, held: bool) -> None:
+        if len(self._queue) == self._max_size:
+            self._overflow_evicted.append(self._queue[0])
+        self._queue.append(fill)
+        if held:
+            self._pending_reconciliation[id(fill)] = fill
+
+    def _forget_loaded(self, digest: str) -> None:
+        for waiting in (self._overflow_evicted, self._queue):
+            for fill in [fill for fill in waiting if fill_digest(fill) == digest]:
+                waiting.remove(fill)
+                self._pending_reconciliation.pop(id(fill), None)
+
+    def _replay_arrivals(self) -> tuple[int, int]:
+        """Apply what happened after the main file was written. Returns ``(change in fills, skipped rows)``.
+
+        A row that cannot be read is kept verbatim for the operator, like a bad row of the main file.
+        """
+        before = len(self._queue) + len(self._overflow_evicted)
+        skipped = 0
+        try:
+            with open(self._arrivals_path, "rb") as f:
+                rows = f.read().splitlines()
+        except FileNotFoundError:
+            return (0, 0)
+        for raw in rows:
+            if not raw.strip():
+                continue
+            try:
+                obj = jsonfast.loads(raw)
+                if not isinstance(obj, dict):
+                    raise ValueError("arrivals record is not an object")
+                if _LEFT_QUEUE_KEY in obj:
+                    self._forget_loaded(obj[_LEFT_QUEUE_KEY])
+                    continue
+                fill, held = self._fill_from(obj)
+                self._forget_loaded(fill_digest(fill))
+                self._enqueue_loaded(fill, held)
+            except (KeyError, TypeError, ValueError):
+                self._unparsed_rows.append(raw)
+                skipped += 1
+        return (len(self._queue) + len(self._overflow_evicted) - before, skipped)
+
     def load(self) -> tuple[int, int]:
         """Load DLQ from disk on startup. Returns ``(loaded, skipped)``."""
+        loaded, skipped = self._load_main()
+        try:
+            change, torn = self._replay_arrivals()
+        except OSError as exc:
+            self._load_failed = True
+            logger.error("fill_dlq_arrivals_unreadable", error=str(exc), path=self._arrivals_path)
+            return (loaded, skipped)
+        if change or torn:
+            logger.warning("fill_dlq_recovered_after_crash", change=change, skipped=torn, waiting=len(self._queue))
+        return (loaded + change, skipped + torn)
+
+    def _load_main(self) -> tuple[int, int]:
         path = self._persist_path
         loaded = 0
         skipped = 0
         try:
-            from hft_platform.contracts.execution import FillEvent
-            from hft_platform.contracts.strategy import Side
-
             try:
                 source = open(path, "rb")
             except FileNotFoundError:
@@ -417,19 +590,8 @@ class OrphanedFillDLQ:
                         obj = jsonfast.loads(line)
                         if not isinstance(obj, dict):
                             raise ValueError("fill record is not an object")
-                        held = obj.pop(_PENDING_RECONCILIATION_KEY, False)
-                        if not isinstance(held, bool):
-                            raise ValueError("pending reconciliation marker is not a boolean")
-                        if type(obj["side"]) is not int:
-                            raise ValueError("non-integer fill side")
-                        obj["side"] = Side(obj["side"])
-                        fill = FillEvent(**obj)
-                        validate_fill(fill)
-                        if len(self._queue) == self._max_size:
-                            self._overflow_evicted.append(self._queue[0])
-                        self._queue.append(fill)
-                        if held:
-                            self._pending_reconciliation[id(fill)] = fill
+                        fill, held = self._fill_from(obj)
+                        self._enqueue_loaded(fill, held)
                         loaded += 1
                     except Exception:
                         self._unparsed_rows.append(raw)

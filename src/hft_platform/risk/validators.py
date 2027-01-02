@@ -67,6 +67,7 @@ class RiskValidator:
         # SymbolMetadata that prices it. Not cached: the runtime universe overlay
         # can add a symbol after boot, and the lookup is one dict get.
         self._multiplier_fn: Any = getattr(getattr(provider, "metadata", None), "contract_multiplier", None)
+        self._lacks_point_value: Any = getattr(getattr(provider, "metadata", None), "lacks_point_value", None)
 
     def _derive_from_defaults(self) -> None:
         """Re-derive every config-dependent scalar from ``self.defaults``/``self.config``.
@@ -115,12 +116,14 @@ class RiskValidator:
         return value or 1
 
     def _contract_multiplier(self, symbol: str) -> int:
-        """Return the point value, or zero when configured metadata fails."""
+        """Return the point value, or zero when metadata fails or has none for a future or option."""
         fn = self._multiplier_fn
         if fn is None:
             return 1
         try:
             value = fn(symbol)
+            if value == 1 and self._lacks_point_value is not None and self._lacks_point_value(symbol) is True:
+                return 0
         except Exception as exc:
             logger.warning("contract_multiplier_unavailable", error_type=type(exc).__name__)
             return 0
@@ -516,6 +519,9 @@ class DailyLossLimitValidator(RiskValidator):
         "_unrealized_complete",
         "_mark_pending",
         "_position_loss_limit_scaled",
+        "_clock_offset_ns",
+        "_clock_jump_limit_ns",
+        "clock_suspect",
     )
 
     # How long the last time-consistent PnL total may stand in for the live
@@ -595,6 +601,9 @@ class DailyLossLimitValidator(RiskValidator):
         # counts as nothing and opening orders wait for it.
         self._mark_pending: bool = False
 
+        self._clock_offset_ns: int | None = None
+        self.clock_suspect: bool = False
+
     def _derive_from_defaults(self) -> None:
         """Thresholds only. Runtime state (accumulated loss, latched HALT,
         cooldown deadline) is untouched, so a SIGHUP reload
@@ -605,6 +614,7 @@ class DailyLossLimitValidator(RiskValidator):
         # --- Intraday watermark config ---
         ipnl_cfg = self.config.get("intraday_pnl", {})
         self._intraday_pnl_enabled: bool = bool(ipnl_cfg)
+        self._clock_jump_limit_ns: int = int(ipnl_cfg.get("clock_jump_halt_s", 60)) * 1_000_000_000
 
         if self._intraday_pnl_enabled:
             price_scale: int = int(ipnl_cfg.get("price_scale", 10000))
@@ -657,6 +667,38 @@ class DailyLossLimitValidator(RiskValidator):
         # Shift time back by offset so that floor-to-day gives us the last 21:00 UTC
         return ((now_ns - offset) // ns_per_day) * ns_per_day + offset
 
+    def watch_clock(self) -> None:
+        """Trust the wall clock as it reads now and notice every later step of it.
+
+        The wall and the monotonic clock run at the same rate, so a change of their
+        difference is a step of the wall clock, not time passing. After steps of more
+        than ``clock_jump_halt_s`` since this call or since the last day roll,
+        ``clock_suspect`` is set and the trading day does not roll until the next call.
+        """
+        self._clock_offset_ns = timebase.now_ns() - timebase.monotonic_ns()
+        self.clock_suspect = False
+
+    def clock_stepped(self) -> bool:
+        """The answer of ``_clock_is_suspect`` without recording it; safe from any thread."""
+        if self._clock_offset_ns is None or self.clock_suspect:
+            return self.clock_suspect
+        step_ns = timebase.now_ns() - timebase.monotonic_ns() - self._clock_offset_ns
+        return abs(step_ns) > self._clock_jump_limit_ns
+
+    def _clock_is_suspect(self) -> bool:
+        if self._clock_offset_ns is None or self.clock_suspect:
+            return self.clock_suspect
+        step_ns = timebase.now_ns() - timebase.monotonic_ns() - self._clock_offset_ns
+        if abs(step_ns) > self._clock_jump_limit_ns:
+            self.clock_suspect = True
+            logger.critical(
+                "daily_loss_clock_jumped",
+                step_ns=step_ns,
+                limit_ns=self._clock_jump_limit_ns,
+                consequence="the trading day does not roll; today's loss is kept",
+            )
+        return self.clock_suspect
+
     def _maybe_reset(self, *, release_halt: bool = False) -> None:
         """Reset accumulated losses if the 05:00 Taiwan (21:00 UTC) boundary has passed.
 
@@ -675,8 +717,12 @@ class DailyLossLimitValidator(RiskValidator):
         there would both lift the stop on no valuation at all and advance the
         boundary, so the supervisor's later roll could no longer re-arm it.
         """
+        if self._clock_is_suspect():
+            return
         boundary_ns = self._current_boundary_ns()
         if boundary_ns > self._current_reset_boundary_ns:
+            if self._clock_offset_ns is not None:
+                self.watch_clock()
             logger.info(
                 "DailyLossLimitValidator: daily reset (05:00 TST)",
                 prev_boundary_ns=self._current_reset_boundary_ns,
@@ -814,13 +860,21 @@ class DailyLossLimitValidator(RiskValidator):
             "peak_pnl_scaled": 0,
         }
 
-    def restore_state(self, state: Dict[str, Any]) -> bool:
+    def state_is_from_a_later_day(self, state: Dict[str, Any]) -> bool:
+        """The state was written in a trading day this clock has not reached: the clock is, or was, wrong."""
+        boundary_ns = state.get("boundary_ns")
+        return type(boundary_ns) is int and boundary_ns > self._current_boundary_ns()
+
+    def restore_state(self, state: Dict[str, Any], *, distrust_clock: bool = False) -> bool:
         """Load a state written by :meth:`export_state` in this trading day.
 
         Returns False, changing nothing, when the state belongs to another
         trading day: the day roll would have cleared it anyway, and a daily
         stop that must outlive the roll is a manual latch on disk, not this.
         Raises ``ValueError`` on a malformed document, also changing nothing.
+
+        ``distrust_clock`` loads it whatever day the clock names, and holds the
+        day roll until ``watch_clock``: a wrong clock must not drop a loss.
 
         A document written before the peak-drawdown rule was removed may carry
         ``halt_reason: PEAK_DRAWDOWN`` and the two peak fields. The fields are
@@ -843,7 +897,9 @@ class DailyLossLimitValidator(RiskValidator):
         reason = state.get("halt_reason")
         if reason not in ("", "DAILY_LOSS_LIMIT", "PEAK_DRAWDOWN"):
             raise ValueError(f"daily loss state field 'halt_reason' is {reason!r}")
-        if state["boundary_ns"] != self._current_boundary_ns():
+        if distrust_clock:
+            self.clock_suspect = True
+        elif state["boundary_ns"] != self._current_boundary_ns():
             return False
         halt_triggered = state["halt_triggered"]
         if reason == "PEAK_DRAWDOWN":

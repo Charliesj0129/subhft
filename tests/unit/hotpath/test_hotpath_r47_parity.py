@@ -31,7 +31,9 @@ from tests.unit.hotpath._r47_lockstep import (
 
 pytestmark = [pytest.mark.usefixtures("compiled_kernels"), pytest.mark.timeout(func_only=True)]
 
-N_EVENTS = 5000
+N_EVENTS = 2500
+"""Under coverage 5000 took 8 to 9 s on an idle machine and crossed the 10 s limit on a CI runner; more seeds make up for it."""
+REGIME_EVENTS = 750
 STALE_LAG_NS = 600 * MS
 
 
@@ -44,7 +46,7 @@ def _payload(rnd: random.Random, clock: ManualClock, mid: list[int], i: int) -> 
         mid[0] += rnd.choice([-1, 1])
     ts = clock.wall - rnd.choice([0] * 30 + [50 * MS])
     if rnd.random() < 0.15:
-        regime = (i // 1500) % 3 - 1
+        regime = (i // REGIME_EVENTS) % 3 - 1
         near = regime * 6 if rnd.random() < 0.8 and regime else rnd.choice([-3, -2, -1, 0, 1, 2, 3])
         return make_tick(ts, mid[0] + near, rnd.choice([0, 1, 1, 2, 5]))
     half = rnd.choice([0, 1, 2, 2, 3, 3, 4]) if rnd.random() < 0.97 else -1
@@ -117,14 +119,14 @@ def _run_lockstep(rig: LockstepRig, seed: int, n_events: int) -> dict[str, Any]:
 
 
 CONFIGS = [
-    pytest.param(1, 1000, 100.0, id="live_seed1"),
-    pytest.param(2, 1000, 100.0, id="live_seed2"),
-    pytest.param(3, 0, 100.0, id="cooldown0_seed3"),
-    pytest.param(4, 0, 100.0, id="cooldown0_seed4"),
-    pytest.param(5, 1000, 0.05, id="mfg_low_seed5"),
-    pytest.param(6, 1000, 0.05, id="mfg_low_seed6"),
-    pytest.param(7, 0, 0.05, id="cooldown0_mfg_low_seed7"),
-    pytest.param(8, 0, 0.05, id="cooldown0_mfg_low_seed8"),
+    pytest.param(seed, cooldown_ms, mfg_z, id=f"{name}_seed{seed}")
+    for name, cooldown_ms, mfg_z, seeds in (
+        ("live", 1000, 100.0, (1, 2, 9, 10)),
+        ("cooldown0", 0, 100.0, (3, 4, 11, 12)),
+        ("mfg_low", 1000, 0.05, (5, 6, 13, 14)),
+        ("cooldown0_mfg_low", 0, 0.05, (7, 8, 15, 16)),
+    )
+    for seed in seeds
 ]
 
 

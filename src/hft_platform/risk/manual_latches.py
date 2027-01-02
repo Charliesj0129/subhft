@@ -1,12 +1,17 @@
 """Durable latches: stops that survive a restart and end on evidence, not on a boot.
 
-The operator kill (``risk/kill_switch.py``) requires an operator to release it.
-Each of the two latches here ends on a condition the engine checks:
+The operator kill (``risk/kill_switch.py``) requires an operator to release it,
+and so does ``daily_loss_unknown`` here. The other two latches end on a condition
+the engine checks:
 
 ``daily_loss``
     Released at the first 05:00 trading-day roll after it was written, once
     the daily-loss validator has released its own stop for the new day
     (``HFTSystem._sync_manual_latches``).
+``daily_loss_unknown``
+    The engine cannot tell how much was lost today: the saved state is unreadable,
+    or the clock stepped or names an earlier day than the saved state. Only an
+    operator can say that the clock is right and how much was lost.
 ``reconciliation_mismatch``
     Needs both a person and the engine. An operator confirms this exact latch
     (``confirm``), and consecutive trusted reconciliations find the platform's
@@ -44,8 +49,9 @@ DEFAULT_DIR = ".state/manual_latches"
 DIR_ENV = "HFT_MANUAL_LATCH_DIR"
 
 DAILY_LOSS = "daily_loss"
+DAILY_LOSS_UNKNOWN = "daily_loss_unknown"
 RECONCILIATION_MISMATCH = "reconciliation_mismatch"
-LATCH_NAMES: frozenset[str] = frozenset({DAILY_LOSS, RECONCILIATION_MISMATCH})
+LATCH_NAMES: frozenset[str] = frozenset({DAILY_LOSS, DAILY_LOSS_UNKNOWN, RECONCILIATION_MISMATCH})
 
 AUDIT_FILE = "audit.jsonl"
 _SUFFIX = ".json"

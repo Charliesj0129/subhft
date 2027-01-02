@@ -35,7 +35,14 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from hft_platform.hotpath._intrinsics import BORROW, fence_acquire, fence_release, load_acquire, store_release
+from hft_platform.hotpath._intrinsics import (
+    BORROW,
+    fence_acquire,
+    fence_release,
+    load_acquire,
+    mul_overflows,
+    store_release,
+)
 from hft_platform.hotpath.layout import SIDE_BUY, SIDE_SELL
 
 K_SG_STATE = 0
@@ -655,10 +662,15 @@ def p5_storm_guard(ctl, sgr, red, now_mono):
 
 @njit(**BORROW, inline="always")
 def p5_notional(ctl, mult, max_notional, per_sym_notional, price, qty):
-    """MaxNotional then PerSymbolNotional for an order that does not reduce."""
+    """MaxNotional then PerSymbolNotional for an order that does not reduce.
+
+    The caller has checked price > 0 and qty > 0, so with mult > 0 the overflow test
+    price > INT64_MAX // mult or price * mult > INT64_MAX // qty is exactly "price * mult or
+    price * mult * qty does not fit", which mul_overflows answers without the two divisions.
+    """
     if mult <= 0:
         return R_MULT_UNAVAILABLE, 0, 0
-    if price > INT64_MAX // mult or price * mult > INT64_MAX // qty:
+    if mul_overflows(price, mult) or mul_overflows(price * mult, qty):
         ctl[K_P5_OVERFLOW_REJECTS] += 1
         return R_OVERFLOW, 0, 0
     notional = price * qty * mult
