@@ -3,7 +3,9 @@
 In an emergency the only action is to stop order flow. Nothing is patched into a running system. That includes editing
 files under `src/` on the host: the engine mounts them. A fix goes through the normal loop.
 
-Commands are for the owner, on the engine host, in the deploy directory. **Nothing here was rehearsed on a host.**
+Commands are for the owner, on the engine host, in the deploy directory. **Nothing here was rehearsed on a host.** On
+2027-01-02 the steps were drilled on a workstation with the real supervisor, order adapter and `hft risk` commands and
+a fake broker; Compose was not part of that.
 What the platform does was read in the code and is tested in `tests/integration/test_emergency_stop_holds.py`, with a
 fake broker. Names in brackets are functions under `src/hft_platform/`.
 
@@ -49,12 +51,27 @@ If one of those orders is itself the problem, do not wait: go to step 2 and hand
 ## Step 2: disable the order path
 
 Set `HFT_ORDER_MODE=disabled` where Compose reads it on every run: the project's environment file, edited by the owner.
-A variable typed in one shell is lost at the next `docker compose up`, which then falls back to `sim`. Then recreate the
-engine, with the same Compose files as the last deploy ([deployment.md](deployment.md)):
+A variable typed in one shell is lost at the next `docker compose up`, which then falls back to `sim`.
+
+Then recreate the engine with the Compose files it runs with now. Read them first. An extra file, such as
+`docker-compose.production.yml` when the engine was started without it, also changes the network and recreates
+ClickHouse and Redis:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.production.yml up -d hft-engine
+docker inspect hft-engine --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}'
 ```
+
+With only `docker-compose.yml` listed (otherwise add one `-f <file>` for each):
+
+```bash
+docker logs hft-engine > ~/hft-engine-before-stop.log 2>&1
+docker compose stop hft-engine
+sleep 60
+docker compose up -d --no-deps hft-engine
+```
+
+The wait lets the broker release the sessions; the recreate deletes the container's log
+([deployment.md](deployment.md), D6 and D6a).
 
 The restart policy and the mount of `.state` keep the latch and the mode across later restarts. Leave the latch in place.
 
@@ -64,11 +81,15 @@ The restart policy and the mount of `.state` keep the latch and the mode across 
 
 | Check | Expected |
 |---|---|
-| `curl -s 127.0.0.1:9090/metrics \| grep -E "stormguard_mode\|kill_switch_active\|order_path_enabled"` after step 1 | mode 3, kill switch 1 |
-| same, after step 2 | `order_path_enabled` 0 |
+| the metrics below, after step 1 | `stormguard_mode` 3, `kill_switch_active` 1 |
+| same, after step 2 | also `order_path_enabled` 0 |
 | engine log after step 2 | `order_path_disabled_quote_only`, `quote_only_service_plane_active` |
 | engine log after a restart with the latch | `Kill switch active at startup - booting into HALT` |
 | the broker's own order list | nothing working, nothing new |
+
+```bash
+curl -s 127.0.0.1:9090/metrics | grep -E "stormguard_mode|kill_switch_active|order_path_enabled"
+```
 
 The metric names take the `HFT_METRICS_PREFIX` prefix when it is set. Check again after any restart or deploy.
 
@@ -101,6 +122,10 @@ docker compose exec hft-engine hft risk resume --token <token> --reason "<owner:
 ```
 
 A wrong token or an empty reason is refused. Other causes may still hold HALT: check `hft risk latches`.
+
+**The release starts trading again by itself.** No second confirmation follows: in the drill HALT ended and new orders
+went out about 60 seconds after the command, while `hft risk status` said `INACTIVE` at once. To change your mind in
+that minute, run `hft risk halt` again. Trading is back when `stormguard_mode` is 0.
 
 ## Record
 
