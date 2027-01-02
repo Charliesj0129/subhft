@@ -989,12 +989,20 @@ class ExecutionRouter:
             except asyncio.CancelledError:
                 pass
 
+    @staticmethod
+    async def _sync_orphaned_fills() -> None:
+        from hft_platform.execution.fill_dlq import _dlq
+
+        if _dlq is not None and _dlq.needs_sync:
+            await asyncio.to_thread(_dlq.sync)
+
     async def _periodic_dlq_retry_ticks(self) -> None:
         """Enqueue at most one retry tick to serialize retries with fills."""
         while self.running:
             await asyncio.sleep(1)
             if not self.running:
                 break
+            await self._sync_orphaned_fills()
             try:
                 from hft_platform.execution.fill_dlq import get_orphaned_fill_dlq
 
@@ -1484,6 +1492,20 @@ class ExecutionRouter:
             logger.info("shutdown_drain_complete", drained=drained)
         return drained
 
+    def _orphan_already_applied(self, fill: Any, dedup_key: str) -> bool:
+        """Whether the position has this orphan already.
+
+        The dedup file is written up to a second late. After a crash in that second the checkpoint can
+        contain a fill the file does not name, so the book's own list is asked as well.
+        """
+        contains = getattr(self.position_store, "contains_fill", None)
+        if dedup_key in self._seen_fill_ids or (callable(contains) and contains(fill) is True):
+            with metric_write:
+                self.metrics.duplicate_fill_total.inc()
+            logger.warning("duplicate_fill_skipped_dlq", fill_digest=_fill_log_digest(fill))
+            return True
+        return self._is_legacy_fill_duplicate(fill)
+
     async def recover_fill_gaps(
         self,
         checkpoint_path: str = ".state/position_checkpoint.json",
@@ -1537,7 +1559,8 @@ class ExecutionRouter:
             for index, fill in enumerate(resolved):
                 self._trace_fill("execution_fill_recovered", fill)
                 _dedup_key = fill_dedup_key(fill)
-                if _dedup_key in self._seen_fill_ids or self._is_legacy_fill_duplicate(fill):
+                if self._orphan_already_applied(fill, _dedup_key):
+                    dlq.settle(fill)
                     next_unattempted = index + 1
                     skipped_dedup += 1
                     continue
@@ -1564,6 +1587,7 @@ class ExecutionRouter:
                     )
                     continue
                 in_flight = None
+                dlq.settle(fill)
                 self._register_fill_dedup_key(_dedup_key)
                 self._trace_fill("execution_applied", fill)
                 self._admission_fill_applied(fill, None)
@@ -1625,16 +1649,8 @@ class ExecutionRouter:
                     next_unattempted = index
                     # Fill deduplication: skip fills already applied via the main path
                     _dedup_key = fill_dedup_key(fill)
-                    if _dedup_key in self._seen_fill_ids:
-                        next_unattempted = index + 1
-                        with metric_write:
-                            self.metrics.duplicate_fill_total.inc()
-                        logger.warning(
-                            "duplicate_fill_skipped_dlq",
-                            fill_digest=_fill_log_digest(fill),
-                        )
-                        continue
-                    if self._is_legacy_fill_duplicate(fill):
+                    if self._orphan_already_applied(fill, _dedup_key):
+                        dlq.settle(fill)
                         next_unattempted = index + 1
                         continue
                     # TCA enrichment for DLQ-resolved fills (M4)
@@ -1668,6 +1684,7 @@ class ExecutionRouter:
                         )
                         continue
                     in_flight = None
+                    dlq.settle(fill)
                     self._register_fill_dedup_key(_dedup_key)
                     self._trace_fill("execution_applied", fill)
                     self._admission_fill_applied(fill, _order_key)
