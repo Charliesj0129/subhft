@@ -171,6 +171,7 @@ files = [
     "tests/unit/test_drift_streak_property.py",
     "tests/unit/test_daily_loss_unknown.py",
     "tests/unit/hotpath/test_hotpath_daily_loss_clock_step.py",
+    "tests/unit/test_daily_loss_keeps_a_rolled_out_contract.py",
     "tests/unit/test_durable_manual_latches.py",
     "tests/unit/test_evicted_pnl_survives_restart.py",
     "tests/unit/test_exec_normalizer_coverage.py",

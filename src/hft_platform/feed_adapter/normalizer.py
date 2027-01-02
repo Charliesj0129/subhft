@@ -157,6 +157,7 @@ class SymbolMetadata:
         # re-applied after every load — otherwise the next ``reload_if_changed``
         # would price a freshly subscribed month off a file that predates it.
         self._runtime_overlay: list[dict[str, Any]] = []
+        self._known_point_values: dict[str, int] = {}
         self.alias_to_actual: dict[str, str] = {}  # config alias → callback code (e.g. TXFR1 → TXFE6)
         # Serialises whole reloads so two loads (roll worker vs loop-thread
         # ``reload_if_changed``) cannot publish out of order. The event loop
@@ -208,6 +209,9 @@ class SymbolMetadata:
         # not in the file, so a reload would otherwise drop it and its lookups
         # would resolve to "".
         self._copy_alias_entries(meta)
+        self._known_point_values.update(
+            (code, int(item["point_value"])) for code, item in meta.items() if item.get("point_value") is not None
+        )
 
         # Publish: tables first, then fresh caches. A reader holding an old
         # cache may still fill it, but that dict is discarded; a reader that
@@ -391,13 +395,15 @@ class SymbolMetadata:
 
         Stocks return 1 (1 share × price diff = PnL in NTD).
         Futures return point_value from config (e.g. TMF=10, MXF=50, TXF=200).
+        A contract that a universe roll removed keeps its last point value: a lot
+        held through settlement is still valued, and 1 would hide most of its loss.
         """
         entry = self.meta.get(symbol)
         if entry:
             pv = entry.get("point_value")
             if pv is not None:
                 return int(pv)
-        return 1
+        return self._known_point_values.get(symbol, 1)
 
     def lacks_point_value(self, symbol: str) -> bool:
         """Whether ``contract_multiplier`` is only a guess: a future or option with no configured point value.
