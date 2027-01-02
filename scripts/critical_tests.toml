@@ -202,6 +202,7 @@ files = [
     "tests/unit/test_fill_dlq.py",
     "tests/unit/test_fill_dlq_crash_replay.py",
     "tests/unit/test_fill_dlq_pending_reconciliation.py",
+    "tests/unit/test_fill_dlq_survives_crash.py",
     "tests/unit/test_fill_extractor_field_names.py",
     "tests/unit/test_fill_gap_recovery.py",
     "tests/unit/test_fill_models.py",
