@@ -366,6 +366,8 @@ class HFTSystem:
     _daily_loss_save: asyncio.Task[None] | None = None
     _daily_loss_save_started_s: float = 0.0
     _DAILY_LOSS_SAVE_OVERDUE_S: float = 10.0
+    # Boot has read the saved state. Before that, a save would put an empty day over today's loss.
+    _daily_loss_restore_done: bool = False
     # The operator flatten (``hft ops flatten``) this process is working on:
     # symbol -> platform net qty when it was claimed, and when it gives up.
     _operator_flatten_initial: Mapping[str, int] = MappingProxyType({})
@@ -417,6 +419,7 @@ class HFTSystem:
         validator = self._daily_loss_validator()
         if validator is None:
             return
+        self._daily_loss_restore_done = True
         validator.watch_clock()
         try:
             self._daily_loss_unknown = manual_latches.active().get(manual_latches.DAILY_LOSS_UNKNOWN, "")
@@ -527,12 +530,9 @@ class HFTSystem:
                     self._daily_loss_latch_published = True
                 except Exception as exc:  # noqa: BLE001 - retried next tick; the in-memory hold stands
                     logger.error("daily_loss_latch_write_failed", error=str(exc))
-            document = {"validator": validator.export_state(), "latch_published": self._daily_loss_latch_published}
-            counted_fills = getattr(getattr(self, "exec_service", None), "counted_fills", None)
-            if callable(counted_fills):
-                document["counted_fills"] = counted_fills()
+            document = self._daily_loss_document(validator)
             if document != self._daily_loss_state_written:
-                await self._persist_daily_loss_state(document)
+                await self._persist_daily_loss_state(validator, document)
             if not validator.halt_triggered and manual_latches.DAILY_LOSS in self._manual_latches_active:
                 await self._release_daily_loss_latch_after_roll(int(validator.export_state()["boundary_ns"]))
         try:
@@ -544,7 +544,14 @@ class HFTSystem:
         if manual_latches.RECONCILIATION_MISMATCH in latches:
             await self._start_approved_adoption()
 
-    async def _persist_daily_loss_state(self, document: dict[str, Any]) -> None:
+    def _daily_loss_document(self, validator: DailyLossLimitValidator) -> dict[str, Any]:
+        document = {"validator": validator.export_state(), "latch_published": self._daily_loss_latch_published}
+        counted_fills = getattr(getattr(self, "exec_service", None), "counted_fills", None)
+        if callable(counted_fills):
+            document["counted_fills"] = counted_fills()
+        return document
+
+    async def _persist_daily_loss_state(self, validator: DailyLossLimitValidator, document: dict[str, Any]) -> None:
         """Save the document; wait for the disk only when more than the counted fills changed.
 
         The position stop, the operator flatten, ``StormGuard.update`` and the kill-switch
@@ -555,20 +562,54 @@ class HFTSystem:
         a later change is compared again next tick. A latch, a day roll or a soft limit is
         on disk before the tick goes on, as before.
         """
-        loop = asyncio.get_running_loop()
-        in_order = not self._only_counted_fills_changed(self._daily_loss_state_written, document)
+        if not self._only_counted_fills_changed(self._daily_loss_state_written, document):
+            await self._save_daily_loss_state_in_order(validator)
+            return
         saving = self._daily_loss_save
-        if saving is not None and not saving.done():
-            if not in_order:
-                overdue_s = loop.time() - self._daily_loss_save_started_s
-                if overdue_s >= self._DAILY_LOSS_SAVE_OVERDUE_S:
-                    logger.error("daily_loss_state_write_overdue", waited_s=round(overdue_s, 1))
-                return
-            await asyncio.wait({saving})
-        self._daily_loss_save_started_s = loop.time()
+        if saving is None or saving.done():
+            self._start_daily_loss_save(document)
+            return
+        overdue_s = asyncio.get_running_loop().time() - self._daily_loss_save_started_s
+        if overdue_s >= self._DAILY_LOSS_SAVE_OVERDUE_S:
+            logger.error("daily_loss_state_write_overdue", waited_s=round(overdue_s, 1))
+
+    def _start_daily_loss_save(self, document: dict[str, Any]) -> asyncio.Task[None]:
+        self._daily_loss_save_started_s = asyncio.get_running_loop().time()
         self._daily_loss_save = asyncio.create_task(self._save_daily_loss_state(document))
-        if in_order:
-            await self._daily_loss_save
+        return self._daily_loss_save
+
+    async def _save_daily_loss_state_in_order(self, validator: DailyLossLimitValidator) -> None:
+        """Save the state as it is once no other save runs, and wait for it.
+
+        ``asyncio.wait`` and not ``await task``: cancelling this caller must not mark the save
+        as done while its thread still writes, or the next save could land before it.
+        """
+        while (saving := self._daily_loss_save) is not None and not saving.done():
+            await asyncio.wait({saving})
+        document = self._daily_loss_document(validator)
+        if document != self._daily_loss_state_written:
+            await asyncio.wait({self._start_daily_loss_save(document)})
+
+    async def _save_daily_loss_state_at_stop(self) -> None:
+        """Save what the last tick did not see. Runs after the last fill and before the dedup window is saved.
+
+        The dedup window and the position checkpoint already include those fills, so the next
+        boot would drop a broker replay of them: a loss missing here never comes back.
+        """
+        validator = self._daily_loss_validator() if self._daily_loss_restore_done else None
+        if validator is None:
+            return
+        try:
+            await asyncio.wait_for(self._save_daily_loss_state_in_order(validator), self._DAILY_LOSS_SAVE_OVERDUE_S)
+        except TimeoutError:
+            logger.error("daily_loss_state_write_overdue", waited_s=self._DAILY_LOSS_SAVE_OVERDUE_S)
+        document = self._daily_loss_document(validator)
+        if document != self._daily_loss_state_written:
+            logger.critical(
+                "daily_loss_state_not_saved_at_shutdown",
+                accumulated=document["validator"]["accumulated"],
+                consequence="the next boot starts from an older loss for today",
+            )
 
     async def _save_daily_loss_state(self, document: dict[str, Any]) -> None:
         try:
@@ -3622,6 +3663,8 @@ class HFTSystem:
             logger.warning("ExecutionRouter drain timeout during shutdown")
         except Exception as exc:
             logger.warning("ExecutionRouter drain failed", error=str(exc))
+
+        await self._save_daily_loss_state_at_stop()
 
         # Persist fill dedup window for restart-safe exactly-once fills
         try:

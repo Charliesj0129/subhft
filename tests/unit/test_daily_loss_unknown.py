@@ -66,10 +66,17 @@ def _loss_of(system: HFTSystem) -> int:
     return sum(system._daily_loss_validator().export_state()["accumulated"].values())
 
 
+async def _one_tick(system: HFTSystem) -> None:
+    """A tick and the save it may leave running: closing the loop here would cancel a save no thread has picked up."""
+    await system._sync_manual_latches()
+    if system._daily_loss_save is not None and not system._daily_loss_save.done():
+        await asyncio.wait({system._daily_loss_save})
+
+
 def _tick(system: HFTSystem) -> None:
     """One supervise tick: a complete valuation of a flat book, then the latches."""
     system._daily_loss_validator().update_unrealized(0, complete=True)
-    asyncio.run(system._sync_manual_latches())
+    asyncio.run(_one_tick(system))
 
 
 def _lose(system: HFTSystem) -> None:
