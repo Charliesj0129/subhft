@@ -15,7 +15,7 @@ from structlog import get_logger
 
 from hft_platform.core import timebase
 from hft_platform.core.background_tasks import spawn_retained
-from hft_platform.core.market_calendar import taifex_delivery_cutoff
+from hft_platform.core.market_calendar import get_calendar, taifex_delivery_cutoff
 from hft_platform.feed_adapter.shioaji._compat import contract_member, is_leaf_contract, iter_contract_category
 from hft_platform.feed_adapter.shioaji._infra import (
     acquire_login_slot,
@@ -1845,6 +1845,15 @@ class ContractsRuntime:
         delay_s = min(base_s * 2.0 ** min(consecutive_failures - 1, 16), cap_s, interval_s)
         return delay_s * (1.0 + CONTRACT_REFRESH_RETRY_JITTER * (2.0 * random.random() - 1.0))
 
+    def _futures_session_open(self) -> bool:
+        """False also when the calendar cannot say: the refresh then keeps its plain interval."""
+        try:
+            now = dt.datetime.fromtimestamp(timebase.now_s(), dt.timezone(dt.timedelta(hours=8)))
+            return get_calendar().is_trading_hours(now, product_type="future") is True
+        except Exception as exc:
+            logger.warning("contract_refresh_calendar_unavailable", error=str(exc))
+            return False
+
     def start_contract_refresh_thread(self) -> None:
         if self._client._contract_refresh_running:
             return
@@ -1872,6 +1881,10 @@ class ContractsRuntime:
             that did nothing (no api, refresh lock held) is neither: it leaves the failure count alone and is
             retried on the same bounded backoff, so a facade that was not ready is not left a whole interval
             without a refresh. Retrying one only reads memory, so it adds no login and no contract fetch.
+
+            A scheduled pass never runs in a futures session, day or night: rebuilding the contract list holds
+            the GIL and stalls the engine. A session makes the next pass due, so the first poll after every close
+            runs one and the next session opens on contracts read since. Only a retry runs during a session.
             """
             try:
                 failures = 0
@@ -1892,7 +1905,9 @@ class ContractsRuntime:
                     try:
                         if not self._client._contract_refresh_running:
                             break
-                        if time.monotonic() >= next_refresh:
+                        if trigger == "scheduled" and self._futures_session_open():
+                            next_refresh = time.monotonic()
+                        elif time.monotonic() >= next_refresh:
                             logger.info(
                                 "Scheduled contract refresh starting", trigger=trigger, failures=failures, idle=idle
                             )

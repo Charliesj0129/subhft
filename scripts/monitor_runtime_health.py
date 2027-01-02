@@ -14,7 +14,7 @@ logger = get_logger("monitor.runtime")
 def _is_trading_hours_now(product_type: str = "future") -> bool:
     """Return True if current time is within TAIFEX trading hours.
 
-    Falls back to a simple TW weekday window when market_calendar is unavailable.
+    Falls back to the weekly day and night sessions (Asia/Taipei) when market_calendar is unavailable.
     """
     try:
         import datetime as _dt
@@ -29,10 +29,10 @@ def _is_trading_hours_now(product_type: str = "future") -> bool:
 
         tz = _dt.timezone(_dt.timedelta(hours=8))
         now = _dt.datetime.now(tz)
-        if now.weekday() >= 5:
-            return False
         minute = now.hour * 60 + now.minute
-        return (8 * 60 + 45) <= minute <= (13 * 60 + 45)
+        if minute < 5 * 60:
+            return 1 <= now.weekday() <= 5
+        return now.weekday() < 5 and ((8 * 60 + 45) <= minute <= (13 * 60 + 45) or minute >= 15 * 60)
 
 _FEED_GAP_EXCLUDE_PREFIXES = (
     "TXO",
@@ -128,6 +128,9 @@ def _filtered_feed_gap_values(
     return values
 
 
+STORMGUARD_REPEAT_S = 900.0
+
+
 def _post_webhook(url: str, payload: Dict[str, object]) -> None:
     try:
         requests.post(url, json=payload, timeout=5)
@@ -143,6 +146,14 @@ def _query_scalar(client: clickhouse_connect.driver.Client, sql: str, parameters
 
 
 def main() -> None:  # noqa: C901
+    """Check the metrics and ClickHouse every interval.
+
+    A missing StormGuard state is an alert once, not each round: it is first exported on the first transition after a
+    start. The rounds after it name it in the log and never say OK.
+
+    STORM and HALT are an alert when the level changes and every STORMGUARD_REPEAT_S while it lasts. The rounds
+    between say nothing about it, nor OK: one latched HALT used to be 2,914 of a day's 2,988 error lines.
+    """
     interval_s = _float_env("HFT_MONITOR_INTERVAL_S", 10.0)
     metrics_url = os.getenv("HFT_MONITOR_METRICS_URL", "http://localhost:9090/metrics")
     clickhouse_host = os.getenv("HFT_CLICKHOUSE_HOST") or os.getenv("CLICKHOUSE_HOST") or "clickhouse"
@@ -172,6 +183,8 @@ def main() -> None:  # noqa: C901
         username=clickhouse_user,
         password=clickhouse_password,
     )
+    storm_missing = False
+    storm_told, storm_told_ts = 0.0, 0.0
     last_wal_total: float | None = None
     last_ts = time.time()
 
@@ -187,10 +200,15 @@ def main() -> None:  # noqa: C901
 
             storm_vals = [v for _, v in metrics.get("stormguard_mode", [])]
             storm_max = max(storm_vals) if storm_vals else 0.0
-            if storm_max >= 3:
-                alerts.append({"type": "stormguard", "severity": "error", "value": storm_max})
-            elif storm_max >= 2:
-                alerts.append({"type": "stormguard", "severity": "warning", "value": storm_max})
+            if not storm_vals and not storm_missing:
+                alerts.append({"type": "stormguard_missing", "severity": "error"})
+            storm_missing = not storm_vals
+            if storm_max < 2:
+                storm_told = 0.0
+            elif storm_max != storm_told or not 0 <= now - storm_told_ts < STORMGUARD_REPEAT_S:
+                severity = "error" if storm_max >= 3 else "warning"
+                alerts.append({"type": "stormguard", "severity": severity, "value": storm_max})
+                storm_told, storm_told_ts = storm_max, now
 
             wal_total = 0.0
             for _, v in metrics.get("recorder_wal_writes_total", []):
@@ -272,7 +290,9 @@ def main() -> None:  # noqa: C901
                 logger.warning("Runtime monitor alert", **alert)
             if webhook_url:
                 _post_webhook(webhook_url, {"alerts": alerts, "ts": time.time()})
-        else:
+        elif storm_missing:
+            logger.warning("Runtime monitor: StormGuard state still missing")
+        elif not storm_told:
             logger.info("Runtime monitor OK")
 
         last_ts = now

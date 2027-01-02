@@ -14,7 +14,9 @@ requested (apply_kernel_requests: the hard latch, soft trigger or soft
 recovery DailyLossLimitValidator.check would have made on that intent),
 then publishes the full daily-loss block (publish_daily_loss_block) the
 kernel's risk_decide_new ports DailyLossLimitValidator.check over, including
-the total the next trading day starts from.
+the total the next trading day starts from. While the wall clock has stepped
+(DailyLossLimitValidator.clock_stepped) the block is closed instead, before the
+kernel clock takes the step: the kernel would roll the day and drop the loss.
 
 Each cycle (default 10 ms) also re-derives the per-symbol limits, so a
 config reload reaches the kernel within one cycle, and re-anchors the kernel
@@ -486,6 +488,9 @@ class RiskPublisher:
     def publish_daily_loss_block(self, now_ns: int) -> None:
         """Publish the daily-loss block risk_decide_new decides from (seqlock, one njit call)."""
         dl = self.v[DailyLossLimitValidator]
+        if dl.clock_stepped():
+            p5_dl_fail_closed(self.hp.ctl)
+            return
 
         def clamp(v: int) -> int:
             return max(-DL_CLAMP, min(DL_CLAMP, int(v)))
@@ -543,6 +548,8 @@ class RiskPublisher:
         with self._lock:
             try:
                 epoch = self._config_epoch()
+                if self.v[DailyLossLimitValidator].clock_stepped():
+                    p5_dl_fail_closed(self.hp.ctl)
                 self.hp.reanchor_clock()
                 now_ns = timebase.now_ns()
                 self.publish_constants(now_ns)

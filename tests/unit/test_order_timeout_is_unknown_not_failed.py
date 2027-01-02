@@ -17,7 +17,6 @@ existed. Now:
 from __future__ import annotations
 
 import asyncio
-import threading
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -29,6 +28,7 @@ from hft_platform.order.adapter import OrderAdapter
 from hft_platform.order.deadletter import DeadLetterQueue, RejectionReason
 from hft_platform.risk.storm_guard import StormGuardState
 from tests.metrics_registry import reset_metrics
+from tests.unit.late_broker_helper import LateBroker, call_arrives_first
 
 _STRATEGY = "R47_MAKER_TMF"
 
@@ -59,20 +59,6 @@ def _mock_infra():
         yield
 
 
-class _LateBroker:
-    """A place_order that answers only when released -- after the wrapper timed out."""
-
-    def __init__(self, outcome: Any) -> None:
-        self.release = threading.Event()
-        self._outcome = outcome
-
-    def __call__(self, *_a: Any, **_kw: Any) -> Any:
-        self.release.wait(timeout=5.0)
-        if isinstance(self._outcome, BaseException):
-            raise self._outcome
-        return self._outcome
-
-
 def _adapter(tmp_config: str, place_order: Any) -> OrderAdapter:
     client = MagicMock()
     client.get_exchange = MagicMock(return_value="TAIFEX")
@@ -89,6 +75,8 @@ def _adapter(tmp_config: str, place_order: Any) -> OrderAdapter:
     adapter._audit_writer = MagicMock()
     adapter.set_rejection_sink(asyncio.Queue(maxsize=64))
     adapter._api_timeout_s = 0.05  # the broker above answers only after it
+    if isinstance(place_order, LateBroker):
+        call_arrives_first(adapter, place_order)
     return adapter
 
 
@@ -124,7 +112,7 @@ def _dlq_reasons(adapter: OrderAdapter) -> list[Any]:
 
 @pytest.mark.asyncio
 async def test_a_timed_out_place_order_is_counted_unknown_not_failed(tmp_config):
-    broker = _LateBroker({"order": {"ordno": "A1B2C", "seqno": "000123"}})
+    broker = LateBroker({"order": {"ordno": "A1B2C", "seqno": "000123"}})
     adapter = _adapter(tmp_config, broker)
 
     ok = await adapter._dispatch_to_api(_command())
@@ -143,7 +131,7 @@ async def test_a_timed_out_place_order_is_counted_unknown_not_failed(tmp_config)
 @pytest.mark.asyncio
 async def test_five_timeouts_do_not_trip_the_breaker(tmp_config):
     """Five in a row used to open the global breaker for 60 s over orders that existed."""
-    broker = _LateBroker({"order": {"ordno": "A1"}})
+    broker = LateBroker({"order": {"ordno": "A1"}})
     adapter = _adapter(tmp_config, broker)
 
     for i in range(5):
@@ -155,7 +143,7 @@ async def test_five_timeouts_do_not_trip_the_breaker(tmp_config):
 
 @pytest.mark.asyncio
 async def test_a_timed_out_order_answered_not_sent_is_dead_lettered_then(tmp_config):
-    broker = _LateBroker(RuntimeError("Session not ready"))
+    broker = LateBroker(RuntimeError("Session not ready"))
     adapter = _adapter(tmp_config, broker)
     await adapter._dispatch_to_api(_command())
     assert _dlq_reasons(adapter) == []
@@ -171,7 +159,7 @@ async def test_a_timed_out_order_answered_not_sent_is_dead_lettered_then(tmp_con
 
 @pytest.mark.asyncio
 async def test_a_ttl_release_then_a_late_not_sent_answer_is_booked_once(tmp_config):
-    broker = _LateBroker(RuntimeError("Session not ready"))
+    broker = LateBroker(RuntimeError("Session not ready"))
     adapter = _adapter(tmp_config, broker)
     late_seen = asyncio.Event()
     real_reporter = adapter._late_place_reporter
@@ -215,7 +203,7 @@ def _intent(intent_type: IntentType) -> OrderIntent:
     ("intent_type", "op"), [(IntentType.FORCE_FLAT, "place_order"), (IntentType.AMEND, "update_order")]
 )
 async def test_a_timed_out_flatten_or_amend_is_still_a_failure(tmp_config, intent_type, op):
-    broker = _LateBroker({"order": {"ordno": "A1"}})
+    broker = LateBroker({"order": {"ordno": "A1"}})
     adapter = _adapter(tmp_config, broker)
 
     result = await adapter._call_api(op, broker, intent=_intent(intent_type))
@@ -232,7 +220,7 @@ async def test_a_timed_out_flatten_or_amend_is_still_a_failure(tmp_config, inten
 
 @pytest.mark.asyncio
 async def test_a_failed_dlq_add_is_logged(tmp_config):
-    adapter = _adapter(tmp_config, _LateBroker(None))
+    adapter = _adapter(tmp_config, LateBroker(None))
     adapter._add_to_dlq = AsyncMock(side_effect=RuntimeError("dlq disk"))
 
     with patch("hft_platform.order.adapter.logger") as log:
@@ -244,7 +232,7 @@ async def test_a_failed_dlq_add_is_logged(tmp_config):
 
 @pytest.mark.asyncio
 async def test_a_timed_out_order_answered_with_a_trade_is_not_dead_lettered(tmp_config):
-    broker = _LateBroker({"order": {"ordno": "A1B2C", "seqno": "000123"}})
+    broker = LateBroker({"order": {"ordno": "A1B2C", "seqno": "000123"}})
     adapter = _adapter(tmp_config, broker)
     adapter._bind_late_trade = AsyncMock()  # what is done with it is pinned elsewhere
     await adapter._dispatch_to_api(_command())
@@ -258,7 +246,7 @@ async def test_a_timed_out_order_answered_with_a_trade_is_not_dead_lettered(tmp_
 
 @pytest.mark.asyncio
 async def test_a_timed_out_order_never_answered_is_dead_lettered_at_the_ttl(tmp_config):
-    broker = _LateBroker({"order": {"ordno": "A1"}})
+    broker = LateBroker({"order": {"ordno": "A1"}})
     adapter = _adapter(tmp_config, broker)
     await adapter._dispatch_to_api(_command())
 
@@ -277,7 +265,7 @@ async def test_a_late_trade_records_its_real_duration_and_broker_stamp(tmp_confi
     trade = MagicMock()
     trade.status = status
     trade.order = {"ordno": "A1"}
-    broker = _LateBroker(trade)
+    broker = LateBroker(trade)
     adapter = _adapter(tmp_config, broker)
     adapter._bind_late_trade = AsyncMock()
     await adapter._dispatch_to_api(_command())

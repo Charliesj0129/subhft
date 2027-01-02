@@ -21,11 +21,18 @@ ROOT = Path(__file__).resolve().parent.parent
 REGISTRY_PATH = Path("scripts/gates.toml")
 HARNESS_VIA = "harness-check"
 CORE_TESTS = (
+    "tests/unit/test_harness_reader.py",
+    "tests/unit/test_harness_submit.py",
+    "tests/unit/test_harness_check.py",
+    "tests/unit/test_harness_card.py",
+    "tests/unit/test_harness_ledger.py",
+    "tests/unit/test_harness_snapshot.py",
     "tests/unit/test_agent_hooks.py",
     "tests/unit/test_bash_feedback_hook.py",
     "tests/unit/test_red_line_guard.py",
     "tests/unit/test_gate_registry_contract.py",
     "tests/unit/test_discipline_broker_and_decimal.py",
+    "tests/unit/test_harness_level.py",
 )
 
 Registry = Mapping[str, Mapping[str, object]]

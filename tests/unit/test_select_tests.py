@@ -58,3 +58,22 @@ def test_a_clone_without_origin_main_selects_for_the_uncommitted_change(tests_di
     assert select_tests.main([]) == 0
     said = capsys.readouterr()
     assert said.out.split() == ["tests/unit/test_uses.py"] and "only uncommitted changes" in said.err
+
+
+def test_both_sides_of_a_renamed_file_are_listed(tmp_path, monkeypatch):
+    (tmp_path / PRICING).parent.mkdir(parents=True)
+    (tmp_path / PRICING).write_text("x = 1\n" * 20)
+    identity = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+    for command in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "base"], ["mv", PRICING, "pricing.py"]):
+        subprocess.run(["git", *identity, *command], cwd=tmp_path, check=True)
+    monkeypatch.chdir(tmp_path)
+    assert select_tests.changed_files("HEAD") == ["pricing.py", PRICING]
+
+
+def test_a_name_with_other_letters_is_listed_as_it_is(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    identity = ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", *identity, "commit", "-q", "--allow-empty", "-m", "base"], cwd=tmp_path, check=True)
+    (tmp_path / "caf\xe9.py").write_text("x = 1\n")
+    monkeypatch.chdir(tmp_path)
+    assert select_tests.changed_files("HEAD") == ["caf\xe9.py"]

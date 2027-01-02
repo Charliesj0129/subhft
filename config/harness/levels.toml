@@ -1,0 +1,473 @@
+# Level table (task T02). Judge-class: the owner approves every change to it.
+# The first rule that matches a path wins; a path that no rule matches is an error. "**" crosses folders, "*" does not.
+# The import rule is not listed here: scripts/harness_level.py computes it from the money rules under src/.
+
+[[rule]]
+level = "money"
+why = "Places, checks, sends or books orders"
+paths = [
+    "src/hft_platform/risk/**",
+    "src/hft_platform/order/**",
+    "src/hft_platform/execution/**",
+    "src/hft_platform/gateway/**",
+    "src/hft_platform/hotpath/**",
+]
+
+[[rule]]
+level = "money"
+why = "Decides what to order"
+paths = [
+    "src/hft_platform/strategy/**",
+    "src/hft_platform/strategies/**",
+    "src/hft_platform/feature/**",
+]
+
+[[rule]]
+level = "money"
+why = "Broker client, order and account paths, and the market data that risk and strategies price from"
+paths = [
+    "src/hft_platform/feed_adapter/**",
+]
+
+[[rule]]
+level = "money"
+why = "Contract multipliers, tick sizes, order types and symbol metadata"
+paths = [
+    "src/hft_platform/contracts/**",
+    "src/hft_platform/config/**",
+    "src/hft_platform/events.py",
+]
+
+[[rule]]
+level = "money"
+why = "Wires, starts and supervises the trading process"
+paths = [
+    "src/hft_platform/main.py",
+    "src/hft_platform/services/bootstrap.py",
+    "src/hft_platform/services/system.py",
+    "src/hft_platform/services/startup_reconciler.py",
+    "src/hft_platform/services/order_session_warmup.py",
+    "src/hft_platform/services/registry.py",
+]
+
+[[rule]]
+level = "money"
+why = "Sets the default order mode of the deployed process"
+paths = [
+    "docker-compose*",
+    "ops/hft-engine.service",
+]
+
+[[rule]]
+level = "money"
+why = "Halts, flattens, re-arms or blocks trading"
+paths = [
+    "src/hft_platform/ops/autonomy.py",
+    "src/hft_platform/ops/autonomy_monitor.py",
+    "src/hft_platform/ops/flatten_gate.py",
+    "src/hft_platform/ops/manual_rearm.py",
+    "src/hft_platform/ops/margin_monitor.py",
+    "src/hft_platform/ops/ops_state_machine.py",
+    "src/hft_platform/ops/platform_degrade.py",
+    "src/hft_platform/ops/platform_degrade_registry.py",
+    "src/hft_platform/ops/platform_inputs.py",
+    "src/hft_platform/ops/position_flattener.py",
+    "src/hft_platform/ops/position_stuck_monitor.py",
+    "src/hft_platform/ops/preflight_checker.py",
+    "src/hft_platform/ops/quarantine_requests.py",
+    "src/hft_platform/ops/rearm_requests.py",
+    "src/hft_platform/ops/runtime_state_store.py",
+    "src/hft_platform/ops/session_governor.py",
+    "src/hft_platform/ops/strategy_governor.py",
+    "src/hft_platform/ops/contract_lifecycle.py",
+]
+
+[[rule]]
+level = "money"
+why = "Operator commands that start trading, change risk state or go live; fees in PnL"
+paths = [
+    "src/hft_platform/cli/_run.py",
+    "src/hft_platform/cli/_risk.py",
+    "src/hft_platform/cli/_ops.py",
+    "src/hft_platform/tca/fee_calculator.py",
+]
+
+[[rule]]
+level = "money"
+why = "Configuration that sets limits, strategies, contracts, fees or the order mode"
+paths = [
+    "config/base/fees/**",
+    "config/base/brokers/**",
+    "config/base/main.yaml",
+    "config/base/order_adapter.yaml",
+    "config/base/session_governor.yaml",
+    "config/base/strategy_limits.yaml",
+    "config/base/symbols.yaml",
+    "config/base/risk_greeks.yaml",
+    "config/base/stress_scenarios.yaml",
+    "config/base/ops_state_machine.yaml",
+    "config/base/healing_playbook.yaml",
+    "config/env/**",
+    "config/live/**",
+    "config/loops/**",
+    "config/risk.yaml",
+    "config/strategies.yaml",
+    "config/feature_profiles.yaml",
+    "config/symbols.list",
+    "config/symbols.yaml",
+    "config/watchlist.yaml",
+    "config/watchlist_live.yaml",
+    "config/order_adapter.yaml",
+    "config/system.json",
+    "config/exported_settings.json",
+]
+
+[[rule]]
+level = "money"
+why = "Native code the order path loads"
+paths = [
+    "rust_core/**",
+    "rust/**",
+    "Cargo.toml",
+    "Cargo.lock",
+]
+
+[[rule]]
+level = "data"
+why = "Stores, moves or reads market and trade data"
+paths = [
+    "src/hft_platform/recorder/**",
+    "src/hft_platform/migrations/**",
+    "src/hft_platform/infra/**",
+    "src/hft_platform/ipc/**",
+    "src/hft_platform/services/market_data.py",
+    "src/hft_platform/services/_md_*.py",
+    "src/hft_platform/analytics/**",
+    "src/hft_platform/tca/**",
+    "src/hft_platform/diagnostics/**",
+    "config/recorder_profiles/**",
+    "config/clickhouse_*",
+    "scripts/clickhouse_*",
+    "scripts/ch_query_guard*",
+    "scripts/wal*",
+    "scripts/backfill_historical_ticks.py",
+    "scripts/sync_market_data_archive.py",
+    "scripts/repair_history_resample.py",
+    "scripts/refresh_options_symbols.py",
+    "scripts/research_data_rotate.sh",
+    "scripts/daily_data_quality.py",
+    "scripts/daily_reconcile.py",
+    "scripts/migrate_alpha_manifests.py",
+    "scripts/migrations/**",
+    "scripts/ops/backfill_*",
+]
+
+[[rule]]
+level = "operations"
+why = "Watches, reports and notifies; does not decide orders"
+paths = [
+    "src/hft_platform/observability/**",
+    "src/hft_platform/monitor/**",
+    "src/hft_platform/notifications/**",
+    "src/hft_platform/ops/**",
+    "src/hft_platform/bot/**",
+    "src/hft_platform/__main__.py",
+    "src/hft_platform/cli/_golive.py",
+    "src/hft_platform/reports/**",
+    "src/hft_platform/services/heartbeat.py",
+    "src/hft_platform/services/loop_watchdog.py",
+    "src/hft_platform/services/daily_report.py",
+    "src/hft_platform/utils/**",
+    "config/monitoring/**",
+    "config/base/alert_silence.yaml",
+]
+
+[[rule]]
+level = "other"
+why = "Research, backtest, replay and local tooling"
+paths = [
+    "src/hft_platform/alpha/**",
+    "src/hft_platform/backtest/**",
+    "src/hft_platform/replay/**",
+    "src/hft_platform/cli/**",
+    "src/hft_platform/cli_args/**",
+    "src/hft_platform/testing/**",
+    "src/hft_platform/options/**",
+    "src/hft_platform/trade_classifier.py",
+]
+
+[[rule]]
+level = "other"
+why = "Shared base code: money only when a money module imports it"
+paths = [
+    "src/hft_platform/core/**",
+    "src/hft_platform/engine/**",
+    "src/hft_platform/services/__init__.py",
+    "src/hft_platform/__init__.py",
+]
+
+[[rule]]
+level = "other"
+why = "Tests: strictness comes from the judge mark"
+paths = [
+    "tests/**",
+]
+
+[[rule]]
+level = "other"
+why = "Research configuration, examples and test limits"
+paths = [
+    "config/research/**",
+    "config/symbols.examples/**",
+    "config/stress/**",
+    "config/test_adapter.yaml",
+    "config/test_limits.yaml",
+    "config/README.md",
+    "config/agent_system/**",
+    "config/harness/**",
+]
+
+[[rule]]
+level = "other"
+why = "Research, developer and measurement scripts"
+paths = [
+    "scripts/latency/**",
+    "scripts/roadmap/**",
+    "scripts/py314t/**",
+    "scripts/a1_day_decomposition.py",
+    "scripts/tmfd6_*",
+    "scripts/sweep_r47_spread.py",
+    "scripts/compare_r47_latency.py",
+    "scripts/capture_*",
+    "scripts/generate_*",
+    "scripts/shioaji_api_diff/**",
+    "scripts/shioaji_153_harness/**",
+    "scripts/brief.py",
+    "scripts/similar_mechanism_hint.py",
+    "scripts/local_settings.py",
+    "scripts/experiment_gc.py",
+    "scripts/README.md",
+    "scripts/.gitkeep",
+]
+
+[[rule]]
+level = "operations"
+why = "Gates, deploy, release, host and daily operation scripts"
+paths = [
+    "scripts/check_*",
+    "config/harness/env_contract.toml",
+    "scripts/*_guard.py",
+    "scripts/guard_blocks.py",
+    "scripts/discussion_mode.py",
+    "scripts/*_gate.py",
+    "scripts/*_scan.py",
+    "scripts/audit_*",
+    "scripts/arch_conformance_gate.py",
+    "scripts/critical_tests.*",
+    "scripts/required_tests.py",
+    "scripts/select_tests.py",
+    "scripts/harness_*",
+    "scripts/base_failures.py",
+    "scripts/gates.toml",
+    "scripts/*_baseline.json",
+    "scripts/*_baseline.txt",
+    "scripts/ratchet_baselines.toml",
+    "scripts/float_gate_exemptions.yaml",
+    "scripts/ci_local_parity_allowlist.toml",
+    "scripts/image_scan_allowlist.toml",
+    "scripts/ci/**",
+    "scripts/ci_feedback_p95.py",
+    "scripts/docs_contract_check.py",
+    "scripts/research_check.py",
+    "scripts/replay_orders.py",
+    "scripts/safety_scan.sh",
+    "scripts/scan_images.py",
+    "scripts/verify_reproducible_build.py",
+    "scripts/git-hooks/**",
+    "scripts/hooks/**",
+    "scripts/agent_audit/**",
+    "scripts/agent_routines/**",
+    "scripts/git_bundle_backup.py",
+    "scripts/workspace_gc.py",
+    "scripts/deploy_*",
+    "scripts/release_*",
+    "scripts/auto_release_orchestrator.py",
+    "scripts/rollback_drill.py",
+    "scripts/soak_acceptance.py",
+    "scripts/roadmap_delivery_*",
+    "scripts/host_*",
+    "scripts/ops/**",
+    "scripts/_notify.sh",
+    "scripts/alert_test.py",
+    "scripts/critical_metrics_check.py",
+    "scripts/monitor_runtime_health.py",
+    "scripts/run_signal_monitor.sh",
+    "scripts/run-chaos-drill.sh",
+    "scripts/reconnect-burn-in-report.sh",
+    "scripts/secret_age_check.sh",
+    "scripts/smart_check.sh",
+    "scripts/validate_env.sh",
+    "scripts/pre_market_check.py",
+    "scripts/post_market_check.py",
+    "scripts/quarterly_health_check.py",
+    "scripts/reliability_review_pack.py",
+    "scripts/render_incident_timeline.py",
+    "scripts/shadow_daily_report.py",
+    "scripts/weekly_summary.py",
+    "scripts/wal_dlq_ops.py",
+    "scripts/test_deployment_image.sh",
+]
+
+[[rule]]
+level = "operations"
+why = "Build, deploy, CI, hosts and dependencies"
+paths = [
+    ".github/**",
+    ".ci/**",
+    "ops/**",
+    "ops.sh",
+    "docker/**",
+    "Dockerfile*",
+    ".dockerignore",
+    "requirements/**",
+    "pyproject.toml",
+    "uv.lock",
+    ".python-version",
+    "Makefile",
+    ".env.example",
+    "certs/**",
+    ".importlinter",
+    ".pre-commit-config.yaml",
+    ".gitleaks.toml",
+    ".gitignore",
+    ".claude/**",
+    ".agent/**",
+    ".agents/**",
+    "target/**",
+    "outputs/**",
+]
+
+[[rule]]
+level = "other"
+why = "Research code, exam, documents"
+paths = [
+    "research/**",
+    "agent_bench/**",
+    "docs/**",
+    "specs/**",
+    "*.md",
+    "LICENSE",
+]
+
+[[judge]]
+why = "Tests and their fixtures; adding a test file is free, changing or removing one is not"
+paths = [
+    "tests/**",
+]
+free_when_added = [
+    "tests/**/test_*.py",
+]
+
+[[judge]]
+why = "Checks and their baselines, registries and test selection"
+paths = [
+    "scripts/check_*",
+    "scripts/*_guard.py",
+    "scripts/*_gate.py",
+    "scripts/*_scan.py",
+    "scripts/harness_latency.py",
+    "scripts/harness_reader.py",
+    "scripts/harness_snapshot.py",
+    "scripts/audit_*",
+    "scripts/critical_tests.*",
+    "scripts/required_tests.py",
+    "scripts/select_tests.py",
+    "scripts/harness_tests.py",
+    "scripts/harness_submit.py",
+    "scripts/harness_check.py",
+    "scripts/harness_card.py",
+    "scripts/harness_ledger.py",
+    "scripts/base_failures.py",
+    "scripts/gates.toml",
+    "scripts/*_baseline.*",
+    "scripts/ratchet_baselines.toml",
+    "scripts/float_gate_exemptions.yaml",
+    "scripts/ci_local_parity_allowlist.toml",
+    "scripts/image_scan_allowlist.toml",
+    "scripts/docs_contract_check.py",
+    "scripts/research_check.py",
+    "scripts/safety_scan.sh",
+    "scripts/scan_images.py",
+    "scripts/roadmap/**",
+    "scripts/ci/**",
+    "scripts/replay_orders.py",
+    "scripts/ops/daily_replay_diff.py",
+    ".ci/**",
+    "config/monitoring/**/*_test.yaml",
+    "config/monitoring/alerts/rules_test.yaml",
+    "config/monitoring/query_guard_suite_baseline.json",
+]
+
+[[judge]]
+why = "Where checks are run and configured"
+paths = [
+    "Makefile",
+    "pyproject.toml",
+    ".importlinter",
+    ".pre-commit-config.yaml",
+    ".gitleaks.toml",
+    ".github/workflows/**",
+]
+
+[[judge]]
+why = "Guards on the agents"
+paths = [
+    ".claude/hooks/**",
+    ".claude/settings.json",
+    "scripts/guard_blocks.py",
+    "scripts/discussion_mode.py",
+    "config/harness/discussion_lookups.toml",
+    "scripts/hooks/**",
+    "scripts/git-hooks/**",
+]
+
+[[judge]]
+why = "Exam items"
+paths = [
+    "agent_bench/**",
+]
+
+[[judge]]
+why = "Research gates, thresholds and judge configuration"
+paths = [
+    "src/hft_platform/alpha/_gate_*",
+    "src/hft_platform/alpha/_sub_gates/**",
+    "config/research/gate_thresholds.yaml",
+    "config/research/defects.yaml",
+    "config/research/capability/**",
+    "config/research/bar_study/rules.yaml",
+    "config/research/candidate_loop/**",
+]
+
+[[judge]]
+why = "The reference version (not built yet)"
+paths = [
+    "reference/**",
+]
+
+[[judge]]
+why = "The level table, its program and test"
+paths = [
+    "config/harness/**",
+    "scripts/harness_level.py",
+    "tests/unit/test_harness_level.py",
+]
+
+# The submit judge (task T10, docs/agent-harness/submit.md). The owner sets these values; the judge reads
+# them from origin/main once it is there. The cap of 3 is one submit and two corrections: past a second
+# correction the conditions or the approach are likely wrong, which the owner should see.
+[submit]
+cap = 3
+mode = "shadow"
+test_paths = ["tests/unit", "tests/integration", "tests/unit/research"]
+hidden_tests = ""

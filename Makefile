@@ -95,6 +95,15 @@ test-changed: ## Run the unit tests that import what this branch changed and mar
 	test -n "$$tests" || { echo "no unit test imports the changed files"; exit 0; }; \
 	$(BRIEF) $(PY) scripts/base_failures.py -- python -m pytest --no-cov -q --tb=short -n 8 --dist worksteal $$tests
 
+.PHONY: harness-verify
+harness-verify: ## Run the checks related to this change and sort every red (docs/agent-harness/check.md)
+	@$(PY) scripts/harness_check.py
+
+.PHONY: harness-submit
+harness-submit: ## Shadow judge: make harness-submit TASK=<card> (docs/agent-harness/submit.md)
+	@test -n "$(TASK)" || { echo "TASK=<card id> is required"; exit 2; }
+	@$(PY) scripts/harness_submit.py submit $(TASK)
+
 test-node: ## Run one pytest node without repository-wide coverage gate
 	@test -n "$(NODE)" || (echo "Usage: make test-node NODE=tests/unit/test_x.py::test_y" && exit 1)
 	@$(BRIEF) uv run pytest --no-cov $(NODE) -q
@@ -238,7 +247,7 @@ p0-completion-check: ## Fail if the inventory has outstanding local or productio
 p0-evidence-check: ## Verify P0 targets, status columns and command inputs
 	$(PY) scripts/check_p0_evidence.py
 
-harness-check: agent-docs-check suppressions-check p0-evidence-check p0-required-tests hotpath-profile-check ci-parity-check comment-ratchet-check workflow-pipefail-check research-fills-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), P0 evidence, CI-parity of pr-ready, comment ratchet, workflow pipefail
+harness-check: migration-check agent-docs-check suppressions-check p0-evidence-check p0-required-tests hotpath-profile-check ci-parity-check comment-ratchet-check workflow-pipefail-check research-fills-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), P0 evidence, CI-parity of pr-ready, comment ratchet, workflow pipefail
 	tests=$$($(PY) scripts/harness_tests.py) && uv run pytest --no-cov -q -p no:cacheprovider $$tests
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
@@ -684,6 +693,9 @@ ch-query-guard-suite: ## Run baseline guarded ClickHouse query suite for periodi
 
 env-vars-guard: ## Verify runbook HFT_* vars are documented in env-vars reference; also REPORTS code<->reference drift (STRICT_DIRECTIONS=1 fails on it)
 	$(PY) scripts/env_var_reference_guard.py --project-root . --output-dir outputs/env_var_guard $(if $(filter 1,$(STRICT_DIRECTIONS)),--strict-directions,)
+
+migration-check: ## Apply ClickHouse migrations to an in-memory schema model and report lost columns, TTL and types
+	$(PY) scripts/check_migrations.py $(if $(COLUMNS_TSV),--columns-tsv $(COLUMNS_TSV))
 
 docs-contract-check: ## Report doc claims the code/config do not back (hft commands, make targets, metrics, paths); STRICT=1 fails on any
 	$(PY) scripts/docs_contract_check.py --root . --output-dir outputs/docs_contract $(if $(filter 1,$(STRICT)),--strict,)

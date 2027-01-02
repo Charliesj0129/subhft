@@ -450,6 +450,7 @@ tests = [
     "tests/unit/test_branch_risk_manual_latches_release_edges.py",
     "tests/unit/test_durable_manual_latches.py",
     "tests/unit/test_operator_controls_are_wired.py",
+    "tests/unit/test_position_conflict.py",
     "tests/unit/test_reconciliation_latch_ends_when_books_agree.py",
     "tests/unit/test_roadmap_tier3_regressions.py",
     "tests/unit/test_startup_event_fixes.py",
@@ -1049,7 +1050,8 @@ functions = [
     "ExecutionRouter._run_router_loop @ _dedup_key = fill_dedup_key(fill_event) >> if self._is_legacy_fill_duplicate",
     "ExecutionRouter.stop @ _dedup_key = fill_dedup_key(fill_event) >> if self._is_legacy_fill_duplicate",
     "ExecutionRouter.recover_fill_gaps @ _dedup_key = fill_dedup_key(fill) >> continue",
-    "ExecutionRouter._retry_orphaned_fills @ _dedup_key = fill_dedup_key(fill) >> if self._is_legacy_fill_duplicate",
+    "ExecutionRouter._retry_orphaned_fills @ _dedup_key = fill_dedup_key(fill) >> continue",
+    "ExecutionRouter._orphan_already_applied",
 ]
 tests = [
     "tests/integration/test_execution_restart_recovery.py",
@@ -1080,6 +1082,7 @@ tests = [
     "tests/unit/test_fill_dedup_reissued_seqno.py",
     "tests/unit/test_fill_dlq_crash_replay.py",
     "tests/unit/test_fill_dlq_pending_reconciliation.py",
+    "tests/unit/test_fill_dlq_survives_crash.py",
     "tests/unit/test_fill_gap_recovery.py",
     "tests/unit/test_jsonfast.py",
     "tests/unit/test_jsonfast_orjson_compat.py",

@@ -4,8 +4,11 @@ from __future__ import annotations
 import argparse
 import calendar
 import datetime as dt
+import fnmatch
 import json
 import math
+import os
+import re
 import subprocess
 import sys
 import time
@@ -123,47 +126,119 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 def _collect_daily_reports(soak_dir: Path, start: dt.date, end: dt.date) -> list[dict[str, Any]]:
     daily_dir = soak_dir / "daily"
     rows: list[dict[str, Any]] = []
-    if not daily_dir.exists():
-        return rows
 
-    for p in sorted(daily_dir.glob("*.json")):
+    for p in _reports(daily_dir, "*.json"):
+        if p == daily_dir:
+            rows.append({"day": start.isoformat(), "path": os.path.realpath(p), "report": {}})
+            continue
         try:
             day = dt.date.fromisoformat(p.stem)
         except ValueError:
             continue
         if day < start or day > end:
             continue
-        obj = _read_json(p)
-        if obj is None:
-            continue
-        rows.append({"day": day.isoformat(), "path": str(p.resolve()), "report": obj})
+        rows.append({"day": day.isoformat(), "path": os.path.realpath(p), "report": _read_json(p) or {}})
     return rows
 
 
+def _reports(folder: Path, pattern: str) -> list[Path]:
+    """The report files of a folder. One that exists and cannot be listed stands for itself, as an unreadable report."""
+    try:
+        return [folder / name for name in sorted(os.listdir(folder)) if fnmatch.fnmatch(name, pattern)]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError:
+        return [folder]
+
+
+_DATE = r"20\d\d-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01])(?!\d)"
+_FILE_DATE = re.compile(rf"(?:(?:week|canary)_{_DATE}_|[a-z_]+_)({_DATE})(?:T(\d{{6}})Z)?")
+
+
+def _month_of_file(path: Path) -> tuple[int, int] | None:
+    """The month of the date after the known prefix of the file name, else of its last change, None if that is hidden.
+
+    Weekly and canary reports carry their first and last day and are written after it: the last change counts if it is
+    within a week after the last day, else that day. A time in the name is UTC and is read in the local zone, as
+    ``generated_at`` is. Later text, such as a change id, may hold any other date.
+    """
+    if path.suffix != ".json":
+        return None
+    named = _FILE_DATE.match(path.stem)
+    try:
+        if named and named[2]:
+            stamp = dt.datetime.strptime(named[1].replace("-", "") + named[2], "%Y%m%d%H%M%S")
+            when = stamp.replace(tzinfo=dt.timezone.utc).astimezone()
+            return when.year, when.month
+    except ValueError:
+        named = None
+    try:
+        changed = dt.datetime.fromtimestamp(path.lstat().st_mtime).astimezone().date()
+    except OSError:
+        changed = None
+    try:
+        last = dt.date.fromisoformat(named[1]) if named else None
+    except ValueError:
+        last = None
+    if last:
+        written_after = changed is not None and dt.timedelta(0) <= changed - last <= dt.timedelta(days=7)
+        month = changed if changed and written_after and path.stem.startswith(("week_", "canary_")) else last
+        return month.year, month.month
+    return (changed.year, changed.month) if changed else None
+
+
 def _collect_reports_by_generated_month(paths: list[Path], year: int, month: int) -> list[dict[str, Any]]:
+    """The reports of a month; one without a readable time is placed by its file and has an empty report.
+
+    A promotion has ``promoted_at`` where the other reports have ``generated_at``. A file that hides even its date may
+    belong to any month, so it counts in the month that is asked for.
+    """
     out: list[dict[str, Any]] = []
     for p in sorted(paths):
-        obj = _read_json(p)
-        if obj is None:
-            continue
-        generated = obj.get("generated_at")
-        if not isinstance(generated, str):
-            continue
+        obj = _read_json(p) or {}
+        generated = obj.get("generated_at", obj.get("promoted_at"))
         try:
-            parsed = dt.datetime.fromisoformat(generated.replace("Z", "+00:00"))
+            parsed = dt.datetime.fromisoformat(str(generated).replace("Z", "+00:00"))
+            generated_in = (parsed.year, parsed.month)
         except ValueError:
-            continue
-        if parsed.year == year and parsed.month == month:
-            out.append({"path": str(p.resolve()), "report": obj, "generated_at": generated})
+            obj, generated, generated_in = {}, None, _month_of_file(p)
+        if generated_in in ((year, month), None):
+            out.append({"path": os.path.realpath(p), "report": obj, "generated_at": generated})
     return out
 
 
+def _unreadable(rows: list[dict[str, Any]]) -> int:
+    return sum(not row["report"] for row in rows)
+
+
+def _has_report(latest: dict[str, Any] | None) -> bool:
+    return bool(latest and latest.get("report"))
+
+
+def _age(path: Path) -> tuple[str, float, str]:
+    """Sort key, newest last: a weekly or canary report by its last day, then by its last change; others by name.
+
+    The name of those two starts with the first day, so a wider window would sort before an older report.
+    """
+    if not path.stem.startswith(("week_", "canary_")):
+        return "", 0.0, path.name
+    try:
+        changed = path.lstat().st_mtime
+    except OSError:
+        changed = math.inf
+    named = _FILE_DATE.match(path.stem)
+    if named:
+        return named[1].replace("-", ""), changed, path.name
+    day = dt.date.fromtimestamp(changed).strftime("%Y%m%d") if changed < math.inf else "~"
+    return day, changed, path.name
+
+
 def _latest_json(paths: list[Path]) -> dict[str, Any] | None:
-    for p in sorted(paths, reverse=True):
-        obj = _read_json(p)
-        if obj is not None:
-            return {"path": str(p.resolve()), "report": obj}
-    return None
+    """The newest report; one that cannot be read has an empty report and is not replaced by an older one."""
+    if not paths:
+        return None
+    newest = max(paths, key=_age)
+    return {"path": os.path.realpath(newest), "report": _read_json(newest) or {}}
 
 
 def _extract_check(report: dict[str, Any], check_id: str) -> dict[str, Any] | None:
@@ -216,22 +291,18 @@ def _summarize_soak(daily_reports: list[dict[str, Any]], soak_dir: Path, year: i
             overall = STATUS_UNKNOWN
         counts[overall] += 1
 
-    latest_weekly = _latest_json(list((soak_dir / "weekly").glob("week_*.json")))
-    latest_canary = _latest_json(list((soak_dir / "canary").glob("canary_*.json")))
+    latest_weekly = _latest_json(_reports(soak_dir / "weekly", "week_*.json"))
+    latest_canary = _latest_json(_reports(soak_dir / "canary", "canary_*.json"))
+    weekly = _collect_reports_by_generated_month(_reports(soak_dir / "weekly", "week_*.json"), year, month)
+    canary = _collect_reports_by_generated_month(_reports(soak_dir / "canary", "canary_*.json"), year, month)
 
     return {
         "daily_days": len(daily_reports),
+        "unknown_in_month": counts[STATUS_UNKNOWN] + _unreadable(weekly) + _unreadable(canary),
         "daily_overall_counts": counts,
         "latest_weekly": latest_weekly,
         "latest_canary": latest_canary,
-        "reports_in_month": {
-            "weekly": len(
-                _collect_reports_by_generated_month(list((soak_dir / "weekly").glob("week_*.json")), year, month)
-            ),
-            "canary": len(
-                _collect_reports_by_generated_month(list((soak_dir / "canary").glob("canary_*.json")), year, month)
-            ),
-        },
+        "reports_in_month": {"weekly": len(weekly), "canary": len(canary)},
     }
 
 
@@ -268,7 +339,7 @@ def _summarize_backlog(daily_reports: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _summarize_drift(deploy_dir: Path, year: int, month: int) -> dict[str, Any]:
-    checks = list((deploy_dir / "checks").glob("check_*.json"))
+    checks = _reports(deploy_dir / "checks", "check_*.json")
     in_month = _collect_reports_by_generated_month(checks, year, month)
 
     overall_counts = {STATUS_PASS: 0, STATUS_WARN: 0, STATUS_FAIL: 0, STATUS_UNKNOWN: 0}
@@ -288,14 +359,15 @@ def _summarize_drift(deploy_dir: Path, year: int, month: int) -> dict[str, Any]:
     return {
         "checks_in_month": len(in_month),
         "overall_counts": overall_counts,
+        "unknown_in_month": overall_counts[STATUS_UNKNOWN],
         "latest": latest,
         "latest_overall": latest_overall,
     }
 
 
 def _summarize_release_channel(deploy_dir: Path, year: int, month: int) -> dict[str, Any]:
-    decisions = list((deploy_dir / "release_channel" / "decisions").glob("release_gate_*.json"))
-    promotions = list((deploy_dir / "release_channel" / "promotions").glob("stable_*.json"))
+    decisions = _reports(deploy_dir / "release_channel" / "decisions", "release_gate_*.json")
+    promotions = _reports(deploy_dir / "release_channel" / "promotions", "stable_*.json")
 
     decisions_in_month = _collect_reports_by_generated_month(decisions, year, month)
     promotions_in_month = _collect_reports_by_generated_month(promotions, year, month)
@@ -313,15 +385,16 @@ def _summarize_release_channel(deploy_dir: Path, year: int, month: int) -> dict[
         "decisions_in_month": len(decisions_in_month),
         "decision_overall_counts": decision_counts,
         "promotions_in_month": len(promotions_in_month),
+        "unknown_in_month": decision_counts[STATUS_UNKNOWN] + _unreadable(promotions_in_month),
         "latest_decision": _latest_json(decisions),
         "latest_promotion": _latest_json(promotions),
     }
 
 
 def _summarize_query_guard(query_guard_dir: Path, year: int, month: int) -> dict[str, Any]:
-    checks = list((query_guard_dir / "checks").glob("check_*.json"))
-    runs = list((query_guard_dir / "runs").glob("run_*.json"))
-    suites = list((query_guard_dir / "suites").glob("suite_*.json"))
+    checks = _reports(query_guard_dir / "checks", "check_*.json")
+    runs = _reports(query_guard_dir / "runs", "run_*.json")
+    suites = _reports(query_guard_dir / "suites", "suite_*.json")
 
     checks_in_month = _collect_reports_by_generated_month(checks, year, month)
     runs_in_month = _collect_reports_by_generated_month(runs, year, month)
@@ -365,6 +438,9 @@ def _summarize_query_guard(query_guard_dir: Path, year: int, month: int) -> dict
         "blocked_runs_in_month": blocked_runs,
         "suites_in_month": len(suites_in_month),
         "suite_overall_counts": suite_overall_counts,
+        "unknown_in_month": sum(
+            counts[STATUS_UNKNOWN] for counts in (check_overall_counts, run_status_counts, suite_overall_counts)
+        ),
         "latest_check": _latest_json(checks),
         "latest_run": _latest_json(runs),
         "latest_suite": _latest_json(suites),
@@ -372,7 +448,7 @@ def _summarize_query_guard(query_guard_dir: Path, year: int, month: int) -> dict
 
 
 def _summarize_feature_canary(feature_canary_dir: Path, year: int, month: int) -> dict[str, Any]:
-    reports = list(feature_canary_dir.glob("feature_canary_*.json"))
+    reports = _reports(feature_canary_dir, "feature_canary_*.json")
     in_month = _collect_reports_by_generated_month(reports, year, month)
 
     overall_counts = {STATUS_PASS: 0, STATUS_WARN: 0, STATUS_FAIL: 0, STATUS_UNKNOWN: 0}
@@ -396,13 +472,14 @@ def _summarize_feature_canary(feature_canary_dir: Path, year: int, month: int) -
     return {
         "reports_in_month": len(in_month),
         "overall_counts": overall_counts,
+        "unknown_in_month": overall_counts[STATUS_UNKNOWN],
         "latest": latest,
         "latest_overall": latest_overall,
     }
 
 
 def _summarize_callback_latency(callback_latency_dir: Path, year: int, month: int) -> dict[str, Any]:
-    reports = list(callback_latency_dir.glob("callback_latency_*.json"))
+    reports = _reports(callback_latency_dir, "callback_latency_*.json")
     in_month = _collect_reports_by_generated_month(reports, year, month)
 
     overall_counts = {STATUS_PASS: 0, STATUS_WARN: 0, STATUS_FAIL: 0, STATUS_UNKNOWN: 0}
@@ -426,6 +503,7 @@ def _summarize_callback_latency(callback_latency_dir: Path, year: int, month: in
     return {
         "reports_in_month": len(in_month),
         "overall_counts": overall_counts,
+        "unknown_in_month": overall_counts[STATUS_UNKNOWN],
         "latest": latest,
         "latest_overall": latest_overall,
     }
@@ -531,8 +609,12 @@ def _run_or_load_drill(
         _write_json(path, artifact)
         return {"latest": {"path": str(path.resolve()), "report": artifact}, "ran": True}
 
-    latest = _latest_json(list(drill_dir.glob("drill_*.json")))
-    return {"latest": latest, "ran": False}
+    drills = _reports(drill_dir, "drill_*.json")
+    latest = _latest_json(drills)
+    unknown = int(latest is not None and not _has_report(latest))
+    readable = [report for p in sorted(drills, reverse=True) if (report := _read_json(p))]
+    known = readable[0].get("status") if readable else None
+    return {"latest": latest, "ran": False, "unknown_in_month": unknown, "last_known_status": known}
 
 
 def _evaluate(
@@ -542,6 +624,7 @@ def _evaluate(
     drift: dict[str, Any],
     disk: dict[str, Any],
     drill: dict[str, Any],
+    release_channel: dict[str, Any],
     query_guard: dict[str, Any],
     feature_canary: dict[str, Any],
     callback_latency: dict[str, Any],
@@ -553,6 +636,7 @@ def _evaluate(
     min_feature_canary_runs: int,
     min_callback_latency_runs: int,
 ) -> dict[str, Any]:
+    """Every monthly check. A report without a readable status is no evidence: it counts towards no minimum."""
     checks: list[dict[str, Any]] = []
 
     def add(
@@ -582,8 +666,22 @@ def _evaluate(
             }
         )
 
-    daily_days = int(soak.get("daily_days", 0))
+    unknown_reports = sum(
+        int(section.get("unknown_in_month", 0))
+        for section in (soak, drift, drill, release_channel, query_guard, feature_canary, callback_latency)
+    )
+    add(
+        "no_unknown_reports",
+        unknown_reports == 0,
+        severity="warning",
+        expected=0,
+        current=unknown_reports,
+        message="reports of this month cannot be read or have no status",
+        allow_warn=True,
+    )
+
     daily_counts = soak.get("daily_overall_counts", {}) if isinstance(soak.get("daily_overall_counts"), dict) else {}
+    daily_days = int(soak.get("daily_days", 0)) - int(daily_counts.get(STATUS_UNKNOWN, 0))
     add(
         "soak_daily_reports_present",
         daily_days > 0,
@@ -610,7 +708,7 @@ def _evaluate(
 
     add(
         "canary_report_present",
-        latest_canary is not None,
+        _has_report(latest_canary),
         severity="critical",
         expected="latest canary report",
         current=latest_canary.get("path") if latest_canary else None,
@@ -652,7 +750,7 @@ def _evaluate(
 
     add(
         "drift_report_present",
-        latest_drift is not None,
+        _has_report(latest_drift),
         severity="critical",
         expected="latest drift report",
         current=latest_drift.get("path") if latest_drift else None,
@@ -693,7 +791,7 @@ def _evaluate(
 
     add(
         "drill_evidence_present",
-        latest_drill is not None,
+        _has_report(latest_drill),
         severity="warning",
         expected="drill artifact json",
         current=latest_drill.get("path") if latest_drill else None,
@@ -708,25 +806,26 @@ def _evaluate(
         expected=STATUS_PASS,
         current=drill_status,
         message="latest drill check is not pass",
-        allow_warn=drill_status in {STATUS_UNKNOWN, None},
+        allow_warn=drill_status in {STATUS_UNKNOWN, None} and drill.get("last_known_status") != STATUS_FAIL,
     )
 
-    qg_runs = int(query_guard.get("runs_in_month", 0))
     qg_run_counts = (
         query_guard.get("run_status_counts", {})
         if isinstance(query_guard.get("run_status_counts"), dict)
         else {}
     )
+    qg_runs = int(query_guard.get("runs_in_month", 0)) - int(qg_run_counts.get(STATUS_UNKNOWN, 0))
     qg_fail_runs = int(qg_run_counts.get(STATUS_FAIL, 0))
-    qg_checks = int(query_guard.get("checks_in_month", 0))
+    qg_check_counts = query_guard.get("check_overall_counts") or {}
+    qg_checks = int(query_guard.get("checks_in_month", 0)) - int(qg_check_counts.get(STATUS_UNKNOWN, 0))
     qg_latest_check = query_guard.get("latest_check") if isinstance(query_guard.get("latest_check"), dict) else None
     qg_latest_run = query_guard.get("latest_run") if isinstance(query_guard.get("latest_run"), dict) else None
-    qg_suites = int(query_guard.get("suites_in_month", 0))
     qg_suite_counts = (
         query_guard.get("suite_overall_counts", {})
         if isinstance(query_guard.get("suite_overall_counts"), dict)
         else {}
     )
+    qg_suites = int(query_guard.get("suites_in_month", 0)) - int(qg_suite_counts.get(STATUS_UNKNOWN, 0))
     qg_fail_suites = int(qg_suite_counts.get(STATUS_FAIL, 0))
     qg_latest_suite = query_guard.get("latest_suite") if isinstance(query_guard.get("latest_suite"), dict) else None
 
@@ -742,7 +841,7 @@ def _evaluate(
 
     add(
         "query_guard_latest_run_present",
-        qg_latest_run is not None,
+        _has_report(qg_latest_run),
         severity="warning",
         expected="latest run artifact exists",
         current=qg_latest_run.get("path") if qg_latest_run else None,
@@ -832,19 +931,19 @@ def _evaluate(
             allow_warn=True,
         )
 
-    fc_reports = int(feature_canary.get("reports_in_month", 0))
     fc_overall_counts = (
         feature_canary.get("overall_counts", {})
         if isinstance(feature_canary.get("overall_counts"), dict)
         else {}
     )
+    fc_reports = int(feature_canary.get("reports_in_month", 0)) - int(fc_overall_counts.get(STATUS_UNKNOWN, 0))
     fc_fail_reports = int(fc_overall_counts.get(STATUS_FAIL, 0))
     fc_latest = feature_canary.get("latest") if isinstance(feature_canary.get("latest"), dict) else None
     fc_latest_overall = feature_canary.get("latest_overall")
 
     add(
         "feature_canary_latest_report_present",
-        fc_latest is not None,
+        _has_report(fc_latest),
         severity="warning",
         expected="latest feature canary artifact exists",
         current=fc_latest.get("path") if fc_latest else None,
@@ -882,19 +981,19 @@ def _evaluate(
         allow_warn=True,
     )
 
-    cb_reports = int(callback_latency.get("reports_in_month", 0))
     cb_overall_counts = (
         callback_latency.get("overall_counts", {})
         if isinstance(callback_latency.get("overall_counts"), dict)
         else {}
     )
+    cb_reports = int(callback_latency.get("reports_in_month", 0)) - int(cb_overall_counts.get(STATUS_UNKNOWN, 0))
     cb_fail_reports = int(cb_overall_counts.get(STATUS_FAIL, 0))
     cb_latest = callback_latency.get("latest") if isinstance(callback_latency.get("latest"), dict) else None
     cb_latest_overall = callback_latency.get("latest_overall")
 
     add(
         "callback_latency_latest_report_present",
-        cb_latest is not None,
+        _has_report(cb_latest),
         severity="warning",
         expected="latest callback latency artifact exists",
         current=cb_latest.get("path") if cb_latest else None,
@@ -1049,6 +1148,7 @@ def main(argv: list[str] | None = None) -> int:
         drift=drift,
         disk=disk,
         drill=drill,
+        release_channel=release_channel,
         query_guard=query_guard,
         feature_canary=feature_canary,
         callback_latency=callback_latency,
