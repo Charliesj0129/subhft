@@ -7,6 +7,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+import pytest_asyncio
 
 from hft_platform.risk import daily_loss_state, manual_latches
 from hft_platform.risk.storm_guard import StormGuard
@@ -45,8 +46,9 @@ class Disk:
             self.running -= 1
 
 
-@pytest.fixture
-def disk(monkeypatch):
+@pytest_asyncio.fixture
+async def disk(monkeypatch):
+    """Async, so the disk is released before the event loop closes: the loop waits for the thread that saves."""
     held = Disk()
     monkeypatch.setattr(daily_loss_state, "save", held.save)
     yield held
