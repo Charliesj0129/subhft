@@ -399,6 +399,17 @@ class SymbolMetadata:
                 return int(pv)
         return 1
 
+    def lacks_point_value(self, symbol: str) -> bool:
+        """Whether ``contract_multiplier`` is only a guess: a future or option with no configured point value.
+
+        Stock codes start with a digit and need none. A code absent from the metadata that starts with a letter and ends
+        with a digit (TXFZ9, TXO45000A7, TMFR1) is a contract nobody described.
+        """
+        entry = self.meta.get(symbol)
+        if entry is None:
+            return symbol.isalnum() and symbol[:1].isalpha() and symbol[-1:].isdecimal()
+        return entry.get("point_value") is None and self.product_type(symbol) in ("future", "option")
+
     def exchange(self, symbol: str) -> str:
         # Same cache discipline as ``price_scale``: bind first, cache hits only.
         cache = self._exchange_cache
