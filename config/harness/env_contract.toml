@@ -1,0 +1,669 @@
+# Environment contract: what each compose service reads and what its deploy must provide.
+# Checked by scripts/check_env_contract.py (docs/agent-harness/deploy-checks.md). Names only, never values.
+# required: compose must give a non-empty value. required-host: compose names it and the host supplies it.
+# The --update flag rewrites the variables table from the code and marks a new read "unclassified", which fails until someone classifies it.
+
+[service.hft-engine]
+entry = ["hft_platform.main", "hft_platform.strategies.*"]
+
+[service.wal-loader]
+entry = ["hft_platform.recorder.loader"]
+
+[service.hft-monitor]
+entry = ["scripts/monitor_runtime_health.py"]
+
+[service.hft-bot]
+entry = ["hft_platform.bot"]
+
+[skip]
+hft-base = "maintenance container: sleeps, runs no platform code"
+
+[variables]
+CA_CERT_PATH = { hft-engine = "optional" }
+CA_PASSWORD = { hft-engine = "optional" }
+CLICKHOUSE_HOST = { hft-engine = "optional", wal-loader = "optional", hft-monitor = "optional" }
+CLICKHOUSE_PASSWORD = { hft-engine = "required", wal-loader = "required", hft-monitor = "optional", hft-bot = "required" }
+CLICKHOUSE_PORT = { hft-engine = "optional", wal-loader = "optional" }
+CLICKHOUSE_USER = { hft-engine = "optional", wal-loader = "optional", hft-monitor = "optional", hft-bot = "optional" }
+CLICKHOUSE_USERNAME = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+HFT_ACCOUNT_CACHE_TTL_S = { hft-engine = "optional" }
+HFT_ACTIVATE_CA = { hft-engine = "optional" }
+HFT_ALERTMANAGER_BRIDGE_ENABLED = { hft-bot = "optional" }
+HFT_ALERT_BRIDGE_PORT = { hft-bot = "optional" }
+HFT_ALLOW_SYMBOL_FALLBACK = { hft-engine = "optional" }
+HFT_ALLOW_SYNTHETIC_CONTRACTS = { hft-engine = "optional" }
+HFT_ALLOW_TRUNCATE_SUBSCRIPTIONS = { hft-engine = "optional" }
+HFT_ALPHA_AUDIT_ENABLED = { hft-engine = "optional", hft-bot = "optional" }
+HFT_ALPHA_AUDIT_FALLBACK_DIR = { hft-engine = "optional", hft-bot = "optional" }
+HFT_ALPHA_KILL_LEDGER_PATH = { hft-engine = "optional", hft-bot = "optional" }
+HFT_API_CACHE_MAX_SIZE = { hft-engine = "optional" }
+HFT_API_COALESCE_WINDOW_S = { hft-engine = "optional" }
+HFT_API_GUARD_TIMEOUT_S = { hft-engine = "optional" }
+HFT_API_MAX_INFLIGHT = { hft-engine = "optional" }
+HFT_API_QUEUE_MAX = { hft-engine = "optional" }
+HFT_API_TIMEOUT_S = { hft-engine = "optional" }
+HFT_ARCHIVE_RETENTION_DAYS = { hft-engine = "optional", wal-loader = "optional" }
+HFT_AUDIT_GUARDRAIL_OVERFLOW_SIZE = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+HFT_AUDIT_OVERFLOW_SIZE = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+HFT_AUDIT_QUEUE_SIZE = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+HFT_AUTONOMY_MONITOR_ENABLED = { hft-engine = "optional" }
+HFT_AUTO_RECOVERY_BACKOFF_MAX_MS = { hft-engine = "optional" }
+HFT_AUTO_RECOVERY_ENABLED = { hft-engine = "optional" }
+HFT_AUTO_RECOVERY_MAX_WAIT_MS = { hft-engine = "optional" }
+HFT_AUTO_RECOVERY_POLL_MS = { hft-engine = "optional" }
+HFT_AUTO_RECOVERY_QUERY_TIMEOUT_MS = { hft-engine = "optional" }
+HFT_AUTO_RECOVERY_QUIESCENCE_MS = { hft-engine = "optional" }
+HFT_BATCHER_COLUMNAR = { hft-engine = "optional" }
+HFT_BATCHER_MAX_BUFFER = { hft-engine = "optional" }
+HFT_BATCHER_REINJECT_MAX = { hft-engine = "optional" }
+HFT_BATCHER_SCHEMA_EXTRACT = { hft-engine = "optional" }
+HFT_BATCHER_SORT_MIN_ROWS = { hft-engine = "optional" }
+HFT_BATCHER_SORT_TS = { hft-engine = "optional" }
+HFT_BROKER = { hft-engine = "optional" }
+HFT_BUILD_TS = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+HFT_BUS_BATCH_SIZE = { hft-engine = "optional" }
+HFT_BUS_DRAIN_TIMEOUT_MS = { hft-engine = "optional" }
+HFT_BUS_NOTIFY_EVERY = { hft-engine = "optional" }
+HFT_BUS_OVERFLOW_HALT_THRESHOLD = { hft-engine = "optional" }
+HFT_BUS_OVERFLOW_RATE_THRESHOLD = { hft-engine = "optional" }
+HFT_BUS_OVERFLOW_WINDOW_S = { hft-engine = "optional" }
+HFT_BUS_RELEASE_CONSUMED = { hft-engine = "optional" }
+HFT_BUS_RELEASE_EVERY = { hft-engine = "optional" }
+HFT_BUS_RELEASE_MAX_SLOTS = { hft-engine = "optional" }
+HFT_BUS_SINGLE_WRITER = { hft-engine = "optional" }
+HFT_BUS_SPIN_BUDGET = { hft-engine = "optional" }
+HFT_BUS_SPIN_SLEEP = { hft-engine = "optional" }
+HFT_BUS_TYPED_BIDASK_PACKED_LEVELS = { hft-engine = "optional" }
+HFT_BUS_TYPED_BOOK_RINGS = { hft-engine = "optional" }
+HFT_BUS_TYPED_TICK_RING = { hft-engine = "optional" }
+HFT_BUS_WAIT_MODE = { hft-engine = "optional" }
+HFT_CALENDAR_CACHE_SIZE = { hft-engine = "optional", wal-loader = "optional", hft-monitor = "optional", hft-bot = "optional" }
+HFT_CANARY_ESCALATION_SESSIONS = { hft-engine = "optional", hft-bot = "optional" }
+HFT_CANARY_SHARPE_RATIO = { hft-engine = "optional", hft-bot = "optional" }
+HFT_CANCEL_CONFIRM_S = { hft-engine = "optional" }
+HFT_CANCEL_INFLIGHT_MAX = { hft-engine = "optional" }
+HFT_CANCEL_INFLIGHT_TTL_S = { hft-engine = "optional" }
+HFT_CANCEL_TIMEOUT_CONFIRM_S = { hft-engine = "optional" }
+HFT_CHECKPOINT_ENABLED = { hft-engine = "optional" }
+HFT_CHECKPOINT_INTERVAL_S = { hft-engine = "optional" }
+HFT_CH_BASE_DELAY_S = { hft-engine = "optional" }
+HFT_CH_COLUMN_ORIENTED = { hft-engine = "optional" }
+HFT_CH_HEARTBEAT_INTERVAL_S = { hft-engine = "optional" }
+HFT_CH_HEARTBEAT_TIMEOUT_S = { hft-engine = "optional" }
+HFT_CH_INSERT_CHUNK_ROWS = { hft-engine = "optional" }
+HFT_CH_INSERT_LOG_EVERY = { hft-engine = "optional" }
+HFT_CH_INSERT_LOG_SUCCESS = { hft-engine = "optional" }
+HFT_CH_INSERT_POOL_SIZE = { hft-engine = "optional" }
+HFT_CH_INSERT_TIMEOUT_S = { hft-engine = "optional" }
+HFT_CH_INSERT_WARN_MS = { hft-engine = "optional" }
+HFT_CH_JITTER_FACTOR = { hft-engine = "optional" }
+HFT_CH_MAX_BACKOFF_S = { hft-engine = "optional" }
+HFT_CH_MAX_CONCURRENT_INSERTS = { hft-engine = "optional" }
+HFT_CH_MAX_RETRIES = { hft-engine = "optional" }
+HFT_CH_PARTS_SAMPLE_INTERVAL_S = { hft-engine = "optional" }
+HFT_CH_RECONNECT_MIN_S = { hft-engine = "optional" }
+HFT_CH_SHUTDOWN_TIMEOUT_S = { hft-engine = "optional" }
+HFT_CLICKHOUSE_DATABASE = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+HFT_CLICKHOUSE_ENABLED = { hft-engine = "required" }
+HFT_CLICKHOUSE_HOST = { hft-engine = "required", wal-loader = "required", hft-monitor = "required", hft-bot = "required" }
+HFT_CLICKHOUSE_HTTP_FALLBACK_PORT = { hft-engine = "optional" }
+HFT_CLICKHOUSE_PASSWORD = { hft-engine = "optional", wal-loader = "optional", hft-monitor = "required", hft-bot = "optional" }
+HFT_CLICKHOUSE_PORT = { hft-engine = "required", wal-loader = "required", hft-monitor = "required", hft-bot = "optional" }
+HFT_CLICKHOUSE_USER = { hft-engine = "optional", wal-loader = "optional", hft-monitor = "optional", hft-bot = "optional" }
+HFT_CLICKHOUSE_USERNAME = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+HFT_CMD_MAP_MAX_SIZE = { hft-engine = "optional" }
+HFT_CONFIG_STRICT = { hft-engine = "optional" }
+HFT_CONNECT_BASE_DELAY_S = { hft-engine = "optional", wal-loader = "optional" }
+HFT_CONNECT_MAX_BACKOFF_S = { hft-engine = "optional", wal-loader = "optional" }
+HFT_CONNECT_MAX_RETRIES = { hft-engine = "optional", wal-loader = "optional" }
+HFT_CONTRACT_CACHE_PATH = { hft-engine = "optional" }
+HFT_CONTRACT_PREFLIGHT = { hft-engine = "optional" }
+HFT_CONTRACT_REFRESH_RESUBSCRIBE_POLICY = { hft-engine = "optional" }
+HFT_CONTRACT_REFRESH_S = { hft-engine = "optional" }
+HFT_CONTRACT_REFRESH_SHARE_WAIT_S = { hft-engine = "optional" }
+HFT_CONTRACT_REFRESH_SHARE_WINDOW_S = { hft-engine = "optional" }
+HFT_CONTRACT_REFRESH_STATUS_PATH = { hft-engine = "optional" }
+HFT_CONTRACT_RETRY_S = { hft-engine = "optional" }
+HFT_CORRUPT_RETENTION_DAYS = { hft-engine = "optional", wal-loader = "optional" }
+HFT_DAILY_LOSS_STATE_PATH = { hft-engine = "optional" }
+HFT_DAILY_REPORT_ENABLED = { hft-engine = "optional" }
+HFT_DEDUP_PERSIST_ENABLED = { hft-engine = "optional" }
+HFT_DEDUP_PERSIST_PATH = { hft-engine = "optional" }
+HFT_DEDUP_WINDOW_SIZE = { hft-engine = "optional" }
+HFT_DEFAULT_INTENT_TTL_MS = { hft-engine = "optional" }
+HFT_DIAG_TRACE_BUFFER_CAPACITY = { hft-engine = "optional", hft-bot = "optional" }
+HFT_DIAG_TRACE_CRITICAL_CAPACITY = { hft-engine = "optional", hft-bot = "optional" }
+HFT_DIAG_TRACE_DIR = { hft-engine = "optional", hft-bot = "optional" }
+HFT_DIAG_TRACE_ENABLED = { hft-engine = "optional", hft-bot = "optional" }
+HFT_DIAG_TRACE_MAX_BYTES = { hft-engine = "optional", hft-bot = "optional" }
+HFT_DIAG_TRACE_SAMPLE_EVERY = { hft-engine = "optional", hft-bot = "optional" }
+HFT_DISABLE_CLICKHOUSE = { hft-engine = "optional" }
+HFT_DISK_CHECK_INTERVAL_S = { hft-engine = "optional" }
+HFT_DLQ_ARCHIVE_PATH = { hft-engine = "optional", wal-loader = "required" }
+HFT_DLQ_DIR = { hft-engine = "optional" }
+HFT_DLQ_RETAIN_DAYS = { hft-engine = "optional" }
+HFT_DLQ_RETENTION_DAYS = { hft-engine = "optional", wal-loader = "optional" }
+HFT_DLQ_RETRY_INTERVAL = { hft-engine = "optional" }
+HFT_DRAWDOWN_MIN_PEAK_SCALED = { hft-engine = "optional" }
+HFT_ENV = { hft-engine = "optional" }
+HFT_EVENT_MODE = { hft-engine = "optional", hft-bot = "optional" }
+HFT_EXPLANATION_RECORDER_ENABLED = { hft-engine = "optional" }
+HFT_EXPOSURE_GLOBAL_MAX_NOTIONAL = { hft-engine = "optional" }
+HFT_EXPOSURE_MAX_ORDERS = { hft-engine = "optional" }
+HFT_EXPOSURE_MAX_SYMBOLS = { hft-engine = "optional", hft-bot = "optional" }
+HFT_EXPOSURE_ORDER_TTL_S = { hft-engine = "optional" }
+HFT_FACADE_DEGRADED_THRESHOLD_S = { hft-engine = "optional" }
+HFT_FACADE_RECONNECT_PRE_OPEN_LEAD_S = { hft-engine = "optional" }
+HFT_FACADE_RECONNECT_TRIGGER_S = { hft-engine = "optional" }
+HFT_FAULT_CHECK_INTERVAL_MS = { hft-engine = "optional" }
+HFT_FAULT_DETECT_ENABLED = { hft-engine = "optional" }
+HFT_FAULT_EVIDENCE_DIR = { hft-engine = "optional" }
+HFT_FAULT_LOOP_STALL_MS = { hft-engine = "optional" }
+HFT_FAULT_WATCHER_ENABLED = { hft-engine = "optional" }
+HFT_FEATURE_ENGINE_BACKEND = { hft-engine = "optional", hft-bot = "optional" }
+HFT_FEATURE_ENGINE_EMIT_EVENTS = { hft-engine = "optional", hft-bot = "optional" }
+HFT_FEATURE_ENGINE_ENABLED = { hft-engine = "optional" }
+HFT_FEATURE_EVICTION_TTL_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_FEATURE_FAILURE_ESCALATE = { hft-engine = "optional" }
+HFT_FEATURE_LATENCY_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_FEATURE_METRICS_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_FEATURE_PROFILES_CONFIG = { hft-engine = "optional", hft-bot = "optional" }
+HFT_FEATURE_PROFILE_ID = { hft-engine = "optional", hft-bot = "optional" }
+HFT_FEATURE_ROLLOUT_STATE_PATH = { hft-engine = "optional", hft-bot = "optional" }
+HFT_FEATURE_SHADOW_ABS_TOL = { hft-engine = "optional" }
+HFT_FEATURE_SHADOW_BACKEND = { hft-engine = "optional" }
+HFT_FEATURE_SHADOW_PARITY = { hft-engine = "optional" }
+HFT_FEATURE_SHADOW_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_FEATURE_SHADOW_WARN_EVERY = { hft-engine = "optional" }
+HFT_FEED_GAP_NO_DATA_S = { hft-engine = "optional" }
+HFT_FEED_SESSION_OWNER_KEY = { hft-engine = "optional" }
+HFT_FEED_SESSION_OWNER_TTL_S = { hft-engine = "optional" }
+HFT_FEED_SESSION_PREFLIGHT_TIMEOUT_S = { hft-engine = "optional" }
+HFT_FEED_SESSION_STALE_TAKEOVER_TTL_S = { hft-engine = "optional" }
+HFT_FILL_DEDUP_LEGACY_TTL_S = { hft-engine = "optional" }
+HFT_FILL_DEDUP_MAX_SIZE = { hft-engine = "optional" }
+HFT_FILL_DEDUP_PERSIST_INTERVAL_S = { hft-engine = "optional" }
+HFT_FILL_DEDUP_PERSIST_PATH = { hft-engine = "optional" }
+HFT_FILL_DLQ_PERSIST_PATH = { hft-engine = "optional" }
+HFT_FILL_LEDGER_MAX = { hft-engine = "optional" }
+HFT_FILL_LEDGER_TTL_S = { hft-engine = "optional" }
+HFT_FRONT_MONTH_WATCH_S = { hft-engine = "optional" }
+HFT_FUBON_ACCOUNT = { hft-engine = "optional" }
+HFT_FUBON_API_KEY = { hft-engine = "optional" }
+HFT_FUBON_CERT_PASS = { hft-engine = "optional" }
+HFT_FUBON_CERT_PATH = { hft-engine = "optional" }
+HFT_FUBON_PASSWORD = { hft-engine = "optional" }
+HFT_FUBON_PERSONAL_ID = { hft-engine = "optional" }
+HFT_FUBON_REALTIME_MODE = { hft-engine = "optional" }
+HFT_FUBON_TEST_URL = { hft-engine = "optional" }
+HFT_GATEWAY_DEDUP_METRICS_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_GATEWAY_DEGRADE_ON_STORM = { hft-engine = "optional" }
+HFT_GATEWAY_DEPTH_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_GATEWAY_ENABLED = { hft-engine = "required", hft-bot = "optional" }
+HFT_GATEWAY_HALT_CANCEL = { hft-engine = "optional" }
+HFT_GATEWAY_HA_ENABLED = { hft-engine = "optional" }
+HFT_GATEWAY_LATENCY_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_GATEWAY_LEADER_LEASE_PATH = { hft-engine = "optional" }
+HFT_GATEWAY_LEADER_LEASE_REFRESH_S = { hft-engine = "optional" }
+HFT_GATEWAY_METRICS = { hft-engine = "optional" }
+HFT_GATEWAY_METRICS_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_GATEWAY_OBS_POLICY = { hft-engine = "optional" }
+HFT_GATEWAY_REJECT_METRICS_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_GATEWAY_STARTUP_HOLDOFF_S = { hft-engine = "optional" }
+HFT_GC_DISABLE_TRADING = { hft-engine = "optional" }
+HFT_GC_GEN0_INTERVAL_TICKS = { hft-engine = "optional" }
+HFT_GC_GEN0_PERIODIC = { hft-engine = "optional" }
+HFT_GC_GEN2_INTERVAL_TICKS = { hft-engine = "optional" }
+HFT_GIT_SHA = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+HFT_GLOBAL_BUFFER_MAX_ROWS = { hft-engine = "optional" }
+HFT_HALT_AUTO_RELEASE_HEALTHY_TICKS = { hft-engine = "optional", hft-bot = "optional" }
+HFT_HALT_CAUSE_DIR = { hft-engine = "optional", hft-bot = "optional" }
+HFT_HARD_RECONNECT_THRESHOLD = { hft-engine = "optional" }
+HFT_HEALTH_CRITICAL_DISCONNECT_S = { hft-engine = "optional" }
+HFT_HEALTH_EXEC_DICT_MAX = { hft-engine = "optional", hft-bot = "optional" }
+HFT_HEALTH_HOST = { hft-engine = "optional", hft-bot = "optional" }
+HFT_HEALTH_PORT = { hft-engine = "optional", hft-bot = "optional" }
+HFT_HEALTH_WINDOW_S = { hft-engine = "optional" }
+HFT_HEARTBEAT_INTERVAL_S = { hft-engine = "optional" }
+HFT_HEARTBEAT_PATH = { hft-engine = "optional" }
+HFT_HOTPATH_MODE = { hft-engine = "optional" }
+HFT_INDEX_EXCHANGE = { hft-engine = "optional" }
+HFT_INSERT_BASE_DELAY_S = { hft-engine = "optional", wal-loader = "optional" }
+HFT_INSERT_MAX_BACKOFF_S = { hft-engine = "optional", wal-loader = "optional" }
+HFT_INSERT_MAX_RETRIES = { hft-engine = "optional", wal-loader = "optional" }
+HFT_INTENT_CHANNEL_SIZE = { hft-engine = "optional" }
+HFT_INTENT_DLQ_SIZE = { hft-engine = "optional" }
+HFT_INTENT_RECORDER_ENABLED = { hft-engine = "optional" }
+HFT_INTENT_TTL_MS = { hft-engine = "optional" }
+HFT_JOURNAL_MLOCK = { hft-engine = "optional" }
+HFT_KILL_LEDGER_ENABLED = { hft-engine = "optional", hft-bot = "optional" }
+HFT_KILL_LIFECYCLE_ADVISORY_LOG = { hft-engine = "optional", hft-bot = "optional" }
+HFT_KILL_SWITCH_PATH = { hft-engine = "optional", hft-bot = "optional" }
+HFT_LATENCY_METRICS = { hft-engine = "optional" }
+HFT_LATENCY_METRICS_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_LATENCY_RETRY_BUFFER_SIZE = { hft-engine = "optional" }
+HFT_LATENCY_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_LATENCY_TRACE = { hft-engine = "optional" }
+HFT_LIVE_CONFIRM = { hft-engine = "optional" }
+HFT_LIVE_ORDERS_MAX_SIZE = { hft-engine = "optional" }
+HFT_LIVE_ORDERS_TTL_S = { hft-engine = "optional" }
+HFT_LLM_API_KEY = { hft-bot = "optional" }
+HFT_LLM_ENABLED = { hft-bot = "optional" }
+HFT_LLM_MODEL = { hft-bot = "optional" }
+HFT_LOADER_ASYNC = { hft-engine = "optional", wal-loader = "optional" }
+HFT_LOB_FORCE_NUMPY = { hft-engine = "optional", hft-bot = "optional" }
+HFT_LOB_LOCAL_TS = { hft-engine = "optional", hft-bot = "optional" }
+HFT_LOB_LOCKS = { hft-engine = "optional", hft-bot = "optional" }
+HFT_LOB_READ_LOCKS = { hft-engine = "optional", hft-bot = "optional" }
+HFT_LOB_STATS_MODE = { hft-engine = "optional", hft-bot = "optional" }
+HFT_LOB_STRICT_INGRESS = { hft-engine = "optional", hft-bot = "optional" }
+HFT_LOB_SYMBOL_TTL_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_LOGIN_CONNLIMIT_BACKOFF_S = { hft-engine = "optional" }
+HFT_LOGIN_CONNLIMIT_RETRIES = { hft-engine = "optional" }
+HFT_LOG_FILLS = { hft-engine = "optional" }
+HFT_LOOP = { hft-engine = "optional" }
+HFT_LOOP_ID = { hft-engine = "optional" }
+HFT_LOOP_PROBE_INTERVAL_S = { hft-engine = "optional" }
+HFT_LOOP_STALL_CHECK_S = { hft-engine = "optional" }
+HFT_LOOP_STALL_KILL_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_LOOP_STALL_WARN_S = { hft-engine = "optional" }
+HFT_MANUAL_LATCH_DIR = { hft-engine = "optional" }
+HFT_MARGIN_CACHE_TTL_S = { hft-engine = "optional" }
+HFT_MARKET_EXCHANGE = { hft-engine = "optional", wal-loader = "optional", hft-monitor = "optional", hft-bot = "optional" }
+HFT_MARKET_OPEN_GRACE_GAP_S = { hft-engine = "optional" }
+HFT_MARKET_OPEN_GRACE_S = { hft-engine = "optional" }
+HFT_MAX_INTENTS_PER_EVENT = { hft-engine = "optional" }
+HFT_MAX_SUBSCRIPTIONS = { hft-engine = "optional" }
+HFT_MD_CALLBACK_PARSE_METRICS_EVERY = { hft-engine = "optional" }
+HFT_MD_COMMIT_BUDGET = { hft-engine = "optional" }
+HFT_MD_FORCE_RECONNECT_GAP_S = { hft-engine = "optional" }
+HFT_MD_GAP_METRIC_COOLDOWN_S = { hft-engine = "optional" }
+HFT_MD_LATENCY_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_MD_LOG_EVERY = { hft-engine = "optional" }
+HFT_MD_LOG_NORMALIZED = { hft-engine = "optional" }
+HFT_MD_LOG_NORMALIZED_EVERY = { hft-engine = "optional" }
+HFT_MD_LOG_RAW = { hft-engine = "optional" }
+HFT_MD_METRICS_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_MD_RECONNECT_COOLDOWN_S = { hft-engine = "optional" }
+HFT_MD_RECONNECT_GAP_S = { hft-engine = "optional" }
+HFT_MD_RECONNECT_TIMEOUT_S = { hft-engine = "optional" }
+HFT_MD_RECORD_DIRECT = { hft-engine = "optional" }
+HFT_MD_RECORD_DROP_ON_FULL = { hft-engine = "optional" }
+HFT_MD_RESUBSCRIBE_COOLDOWN_S = { hft-engine = "optional" }
+HFT_MD_RESUBSCRIBE_GAP_S = { hft-engine = "optional" }
+HFT_MD_SYNC_CONNECT = { hft-engine = "optional" }
+HFT_MD_SYNTHETIC_SIDE = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MD_SYNTHETIC_TICKS = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MD_WAL_DIR = { hft-engine = "optional" }
+HFT_MD_WAL_FALLBACK_SAMPLE_RATE = { hft-engine = "optional" }
+HFT_MD_WORKERS = { hft-engine = "optional" }
+HFT_MD_YIELD_EVERY = { hft-engine = "optional" }
+HFT_METRICS_ASYNC = { hft-engine = "optional", hft-bot = "optional" }
+HFT_METRICS_BATCH = { hft-engine = "optional", hft-bot = "optional" }
+HFT_METRICS_BUFFERED = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+HFT_METRICS_ENABLED = { hft-engine = "optional", hft-bot = "optional" }
+HFT_METRICS_MAX_LABEL_SYMBOLS = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+HFT_METRICS_PREFIX = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+HFT_MODE = { hft-engine = "required" }
+HFT_MONITOR_ALERT_WEBHOOK = { hft-monitor = "optional" }
+HFT_MONITOR_BATCH_LIMIT_PER_SYMBOL = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_DATA_SOURCE = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_FEED_GAP_SYMBOLS = { hft-monitor = "optional" }
+HFT_MONITOR_FEED_GAP_WARN_S = { hft-monitor = "optional" }
+HFT_MONITOR_FUTURE_TOLERANCE_S = { hft-monitor = "optional" }
+HFT_MONITOR_HYBRID_BACKFILL_INTERVAL_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_INGEST_RATE_MIN = { hft-monitor = "optional" }
+HFT_MONITOR_INTERVAL_S = { hft-monitor = "optional" }
+HFT_MONITOR_LIVE_ENABLED = { hft-engine = "optional" }
+HFT_MONITOR_MAX_INGEST_LAG_S = { hft-monitor = "optional" }
+HFT_MONITOR_METRICS_URL = { hft-monitor = "required" }
+HFT_MONITOR_OFF_HOURS_LOG_INTERVAL_S = { hft-monitor = "optional" }
+HFT_MONITOR_ONCE = { hft-monitor = "optional" }
+HFT_MONITOR_PRODUCT_TYPE = { hft-monitor = "optional" }
+HFT_MONITOR_REDIS_HOST = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_REDIS_KEY_PREFIX = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_REDIS_MIN_INTERVAL_MS = { hft-engine = "optional" }
+HFT_MONITOR_REDIS_PASSWORD = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_REDIS_PORT = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_REDIS_RING_SIZE = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_REDIS_TIMEOUT_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_REPLAY_TICKS = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_SHM_MAX_SYMBOLS = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_SHM_NAME = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_SKIP_OFF_HOURS = { hft-monitor = "optional" }
+HFT_MONITOR_SOURCE = { hft-engine = "optional", hft-bot = "optional" }
+HFT_MONITOR_WAL_RATE_WARN = { hft-monitor = "optional" }
+HFT_MTM_INCOMPLETE_REPEAT_TICKS = { hft-engine = "optional" }
+HFT_NORMALIZER_METRICS_SAMPLE_EVERY = { hft-engine = "optional", hft-bot = "optional" }
+HFT_NORM_FAILURE_ESCALATE = { hft-engine = "optional" }
+HFT_OBS_POLICY = { hft-engine = "optional" }
+HFT_OPTIONS_AUTO_REFRESH = { hft-engine = "optional" }
+HFT_OPTIONS_REFRESH_S = { hft-engine = "optional" }
+HFT_OPTIONS_STRIKE_RANGE = { hft-engine = "optional" }
+HFT_OPT_WORKERS = { hft-engine = "optional", hft-bot = "optional" }
+HFT_ORDER_ID_MAP_MAX_SIZE = { hft-engine = "optional" }
+HFT_ORDER_ID_MAP_PERSIST_INTERVAL_S = { hft-engine = "optional" }
+HFT_ORDER_ID_MAP_PERSIST_PATH = { hft-engine = "optional" }
+HFT_ORDER_ID_MAP_TTL_S = { hft-engine = "optional" }
+HFT_ORDER_MODE = { hft-engine = "required" }
+HFT_ORDER_NO_CA = { hft-engine = "optional" }
+HFT_ORDER_QUEUE_FULL_HALT_THRESHOLD = { hft-engine = "optional" }
+HFT_ORDER_QUEUE_SIZE = { hft-engine = "optional" }
+HFT_ORDER_SESSION_CHECK_S = { hft-engine = "optional" }
+HFT_ORDER_SESSION_DOWN_THRESHOLD = { hft-engine = "optional" }
+HFT_ORDER_SHADOW_MODE = { hft-engine = "optional" }
+HFT_ORDER_SIMULATION = { hft-engine = "optional" }
+HFT_ORDER_WARMUP_ATTEMPTS = { hft-engine = "optional" }
+HFT_ORDER_WARMUP_LEAD_S = { hft-engine = "optional" }
+HFT_ORDER_WARMUP_RECONNECT_AFTER = { hft-engine = "optional" }
+HFT_ORDER_WARMUP_RETRY_S = { hft-engine = "optional" }
+HFT_ORDER_WARMUP_TICK_S = { hft-engine = "optional" }
+HFT_PENDING_FIFO_STRICT = { hft-engine = "optional" }
+HFT_PENDING_FILL_TTL_S = { hft-engine = "optional" }
+HFT_PENDING_LEDGER = { hft-engine = "optional" }
+HFT_PER_FACADE_TIMEOUT_S = { hft-engine = "optional" }
+HFT_PER_SYMBOL_RATE_HARD = { hft-engine = "optional" }
+HFT_PER_SYMBOL_RATE_SOFT = { hft-engine = "optional" }
+HFT_PER_SYMBOL_RATE_WINDOW = { hft-engine = "optional" }
+HFT_PHANTOM_LOOKUP_MAX_HOLD_S = { hft-engine = "optional" }
+HFT_PHANTOM_LOOKUP_TIMEOUT_S = { hft-engine = "optional" }
+HFT_PHANTOM_RECOVERY_TTL_S = { hft-engine = "optional" }
+HFT_PLATFORM_AUTO_RECOVERY_COOLDOWN_S = { hft-engine = "optional" }
+HFT_PLATFORM_AUTO_RECOVERY_ENABLED = { hft-engine = "optional" }
+HFT_PLATFORM_REDUCE_ONLY_FEED_GAP_ROOTS = { hft-engine = "optional" }
+HFT_PLATFORM_REDUCE_ONLY_FEED_GAP_S = { hft-engine = "optional" }
+HFT_PLATFORM_REDUCE_ONLY_QUEUE_DEPTH = { hft-engine = "optional" }
+HFT_PLATFORM_REDUCE_ONLY_RECONNECT_FLAP_BUDGET = { hft-engine = "optional" }
+HFT_PLATFORM_REDUCE_ONLY_RECONNECT_PENDING_S = { hft-engine = "optional" }
+HFT_PLATFORM_REDUCE_ONLY_RSS_MB = { hft-engine = "optional" }
+HFT_PLATFORM_REDUCE_ONLY_WAL_BACKLOG_FILES = { hft-engine = "optional" }
+HFT_PNL_EXPORTER_ENABLED = { hft-engine = "optional" }
+HFT_PNL_SNAPSHOT_INTERVAL_S = { hft-engine = "optional" }
+HFT_POSITIONS_CACHE_TTL_S = { hft-engine = "optional" }
+HFT_POSITIONS_MAX_SIZE = { hft-engine = "optional" }
+HFT_POSITION_CHECKPOINT_PATH = { hft-engine = "optional" }
+HFT_POSITION_DETAIL_CACHE_TTL_S = { hft-engine = "optional" }
+HFT_POSITION_STUCK_ALERT_S = { hft-engine = "optional" }
+HFT_POSITION_STUCK_ENABLED = { hft-engine = "optional" }
+HFT_POSITION_STUCK_POLL_S = { hft-engine = "optional" }
+HFT_PROFIT_CACHE_TTL_S = { hft-engine = "optional" }
+HFT_PROM_ADDR = { hft-engine = "optional", wal-loader = "optional" }
+HFT_PROM_PORT = { hft-engine = "optional", wal-loader = "optional" }
+HFT_QUEUE_FULL_HALT_THRESHOLD = { hft-engine = "optional" }
+HFT_QUOTE_CB_RETRY_S = { hft-engine = "optional" }
+HFT_QUOTE_CONNECTIONS = { hft-engine = "optional" }
+HFT_QUOTE_EVENT_RETRY_S = { hft-engine = "optional" }
+HFT_QUOTE_FLAP_COOLDOWN_S = { hft-engine = "optional" }
+HFT_QUOTE_FLAP_THRESHOLD = { hft-engine = "optional" }
+HFT_QUOTE_FLAP_WINDOW_S = { hft-engine = "optional" }
+HFT_QUOTE_FORCE_RELOGIN_S = { hft-engine = "optional" }
+HFT_QUOTE_LOGIN_INTERVAL_S = { hft-engine = "optional" }
+HFT_QUOTE_NO_DATA_S = { hft-engine = "optional" }
+HFT_QUOTE_OFF_HOURS_LOG_INTERVAL_S = { hft-engine = "optional" }
+HFT_QUOTE_PENDING_STALL_WARN_S = { hft-engine = "optional" }
+HFT_QUOTE_POOL_DEGRADED_ALERT_AFTER_S = { hft-engine = "optional" }
+HFT_QUOTE_SCHEMA_GUARD = { hft-engine = "optional" }
+HFT_QUOTE_SCHEMA_GUARD_STRICT = { hft-engine = "optional" }
+HFT_QUOTE_SCHEMA_MISMATCH_LOG_EVERY = { hft-engine = "optional" }
+HFT_QUOTE_VERSION = { hft-engine = "optional" }
+HFT_QUOTE_VERSION_STRICT = { hft-engine = "optional" }
+HFT_QUOTE_WATCHDOG_S = { hft-engine = "optional" }
+HFT_QUOTE_WATCHDOG_SKIP_OFF_HOURS = { hft-engine = "optional" }
+HFT_RAW_DROP_DEGRADE_THRESHOLD = { hft-engine = "optional" }
+HFT_RAW_DROP_HALT_THRESHOLD = { hft-engine = "optional" }
+HFT_RAW_DROP_WINDOW_S = { hft-engine = "optional" }
+HFT_RAW_DROP_WINDOW_THRESHOLD = { hft-engine = "optional" }
+HFT_RAW_EXEC_QUEUE_SIZE = { hft-engine = "optional" }
+HFT_RAW_QUEUE_HIGH_WATERMARK = { hft-engine = "optional" }
+HFT_RAW_QUEUE_SIZE = { hft-engine = "optional" }
+HFT_RECENT_TERMINAL_MAX = { hft-engine = "optional" }
+HFT_RECENT_TERMINAL_TTL_S = { hft-engine = "optional" }
+HFT_RECONNECT_ALERT_EVERY = { hft-engine = "optional" }
+HFT_RECONNECT_BACKOFF_MAX_S = { hft-engine = "optional" }
+HFT_RECONNECT_BACKOFF_S = { hft-engine = "optional" }
+HFT_RECONNECT_COOLDOWN = { hft-engine = "optional" }
+HFT_RECONNECT_DAYS = { hft-engine = "optional" }
+HFT_RECONNECT_HOURS = { hft-engine = "optional" }
+HFT_RECONNECT_HOURS_2 = { hft-engine = "optional" }
+HFT_RECONNECT_STAGGER_TIMEOUT_S = { hft-engine = "optional" }
+HFT_RECONNECT_TZ = { hft-engine = "optional" }
+HFT_RECONNECT_USE_CALENDAR = { hft-engine = "optional" }
+HFT_RECON_AUTO_CORRECT_AFTER = { hft-engine = "optional" }
+HFT_RECON_AUTO_CORRECT_ENABLED = { hft-engine = "optional" }
+HFT_RECON_AUTO_CORRECT_FUTURES_MAX_QTY = { hft-engine = "optional" }
+HFT_RECON_AUTO_CORRECT_STOCK_MAX_QTY = { hft-engine = "optional" }
+HFT_RECON_BACKOFF_BASE = { hft-engine = "optional" }
+HFT_RECON_BACKOFF_MAX = { hft-engine = "optional" }
+HFT_RECON_BROKER_ZERO_DEBOUNCE_OBSERVATIONS = { hft-engine = "optional" }
+HFT_RECON_CHECK_INTERVAL = { hft-engine = "optional" }
+HFT_RECON_CRITICAL_DEBOUNCE_OBSERVATIONS = { hft-engine = "optional" }
+HFT_RECON_GRACE_FAILURES = { hft-engine = "optional" }
+HFT_RECON_LATCH_RELEASE_AFTER_CLEAN = { hft-engine = "optional" }
+HFT_RECON_OFF_SESSION_GUARD = { hft-engine = "optional" }
+HFT_RECON_SYNC_LOG_HEARTBEAT_S = { hft-engine = "optional" }
+HFT_RECON_UNTRUSTED_SAMPLE_DEGRADE_AFTER = { hft-engine = "optional" }
+HFT_RECORDER_BATCHER_FLUSH_TIMEOUT_S = { hft-engine = "optional" }
+HFT_RECORDER_DATA_LOSS_BOOT_GRACE_S = { hft-engine = "optional" }
+HFT_RECORDER_DROP_ON_FULL = { hft-engine = "optional" }
+HFT_RECORDER_MODE = { hft-engine = "required" }
+HFT_RECORDER_QUEUE_SIZE = { hft-engine = "optional" }
+HFT_RECORDER_SHUTDOWN_TIMEOUT_S = { hft-engine = "optional" }
+HFT_RECORD_DEGRADE_THRESHOLD = { hft-engine = "optional" }
+HFT_RECORD_PENDING_PUTS_MAX = { hft-engine = "optional" }
+HFT_REDIS_HOST = { hft-engine = "optional" }
+HFT_REDIS_PASSWORD = { hft-engine = "optional", hft-bot = "optional" }
+HFT_REDIS_PORT = { hft-engine = "optional" }
+HFT_REDUCE_ONLY_LOG_INTERVAL_S = { hft-engine = "optional" }
+HFT_REJECTION_QUEUE_SIZE = { hft-engine = "optional" }
+HFT_REPORT_ENABLED = { hft-bot = "optional" }
+HFT_REPORT_FREE_CHANNEL_ID = { hft-bot = "optional" }
+HFT_REPORT_FREE_ENABLED = { hft-bot = "optional" }
+HFT_REPORT_PAID_CHANNEL_ID = { hft-bot = "optional" }
+HFT_REPORT_PAID_ENABLED = { hft-bot = "optional" }
+HFT_REPORT_SYMBOLS = { hft-bot = "optional" }
+HFT_RESEARCH_DATA_ROOT = { hft-engine = "optional", hft-bot = "optional" }
+HFT_RESEARCH_EVIDENCE_ROOT = { hft-engine = "optional", hft-bot = "optional" }
+HFT_RESUBSCRIBE_COOLDOWN = { hft-engine = "optional" }
+HFT_RESUBSCRIBE_DELAY_S = { hft-engine = "optional" }
+HFT_RESUBSCRIBE_UNSUBSCRIBE_SETTLE_S = { hft-engine = "optional" }
+HFT_RISK_CMD_ID_LOCK = { hft-engine = "optional" }
+HFT_RISK_DLQ_DRAIN_INTERVAL = { hft-engine = "optional" }
+HFT_RISK_DLQ_TTL_S = { hft-engine = "optional" }
+HFT_RISK_FAST_GATE = { hft-engine = "optional" }
+HFT_RISK_FAST_GATE_CREATE_SHM = { hft-engine = "optional" }
+HFT_RISK_FAST_GATE_MAX_QTY = { hft-engine = "optional" }
+HFT_RISK_FAST_GATE_PRICE_SCALE = { hft-engine = "optional" }
+HFT_RISK_OBS_POLICY = { hft-engine = "optional" }
+HFT_RISK_PER_SYMBOL_CACHE_MAX = { hft-engine = "optional", hft-bot = "optional" }
+HFT_RISK_QUEUE_SIZE = { hft-engine = "optional" }
+HFT_RISK_REJECT_METRICS_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_RUNTIME_INSTANCE_ID = { hft-engine = "optional" }
+HFT_RUNTIME_ROLE = { hft-engine = "required" }
+HFT_SDK_STDOUT = { hft-engine = "optional" }
+HFT_SESSION_GOVERNOR_ENABLED = { hft-engine = "optional" }
+HFT_SESSION_GOVERNOR_POLL_INTERVAL_S = { hft-engine = "optional" }
+HFT_SESSION_HOOKS_ENABLED = { hft-engine = "optional" }
+HFT_SESSION_HOOKS_POLL_S = { hft-engine = "optional" }
+HFT_SESSION_HOOKS_PRODUCT = { hft-engine = "optional" }
+HFT_SESSION_HOOKS_TIMEOUT_S = { hft-engine = "optional" }
+HFT_SESSION_REFRESH_HOLIDAY_AWARE = { hft-engine = "optional" }
+HFT_SESSION_REFRESH_JITTER_FRAC = { hft-engine = "optional" }
+HFT_SESSION_REFRESH_S = { hft-engine = "optional" }
+HFT_SESSION_REFRESH_STAGGER_S = { hft-engine = "optional" }
+HFT_SESSION_REFRESH_STAGGER_TIMEOUT_S = { hft-engine = "optional" }
+HFT_SESSION_REFRESH_VERIFY_TIMEOUT_S = { hft-engine = "optional" }
+HFT_SESSION_RELOGIN_BACKOFF_S = { hft-engine = "optional" }
+HFT_SESSION_RELOGIN_POLL_S = { hft-engine = "optional" }
+HFT_SESSION_TOKEN_LIFETIME_S = { hft-engine = "optional" }
+HFT_SETTLEMENTS_CACHE_TTL_S = { hft-engine = "optional" }
+HFT_SHADOW_ORDER_BATCH_SIZE = { hft-engine = "optional" }
+HFT_SHIOAJI_ACCOUNT_HARD_CAP = { hft-engine = "optional" }
+HFT_SHIOAJI_ACCOUNT_SOFT_CAP = { hft-engine = "optional" }
+HFT_SHIOAJI_ACCOUNT_WINDOW_S = { hft-engine = "optional" }
+HFT_SHIOAJI_API_HARD_CAP = { hft-engine = "optional" }
+HFT_SHIOAJI_API_SOFT_CAP = { hft-engine = "optional" }
+HFT_SHIOAJI_API_WINDOW_S = { hft-engine = "optional" }
+HFT_SHIOAJI_CONTRACT_FETCH_GAP_S = { hft-engine = "optional" }
+HFT_SHIOAJI_CONTRACT_FETCH_SLOT_TIMEOUT_S = { hft-engine = "optional" }
+HFT_SHIOAJI_LOGIN_CONTRACT_TIMEOUT_S = { hft-engine = "optional" }
+HFT_SHIOAJI_LOGIN_RETRY_MAX = { hft-engine = "optional" }
+HFT_SHIOAJI_LOGIN_TIMEOUT_S = { hft-engine = "optional" }
+HFT_SHIOAJI_MAX_ABANDONED_GUARD_THREADS = { hft-engine = "optional" }
+HFT_SHIOAJI_NONBLOCKING = { hft-engine = "optional" }
+HFT_SHIOAJI_ORDER_HARD_CAP = { hft-engine = "optional" }
+HFT_SHIOAJI_ORDER_SOFT_CAP = { hft-engine = "optional" }
+HFT_SHIOAJI_ORDER_WINDOW_S = { hft-engine = "optional" }
+HFT_SHIOAJI_QUOTE_CB_BATCH_MAX = { hft-engine = "optional" }
+HFT_SHIOAJI_QUOTE_CB_METRICS_EVERY = { hft-engine = "optional" }
+HFT_SHIOAJI_QUOTE_CB_QUEUE_SIZE = { hft-engine = "optional" }
+HFT_SHIOAJI_QUOTE_DISPATCH_THREAD = { hft-engine = "optional" }
+HFT_SHIOAJI_QUOTE_QUERY_HARD_CAP = { hft-engine = "optional" }
+HFT_SHIOAJI_QUOTE_QUERY_SOFT_CAP = { hft-engine = "optional" }
+HFT_SHIOAJI_QUOTE_QUERY_WINDOW_S = { hft-engine = "optional" }
+HFT_SHIOAJI_RECONNECT_SUBSCRIBE_TIMEOUT_S = { hft-engine = "optional" }
+HFT_SHIOAJI_RECONNECT_TIMEOUT_S = { hft-engine = "optional" }
+HFT_SHIOAJI_ROUTE_MISS_FALLBACK = { hft-engine = "optional" }
+HFT_SHIOAJI_ROUTE_MISS_LOG_EVERY = { hft-engine = "optional" }
+HFT_SHIOAJI_ROUTE_MISS_STRICT = { hft-engine = "optional" }
+HFT_SHIOAJI_SDK_BUSY_GRACE_S = { hft-engine = "optional" }
+HFT_SHIOAJI_SESSION_LOCK_DIR = { hft-engine = "optional" }
+HFT_SHIOAJI_SESSION_LOCK_ENABLED = { hft-engine = "optional" }
+HFT_SHIOAJI_TOPIC_CODE_CACHE_MAX = { hft-engine = "optional" }
+HFT_SHUTDOWN_GRACE_TIMEOUT_S = { hft-engine = "optional" }
+HFT_SKIP_CONFIG_VALIDATION = { hft-engine = "optional" }
+HFT_STALE_EVENT_THRESHOLD_MS = { hft-engine = "optional" }
+HFT_STARTUP_RECON_BLOCK = { hft-engine = "optional" }
+HFT_STARTUP_RECON_ENABLED = { hft-engine = "optional" }
+HFT_STARTUP_RECON_FUTURES_QTY_THRESHOLD = { hft-engine = "optional" }
+HFT_STARTUP_RECON_QTY_THRESHOLD = { hft-engine = "optional" }
+HFT_STATE_DIR = { hft-engine = "optional" }
+HFT_STATS_TUPLE = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_BROKER_BACKPRESSURE_SILENCE_US = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_BROKER_STALL_STORM_US = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_DE_ESCALATE_N = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_DRIFT_BURST_ENABLED = { hft-engine = "optional" }
+HFT_STORMGUARD_DRIFT_BURST_THRESHOLD = { hft-engine = "optional" }
+HFT_STORMGUARD_DRIFT_BURST_WINDOW = { hft-engine = "optional" }
+HFT_STORMGUARD_FEATURE_RECOVERY_HOLD_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_FEED_GAP_HALT_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_FEED_GAP_REESCALATION_COOLDOWN_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_FEED_GAP_STORM_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_HALT_COOLDOWN_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_HALT_EXEMPT_STRATEGIES = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_LATENCY_REESCALATION_COOLDOWN_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_LATENCY_STORM_US = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_LATENCY_WARM_US = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_ORDER_RTT_STORM_COUNT = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_ORDER_RTT_STORM_DWELL_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_ORDER_RTT_STORM_US = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_ORDER_RTT_STORM_WINDOW_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_ORDER_RTT_WARM_US = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_STORM_COOLDOWN_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_WARM_COOLDOWN_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_WARM_REESCALATION_COOLDOWN_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_WARM_TOXICITY_ENTRY = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STORMGUARD_WARM_TOXICITY_EXIT = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STRATEGY_CB_THRESHOLD = { hft-engine = "optional" }
+HFT_STRATEGY_CB_TIMEOUT_S = { hft-engine = "optional" }
+HFT_STRATEGY_CIRCUIT_COOLDOWN_S = { hft-engine = "optional" }
+HFT_STRATEGY_CIRCUIT_THRESHOLD = { hft-engine = "optional" }
+HFT_STRATEGY_CONFIG = { hft-engine = "optional" }
+HFT_STRATEGY_FEATURE_COMPAT_FAIL_FAST = { hft-engine = "optional" }
+HFT_STRATEGY_METRICS_BATCH = { hft-engine = "optional" }
+HFT_STRATEGY_METRICS_SAMPLE_EVERY = { hft-engine = "optional" }
+HFT_STRATEGY_TIMEOUT_MS = { hft-engine = "optional" }
+HFT_STRATEGY_TIMEOUT_RECOVER_S = { hft-engine = "optional" }
+HFT_STRATEGY_TIMEOUT_STRIKES = { hft-engine = "optional" }
+HFT_STRICT_PRICE_MODE = { hft-engine = "optional", hft-bot = "optional" }
+HFT_STRICT_SUBSCRIPTION_LIMIT = { hft-engine = "optional" }
+HFT_SUB_GATE_AUDIT_ENABLED = { hft-engine = "optional", hft-bot = "optional" }
+HFT_SUB_GATE_AUDIT_PATH = { hft-engine = "optional", hft-bot = "optional" }
+HFT_SUB_RETRY_MAX_ATTEMPTS = { hft-engine = "optional" }
+HFT_SUPERVISOR_QUEUE_LOG_EVERY_S = { hft-engine = "optional" }
+HFT_SYMBOLS = { hft-engine = "optional", hft-monitor = "optional" }
+HFT_SYMBOLS_PATH = { hft-engine = "optional", hft-bot = "optional" }
+HFT_SYMBOLS_RUNTIME_SNAPSHOT = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_ACTIVE_LOOKBACK_S = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_CONSECUTIVE_CYCLES = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_EQUITY_THRESHOLD_S = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_METRIC_COOLDOWN_S = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_MIN_ACTIVE_SYMBOLS = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_MIN_STALE_COUNT = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_OFF_HOURS_LOG_INTERVAL_S = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_RESUBSCRIBE_COOLDOWN_S = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_SEVERE_GAP_S = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_SKIP_OFF_HOURS = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_STALE_RATIO_THRESHOLD = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_THRESHOLD_OVERRIDES = { hft-engine = "optional" }
+HFT_SYMBOL_GAP_THRESHOLD_S = { hft-engine = "optional" }
+HFT_SYMBOL_METRICS = { hft-engine = "optional" }
+HFT_SYMBOL_TICK_INLINE = { hft-engine = "optional" }
+HFT_TASK_HEALTHY_UPTIME_S = { hft-engine = "optional" }
+HFT_TASK_RESTART_BACKOFF_MAX_S = { hft-engine = "optional" }
+HFT_TASK_RESTART_BACKOFF_S = { hft-engine = "optional" }
+HFT_TASK_RESTART_MAX_ATTEMPTS = { hft-engine = "optional" }
+HFT_TELEGRAM_BOT_TOKEN = { hft-engine = "optional", hft-bot = "required" }
+HFT_TELEGRAM_CHAT_ID = { hft-engine = "optional", hft-bot = "required" }
+HFT_TICK_RING_BUFFER = { hft-engine = "optional" }
+HFT_TRACK_GATE_DEFAULT_OPEN = { hft-engine = "optional" }
+HFT_TRADE_CLASSIFICATION_ENABLED = { hft-engine = "optional", hft-bot = "optional" }
+HFT_TRADING_ACCOUNTS = { hft-engine = "optional" }
+HFT_TRADING_LIMITS_CACHE_TTL_S = { hft-engine = "optional" }
+HFT_TS_ASSUME_TZ = { hft-engine = "optional", wal-loader = "optional", hft-monitor = "optional", hft-bot = "optional" }
+HFT_TS_MAX_FUTURE_S = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+HFT_TS_MAX_LAG_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_TS_SKEW_LOG_COOLDOWN_S = { hft-engine = "optional", hft-bot = "optional" }
+HFT_TS_TZ = { hft-engine = "optional", wal-loader = "optional", hft-monitor = "optional", hft-bot = "optional" }
+HFT_TYPED_INTENT_CHANNEL = { hft-engine = "optional" }
+HFT_UNIVERSE_LAST_GOOD_PATH = { hft-engine = "optional" }
+HFT_USAGE_CACHE_TTL_S = { hft-engine = "optional" }
+HFT_VERSION = { hft-engine = "optional", hft-bot = "optional" }
+HFT_WAL_BATCH_ENABLED = { hft-engine = "optional" }
+HFT_WAL_BATCH_INTERVAL_MS = { hft-engine = "optional" }
+HFT_WAL_BATCH_MAX_ROWS = { hft-engine = "optional" }
+HFT_WAL_BINARY_MARKET_DATA = { hft-engine = "optional" }
+HFT_WAL_CLOSE_BUFFER_S = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_CRITICAL_MB = { hft-engine = "optional" }
+HFT_WAL_DEDUP_ENABLED = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_DIR = { hft-engine = "optional" }
+HFT_WAL_DIR_FSYNC_MIN_MS = { hft-engine = "optional" }
+HFT_WAL_DISK_MIN_MB = { hft-engine = "optional" }
+HFT_WAL_DISK_PRESSURE_POLICY = { hft-engine = "optional" }
+HFT_WAL_FILE_FSYNC = { hft-engine = "optional" }
+HFT_WAL_FILE_MAX_MB = { hft-engine = "optional" }
+HFT_WAL_FLUSH_BASE_DELAY_S = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_FLUSH_MAX_DELAY_S = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_FLUSH_MAX_RETRIES = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_HALT_MB = { hft-engine = "optional" }
+HFT_WAL_HYSTERESIS_FRACTION = { hft-engine = "optional" }
+HFT_WAL_LOADER_CONCURRENCY = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_MANIFEST_PATH = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_POLL_INTERVAL_S = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_SCHEDULER_ENABLED = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_SCHEDULER_INTERVAL_S = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_SHARD_CLAIM_ENABLED = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_SIZE_CRITICAL_MB = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_SIZE_WARNING_MB = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_STRICT_ORDER = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_USE_MANIFEST = { hft-engine = "optional", wal-loader = "optional" }
+HFT_WAL_WARN_MB = { hft-engine = "optional" }
+HFT_WATCHDOG_INTERVAL_S = { hft-engine = "optional" }
+HFT_WATCHDOG_PRODUCT_TYPE = { hft-engine = "optional" }
+HFT_WATCHLIST_PATH = { hft-engine = "optional", hft-bot = "optional" }
+HOSTNAME = { hft-engine = "optional" }
+PROMETHEUS_MULTIPROC_DIR = { hft-engine = "optional", wal-loader = "optional", hft-bot = "optional" }
+REDIS_HOST = { hft-engine = "optional", hft-bot = "optional" }
+REDIS_PASS = { hft-engine = "optional" }
+REDIS_PASSWORD = { hft-engine = "required", hft-bot = "optional" }
+REDIS_PORT = { hft-engine = "optional", hft-bot = "optional" }
+SHIOAJI_ACCOUNT = { hft-engine = "optional" }
+SHIOAJI_ACTIVATE_CA = { hft-engine = "optional" }
+SHIOAJI_API_KEY = { hft-engine = "required-host" }
+SHIOAJI_CA_PASSWORD = { hft-engine = "optional" }
+SHIOAJI_CA_PATH = { hft-engine = "optional" }
+SHIOAJI_CONTRACTS_TIMEOUT = { hft-engine = "optional" }
+SHIOAJI_FETCH_CONTRACT = { hft-engine = "optional" }
+SHIOAJI_PERSON_ID = { hft-engine = "required-host" }
+SHIOAJI_SECRET_KEY = { hft-engine = "required-host" }
+SHIOAJI_SUBSCRIBE_TRADE = { hft-engine = "optional" }
+SYMBOLS_CONFIG = { hft-engine = "required", hft-bot = "optional" }

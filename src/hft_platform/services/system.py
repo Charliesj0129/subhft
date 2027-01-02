@@ -2,6 +2,7 @@ import asyncio
 import collections
 import gc
 import os
+import threading
 import time
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
@@ -1240,6 +1241,9 @@ class HFTSystem:
         self._drift_burst_symbol = chosen_symbol
         return chosen_book
 
+    _logouts: dict[str, asyncio.Event] | None = None
+    _open_journal: AdmissionJournal | None = None
+
     def __init__(self, settings: Optional[Dict[str, Any]] = None):
         configure_logging()
         self.settings = settings or {}
@@ -1678,7 +1682,7 @@ class HFTSystem:
             startup_deals.clear()
 
             if orders_enabled:
-                journal = _admission_journal(self)
+                journal = self._open_journal = _admission_journal(self)
                 if journal is not None:
                     await journal.start()
                 await _boot_order_token_epoch(self.order_adapter)
@@ -2093,6 +2097,47 @@ class HFTSystem:
             except Exception as exc:
                 logger.warning("Broker logout failed", client=client_name, error=str(exc))
 
+    async def _close_quote_feed(self) -> None:
+        """Take no more quotes while the recorder drains. This stops local workers only; the logout comes last."""
+        close = getattr(getattr(self, "md_client", None), "close", None)
+        if close is not None:
+            try:
+                await asyncio.to_thread(close, logout=False)
+            except Exception as exc:
+                logger.warning("Quote feed close failed", error=str(exc))
+
+    def _logout_broker_client(self, client_name: str, loop: asyncio.AbstractEventLoop, done: asyncio.Event) -> None:
+        self._close_broker_client(client_name)
+        try:
+            loop.call_soon_threadsafe(done.set)
+        except RuntimeError:
+            logger.info("broker_logout_ended_after_loop_closed", client=client_name)
+
+    async def _logout_broker_clients(self) -> None:
+        """Log every broker client out, each on its own daemon thread, and wait for them.
+
+        Call it last. The SDK's logout can block for good while holding the GIL: no timeout in this process would
+        fire, and whatever was still queued behind it would be lost to SIGKILL.
+
+        Overlapping ``stop_async`` calls share the threads, so each client is logged out once. Daemon threads, not
+        ``asyncio.to_thread``: the interpreter joins executor threads at exit, so a stuck logout would block it.
+        The wait has no limit of its own; the launcher's shutdown budget cancels it.
+        """
+        if self._logouts is None:
+            self._logouts = {cn: asyncio.Event() for cn in ("md_client", "order_client")}
+            logger.info("broker_logout_started", clients=list(self._logouts))
+            loop = asyncio.get_running_loop()
+            for cn, done in self._logouts.items():
+                threading.Thread(
+                    target=self._logout_broker_client, args=(cn, loop, done), name=f"logout-{cn}", daemon=True
+                ).start()
+        try:
+            await asyncio.gather(*(done.wait() for done in self._logouts.values()))
+        except asyncio.CancelledError:
+            stuck = [cn for cn, done in self._logouts.items() if not done.is_set()]
+            logger.error("broker_logout_unfinished", clients=stuck, consequence="data was already written")
+            raise
+
     def _close_order_broker_pool(self) -> None:
         """Close the order adapter's broker call pool; blocks up to ``_BROKER_POOL_CLOSE_TIMEOUT_NS``.
 
@@ -2242,12 +2287,13 @@ class HFTSystem:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("wal_first_batch_writer_stop_failed", error=str(exc))
 
-    def _teardown_bootstrap(self) -> None:
+    def _teardown_bootstrap(self, *, close_clients: bool = True) -> None:
         if self._bootstrap_torn_down:
             return
         self._bootstrap_torn_down = True
-        for cn in ("md_client", "order_client"):
-            self._close_broker_client(cn)
+        if close_clients:
+            for cn in ("md_client", "order_client"):
+                self._close_broker_client(cn)
         try:
             self.bootstrapper.teardown()
         except Exception as exc:
@@ -3731,9 +3777,7 @@ class HFTSystem:
             except Exception as exc:
                 logger.warning("AuditWriter stop failed", error=str(exc))
 
-        # WU-01: Broker logout before task cancellation
-        for cn in ("md_client", "order_client"):
-            self._close_broker_client(cn)
+        await self._close_quote_feed()
 
         # Phase 1: Cancel recorder_bridge first so it stops enqueuing into recorder_queue.
         bridge_task = self.tasks.get("recorder_bridge")
@@ -3791,7 +3835,6 @@ class HFTSystem:
                     logger.error("Task cleanup error", task=name, error=str(e))
 
         self.tasks.clear()
-        self._teardown_bootstrap()
 
         # Opt-in: stop AutonomyMonitor first (it reacts to states, stop before governor)
         if self.autonomy_monitor is not None:
@@ -3819,6 +3862,15 @@ class HFTSystem:
         if not await stop_trace_sampler():
             logger.error("decision_trace_shutdown_incomplete")
         logger.info("System stopped and tasks cleaned up")
+
+        if self._open_journal is not None:
+            try:
+                await asyncio.to_thread(self._open_journal.close)
+            except Exception as exc:
+                logger.error("admission_journal_close_failed_shutdown", error=str(exc))
+
+        await self._logout_broker_clients()
+        self._teardown_bootstrap(close_clients=False)
 
     def stop(self):
         """Synchronous stop (schedules async cleanup if loop is running)."""
