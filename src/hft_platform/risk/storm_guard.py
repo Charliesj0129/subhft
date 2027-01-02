@@ -187,6 +187,9 @@ STORMGUARD_CONFIG_KEYS: frozenset[str] = frozenset(
 )
 
 
+_HOLD_LOG_INTERVAL_S = 300.0
+
+
 class StormGuard:
     """
     Central Risk Governance State Machine.
@@ -256,6 +259,9 @@ class StormGuard:
         # operator, by removing the latch file. A restart cannot.
         "_manual_latch_hold",
         "_boot_recovery_hold",
+        "_hold_log_key",
+        "_hold_log_ts",
+        "_hold_log_skipped",
         "_position_conflict_sources",
         "_halt_causes",
         # P0-I4: engine loop reference bound via ``bind_loop()`` by HFTSystem.run().
@@ -332,6 +338,9 @@ class StormGuard:
         self._storm_cooldown_s: float = float(os.getenv("HFT_STORMGUARD_STORM_COOLDOWN_S", "30"))  # precision-time
         self._halt_cooldown_s: float = float(os.getenv("HFT_STORMGUARD_HALT_COOLDOWN_S", "60"))  # precision-time
         self._halt_entry_ts: float = 0.0  # precision-time
+        self._hold_log_key: tuple[str, int] | None = None
+        self._hold_log_ts: float = 0.0  # precision-ok: monotonic seconds, not money
+        self._hold_log_skipped: int = 0
         self.halt_episode: int = 0
         # P4 (2026-04-28): WARM cooldown — see __slots__ comment for context.
         # Default 30s mirrors the storm cooldown so the misleading legacy log
@@ -757,6 +766,23 @@ class StormGuard:
             return StormGuardState.WARM, f"Order RTT Warning {order_rtt_us}us"
         return StormGuardState.NORMAL, ""
 
+    def _warn_hold_blocks(self, event: str, target: StormGuardState, now: float) -> None:  # precision-ok: seconds
+        """Log that a hold keeps HALT: at once for a new hold or HALT, then every ``_HOLD_LOG_INTERVAL_S``."""
+        key = (event, self.halt_episode)
+        if key == self._hold_log_key and now - self._hold_log_ts < _HOLD_LOG_INTERVAL_S:
+            self._hold_log_skipped += 1
+            return
+        skipped = self._hold_log_skipped if key == self._hold_log_key else 0
+        self._hold_log_key = key
+        self._hold_log_ts = now
+        self._hold_log_skipped = 0
+        logger.warning(
+            event,
+            current_state=self.state.name,
+            target_state=target.name,
+            ticks_not_logged=skipped,
+        )
+
     def update(
         self,
         *,
@@ -839,11 +865,7 @@ class StormGuard:
                 # leaves the system trading with stale positions).
                 if self.state == StormGuardState.HALT and self._reconciliation_hold:
                     self._de_escalate_count = 0
-                    logger.warning(
-                        "stormguard_deescalation_blocked_reconciliation_hold",
-                        current_state=self.state.name,
-                        target_state=new_state.name,
-                    )
+                    self._warn_hold_blocks("stormguard_deescalation_blocked_reconciliation_hold", new_state, now)
                     current_state = self.state
                     return current_state
                 # Daily-loss hold: the same shape as the reconciliation hold,
@@ -860,11 +882,7 @@ class StormGuard:
                 # quiet market.
                 if self.state == StormGuardState.HALT and self._daily_loss_hold:
                     self._de_escalate_count = 0
-                    logger.warning(
-                        "stormguard_deescalation_blocked_daily_loss_hold",
-                        current_state=self.state.name,
-                        target_state=new_state.name,
-                    )
+                    self._warn_hold_blocks("stormguard_deescalation_blocked_daily_loss_hold", new_state, now)
                     current_state = self.state
                     return current_state
                 # Kill-switch hold: third instance of the same shape. Without
@@ -877,11 +895,7 @@ class StormGuard:
                 # was added for on 2026-08-21.
                 if self.state == StormGuardState.HALT and self._kill_switch_hold:
                     self._de_escalate_count = 0
-                    logger.warning(
-                        "stormguard_deescalation_blocked_kill_switch_hold",
-                        current_state=self.state.name,
-                        target_state=new_state.name,
-                    )
+                    self._warn_hold_blocks("stormguard_deescalation_blocked_kill_switch_hold", new_state, now)
                     current_state = self.state
                     return current_state
                 # Manual-latch hold: a durable latch (daily loss,
@@ -889,11 +903,7 @@ class StormGuard:
                 # removes it, so only the operator ends this HALT.
                 if self.state == StormGuardState.HALT and self._manual_latch_hold:
                     self._de_escalate_count = 0
-                    logger.warning(
-                        "stormguard_deescalation_blocked_manual_latch_hold",
-                        current_state=self.state.name,
-                        target_state=new_state.name,
-                    )
+                    self._warn_hold_blocks("stormguard_deescalation_blocked_manual_latch_hold", new_state, now)
                     current_state = self.state
                     return current_state
                 if self.state == StormGuardState.HALT and self._halt_causes is not None and self._halt_causes.is_open():

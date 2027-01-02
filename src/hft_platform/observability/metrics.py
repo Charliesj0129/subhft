@@ -234,6 +234,7 @@ class MetricsRegistry:
                 _pn("halt_drain_safety_intent_lost_total"),
                 _pn("loss_exit_orders_total"),
                 _pn("loss_exit_unpriced_total"),
+                _pn("position_loss_exit_blind_seconds"),
                 _pn("startup_recon_status"),
                 _pn("startup_recon_positions_loaded"),
                 _pn("startup_recon_auto_corrected"),
@@ -454,6 +455,7 @@ class MetricsRegistry:
                 _pn("risk_dlq_revalidation_rejected_total"),
                 _pn("risk_dlq_overflow_total"),
                 _pn("fill_dlq_overflow_total"),
+                _pn("orphaned_fills_pending"),
                 _pn("fill_dlq_persist_failed_total"),
                 _pn("deferred_terminal_overflow_total"),
                 _pn("audit_dropped_total"),
@@ -797,6 +799,12 @@ class MetricsRegistry:
             _pn("loss_exit_unpriced_total"),
             "Exit triggers that could not be priced (no two-sided book), by trigger",
             ["trigger"],
+        )
+        self.position_loss_exit_blind_seconds = Gauge(
+            _pn("position_loss_exit_blind_seconds"),
+            "Seconds an open position has been outside the per-position loss limit for want of a price "
+            "or an entry price; no sample while it is protected or flat",
+            ["strategy", "symbol"],
         )
         self.trace_buffer_dropped_total = Counter(
             _pn("trace_buffer_dropped_total"),
@@ -2138,6 +2146,10 @@ class MetricsRegistry:
         self.fill_dlq_overflow_total = Counter(
             _pn("fill_dlq_overflow_total"),
             "Orphaned fill DLQ overflow evictions (oldest fill silently dropped)",
+        )
+        self.orphaned_fills_pending = Gauge(
+            _pn("orphaned_fills_pending"),
+            "Fills still waiting for an owner, including those a restart loaded from disk",
         )
         self.fill_dlq_persist_failed_total = Counter(
             _pn("fill_dlq_persist_failed_total"),

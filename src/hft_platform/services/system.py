@@ -654,6 +654,7 @@ class HFTSystem:
             ((getattr(risk_engine, "config", None) or {}).get("loss_exit", {}) or {}).get("enabled", True)
         )
         if not auto_enabled and not operator_symbols:
+            controller.forget_blind()
             return
         lob = getattr(self.md_service, "lob", None)
         if lob is None:

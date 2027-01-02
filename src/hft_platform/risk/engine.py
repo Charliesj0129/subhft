@@ -303,6 +303,11 @@ class RiskEngine:
                 out["max_position_lots"] = v._default_max_position_lots
             elif isinstance(v, PriceBandValidator):
                 out["price_caps"] = {k: val for k, val in v.defaults.items() if str(k).startswith("max_price_cap")}
+                out["price_band"] = {
+                    "active": v.lob is not None,
+                    "band_ticks": int(v.defaults.get("price_band_ticks", 20)),
+                    "tick_size": v._tick_size_raw,
+                }
             elif isinstance(v, DailyLossLimitValidator):
                 # 1 NTD == price_scale accumulator units (see DailyLossLimitValidator).
                 scale = int((v.config.get("intraday_pnl") or {}).get("price_scale", 10_000)) or 10_000
@@ -332,7 +337,14 @@ class RiskEngine:
     def log_effective_thresholds(self, trigger: str) -> None:
         """One ``risk_thresholds_effective`` line at boot and on every reload."""
         try:
-            logger.info("risk_thresholds_effective", trigger=trigger, **self.effective_thresholds())
+            thresholds = self.effective_thresholds()
+            logger.info("risk_thresholds_effective", trigger=trigger, **thresholds)
+            if not thresholds["price_band"]["active"]:
+                logger.warning(
+                    "risk_price_band_inactive",
+                    reason="no order book is wired to PriceBandValidator",
+                    consequence="an order far from the market is bounded only by the price and notional caps",
+                )
         except Exception as exc:  # noqa: BLE001 - a report must never break engine init
             logger.warning("risk_thresholds_effective_failed", trigger=trigger, error=str(exc))
 

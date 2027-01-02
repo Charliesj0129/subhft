@@ -128,6 +128,9 @@ def _filtered_feed_gap_values(
     return values
 
 
+STORMGUARD_REPEAT_S = 900.0
+
+
 def _post_webhook(url: str, payload: Dict[str, object]) -> None:
     try:
         requests.post(url, json=payload, timeout=5)
@@ -147,6 +150,9 @@ def main() -> None:  # noqa: C901
 
     A missing StormGuard state is an alert once, not each round: it is first exported on the first transition after a
     start. The rounds after it name it in the log and never say OK.
+
+    STORM and HALT are an alert when the level changes and every STORMGUARD_REPEAT_S while it lasts. The rounds
+    between say nothing about it, nor OK: one latched HALT used to be 2,914 of a day's 2,988 error lines.
     """
     interval_s = _float_env("HFT_MONITOR_INTERVAL_S", 10.0)
     metrics_url = os.getenv("HFT_MONITOR_METRICS_URL", "http://localhost:9090/metrics")
@@ -178,6 +184,7 @@ def main() -> None:  # noqa: C901
         password=clickhouse_password,
     )
     storm_missing = False
+    storm_told, storm_told_ts = 0.0, 0.0
     last_wal_total: float | None = None
     last_ts = time.time()
 
@@ -196,10 +203,12 @@ def main() -> None:  # noqa: C901
             if not storm_vals and not storm_missing:
                 alerts.append({"type": "stormguard_missing", "severity": "error"})
             storm_missing = not storm_vals
-            if storm_max >= 3:
-                alerts.append({"type": "stormguard", "severity": "error", "value": storm_max})
-            elif storm_max >= 2:
-                alerts.append({"type": "stormguard", "severity": "warning", "value": storm_max})
+            if storm_max < 2:
+                storm_told = 0.0
+            elif storm_max != storm_told or not 0 <= now - storm_told_ts < STORMGUARD_REPEAT_S:
+                severity = "error" if storm_max >= 3 else "warning"
+                alerts.append({"type": "stormguard", "severity": severity, "value": storm_max})
+                storm_told, storm_told_ts = storm_max, now
 
             wal_total = 0.0
             for _, v in metrics.get("recorder_wal_writes_total", []):
@@ -283,7 +292,7 @@ def main() -> None:  # noqa: C901
                 _post_webhook(webhook_url, {"alerts": alerts, "ts": time.time()})
         elif storm_missing:
             logger.warning("Runtime monitor: StormGuard state still missing")
-        else:
+        elif not storm_told:
             logger.info("Runtime monitor OK")
 
         last_ts = now

@@ -591,12 +591,13 @@ def _scale_book_levels(prices, volumes, scale):
         if not math.isfinite(price):
             raise ValueError("non-finite book price")
         if price > 0:
-            quantity = _nonnegative_quantity(volume)
-            scaled_price = int(round(price * scale))
+            if type(volume) is not int or not 0 <= volume <= _MAX_EVENT_INT:
+                volume = _nonnegative_quantity(volume)
+            scaled_price = round(price * scale)
             if scaled_price <= 0 or scaled_price > _MAX_EVENT_INT:
                 raise ValueError("book price outside int64 range")
             flat.append(scaled_price)
-            flat.append(quantity)
+            flat.append(volume)
     if len(flat) > 10:
         raise ValueError("book has more than five priced levels")
     return np.array(flat, dtype=np.int64).reshape(-1, 2)

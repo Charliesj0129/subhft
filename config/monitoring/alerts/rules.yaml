@@ -1460,6 +1460,17 @@ groups:
     annotations:
         summary: Orphaned fills detected
         runbook_url: docs/runbooks/README.md#halt-and-re-arm
+  # A level, not an increase: OrphanedFillDetected goes quiet after 5 m and a restart, and three fills of 2026-12-21
+  # then waited unseen. The engine retries every second, so what is left after 10 m needs a person.
+  - alert: OrphanedFillsPending
+    expr: orphaned_fills_pending > 0
+    for: 10m
+    labels:
+        severity: warning
+    annotations:
+        summary: "{{ $value }} fill(s) have no owner"
+        description: "The fills are in the orphan queue (.state/fill_dlq.jsonl) and not in any strategy's position. Compare the platform's positions with the broker."
+        runbook_url: docs/runbooks/README.md#halt-and-re-arm
   # Both SLO alerts read series recorded by slo_recording_rules.yaml (next to this file). That file records 0 for
   # "no feed event in 5 minutes" and for "no order action or reject in the window" (5 or 30 minutes), which is the
   # normal state outside a session and for an idle strategy, so each alert is gated on there being something to

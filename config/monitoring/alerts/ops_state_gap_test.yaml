@@ -263,6 +263,41 @@ tests:
               summary: "Orphaned fills detected"
 
   - interval: 1m
+    name: "OrphanedFillsPending fires after 10m, also across a restart, and resolves when the queue is empty"
+    input_series:
+      - series: 'orphaned_fills_pending'
+        values: "3+0x14 0+0x2"
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: OrphanedFillsPending
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: OrphanedFillsPending
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
+              summary: "3 fill(s) have no owner"
+              description: "The fills are in the orphan queue (.state/fill_dlq.jsonl) and not in any strategy's position. Compare the platform's positions with the broker."
+      - eval_time: 15m
+        alertname: OrphanedFillsPending
+        exp_alerts: []
+
+  - interval: 1m
+    name: "OrphanedFillsPending stays quiet for a fill the retry resolves within 10m, and at zero"
+    input_series:
+      - series: 'orphaned_fills_pending'
+        values: "0 1+0x8 0+0x6"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: OrphanedFillsPending
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: OrphanedFillsPending
+        exp_alerts: []
+
+  - interval: 1m
     name: "LokiDown fires once its condition has held for 2m"
     input_series:
       - series: 'up{job="loki",instance="loki:3100"}'
