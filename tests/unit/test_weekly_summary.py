@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 import sys
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,12 +30,13 @@ class _ClickHouse:
         self.answers = {"hft.fills": fills or [], "hft.reconciliation": [(0, 0)], "audit.guardrail_log": [guardrail]}
         self.queries: list[str] = []
 
-    def execute(self, sql: str, params: dict[str, Any]) -> list[tuple[Any, ...]]:
+    def query(self, sql: str, parameters: dict[str, Any]) -> SimpleNamespace:
         self.queries.append(sql)
+        self.parameters = parameters
         table = next(name for name in self.answers if name in sql)
         if table == self.down:
             raise RuntimeError("query failed")
-        return self.answers[table]
+        return SimpleNamespace(result_rows=self.answers[table])
 
 
 def _run(monkeypatch: pytest.MonkeyPatch, clickhouse: _ClickHouse) -> tuple[int, list[str]]:
@@ -45,7 +47,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, clickhouse: _ClickHouse) -> tuple[int,
         sent.append(text)
         return True
 
-    monkeypatch.setitem(sys.modules, "clickhouse_driver", SimpleNamespace(Client=lambda **_: clickhouse))
+    monkeypatch.setitem(sys.modules, "clickhouse_connect", SimpleNamespace(get_client=lambda **_: clickhouse))
     monkeypatch.setattr("hft_platform.notifications.telegram.TelegramSender.send", send)
     monkeypatch.setattr(sys, "argv", ["weekly_summary.py"])
     try:
@@ -104,6 +106,31 @@ def test_a_week_after_a_holiday_keeps_its_opening_night(
     opening = int(dt.datetime.fromisoformat(f"{opened}T15:00:00+08:00").timestamp()) * 10**9
     assert weekly_summary.week_start_ns(dt.date.fromisoformat(friday)) == opening
     assert weekly_summary.trading_day(dt.date.fromisoformat(session_day)) == dt.date.fromisoformat(belongs_to)
+
+
+@pytest.mark.parametrize(
+    ("friday", "closed", "next_friday"),
+    [("2026-12-25", "2026-12-24", "2027-01-01"), ("2026-12-18", "2026-12-18", "2026-12-25")],
+    ids=["the Friday is a holiday", "the Friday is a trading day"],
+)
+def test_a_night_session_is_counted_in_one_week_only(friday: str, closed: str, next_friday: str) -> None:
+    closing = int(dt.datetime.fromisoformat(f"{closed}T15:00:00+08:00").timestamp()) * 10**9
+    assert weekly_summary.week_end_ns(dt.date.fromisoformat(friday)) == closing
+    assert weekly_summary.week_start_ns(dt.date.fromisoformat(next_friday)) == closing
+
+
+def test_the_client_library_is_one_the_image_installs() -> None:
+    """The script asked for clickhouse_driver, which no dependency list names, so it could never read a week."""
+    source = (ROOT / "scripts" / "weekly_summary.py").read_text()
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
+    wanted = {
+        name.replace("_", "-")
+        for name in re.findall(r"import (clickhouse_\w+)|from (clickhouse_\w+)", source)
+        for name in name
+        if name
+    }
+    assert wanted
+    assert all(any(line.startswith(name) for line in project) for name in wanted)
 
 
 def test_halts_are_counted_from_the_guardrail_log(monkeypatch: pytest.MonkeyPatch) -> None:

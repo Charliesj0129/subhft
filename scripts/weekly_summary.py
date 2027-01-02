@@ -7,6 +7,7 @@ Usage:
 Exit 0 when the summary was sent (or gathered, with --dry-run), 1 when a query or the sending failed. A failed
 query sends nothing. A number that the recorded data does not settle is shown as unknown, not as zero.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -16,6 +17,7 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from typing import Any
 
 import structlog
 
@@ -100,12 +102,24 @@ def trading_day(session_day: date) -> date:
     return session_day if calendar.is_trading_day(session_day) else calendar.next_trading_day(session_day)
 
 
+def _afternoon_ns(day: date) -> int:
+    """15:00 in Taipei, when the night session of the next trading day starts."""
+    return int(datetime(day.year, day.month, day.day, 15, tzinfo=TAIPEI).timestamp()) * NS
+
+
 def week_start_ns(today: date) -> int:
-    """15:00 in Taipei on the last trading day before this week, when the night session that opens the week starts."""
+    """15:00 on the last trading day before this week, when the night session that opens the week starts."""
     from hft_platform.core.market_calendar import get_calendar
 
-    last = get_calendar().previous_trading_day(today - timedelta(days=today.weekday()))
-    return int(datetime(last.year, last.month, last.day, 15, tzinfo=TAIPEI).timestamp()) * NS
+    return _afternoon_ns(get_calendar().previous_trading_day(today - timedelta(days=today.weekday())))
+
+
+def week_end_ns(today: date) -> int:
+    """15:00 on the last trading day up to today: the night session after it opens the next week, not this one."""
+    from hft_platform.core.market_calendar import get_calendar
+
+    calendar = get_calendar()
+    return _afternoon_ns(today if calendar.is_trading_day(today) else calendar.previous_trading_day(today))
 
 
 def _pnl_ntd(symbol: str, net_qty: int, cash_scaled: int, fees: int, bad_sides: int) -> int | None:
@@ -119,25 +133,38 @@ def _pnl_ntd(symbol: str, net_qty: int, cash_scaled: int, fees: int, bad_sides: 
     return (cash_scaled * point_value * FEE_SCALE - fees * FILL_PRICE_SCALE) // (FILL_PRICE_SCALE * FEE_SCALE)
 
 
+def _client() -> Any:
+    """The ClickHouse client that the image has, with the settings of ``daily_reconcile.py``."""
+    import clickhouse_connect
+
+    return clickhouse_connect.get_client(
+        host=os.environ.get("HFT_CLICKHOUSE_HOST", "localhost"),
+        port=int(os.environ.get("HFT_CLICKHOUSE_PORT", "8123")),
+        username=os.environ.get("HFT_CLICKHOUSE_USER", "default"),
+        password=os.environ.get("HFT_CLICKHOUSE_PASSWORD", ""),
+    )
+
+
 def gather(today: date) -> Week:
     """The week's data from ClickHouse; any failure is raised."""
-    from clickhouse_driver import Client
-
-    client = Client(host=os.environ.get("HFT_CLICKHOUSE_HOST", "localhost"))
+    client = _client()
     start = today - timedelta(days=today.weekday())
-    tomorrow = datetime(today.year, today.month, today.day, tzinfo=TAIPEI) + timedelta(days=1)
-    window = {"start_ns": week_start_ns(today), "end_ns": int(tomorrow.timestamp()) * NS}
+    window = {"start_ns": week_start_ns(today), "end_ns": week_end_ns(today)}
 
     fills = 0
     results: dict[date, list[int | None]] = defaultdict(list)
-    for session_day, symbol, net_qty, cash_scaled, fees, count, bad_sides in client.execute(FILLS_SQL, window):
+    for session_day, symbol, net_qty, cash_scaled, fees, count, bad_sides in client.query(
+        FILLS_SQL, parameters=window
+    ).result_rows:
         fills += count
         results[trading_day(session_day)].append(_pnl_ntd(symbol, net_qty, cash_scaled, fees, bad_sides))
     pnl_by_day = {
         day: None if None in found else sum(pnl for pnl in found if pnl is not None) for day, found in results.items()
     }
-    matched, reconciled = client.execute(RECONCILIATION_SQL, {"start": str(start), "end": str(today)})[0]
-    halts, guardrail_rows = client.execute(HALTS_SQL, window)[0]
+    matched, reconciled = client.query(
+        RECONCILIATION_SQL, parameters={"start": str(start), "end": str(today)}
+    ).result_rows[0]
+    halts, guardrail_rows = client.query(HALTS_SQL, parameters=window).result_rows[0]
     return Week(start, today, fills, pnl_by_day, matched, reconciled, halts, guardrail_rows)
 
 
