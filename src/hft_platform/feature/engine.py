@@ -4,6 +4,7 @@ import itertools
 import math
 import os
 import threading
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -13,9 +14,22 @@ from structlog import get_logger
 from hft_platform.core.timebase import now_ns as _now_ns
 from hft_platform.events import FeatureUpdateEvent, LOBStatsEvent
 from hft_platform.feature.profile import FeatureProfile
-from hft_platform.feature.registry import FeatureRegistry, default_feature_registry
+from hft_platform.feature.registry import FeatureRegistry, FeatureSpec, default_feature_registry
 
 logger = get_logger("feature.engine")
+
+
+def _warmup_schedule(features: tuple[FeatureSpec, ...]) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Group bits by activation count. Mask zero precedes the first threshold."""
+    bits: dict[int, int] = {}
+    for index, spec in enumerate(features):
+        count = int(spec.warmup_min_events)
+        bits[count] = bits.get(count, 0) | (1 << index)
+    thresholds = tuple(sorted(bits))
+    masks = [0]
+    for count in thresholds:
+        masks.append(masks[-1] | bits[count])
+    return thresholds, tuple(masks)
 
 
 def _safe_int_round(val: float, default: int = 0) -> int:
@@ -242,6 +256,8 @@ class FeatureEngine:
         "_event_cache",
         "_max_symbols",
         "_last_update_ns",
+        "_warmup_thresholds",
+        "_warmup_masks",
         "_full_warmup_mask",
         "_warmup_ready_symbols",
         "_ooo_drop_count",
@@ -305,8 +321,8 @@ class FeatureEngine:
             self._compiled = self._load_compiled()
         elif backend not in {"", "python"}:
             logger.warning("feature_backend_retired", requested_backend=backend, active_backend="python")
-        n = len(self._feature_set.features)
-        self._full_warmup_mask: int = (1 << n) - 1 if n > 0 else 0
+        self._warmup_thresholds, self._warmup_masks = _warmup_schedule(self._feature_set.features)
+        self._full_warmup_mask = self._warmup_masks[-1]
         self._warmup_ready_symbols: set[str] = set()
         self._ooo_drop_count: int = 0
         self._compute_values_none_count: int = 0
@@ -1264,13 +1280,9 @@ class FeatureEngine:
         return mask
 
     def _compute_warmup_ready_mask(self, warm_count: int, symbol: str) -> int:
-        # Fast path: once all features are warm for this symbol, skip the loop entirely.
         if symbol in self._warmup_ready_symbols:
             return self._full_warmup_mask
-        mask = 0
-        for idx, spec in enumerate(self._feature_set.features):
-            if warm_count >= int(spec.warmup_min_events):
-                mask |= 1 << idx
+        mask = self._warmup_masks[bisect_right(self._warmup_thresholds, warm_count)]
         if mask == self._full_warmup_mask:
             self._warmup_ready_symbols.add(symbol)
         return mask
