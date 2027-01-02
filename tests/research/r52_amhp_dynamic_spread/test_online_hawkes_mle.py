@@ -14,6 +14,7 @@ to ~10s. The 0.10 band corresponds to typical L-BFGS-B finite-window noise on
 2K-event simulations; ρ̂ accuracy improves with √n so 10K+ events comfortably
 clears 0.05.
 """
+
 from __future__ import annotations
 
 import time
@@ -41,8 +42,12 @@ def test_synthetic_recovery_default_seed_passes_at_010_tolerance() -> None:
     Tightening to 0.05 requires longer duration; tested separately.
     """
     res = synthetic_recovery_test(
-        mu_true=1.0, alpha_true=0.5, beta_true=1.0,
-        duration_sec=2000.0, seed=20260425, tolerance=0.10,
+        mu_true=1.0,
+        alpha_true=0.5,
+        beta_true=1.0,
+        duration_sec=2000.0,
+        seed=20260425,
+        tolerance=0.10,
     )
     assert res["passes"] is True
     assert res["rho_true"] == pytest.approx(0.5)
@@ -58,8 +63,12 @@ def test_synthetic_recovery_tightens_to_005_at_high_n() -> None:
     is fast.
     """
     res = synthetic_recovery_test(
-        mu_true=1.0, alpha_true=0.5, beta_true=1.0,
-        duration_sec=10000.0, seed=20260425, tolerance=0.05,
+        mu_true=1.0,
+        alpha_true=0.5,
+        beta_true=1.0,
+        duration_sec=10000.0,
+        seed=20260425,
+        tolerance=0.05,
     )
     assert res["abs_err"] <= 0.05
     assert res["n_synthetic_events"] >= 10000
@@ -69,11 +78,11 @@ def test_synthetic_recovery_multi_seed_robust_at_010_tolerance() -> None:
     """Across several seeds, ±0.10 is the worst-case finite-sample band."""
     for seed in [1, 2, 3, 7, 11]:
         res = synthetic_recovery_test(
-            duration_sec=2000.0, seed=seed, tolerance=0.10,
+            duration_sec=2000.0,
+            seed=seed,
+            tolerance=0.10,
         )
-        assert res["abs_err"] <= 0.10, (
-            f"seed={seed} ρ̂={res['rho_hat']:.3f} err={res['abs_err']:.3f}"
-        )
+        assert res["abs_err"] <= 0.10, f"seed={seed} ρ̂={res['rho_hat']:.3f} err={res['abs_err']:.3f}"
 
 
 def test_mle_returns_fit_ok_false_on_short_window() -> None:
@@ -87,8 +96,11 @@ def test_mle_returns_fit_ok_false_on_short_window() -> None:
 def test_mle_branching_ratio_clipped_to_subcritical() -> None:
     """ρ̂ must be ∈ [0, 0.99] regardless of MLE result."""
     res = synthetic_recovery_test(
-        mu_true=0.1, alpha_true=0.95, beta_true=1.0,
-        duration_sec=2000.0, seed=42,
+        mu_true=0.1,
+        alpha_true=0.95,
+        beta_true=1.0,
+        duration_sec=2000.0,
+        seed=42,
     )
     assert 0.0 <= res["rho_hat"] <= 0.99
 

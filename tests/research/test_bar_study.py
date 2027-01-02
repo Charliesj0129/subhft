@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -153,8 +154,7 @@ def lab(store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[
     rules = judge.load_rules()
     rules["windows"] = {"discovery": ["2019-12-02", "2020-01-31"], "heldout": ["2020-02-03", "2020-02-28"]}
     rules["costs"] = FREE
-    rules["discovery_gate"] |= {"sharpe_min": -99, "sharpe_double_cost_min": -99, "active_days_min": 1}
-    rules["discovery_gate"] |= {"each_half_sharpe_min": -99, "sharpe_without_best_5_days_min": -99}
+    rules["discovery_gate"] |= {"sharpe_min": -99, "sharpe_cost_x1_5_min": -99, "active_days_min": 1}
     rules["distinct_studies_to_close"] = 1
     monkeypatch.setattr(judge, "load_rules", lambda: rules)
     monkeypatch.setattr(judge, "load_mechanisms", lambda: {"idea": {"state": "open", "idea": "someone is late"}})
@@ -199,6 +199,7 @@ def test_heldout_is_read_once_and_a_near_copy_is_refused(lab: tuple[Store, judge
 
 CLEARS_HELDOUT = {
     "sharpe": 2.0831,
+    "sharpe_cost_x1_5": 1.4386,
     "sharpe_double_cost": 0.7942,
     "sharpe_first_half": 2.0,
     "sharpe_second_half": 2.0,
@@ -211,14 +212,13 @@ CLEARS_HELDOUT = {
 @pytest.mark.parametrize(
     ("measured", "reason", "sentence"),
     [
-        ({"sharpe": 1.4321}, "too_weak", "only new data can decide"),
         ({"p_value": 0.0123}, "too_weak", "only new data can decide"),
         (
-            {"sharpe": 1.4321, "sharpe_double_cost": -0.4321, "active_days": 3.0},
+            {"p_value": 0.0123, "sharpe_cost_x1_5": -0.4321, "active_days": 3.0},
             "too_weak",
-            "below the Sharpe floor or within",
+            "within what luck gives",
         ),
-        ({"sharpe_double_cost": -0.4321}, "cost", "does not survive doubled costs"),
+        ({"sharpe_cost_x1_5": -0.4321}, "cost", "does not survive costs half as large again"),
         ({"active_days": 3.0}, "too_few_days", "too few held-out days to judge"),
     ],
 )
@@ -244,14 +244,16 @@ def test_a_failed_read_names_its_kind_and_shows_no_number(
     assert not any(c.isdigit() for c in out.replace(name, ""))
 
 
-def test_heldout_passes_a_strategy_that_doubled_costs_leave_above_zero(
-    lab: tuple[Store, judge.Ledger, Path], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("measured", "strong"), [({}, True), ({"sharpe": 1.4321}, False), ({"p_value": 0.005}, False)])
+def test_a_heldout_pass_is_called_strong_only_by_the_old_numbers(
+    lab: tuple[Store, judge.Ledger, Path], monkeypatch: pytest.MonkeyPatch, measured: dict[str, float], strong: bool
 ) -> None:
     store, ledger, folder = lab
     name = judge.study(_write(folder, HONEST.format(wait=5)), "idea", store, ledger)["study"]
-    monkeypatch.setattr(judge, "measure", lambda *_: CLEARS_HELDOUT)
+    monkeypatch.setattr(judge, "measure", lambda *_: CLEARS_HELDOUT | measured)
     verdict = judge.open_heldout(name, store, ledger)
-    assert verdict["passed"] is True
+    assert verdict["passed"] is True and verdict["strong"] is strong
+    assert judge.status(ledger)["strong"] == ([name] if strong else [])
     assert "reason" not in verdict and "reason" not in ledger.rows()[-1]
 
 
@@ -360,3 +362,87 @@ def test_trades_must_have_the_three_columns(store: Store, tmp_path: Path) -> Non
     path = _write(tmp_path, "import pandas as pd\ndef trades(m):\n    return pd.DataFrame({'t': []})\n")
     with pytest.raises(StrategyError, match="columns"):
         run_strategy(path, Market(store, LAST))
+
+
+def test_agents_that_write_at_the_same_time_keep_the_ledger_whole(tmp_path: Path) -> None:
+    def work(agent: int) -> None:
+        for n in range(15):
+            judge.Ledger(tmp_path).append(event="study", study=f"{agent}-{n}")
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(work, range(8)))
+    assert len({r["study"] for r in judge.Ledger(tmp_path).rows()}) == 8 * 15
+
+
+def test_two_agents_cannot_spend_the_same_heldout_read(lab: tuple[Store, judge.Ledger, Path]) -> None:
+    store, ledger, folder = lab
+    name = judge.study(_write(folder, HONEST.format(wait=5)), "idea", store, ledger)["study"]
+
+    def read(_: int) -> str:
+        try:
+            return str(judge.open_heldout(name, store, judge.Ledger(folder / "evidence"))["event"])
+        except judge.Refused as exc:
+            return str(exc)
+
+    with ThreadPoolExecutor(4) as pool:
+        answers = list(pool.map(read, range(4)))
+    assert answers.count("verdict") == 1
+    assert sum("near copy" in a for a in answers) == 3
+    assert sum(r["event"] == "open" for r in ledger.rows()) == 1
+
+
+DAYS = pd.bdate_range("2017-06-01", periods=1375)
+PREMISE = {"confidence": 0.95, "worthwhile_sharpe": 0.5}
+
+
+def _premise(effect: float, cost: float, index: float = 0.0, held: float = 0.0) -> dict[str, float | str]:
+    """Days whose gross has exactly this Sharpe by the year, next to an index with a drift of its own."""
+    z = np.random.default_rng(3).normal(size=(2, len(DAYS)))
+    own, market = (z - z.mean(axis=1, keepdims=True)) / z.std(axis=1, keepdims=True)
+    year = judge.YEAR**0.5
+    rise = pd.Series(market + index / year, DAYS)
+    daily = pd.DataFrame({"gross": own + effect / year + held * rise, "cost": cost / year}, index=DAYS)
+    return judge.premise(daily, rise, PREMISE)
+
+
+@pytest.mark.parametrize(
+    ("effect", "cost", "answer"),
+    [(2.0, 0.6, "supported"), (1.45, 8.4, "too_small"), (0.0, 4.0, "refuted"), (0.4, 0.1, "cannot_tell")],
+)
+def test_a_premise_has_four_answers(effect: float, cost: float, answer: str) -> None:
+    said = _premise(effect, cost)
+    assert said["answer"] == answer and answer in judge.PREMISES
+    assert said["effect"] == pytest.approx(effect, abs=0.05)
+
+
+def test_holding_a_rising_index_supports_no_idea() -> None:
+    said = _premise(0.0, 0.06, index=3.0, held=1.0)
+    assert said["beta"] == pytest.approx(1.0, abs=0.1)
+    assert said["answer"] != "supported"
+
+
+def test_a_study_says_what_the_days_say_about_its_premise(
+    lab: tuple[Store, judge.Ledger, Path], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, ledger, folder = lab
+    path = _write(folder, HONEST.format(wait=5))
+    monkeypatch.setattr(judge, "Ledger", lambda: ledger)
+    monkeypatch.setattr(cli, "Store", lambda: store)
+    assert cli.main(["study", str(path), "--mechanism", "idea"]) == 0
+    assert ledger.rows()[0]["premise"]["answer"] in judge.PREMISES
+    assert "PREMISE: " in capsys.readouterr().out
+
+
+def test_refuted_premises_close_a_mechanism_early(
+    lab: tuple[Store, judge.Ledger, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, ledger, folder = lab
+    judge.load_rules()["distinct_studies_to_close"] = 99
+    judge.load_rules()["refuted_studies_to_close"] = 1
+    judge.load_rules()["discovery_gate"]["sharpe_min"] = 99
+    monkeypatch.setattr(judge, "premise", lambda *_: {"answer": "cannot_tell"})
+    judge.study(_write(folder, HONEST.format(wait=5)), "idea", store, ledger)
+    assert judge.status(ledger)["done"] is False
+    monkeypatch.setattr(judge, "premise", lambda *_: {"answer": "refuted"})
+    judge.study(_write(folder, HONEST.format(wait=60)), "idea", store, ledger)
+    assert judge.status(ledger)["done"] is True

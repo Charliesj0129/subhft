@@ -17,24 +17,33 @@ costs:
   option_tax_rate: 0.001
   option_slippage_rate: 0.015      # at least one tick
 
-discovery_gate:               # needed before held-out days may be opened
-  sharpe_min: 1.0
-  sharpe_double_cost_min: 0.5
-  each_half_sharpe_min: 0.0
-  sharpe_without_best_5_days_min: 0.0
-  active_days_min: 60
+# How the numbers of the three blocks below were chosen, and what they let through: docs/adr/012_bar_study_gate_levels.md.
+premise:                      # what a study says about its idea, whatever the gate says; gross of cost
+  confidence: 0.95            # one-sided, for "supported" and for "refuted"
+  worthwhile_sharpe: 0.5      # an effect worth having pays its cost and leaves this much
 
-heldout_gate:
+discovery_gate:               # needed before held-out days may be opened
+  sharpe_min: 0.75
+  sharpe_cost_x1_5_min: 0.0   # the edge survives costs half as large again
+  active_days_min: 30
+
+heldout_gate:                 # a PASS admits to forward testing on simulated orders, nothing more
+  sharpe_cost_x1_5_min: 0.0
+  active_days_min: 15
+  p_max: 0.01                 # each read on its own
+
+strong_gate:                  # the held-out gate until 2027-01-03, unchanged; a PASS that also meets it is called strong
   sharpe_min: 1.5
   sharpe_double_cost_min: 0.0
   active_days_min: 30
-  family_error: 0.05          # shared by max_reads: each read must reach p < family_error / max_reads
-  max_reads: 40
+  p_max: 0.00125              # 0.05 shared by 40 reads
 
+max_reads: 40                 # held-out reads in all, the prior ones below included
 target_passes: 3
 lookahead_cuts: 12
 same_strategy_correlation: 0.9     # a near copy of an opened strategy is not a new hypothesis
 distinct_studies_to_close: 5       # effective (Li-Ji) number of failed studies that closes a mechanism
+refuted_studies_to_close: 2        # so many distinct ones whose premise was refuted or too small close it earlier
 
 # Strategies whose 2023+ results were seen on 2026-12-24, before this tool existed. They use up reads.
 prior_reads:

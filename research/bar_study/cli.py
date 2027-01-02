@@ -27,7 +27,13 @@ def _parser() -> argparse.ArgumentParser:
 def _print_study(row: dict[str, Any]) -> None:
     m = row["measured"]
     print(f"study {row['study']} ({row['mechanism']}), discovery days, costs taken off")
-    print(f"  Sharpe {m['sharpe']:.2f}   before cost {m['sharpe_gross']:.2f}   cost x2 {m['sharpe_double_cost']:.2f}")
+    said = row["premise"]
+    print(f"  PREMISE: {said['answer'].upper()}  {judge.PREMISES[said['answer']]}")
+    if "effect" in said:
+        print(f"    effect before cost and without the index {said['effect']:.2f} ({said['low']:.2f} to {said['high']:.2f})")
+        print(f"    needed {said['needed']:.2f}; {said['days_to_tell']:.0f} days would show it, {said['days']:.0f} were used")
+    print(f"  Sharpe {m['sharpe']:.2f}   before cost {m['sharpe_gross']:.2f}")
+    print(f"  cost x1.5 {m['sharpe_cost_x1_5']:.2f}   cost x2 {m['sharpe_double_cost']:.2f}")
     print(f"  halves {m['sharpe_first_half']:.2f} / {m['sharpe_second_half']:.2f}   by year {row['years']}")
     print(f"  without the best 5 days {m['sharpe_without_best_5_days']:.2f}   active days {m['active_days']:.0f}")
     print(f"  orders {row['orders']}, never filled {row['unfilled']}, filled over 10 minutes late {row['late']}")
@@ -38,7 +44,8 @@ def _print_study(row: dict[str, Any]) -> None:
 
 
 def _print_status(s: dict[str, Any]) -> None:
-    print(f"studies {s['studies']}   passed held-out {len(s['passed'])}   held-out reads left {s['reads_left']}")
+    print(f"studies {s['studies']}, tried in all {s['tried']}   held-out reads left {s['reads_left']}")
+    print(f"passed held-out {len(s['passed'])}, of these strong {len(s['strong'])}")
     if s["stale_studies"]:
         print(f"  {s['stale_studies']} studies were measured by another version of the judge and do not count")
     for path in s["judge_changes"]:
@@ -58,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "open":
             row = judge.open_heldout(args.study, Store(), judge.Ledger())
             if row["passed"]:
-                print(f"study {row['study']}: HELD-OUT PASS")
+                print(f"study {row['study']}: HELD-OUT PASS{' (strong)' if row['strong'] else ''}, a candidate for forward testing")
                 print({k: round(v, 4) for k, v in row["measured"].items()})
             else:
                 print(f"study {row['study']}: HELD-OUT FAIL ({row['reason']})")

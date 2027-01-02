@@ -125,9 +125,9 @@ def _old_clickhouse_source_events(rows: list[tuple[Any, ...]], start_ns: int, en
         key=lambda r: r[1],
     )
     ticks = sorted((r for r in rows if r[0] == "Tick" and start_ns <= r[1] < end_ns), key=lambda r: r[1])
-    events = [
-        TickData(r[1], r[3][0], r[4][0], r[5][0], r[6][0], 0, 0, False, scale=CK_PRICE_SCALE) for r in ba
-    ] + [TickData(r[1], 0, 0, 0, 0, r[7], r[8], True, scale=CK_PRICE_SCALE) for r in ticks]
+    events = [TickData(r[1], r[3][0], r[4][0], r[5][0], r[6][0], 0, 0, False, scale=CK_PRICE_SCALE) for r in ba] + [
+        TickData(r[1], 0, 0, 0, 0, r[7], r[8], True, scale=CK_PRICE_SCALE) for r in ticks
+    ]
     events.sort(key=lambda e: e.exch_ts)
     return events
 
@@ -313,9 +313,7 @@ def _source(rows: list[tuple[Any, ...]], calendar: SessionCalendar, protocol: An
     return ClickHouseSource(reader=_reader(rows, calendar, protocol))
 
 
-def test_clickhouse_source_matches_the_old_reader_on_a_clean_window(
-    calendar: SessionCalendar, protocol: Any
-) -> None:
+def test_clickhouse_source_matches_the_old_reader_on_a_clean_window(calendar: SessionCalendar, protocol: Any) -> None:
     rows = _clean_monday()
     start, end = _ns(FRI, 14), _ns(MON, 14)
 

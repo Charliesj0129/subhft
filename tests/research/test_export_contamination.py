@@ -195,9 +195,7 @@ def _export(tmp_path: Path, **kwargs: Any) -> dict[str, Any]:
     )
 
 
-def test_export_records_the_session_rule_and_filtered_count_in_the_sidecar(
-    monkeypatch: Any, tmp_path: Path
-) -> None:
+def test_export_records_the_session_rule_and_filtered_count_in_the_sidecar(monkeypatch: Any, tmp_path: Path) -> None:
     _stub_export(monkeypatch, _april_third_shape())
     summary = _export(tmp_path)
 
@@ -249,9 +247,7 @@ def _inventory(*entries: tuple[str, int, str | None]) -> dict[str, object]:
     return {
         "schema": "hft_archive_inventory.v1",
         "generated_at": "2026-08-07T00:00:00+00:00",
-        "partitions": [
-            {"partition": name, "rows": rows, "ttl_expiry": ttl} for name, rows, ttl in entries
-        ],
+        "partitions": [{"partition": name, "rows": rows, "ttl_expiry": ttl} for name, rows, ttl in entries],
     }
 
 

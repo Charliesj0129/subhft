@@ -1,10 +1,12 @@
-"""Gates, look-ahead check, ledger and the completion rule.
+"""Premise, gates, look-ahead check, ledger and the completion rule.
 
-Two properties do the work:
+Three properties do the work:
 
+* A study answers two questions. :func:`premise` says what the days say about the idea itself, before cost: one of
+  :data:`PREMISES`. The discovery gate says whether the strategy is worth a held-out read. Neither stands for the other.
 * Held-out days are a budget, not a single shot. At most ``max_reads`` strategies are ever read there and each must
-  reach p < family_error / max_reads. A failed read answers FAIL and one of :data:`FAIL_REASONS`,
-  never a number, so the next hypothesis cannot be fitted to it.
+  reach p < p_max. A failed read answers FAIL and one of :data:`FAIL_REASONS`, never a number, so the next hypothesis
+  cannot be fitted to it. A PASS admits to forward testing; only one that also meets ``strong_gate`` is called strong.
 * Whether research is finished is computed from what was tried, not stated by whoever did the work.
 
 An account that can edit this repository and read the store can bypass both. Results count only when the judge is
@@ -13,15 +15,18 @@ identical to origin/main (:func:`judge_changes`) and can be repeated from a clea
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import math
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import yaml
+from scipy.stats import norm
 
 from hft_platform.alpha import evidence, stats
 from hft_platform.alpha.paths import repo_path, repo_root
@@ -39,10 +44,16 @@ JUDGE_PATHS = (
     "src/hft_platform/alpha/stats.py",
 )
 YEAR = 250
+POWER = 0.8
+PREMISES = {
+    "supported": "the effect is there before cost, and may be large enough to pay",
+    "too_small": "the effect is there, but it cannot pay its cost; look for a cheaper way to trade it, not for a better rule",
+    "refuted": "there is no effect that could pay its cost; close this form of the idea",
+    "cannot_tell": "these days cannot decide; that is not a failure of the idea",
+}
 FAIL_REASONS = {
-    "too_weak": "on the held-out days it is below the Sharpe floor or within what luck gives; not proof it is worthless, "
-    "only new data can decide",
-    "cost": "it does not survive doubled costs",
+    "too_weak": "on the held-out days it is within what luck gives; not proof it is worthless, only new data can decide",
+    "cost": "it does not survive costs half as large again",
     "too_few_days": "it trades on too few held-out days to judge",
 }
 
@@ -113,13 +124,20 @@ class Ledger:
             previous = hashlib.sha256(line.encode()).hexdigest()
             yield row
 
-    def append(self, **row: Any) -> None:
-        """Extend the record; an edited one is refused."""
-        self.rows()
+    def append(self, *, refuse: Callable[[list[dict[str, Any]]], str | None] = lambda _: None, **row: Any) -> None:
+        """Extend the record; an edited one is refused, and so is a row for which ``refuse`` gives a reason.
+
+        The lock covers the check and the write, so agents that work at the same time cannot break the chain or
+        spend the same held-out read twice.
+        """
         self.root.mkdir(parents=True, exist_ok=True)
-        lines = self.path.read_text().splitlines() if self.path.exists() else []
-        previous = hashlib.sha256(lines[-1].encode()).hexdigest() if lines else ""
         with self.path.open("a", encoding="utf-8") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            reason = refuse(self.rows())
+            if reason is not None:
+                raise Refused(reason)
+            lines = self.path.read_text(encoding="utf-8").splitlines()
+            previous = hashlib.sha256(lines[-1].encode()).hexdigest() if lines else ""
             fh.write(json.dumps({**row, "previous": previous}, sort_keys=True) + "\n")
 
     def save_study(self, study: str, code: str, daily: pd.Series) -> None:
@@ -149,6 +167,7 @@ def measure(result: Result, span: tuple[pd.Timestamp, pd.Timestamp]) -> dict[str
     return {
         "sharpe": sharpe(net),
         "sharpe_gross": sharpe(daily.gross),
+        "sharpe_cost_x1_5": sharpe(daily.gross - 1.5 * daily.cost),
         "sharpe_double_cost": sharpe(daily.gross - 2 * daily.cost),
         "sharpe_first_half": sharpe(net[:middle]),
         "sharpe_second_half": sharpe(net[middle:]),
@@ -158,27 +177,60 @@ def measure(result: Result, span: tuple[pd.Timestamp, pd.Timestamp]) -> dict[str
     }
 
 
-def failed_gates(m: dict[str, float], gate: dict[str, float], *, p_max: float | None = None) -> list[str]:
-    checks = {
-        "sharpe": gate["sharpe_min"],
-        "sharpe_double_cost": gate["sharpe_double_cost_min"],
-        "sharpe_first_half": gate.get("each_half_sharpe_min"),
-        "sharpe_second_half": gate.get("each_half_sharpe_min"),
-        "sharpe_without_best_5_days": gate.get("sharpe_without_best_5_days_min"),
-        "active_days": gate["active_days_min"],
-    }
-    out = [f"{k} {m[k]:.2f} < {v}" for k, v in checks.items() if v is not None and not m[k] >= v]
-    if p_max is not None and not m["p_value"] < p_max:
-        out.append(f"p_value {m['p_value']:.5f} >= {p_max:.5f}")
+def failed_gates(m: dict[str, float], gate: dict[str, float]) -> list[str]:
+    """What misses ``gate``, whose keys are a measure and ``_min``, or ``p_max``."""
+    floors = {k.removesuffix("_min"): v for k, v in gate.items() if k != "p_max"}
+    out = [f"{k} {m[k]:.2f} < {v}" for k, v in floors.items() if not m[k] >= v]
+    if "p_max" in gate and not m["p_value"] < gate["p_max"]:
+        out.append(f"p_value {m['p_value']:.5f} >= {gate['p_max']:.5f}")
     return out
 
 
 def fail_reason(failed: list[str]) -> str:
     """The key of :data:`FAIL_REASONS` for a failed held-out read; a result too weak comes before the others."""
     gates = {line.split()[0] for line in failed}
-    if gates & {"sharpe", "p_value"}:
+    if "p_value" in gates:
         return "too_weak"
-    return "cost" if "sharpe_double_cost" in gates else "too_few_days"
+    return "cost" if "sharpe_cost_x1_5" in gates else "too_few_days"
+
+
+def premise(daily: pd.DataFrame, market: pd.Series, rule: dict[str, float]) -> dict[str, Any]:
+    """Is the effect there before cost, and could it pay? One of :data:`PREMISES`, with the numbers behind it.
+
+    The effect is the daily gross without what the index itself gave to the position held: being long in a rising market
+    is not evidence for an idea. ``needed`` is an effect that pays the cost and leaves ``worthwhile_sharpe``. All numbers
+    are Sharpe ratios by the year. ``days_to_tell`` is how many such days show an effect of the size needed with a chance
+    of :data:`POWER`; it does not depend on the effect found.
+    """
+    gross, index = daily.gross.to_numpy(dtype=float), market.reindex(daily.index).fillna(0.0).to_numpy(dtype=float)
+    spread = index.var()
+    beta = float(((gross - gross.mean()) * (index - index.mean())).mean() / spread) if spread > 0 else 0.0
+    effect = gross - beta * index
+    year, noise, n = YEAR**0.5, float(effect.std()), len(effect)
+    if not noise > 0:
+        return {"answer": "cannot_tell", "beta": beta}
+    z = float(norm.ppf(rule["confidence"]))
+    found, cost = float(effect.mean()) / noise * year, float(daily.cost.mean()) / noise * year
+    margin, needed = z * (YEAR / n) ** 0.5, cost + rule["worthwhile_sharpe"]
+    there, could_pay = found - margin > 0, found + margin > needed
+    answer = {(True, True): "supported", (True, False): "too_small", (False, True): "cannot_tell"}
+    return {
+        "answer": answer.get((there, could_pay), "refuted"),
+        "effect": found,
+        "low": found - margin,
+        "high": found + margin,
+        "needed": needed,
+        "beta": beta,
+        "days": float(n),
+        "days_to_tell": float(math.ceil(YEAR * ((z + float(norm.ppf(POWER))) / needed) ** 2)),
+    }
+
+
+def index_return(store: Store, days: pd.DatetimeIndex, last_day: pd.Timestamp, costs: dict[str, Any]) -> pd.Series:
+    """Daily gross of one TXF contract that is always held, rolls included."""
+    held = pd.DataFrame({"t": [store.futures("TXF").t.iloc[0]], "instrument": ["TXF"], "qty": [1.0]})
+    gross: pd.Series = evaluate(store, held, last_day, costs).daily.gross.reindex(days)
+    return gross
 
 
 def check_lookahead(path: Path, store: Store, trades: pd.DataFrame, cuts: int) -> None:
@@ -218,8 +270,10 @@ def study(path: Path, mechanism: str, store: Store, ledger: Ledger) -> dict[str,
     measured = measure(result, span)
     failed = failed_gates(measured, rules["discovery_gate"])
     net = (result.daily.gross - result.daily.cost).loc[span[0] : span[1]]
-    row = {"event": "study", "study": name, "mechanism": mechanism, "measured": measured, "failed": failed}
-    row["judge"] = version
+    days = result.daily.loc[span[0] : span[1]]
+    said = premise(days, index_return(store, days.index, span[1], rules["costs"]), rules["premise"])
+    row: dict[str, Any] = {"event": "study", "study": name, "mechanism": mechanism, "measured": measured, "failed": failed}
+    row |= {"judge": version, "premise": said}
     if name not in _studies(ledger.rows(), version):
         ledger.save_study(name, code, net)
         ledger.append(**row)
@@ -244,25 +298,29 @@ def open_heldout(name: str, store: Store, ledger: Ledger) -> dict[str, Any]:
         raise Refused(f"no study {name!r} by this version of the judge; run `bars study` on it again")
     if studied[name]["failed"]:
         raise Refused(f"study {name} did not pass the discovery gate: {'; '.join(studied[name]['failed'])}")
-    copy = _near_copy(ledger, name, {r["study"] for r in rows if r["event"] == "open"}, rules)
-    if copy is not None:
-        raise Refused(f"held-out days were already read for this strategy or a near copy ({copy})")
-    if reads_left(rules, rows) < 1:
-        raise Refused("the held-out budget is spent; only forward data can decide now")
     path = ledger.root / "studies" / name / "strategy.py"
     if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest()[:10] != name:
         raise Refused(f"{path} is missing or was changed after the study")
 
-    ledger.append(event="open", study=name, mechanism=studied[name]["mechanism"])
+    def spent(now: list[dict[str, Any]]) -> str | None:
+        copy = _near_copy(ledger, name, {r["study"] for r in now if r["event"] == "open"}, rules)
+        if copy is not None:
+            return f"held-out days were already read for this strategy or a near copy ({copy})"
+        if reads_left(rules, now) < 1:
+            return "the held-out budget is spent; only forward data can decide now"
+        return None
+
+    ledger.append(event="open", study=name, mechanism=studied[name]["mechanism"], refuse=spent)
     evidence.record_exploratory_holdout_access(holdout_key="bar_study/2023-01..2026-12", alpha_id=name, run_id=None)
     span = window(rules, "heldout")
     trades = run_strategy(path, Market(store, span[1] + pd.Timedelta(hours=14)))
     measured = measure(evaluate(store, trades, span[1], rules["costs"]), span)
-    gate = rules["heldout_gate"]
-    failed = failed_gates(measured, gate, p_max=gate["family_error"] / gate["max_reads"])
-    row = {"event": "verdict", "study": name, "mechanism": studied[name]["mechanism"], "passed": not failed}
+    failed = failed_gates(measured, rules["heldout_gate"])
+    row: dict[str, Any] = {"event": "verdict", "study": name, "mechanism": studied[name]["mechanism"], "passed": not failed}
     if failed:
         row["reason"] = fail_reason(failed)
+    else:
+        row["strong"] = not failed_gates(measured, rules["strong_gate"])
     ledger.append(**row)
     return {**row, "measured": measured} if not failed else row
 
@@ -278,7 +336,11 @@ def _near_copy(ledger: Ledger, name: str, opened: set[str], rules: dict[str, Any
 
 def reads_left(rules: dict[str, Any], rows: list[dict[str, Any]]) -> int:
     used = len(rules["prior_reads"]) + sum(r["event"] == "open" for r in rows)
-    return int(rules["heldout_gate"]["max_reads"]) - used
+    return int(rules["max_reads"]) - used
+
+
+def _distinct(ledger: Ledger, names: list[str]) -> int:
+    return stats.effective_test_count([ledger.daily(n).to_numpy() for n in names]) if names else 0
 
 
 def status(ledger: Ledger) -> dict[str, Any]:
@@ -300,10 +362,11 @@ def status(ledger: Ledger) -> dict[str, Any]:
     for key, mechanism in mechanisms.items():
         if mechanism["state"] != "open":
             continue
-        mine = [ledger.daily(n).to_numpy() for n, r in studies.items() if r["mechanism"] == key]
-        distinct = stats.effective_test_count(mine) if mine else 0
+        mine = {n: r for n, r in studies.items() if r["mechanism"] == key}
+        distinct = _distinct(ledger, list(mine))
+        against = [n for n, r in mine.items() if r["premise"]["answer"] in ("refuted", "too_small")]
         need = rules["distinct_studies_to_close"]
-        if distinct < need:
+        if distinct < need and _distinct(ledger, against) < rules["refuted_studies_to_close"]:
             todo.append(f"study {key}: {distinct} of {need} distinct strategies tried. {mechanism['idea']}")
     changed = judge_changes()
     enough = len(passed) >= rules["target_passes"]
@@ -311,6 +374,8 @@ def status(ledger: Ledger) -> dict[str, Any]:
         "done": not changed and (enough or not todo),
         "passed": passed,
         "studies": len(studies),
+        "strong": [r["study"] for r in rows if r["event"] == "verdict" and r.get("strong")],
+        "tried": len({r["study"] for r in rows if r["event"] == "study"}),
         "stale_studies": len({r["study"] for r in rows if r["event"] == "study"} - studies.keys()),
         "reads_left": left,
         "todo": [] if enough else todo,

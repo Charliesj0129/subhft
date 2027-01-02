@@ -20,7 +20,10 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
+import pandas as pd
 from scipy.stats import norm
+
+from research.bar_study import judge
 
 DISCOVERY, HELDOUT, YEAR = 1375, 970, 250
 READS_LEFT, VARIANTS, CHUNK = 26, 20, 1000
@@ -229,6 +232,39 @@ class Worlds:
         }
 
 
+NAMES = {"sharpe": "sharpe", "sharpe_cost_x1_5": "cost_1.5", "sharpe_double_cost": "cost_2.0", "active_days": "active"}
+
+
+def shipped(block: str) -> Gate:
+    """A gate of rules.yaml in the names of this file."""
+    gate = judge.load_rules()[block]
+    return {"p" if k == "p_max" else NAMES[k.removesuffix("_min")]: float(v) for k, v in gate.items()}
+
+
+def premise_errors(draws: int, seed: int = 20270103) -> dict[str, dict[str, float]]:
+    """Shares of wrong answers of ``judge.premise``, with half a contract of the index held all the time."""
+    rule = judge.load_rules()["premise"]
+    days = pd.RangeIndex(DISCOVERY)
+    out = {}
+    for number, (family, shape) in enumerate(TRUE.items()):
+        rng = np.random.default_rng([seed, number])
+        said: dict[str, list[str]] = {"nothing": [], "worth_having": []}
+        for _ in range(draws):
+            market = pd.Series(rng.standard_normal(DISCOVERY) + 0.05, days)
+            for name, size in (("nothing", -shape.cost), ("worth_having", rule["worthwhile_sharpe"])):
+                gross, cost = (x[0] for x in draw(rng, shape, size, 1, DISCOVERY))
+                daily = pd.DataFrame({"gross": gross + 0.5 * shape.active * market, "cost": cost}, days)
+                said[name].append(judge.premise(daily, market, rule)["answer"])
+        nothing, worth = (pd.Series(said[k]) for k in ("nothing", "worth_having"))
+        out[family] = {
+            "nothing_but_supported": float(nothing.eq("supported").mean()),
+            "nothing_and_refuted": float(nothing.eq("refuted").mean()),
+            "worth_having_but_refuted": float(worth.isin(["refuted", "too_small"]).mean()),
+            "worth_having_and_supported": float(worth.eq("supported").mean()),
+        }
+    return out
+
+
 def grid() -> list[tuple[Gate, Gate]]:
     stress: list[Gate] = [{"cost_2.0": 0.5}, {"cost_2.0": 0.0}, {"cost_1.5": 0.0}]
     first = [{"sharpe": s, **c, "active": n} for s, c, n in itertools.product((0.5, 0.75, 1.0), stress, (20, 30, 60))]
@@ -252,10 +288,14 @@ def report(draws: int, out: Callable[[str], Any]) -> dict[str, Any]:
     tried = [{"discovery": a, "heldout": b, **worlds.score(a, b)} for a, b in grid()]
     allowed = [t for t in tried if t["within_limits"]]
     best = min(allowed, key=lambda t: t["need_mean"]) if allowed else None
-    for label, row in (("old", old), ("new", best)):
+    rules = {k: worlds.score(shipped("discovery_gate"), shipped(k)) for k in ("heldout_gate", "strong_gate")}
+    for label, row in (("old", old), ("chosen", best), *rules.items()):
         if row:
             out(f"{label}: {json.dumps(row)}")
-    return {"draws": draws, "old": old, "drop": drop, "grid": tried, "best": best}
+    answers = premise_errors(max(200, draws // 20))
+    for family, shares in answers.items():
+        out(f"premise {family}: {json.dumps(shares)}")
+    return {"draws": draws, "old": old, "drop": drop, "grid": tried, "best": best, "rules": rules, "premise": answers}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

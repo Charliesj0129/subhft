@@ -63,9 +63,7 @@ class TestAMHPStateInit:
         st = _AMHPState()
         # α_sell_k / α_buy_k must equal asym_R for each scale
         for k in range(3):
-            assert pytest.approx(st.asym_R, rel=1e-9) == (
-                st._alpha_k_sell[k] / st._alpha_k_buy[k]
-            )
+            assert pytest.approx(st.asym_R, rel=1e-9) == (st._alpha_k_sell[k] / st._alpha_k_buy[k])
 
 
 # ---------------------------------------------------------------------------

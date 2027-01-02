@@ -1,4 +1,5 @@
 """Tests for replay.py — hftbacktest order submission bridge."""
+
 from __future__ import annotations
 
 import numpy as np
@@ -65,21 +66,39 @@ def _make_minimal_hftbt_events() -> np.ndarray:
     BUY_EVENT = 1 << 29
     SELL_EVENT = 1 << 28
 
-    dtype = np.dtype([
-        ("ev", "u8"), ("exch_ts", "i8"), ("local_ts", "i8"),
-        ("px", "f8"), ("qty", "f8"), ("order_id", "u8"),
-        ("ival", "i8"), ("fval", "f8"),
-    ])
+    dtype = np.dtype(
+        [
+            ("ev", "u8"),
+            ("exch_ts", "i8"),
+            ("local_ts", "i8"),
+            ("px", "f8"),
+            ("qty", "f8"),
+            ("order_id", "u8"),
+            ("ival", "i8"),
+            ("fval", "f8"),
+        ]
+    )
     rows = []
     # 5 snapshots, each with a trade to give the book some fills
     for i in range(5):
         t = 1_000_000_000 + i * 2_000_000_000
-        rows.extend([
-            (DEPTH_CLEAR_EVENT | EXCH_EVENT | LOCAL_EVENT, t, t + 1_000_000, 0.0, 0.0, 0, 0, 0.0),
-            (DEPTH_EVENT | EXCH_EVENT | LOCAL_EVENT | BUY_EVENT, t, t + 1_000_000, 17000.0, 5.0, 0, 0, 0.0),
-            (DEPTH_EVENT | EXCH_EVENT | LOCAL_EVENT | SELL_EVENT, t, t + 1_000_000, 17001.0, 3.0, 0, 0, 0.0),
-            (TRADE_EVENT | EXCH_EVENT | LOCAL_EVENT | BUY_EVENT, t + 500_000, t + 1_500_000, 17001.0, 1.0, 0, 0, 0.0),
-        ])
+        rows.extend(
+            [
+                (DEPTH_CLEAR_EVENT | EXCH_EVENT | LOCAL_EVENT, t, t + 1_000_000, 0.0, 0.0, 0, 0, 0.0),
+                (DEPTH_EVENT | EXCH_EVENT | LOCAL_EVENT | BUY_EVENT, t, t + 1_000_000, 17000.0, 5.0, 0, 0, 0.0),
+                (DEPTH_EVENT | EXCH_EVENT | LOCAL_EVENT | SELL_EVENT, t, t + 1_000_000, 17001.0, 3.0, 0, 0, 0.0),
+                (
+                    TRADE_EVENT | EXCH_EVENT | LOCAL_EVENT | BUY_EVENT,
+                    t + 500_000,
+                    t + 1_500_000,
+                    17001.0,
+                    1.0,
+                    0,
+                    0,
+                    0.0,
+                ),
+            ]
+        )
     return np.array(rows, dtype=dtype)
 
 
@@ -136,24 +155,51 @@ def test_real_execution_produces_nonzero_fills():
     BUY_EVENT = 1 << 29
     SELL_EVENT = 1 << 28
 
-    dtype = np.dtype([
-        ("ev", "u8"), ("exch_ts", "i8"), ("local_ts", "i8"),
-        ("px", "f8"), ("qty", "f8"), ("order_id", "u8"),
-        ("ival", "i8"), ("fval", "f8"),
-    ])
+    dtype = np.dtype(
+        [
+            ("ev", "u8"),
+            ("exch_ts", "i8"),
+            ("local_ts", "i8"),
+            ("px", "f8"),
+            ("qty", "f8"),
+            ("order_id", "u8"),
+            ("ival", "i8"),
+            ("fval", "f8"),
+        ]
+    )
     # Build enough events to exceed latency and trigger fills
     rows = []
     for i in range(200):
         t = 1_000_000_000 + i * 1_000_000_000  # 1s apart
-        rows.extend([
-            (DEPTH_CLEAR_EVENT | EXCH_EVENT | LOCAL_EVENT, t, t + 1_000_000, 0.0, 0.0, 0, 0, 0.0),
-            (DEPTH_EVENT | EXCH_EVENT | LOCAL_EVENT | BUY_EVENT, t, t + 1_000_000, 17000.0, 5.0, 0, 0, 0.0),
-            (DEPTH_EVENT | EXCH_EVENT | LOCAL_EVENT | SELL_EVENT, t, t + 1_000_000, 17001.0, 3.0, 0, 0, 0.0),
-            # Trade at ask — fills passive ask orders
-            (TRADE_EVENT | EXCH_EVENT | LOCAL_EVENT | BUY_EVENT, t + 100_000, t + 1_100_000, 17001.0, 1.0, 0, 0, 0.0),
-            # Trade at bid — fills passive bid orders
-            (TRADE_EVENT | EXCH_EVENT | LOCAL_EVENT | SELL_EVENT, t + 200_000, t + 1_200_000, 17000.0, 1.0, 0, 0, 0.0),
-        ])
+        rows.extend(
+            [
+                (DEPTH_CLEAR_EVENT | EXCH_EVENT | LOCAL_EVENT, t, t + 1_000_000, 0.0, 0.0, 0, 0, 0.0),
+                (DEPTH_EVENT | EXCH_EVENT | LOCAL_EVENT | BUY_EVENT, t, t + 1_000_000, 17000.0, 5.0, 0, 0, 0.0),
+                (DEPTH_EVENT | EXCH_EVENT | LOCAL_EVENT | SELL_EVENT, t, t + 1_000_000, 17001.0, 3.0, 0, 0, 0.0),
+                # Trade at ask — fills passive ask orders
+                (
+                    TRADE_EVENT | EXCH_EVENT | LOCAL_EVENT | BUY_EVENT,
+                    t + 100_000,
+                    t + 1_100_000,
+                    17001.0,
+                    1.0,
+                    0,
+                    0,
+                    0.0,
+                ),
+                # Trade at bid — fills passive bid orders
+                (
+                    TRADE_EVENT | EXCH_EVENT | LOCAL_EVENT | SELL_EVENT,
+                    t + 200_000,
+                    t + 1_200_000,
+                    17000.0,
+                    1.0,
+                    0,
+                    0,
+                    0.0,
+                ),
+            ]
+        )
     events = np.array(rows, dtype=dtype)
 
     mock_src = _MockChDataSource(events)
@@ -173,8 +219,7 @@ def test_real_execution_produces_nonzero_fills():
 
     assert isinstance(result, DailyFillSummary)
     assert result.n_fills > 0, (
-        f"Expected real fills but got n_fills={result.n_fills}. "
-        "Order submission may not be reaching hftbacktest."
+        f"Expected real fills but got n_fills={result.n_fills}. Order submission may not be reaching hftbacktest."
     )
     assert result.date == "2026-04-10"
     assert 0.0 <= result.adverse_pct <= 1.0

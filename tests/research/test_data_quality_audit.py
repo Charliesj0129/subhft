@@ -345,9 +345,7 @@ class TestReportPersistence:
         newer = _report([_day("2026-03-02", causality_violations=1)])
         json_path, md_path = quality.write_report(older, tmp_path)
         # Force a distinct, later filename rather than relying on wall-clock spacing.
-        (tmp_path / "29991231T235959_source_audit.json").write_text(
-            json.dumps(newer.to_payload()), encoding="utf-8"
-        )
+        (tmp_path / "29991231T235959_source_audit.json").write_text(json.dumps(newer.to_payload()), encoding="utf-8")
 
         loaded = quality.load_latest_report(tmp_path)
 

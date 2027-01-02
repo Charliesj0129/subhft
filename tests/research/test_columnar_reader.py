@@ -76,7 +76,18 @@ def _messy_rows(seed: int, n: int = 4_000) -> list[tuple[Any, ...]]:
             sizes = [[rng.randrange(1, 3) for _ in side] for side in books]
             row = ("BidAsk", ts, local, books[0], books[1], sizes[0], sizes[1], 0, 0, 0)
         elif roll < 0.98:
-            row = ("Tick", ts, local, [], [], [], [], rng.randrange(1, 4) * SCALE, rng.randrange(1, 3), rng.choice([-1, 0, 1]))
+            row = (
+                "Tick",
+                ts,
+                local,
+                [],
+                [],
+                [],
+                [],
+                rng.randrange(1, 4) * SCALE,
+                rng.randrange(1, 3),
+                rng.choice([-1, 0, 1]),
+            )
         else:
             row = ("Snapshot", ts, local, [SCALE], [], [1], [], -5, 2**62, -1)
         previous = row
@@ -105,10 +116,14 @@ def test_columnar_window_equals_row_window(seed: int, client_type: type, calenda
     got = _reader(client, calendar).read_window_columns("TMFC6", start, end)
 
     assert expected.rows and expected.tick_dedup.removed and expected.bidask_removed and expected.session_filtered
-    assert tuple(got.rows()) == tuple(tuple(list(v) if isinstance(v, (list, tuple)) else v for v in r) for r in expected.rows)
+    assert tuple(got.rows()) == tuple(
+        tuple(list(v) if isinstance(v, (list, tuple)) else v for v in r) for r in expected.rows
+    )
     assert got.tick_dedup == expected.tick_dedup
     assert list(got.tick_dedup.keys_by_level) == list(expected.tick_dedup.keys_by_level)
-    assert reader.read_provenance(got, rows_out=len(got.kept), content_sha256=got.rows_sha256()) == expected.provenance()
+    assert (
+        reader.read_provenance(got, rows_out=len(got.kept), content_sha256=got.rows_sha256()) == expected.provenance()
+    )
     assert client.settings == [reader.QUERY_SETTINGS]
 
 
@@ -131,7 +146,9 @@ def test_columnar_window_refuses_what_the_row_window_refuses(
     assert client.settings == []
 
 
-@pytest.mark.parametrize("sessions", [None, frozenset(), frozenset({"2026-03-16"}), frozenset({"2026-03-13", "2026-03-17"})])
+@pytest.mark.parametrize(
+    "sessions", [None, frozenset(), frozenset({"2026-03-16"}), frozenset({"2026-03-13", "2026-03-17"})]
+)
 def test_session_mask_equals_the_row_rule_at_every_minute_boundary(sessions: frozenset[str] | None) -> None:
     minutes = np.arange(CONTEXT_START - 3 * UTC_DAY, CONTEXT_START + 3 * UTC_DAY, 60 * SECOND, dtype=np.int64)
     ts = np.concatenate([minutes - 1, minutes, minutes + 1])

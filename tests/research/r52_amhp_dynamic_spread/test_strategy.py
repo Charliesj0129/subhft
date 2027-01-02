@@ -31,7 +31,7 @@ def _make_lob_stats(
     symbol: str = "TMFD6",
     *,
     mid_price_x2: int = 2_000_0000,
-    spread_scaled: int = 6 * _PRICE_SCALE,   # 6 pt observed spread
+    spread_scaled: int = 6 * _PRICE_SCALE,  # 6 pt observed spread
     imbalance: float = 0.0,
     best_bid: int = 997_0000,
     best_ask: int = 1003_0000,
@@ -54,7 +54,7 @@ def _make_lob_stats(
 
 def _make_features(symbol: str = "TMFD6", l1_imb_ppm: int = 0) -> FeatureUpdateEvent:
     values = [0] * 22
-    values[10] = l1_imb_ppm   # _IDX_L1_IMBALANCE_PPM
+    values[10] = l1_imb_ppm  # _IDX_L1_IMBALANCE_PPM
     return FeatureUpdateEvent(
         symbol=symbol,
         ts=0,
@@ -70,8 +70,9 @@ def _make_features(symbol: str = "TMFD6", l1_imb_ppm: int = 0) -> FeatureUpdateE
     )
 
 
-def _make_tick(symbol: str = "TMFD6", direction: int = 1, ts_ns: int = 0,
-               price: int = 1000_0000, volume: int = 1) -> TickEvent:
+def _make_tick(
+    symbol: str = "TMFD6", direction: int = 1, ts_ns: int = 0, price: int = 1000_0000, volume: int = 1
+) -> TickEvent:
     meta = SimpleNamespace(local_ts=0, source_ts=0, seq=1, topic="tick")
     ev = TickEvent(
         meta=meta,
@@ -203,12 +204,18 @@ class TestKillFlagTelemetry:
 
     def test_k1_max_day_pct_aggregates(self, strategy):
         strategy.record_fill_for_telemetry(
-            day="2026-02-15", pnl_pts=10.0, modulator_active=False,
-            captured_half_spread_pts=2.5, baseline_half_spread_pts=2.5,
+            day="2026-02-15",
+            pnl_pts=10.0,
+            modulator_active=False,
+            captured_half_spread_pts=2.5,
+            baseline_half_spread_pts=2.5,
         )
         strategy.record_fill_for_telemetry(
-            day="2026-02-16", pnl_pts=2.0, modulator_active=False,
-            captured_half_spread_pts=2.5, baseline_half_spread_pts=2.5,
+            day="2026-02-16",
+            pnl_pts=2.0,
+            modulator_active=False,
+            captured_half_spread_pts=2.5,
+            baseline_half_spread_pts=2.5,
         )
         snap = strategy.kill_flag_telemetry()
         # Total = 12, max_day = 10 → max_day_pct = 10/12 = 0.833
@@ -218,12 +225,18 @@ class TestKillFlagTelemetry:
 
     def test_k1_winning_days_excludes_negative(self, strategy):
         strategy.record_fill_for_telemetry(
-            day="2026-02-15", pnl_pts=5.0, modulator_active=False,
-            captured_half_spread_pts=2.5, baseline_half_spread_pts=2.5,
+            day="2026-02-15",
+            pnl_pts=5.0,
+            modulator_active=False,
+            captured_half_spread_pts=2.5,
+            baseline_half_spread_pts=2.5,
         )
         strategy.record_fill_for_telemetry(
-            day="2026-02-16", pnl_pts=-3.0, modulator_active=False,
-            captured_half_spread_pts=2.5, baseline_half_spread_pts=2.5,
+            day="2026-02-16",
+            pnl_pts=-3.0,
+            modulator_active=False,
+            captured_half_spread_pts=2.5,
+            baseline_half_spread_pts=2.5,
         )
         snap = strategy.kill_flag_telemetry()
         assert snap["K1_winning_days"] == 1

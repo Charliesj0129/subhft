@@ -147,7 +147,12 @@ def _day_stats(rows: list[Raw]) -> list[tuple[Any, ...]]:
 def _months(rows: list[Raw]) -> list[tuple[Any, ...]]:
     kinds = [_is(kind) for kind in ("Tick", "BidAsk", "Snapshot")]
     return [
-        (month, len(g), *(_count(g, k) for k in kinds), _count(g, lambda r: r["type"] == "Tick" and r["trade_direction"]))
+        (
+            month,
+            len(g),
+            *(_count(g, k) for k in kinds),
+            _count(g, lambda r: r["type"] == "Tick" and r["trade_direction"]),
+        )
         for month, g in _group(rows, lambda r: int(_day(r["ingest_ts"])[:7].replace("-", "")))
     ]
 
@@ -183,7 +188,12 @@ def _chain(rows: list[Raw]) -> list[tuple[Any, ...]]:
 
 
 def _minutes(rows: list[Raw]) -> list[Raw]:
-    key = lambda r: (r["symbol"], r["type"], r["strike_scaled"], r["exch_ts"] // (60 * SECOND) if r["exch_ts"] > 0 else -1)
+    key = lambda r: (
+        r["symbol"],
+        r["type"],
+        r["strike_scaled"],
+        r["exch_ts"] // (60 * SECOND) if r["exch_ts"] > 0 else -1,
+    )
     return [
         {
             **dict(zip(("symbol", "type", "strike_scaled", "minute"), group, strict=True)),
@@ -306,7 +316,9 @@ def test_limits_replace_the_audit_settings_only_when_given() -> None:
     default, raised = Server([]), Server([])
     _payload(SingleScanClient(default))
     _payload(SingleScanClient(raised, max_threads=16))
-    assert {json.dumps(s, sort_keys=True) for s in default.settings if s} == {json.dumps(quality.QUERY_SETTINGS, sort_keys=True)}
+    assert {json.dumps(s, sort_keys=True) for s in default.settings if s} == {
+        json.dumps(quality.QUERY_SETTINGS, sort_keys=True)
+    }
     assert all(s["max_threads"] == 16 for s in raised.settings if s)
     assert quality.QUERY_SETTINGS["max_threads"] == 2
 
