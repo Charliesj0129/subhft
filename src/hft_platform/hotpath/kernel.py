@@ -846,6 +846,31 @@ def clock_now(ctl, clk):
     return wall0 + d, mono0 + d
 
 
+@njit(**BORROW, inline="always")
+def clock_at(ctl, clk, tsc):
+    """clock_now for a TSC value the caller already read: the same anchor and rate, no second rdtsc.
+
+    drain_timed reads the TSC once per event for its service stamp; an rdtsc costs about 30 cycles
+    on the P core, so reading it again inside clock_now a few cycles later only costs time.
+    """
+    if ctl[K_CLOCK_MODE] != 0:
+        return ctl[K_NOW_WALL], ctl[K_NOW_MONO]
+    while True:
+        seq = load_acquire(ctl, K_CLK_SEQ)
+        if seq & 1:
+            cpu_relax()
+            continue
+        tsc0 = ctl[K_TSC0]
+        wall0 = ctl[K_WALL0]
+        mono0 = ctl[K_MONO0]
+        rate = clk[CLK_NS_PER_TICK]
+        fence_acquire()
+        if load_acquire(ctl, K_CLK_SEQ) == seq:
+            break
+    d = int(float(tsc - tsc0) * rate)
+    return wall0 + d, mono0 + d
+
+
 @njit(**BORROW)
 def clock_reanchor(ctl, clk, tsc, wall, mono, rate):
     seq = ctl[K_CLK_SEQ]
@@ -984,7 +1009,7 @@ def drain_timed(
         request_event(ev)
         own_command(cmds[cmd_cur[HEAD] & cmd_mask])
         t0 = rdtsc()
-        now_wall, now_mono = clock_now(ctl, clk)
+        now_wall, now_mono = clock_at(ctl, clk, t0)
         process_event(
             ev,
             books,
