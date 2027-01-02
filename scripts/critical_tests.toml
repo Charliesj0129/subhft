@@ -159,6 +159,7 @@ files = [
     "tests/unit/test_daily_loss_limit_precedence.py",
     "tests/unit/test_daily_loss_scale_and_halt_latch.py",
     "tests/unit/test_daily_reconcile.py",
+    "tests/unit/test_daily_reconcile_failures.py",
     "tests/unit/test_deadletter_metrics.py",
     "tests/unit/test_deadletter_queue.py",
     "tests/unit/test_dedup_capacity_feedback.py",
