@@ -226,7 +226,7 @@ async def test_dlq_retry_ticker_never_sleeps_when_the_router_is_not_running(make
 async def test_dlq_retry_ticker_stops_without_a_tick_when_the_router_stops_during_the_sleep(make_router, monkeypatch):
     router = make_router()
     router.running = True
-    monkeypatch.setattr(fill_dlq_module, "_dlq", SimpleNamespace(count=3))
+    monkeypatch.setattr(fill_dlq_module, "_dlq", SimpleNamespace(count=3, needs_sync=False))
 
     async def fake_sleep(_delay: float) -> None:
         router.running = False
@@ -243,8 +243,8 @@ async def test_dlq_retry_ticker_stops_without_a_tick_when_the_router_stops_durin
     ("dlq_object", "pending"),
     [
         (None, False),
-        (SimpleNamespace(count=0), False),
-        (SimpleNamespace(count=3), True),
+        (SimpleNamespace(count=0, needs_sync=False), False),
+        (SimpleNamespace(count=3, needs_sync=False), True),
     ],
     ids=["no_dlq", "empty_dlq", "tick_already_pending"],
 )
@@ -275,7 +275,7 @@ async def test_dlq_retry_ticker_enqueues_nothing_when_no_retry_is_due(make_route
 async def test_dlq_retry_ticker_enqueues_one_tick_when_the_dlq_holds_fills(make_router, monkeypatch):
     router = make_router()
     router.running = True
-    monkeypatch.setattr(fill_dlq_module, "_dlq", SimpleNamespace(count=3))
+    monkeypatch.setattr(fill_dlq_module, "_dlq", SimpleNamespace(count=3, needs_sync=False))
     sleeps = 0
 
     async def fake_sleep(_delay: float) -> None:
