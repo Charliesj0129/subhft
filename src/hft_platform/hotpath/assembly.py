@@ -1184,9 +1184,10 @@ class HotpathAssembly:
                     with self._ingress_lock, self._control_lock:
                         if self._seeding:
                             continue
-                        stack.engine.reanchor_clock()
                         if stack.publisher is not None:
                             stack.publisher.publish()
+                        stack.engine.reanchor_clock()
+                        if stack.publisher is not None:
                             stack.comparator.consume(stack.engine.take_decisions())
                     if self._mismatch_pending and self._loop is not None and not self._reseed_scheduled:
                         self._reseed_scheduled = True

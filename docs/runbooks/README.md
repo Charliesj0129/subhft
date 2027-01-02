@@ -36,6 +36,9 @@ Not lessons, kept because code or tests read them: [research handbook](alpha-dev
 - **When the books disagree, neither is replaced.** Only cancels are sent. For `reconciliation_mismatch`, `rearm` is a
   person's confirmation, and two clean reconciliations must follow. Compare both books before you add
   `--adopt-broker`: it replaces the platform's positions with the broker's, once, and only the books you read.
+- **`daily_loss_unknown`: correct the clock first, then release.** The release trusts the clock as it reads then. If the
+  state file was damaged, the day's loss counts from zero after the release; the damaged file is kept next to it as
+  `daily_loss_state.json.unreadable.<ns>`. A forced close and a cancel still go out while it holds.
 - **Fix the cause, then re-arm, with the token of the state you just read:** `hft ops autonomy-status`, then
   `hft ops rearm-platform --token <platform_token> --reason "<why>"`. The running engine applies it on its next tick;
   confirm `platform_reduce_only_force_cleared` in the log and `manual_rearm_required` 0. For a durable stop, read

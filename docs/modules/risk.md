@@ -20,7 +20,7 @@ Synchronous validation chain with 5 validators, StormGuard FSM (circuit breaker)
 | `fast_gate.py` | `FastGate` | Numba-accelerated shared-memory risk check |
 | `halt_flattener.py` | `HaltFlattener` | Auto-cancel and flatten on HALT |
 | `drift_burst_detector.py` | `DriftBurstDetector` | Price drift detection for risk |
-| `daily_loss_state.py` | `state_path`, `load`, `save` | Persist `DailyLossLimitValidator` state across a restart |
+| `daily_loss_state.py` | `state_path`, `load`, `save`, `keep_unreadable` | Persist `DailyLossLimitValidator` state across a restart |
 | `expiry.py` | `expiry_cutoff_passed`, `expiry_window_ns`, `monthly_delivery_date` | Last-trading-day facts for TAIFEX monthly futures |
 | `kill_switch.py` | `activate`, `deactivate`, `is_active` | File-backed emergency halt latch |
 | `loss_exit.py` | `LossExitController`, `OpenPosition`, `is_platform_exit` | Close positions the platform's own stops would otherwise freeze |
@@ -108,7 +108,11 @@ HALT comes only from `trigger_halt()`:
 
 The durable latches end on evidence the engine checks: `daily_loss` at the
 next 05:00 roll, `reconciliation_mismatch` after two clean reconciliations.
-Only the kill switch needs a person. While it is set, `loss_exit` cancels
+The kill switch and `daily_loss_unknown` need a person. The engine sets the
+latter when it cannot tell today's loss: the saved state is unreadable or from
+a later day than the clock names, or the wall clock stepped more than
+`intraday_pnl.clock_jump_halt_s` (60 s by default). The saved loss is kept and
+the trading day does not roll until the release. While the kill switch is set, `loss_exit` cancels
 resting orders and closes positions when a recent reconciliation confirmed
 them (`docs/runbooks/README.md#halt-and-re-arm`).
 - Bus overflow cascade

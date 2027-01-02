@@ -20,7 +20,12 @@ import os
 from pathlib import Path
 from typing import Any
 
+from structlog import get_logger
+
+from hft_platform.core import timebase
 from hft_platform.ops.runtime_state_store import atomic_write_json
+
+logger = get_logger("risk.daily_loss_state")
 
 DEFAULT_PATH = ".state/daily_loss_state.json"
 PATH_ENV = "HFT_DAILY_LOSS_STATE_PATH"
@@ -39,6 +44,15 @@ def load(path: Path | None = None) -> dict[str, Any] | None:
     if not isinstance(data, dict) or not isinstance(data.get("validator"), dict):
         raise ValueError(f"{target} is not a daily loss state document")
     return data
+
+
+def keep_unreadable() -> None:
+    """Move a file that could not be read aside, so that the next save does not overwrite the evidence."""
+    target = state_path()
+    try:
+        target.rename(target.with_name(f"{target.name}.unreadable.{timebase.now_ns()}"))
+    except OSError as exc:
+        logger.error("daily_loss_state_not_kept", path=str(target), error=str(exc))
 
 
 def save(document: dict[str, Any], path: Path | None = None) -> None:

@@ -169,6 +169,8 @@ files = [
     "tests/unit/test_drift_burst_session_gap_reset.py",
     "tests/unit/test_drift_burst_symbol_scoping.py",
     "tests/unit/test_drift_streak_property.py",
+    "tests/unit/test_daily_loss_unknown.py",
+    "tests/unit/hotpath/test_hotpath_daily_loss_clock_step.py",
     "tests/unit/test_durable_manual_latches.py",
     "tests/unit/test_evicted_pnl_survives_restart.py",
     "tests/unit/test_exec_normalizer_coverage.py",

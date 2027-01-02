@@ -905,7 +905,7 @@ groups:
         severity: critical
     annotations:
         summary: "Durable latch {{ $labels.latch }} is set"
-        description: "HALT is held; daily_loss ends at the next 05:00 roll, reconciliation_mismatch once a person confirmed it with `hft risk rearm` and two reconciliations were clean. A restart releases neither."
+        description: "HALT is held; daily_loss ends at the next 05:00 roll, daily_loss_unknown once a person releases it, reconciliation_mismatch once a person confirmed it with `hft risk rearm` and two reconciliations were clean. A restart releases neither."
         runbook_url: "docs/runbooks/README.md#halt-and-re-arm"
 
   - alert: HighRejectRate

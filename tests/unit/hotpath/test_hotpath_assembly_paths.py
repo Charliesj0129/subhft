@@ -1071,7 +1071,7 @@ def test_the_assembly_loop_reanchors_publishes_and_feeds_the_lockstep_each_perio
     assembly._run()
     stack = assembly.stack
     assert assembly._wake.waits[0] == asm.REANCHOR_PERIOD_S
-    assert assembly.log == ["engine.reanchor", "publisher.publish"]
+    assert assembly.log == ["publisher.publish", "engine.reanchor"]
     assert stack.comparator.consumed == [stack.engine.rows]
     assert assembly._reseed_scheduled
     assert [(fn.__name__, args) for fn, args in loop.calls] == [("_recover_mismatch", ("pending_reseed",))]
@@ -1511,7 +1511,7 @@ def test_the_assembly_loop_ends_when_the_stop_flag_is_set_during_a_pass():
     assembly.reconcile = stop_during_reconcile
     assembly._run()
     assert len(assembly._wake.waits) == 1
-    assert assembly.log == ["engine.reanchor", "publisher.publish"]
+    assert assembly.log == ["publisher.publish", "engine.reanchor"]
 
 
 def test_teardown_of_a_stack_without_a_consumer_still_stops_the_kernel():
