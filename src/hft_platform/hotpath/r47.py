@@ -82,6 +82,10 @@ CF_CLS_ENABLED = 8
 CF_LOG_INTERVAL = 9
 CF_TTL_NS = 10
 CF_WIDTH = 16
+LOG_INTERVAL = 500
+"""cf[CF_LOG_INTERVAL] as the engine sets it; r47_on_stats has a literal-divisor path for it."""
+PRICE_SCALE = 10_000
+"""cf[CF_PRICE_SCALE] as the engine sets it (x10000); r47_generate has a literal-divisor path for it."""
 
 CFF_QI_THR = 0
 CFF_MFG_Z = 1
@@ -227,7 +231,11 @@ def r47_on_stats(st, fl, g, cf, cff, s, mid_x2, spread, imb, now_ns, ib):
     else:
         n = r47_generate(st, fl, g, cf, cff, s, mid_x2, spread, imb, now_ns, ib, n)
     log_every = cf[CF_LOG_INTERVAL]
-    if log_every > 0 and g[G_STATS] % log_every == 1:
+    # A literal divisor compiles to a multiply; a value read from cf costs a ~23-cycle idiv on every update.
+    if log_every == LOG_INTERVAL:
+        if g[G_STATS] % LOG_INTERVAL == 1:
+            seed_local_pos(st, s)
+    elif log_every > 0 and g[G_STATS] % log_every == 1:
         seed_local_pos(st, s)
     return n
 
@@ -263,8 +271,12 @@ def r47_generate(st, fl, g, cf, cff, s, mid_x2, spread, imb, now_ns, ib, n):
     bid = (fair_x2 - (base_width + mfg_bid + qi_bid) * 2) // 2
     ask = (fair_x2 + (base_width + mfg_ask + qi_ask) * 2) // 2
     ps = cf[CF_PRICE_SCALE]
-    bid = (bid // ps) * ps
-    ask = -(-ask // ps) * ps
+    if ps == PRICE_SCALE:
+        bid = (bid // PRICE_SCALE) * PRICE_SCALE
+        ask = -(-ask // PRICE_SCALE) * PRICE_SCALE
+    else:
+        bid = (bid // ps) * ps
+        ask = -(-ask // ps) * ps
     if bid <= 0 or ask <= 0:
         g[G_NONPOS] += 1
         return n
