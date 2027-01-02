@@ -1,0 +1,95 @@
+# promtool unit tests for EngineStalled and EngineStallRecorded.
+# Run: make alert-rules-test
+
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 5s
+
+tests:
+  - name: the 2026-12-21 pattern, 10 s stalls with good scrapes between, pages while the engine is stopped
+    interval: 5s
+    input_series:
+      - series: 'up{job="hft-engine",instance="engine:9090"}'
+        values: "1 1 0 0 1 1 1 0 0 1 1 1"
+      - series: 'scrape_duration_seconds{job="hft-engine",instance="engine:9090"}'
+        values: "0.05 0.05 5 5 0.05 0.05 0.05 5 5 0.05 0.05 0.05"
+      - series: 'critical_fault_active{job="hft-engine",instance="engine:9090",fault="event_loop_stall"}'
+        values: "0 0 stale stale 1 0 0 stale stale 1 0 0"
+    alert_rule_test:
+      - eval_time: 5s
+        alertname: EngineStalled
+        exp_alerts: []
+      - eval_time: 10s
+        alertname: EngineStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, job: hft-engine, instance: "engine:9090"}
+            exp_annotations: &stalled
+              summary: "Engine stopped responding for more than 2 s"
+              description: "While it is stopped there is no stop-loss, cancel or risk check. Orders already sent stay at the broker. See shioaji_api_latency_ms by op for the call that held it."
+      - eval_time: 55s
+        alertname: HFTEngineDown
+        exp_alerts: []
+      - eval_time: 55s
+        alertname: CriticalFaultActive
+        exp_alerts: []
+
+  - name: a restart refuses the connection at once and does not count as a stall
+    interval: 5s
+    input_series:
+      - series: 'up{job="hft-engine",instance="engine:9090"}'
+        values: "1 1 0x10"
+      - series: 'scrape_duration_seconds{job="hft-engine",instance="engine:9090"}'
+        values: "0.05 0.05 0.001x10"
+    alert_rule_test:
+      - eval_time: 50s
+        alertname: EngineStalled
+        exp_alerts: []
+
+  - name: a slow scrape of 2 s or less stays quiet and another job's slow scrape does not count
+    interval: 5s
+    input_series:
+      - series: 'scrape_duration_seconds{job="hft-engine",instance="engine:9090"}'
+        values: "2x12"
+      - series: 'scrape_duration_seconds{job="wal-loader",instance="loader:9090"}'
+        values: "5x12"
+    alert_rule_test:
+      - eval_time: 50s
+        alertname: EngineStalled
+        exp_alerts: []
+
+  - name: a blocked loop pages although the metrics thread still answers
+    interval: 5s
+    input_series:
+      - series: 'scrape_duration_seconds{job="hft-engine",instance="engine:9090"}'
+        values: "0.05x6"
+      - series: 'event_loop_stalled_seconds{job="hft-engine",instance="engine:9090"}'
+        values: "0 1.9 6.9 0 0 0"
+    alert_rule_test:
+      - eval_time: 5s
+        alertname: EngineStalled
+        exp_alerts: []
+      - eval_time: 10s
+        alertname: EngineStalled
+        exp_alerts:
+          - exp_labels: {severity: critical, job: hft-engine, instance: "engine:9090"}
+            exp_annotations: *stalled
+
+  - name: a 3 s pause between two scrapes is recorded afterwards
+    interval: 5s
+    input_series:
+      - series: 'event_loop_probe_lag_ms_count{job="hft-engine",instance="engine:9090"}'
+        values: "100+5x5 126+5x20"
+      - series: 'event_loop_probe_lag_ms_bucket{job="hft-engine",instance="engine:9090",le="2000.0"}'
+        values: "100+5x5 125+5x20"
+    alert_rule_test:
+      - eval_time: 25s
+        alertname: EngineStallRecorded
+        exp_alerts: []
+      - eval_time: 40s
+        alertname: EngineStallRecorded
+        exp_alerts:
+          - exp_labels: {severity: warning, job: hft-engine, instance: "engine:9090"}
+            exp_annotations:
+              summary: "The event loop was stopped for more than 2 s"
+              description: "The loop probe measured at least one pause over 2 s in the last 2 minutes. The pause is over."
