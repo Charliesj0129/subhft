@@ -41,7 +41,8 @@ def test_a_standing_hold_is_logged_once_and_still_holds(hold: str) -> None:
 
 def test_a_standing_hold_is_repeated_with_the_number_of_silent_ticks() -> None:
     guard = _halted("daily_loss")
-    clock = storm_guard_mod.time.monotonic()
+    # Whole seconds: with a fraction, 300 additions of 1.0 can end just below the 300 s interval.
+    clock = float(int(storm_guard_mod.time.monotonic()))
     with (
         patch.object(storm_guard_mod, "logger") as log,
         patch.object(storm_guard_mod.time, "monotonic", side_effect=lambda: clock),
