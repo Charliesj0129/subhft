@@ -36,6 +36,7 @@ import numpy as np
 from numba import njit
 
 from hft_platform.hotpath import kernel as _k
+from hft_platform.hotpath import r47
 from hft_platform.hotpath._intrinsics import load_acquire, read_tsc, store_release
 from hft_platform.hotpath.layout import CMD_TAKE_TSC, CMD_VIEW_WIDTH, CMD_WIDTH, DECISION_WIDTH, EVENT_WIDTH, FB_WIDTH
 from hft_platform.hotpath.lob import new_books
@@ -72,8 +73,8 @@ from hft_platform.hotpath.risk import (
     new_control,
 )
 
-_PRICE_SCALE = 10_000
-_LOG_INTERVAL = 500
+_PRICE_SCALE = r47.PRICE_SCALE
+_LOG_INTERVAL = r47.LOG_INTERVAL
 _PE_WIDE_H = 0.70
 
 

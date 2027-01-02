@@ -30,6 +30,7 @@ PYTHON_INTRINSICS: dict[str, Callable[..., Any]] = {
     "load_acquire": _LOAD,
     "store_release": _STORE,
     "atomic_max": _atomic_max,
+    "mul_overflows": lambda a, b: not -(2**63) <= int(a) * int(b) < 2**63,
     "rdtsc": lambda: next(_TSC),
     "read_tsc": lambda: next(_TSC),
     "cpu_relax": _NOTHING,

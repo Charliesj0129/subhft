@@ -214,7 +214,7 @@ GC 間隔以 supervisor 完成的 tick 計數（目標 1 Hz），不是硬性牆
 | `HFT_QUOTE_VERSION_STRICT` | `0` | 禁止 watchdog 自動降版（同 Section 2） | — |
 | `HFT_API_MAX_INFLIGHT` | `16` | 下單 API 同時 in-flight 上限 | API 延遲升高時下調 |
 | `HFT_API_QUEUE_MAX` | `1024` | 下單 API 佇列上限 | 佇列爆滿時排查風控/下單耗時 |
-| `HFT_CONTRACT_REFRESH_S` | `86400` | 合約定期刷新的週期（秒）：每個 facade 每隔這麼久重新讀取一次合約；失敗的 pass 改走 5、10、20、40 分鐘的退避重試，不必等滿一個週期。`hft ops contracts-status` 也以它作為合約狀態檔的過期門檻（未設時用 `--stale-after-s`） | 一般不需調整；見 [contracts-and-symbols](../runbooks/README.md#contracts-and-symbols) |
+| `HFT_CONTRACT_REFRESH_S` | `86400` | 合約定期刷新的週期（秒）：每個 facade 每隔這麼久重新讀取一次合約。期貨日盤和夜盤進行中不做排程更新，收盤後一分鐘內一定做一次；失敗的 pass 改走 5、10、20、40 分鐘的退避重試，不必等滿一個週期。`hft ops contracts-status` 也以它作為合約狀態檔的過期門檻（未設時用 `--stale-after-s`） | 一般不需調整；見 [contracts-and-symbols](../runbooks/README.md#contracts-and-symbols) |
 | `HFT_CONTRACT_REFRESH_RESUBSCRIBE_POLICY` | `diff` | contract refresh 後重訂閱策略：`none`/`diff`/`all` | 預設 `diff` 確保 rollover 日自動轉訂新月合約；遇 broker 回傳異常合約清單（runbook Mode 2）時臨時改 `none` |
 | `HFT_QUOTE_CONNECTIONS` | `1` | Quote 連線池的 facade 數量；符號宇宙依此切分成各自的 shard | 生產（THESHOW）為 `4`。每個 facade 有自己的 session-refresh 執行緒與 watchdog，所以此值同時決定下列 §7.1 各旋鈕要序列化幾個登入 |
 | `HFT_FACADE_RECONNECT_PRE_OPEN_LEAD_S` | `900` | facade 重連的開盤前提前量（秒）。已登出的 facade 在「盤中，或 `lead` 秒後即開盤」時才允許復原（`QuoteConnectionPool.reconnect_allowed`）；預設值對應 08:45 開盤前的 08:30 | 行事曆無法回答時一律放行（fail-open）。換月日的合約換月（universe roll）也在這個窗口前後被採用，見 [SymbolsYamlRegeneration](../runbooks/README.md#contracts-and-symbols) |
@@ -297,7 +297,7 @@ Shadow deployment note:
 | `HFT_PLATFORM_AUTO_RECOVERY_ENABLED` | `1` | `1` = feed 相關 reduce-only 觸發清除後自動恢復 | 保守環境可設 `0` 維持純手動 |
 | `HFT_PLATFORM_AUTO_RECOVERY_COOLDOWN_S` | `60` | 所有觸發條件清除後等待秒數，確認穩定才恢復 | 過短可能造成 flapping |
 | `HFT_RECORDER_DATA_LOSS_BOOT_GRACE_S` | `60` | 開機後此秒數內暫不 latch `recorder_data_loss`（2026-06-18 boot-latch 事故：開機瞬態 DATA_LOSS 誤觸永久 reduce-only/HALT） | `0` = 停用（回到立即 latch）；真實 data loss 超過窗口仍會 latch |
-| `HFT_MANUAL_LATCH_DIR` | `.state/manual_latches` | 需人工解除的 latch（`daily_loss`、`reconciliation_mismatch`）各存成一個 JSON 檔，另有 `audit.jsonl`；見 `docs/runbooks/README.md#halt-and-re-arm` | 必須指向重啟後仍保留的路徑，否則 latch 會隨容器消失 |
+| `HFT_MANUAL_LATCH_DIR` | `.state/manual_latches` | 需人工解除的 latch（`daily_loss`、`daily_loss_unknown`、`reconciliation_mismatch`）各存成一個 JSON 檔，另有 `audit.jsonl`；見 `docs/runbooks/README.md#halt-and-re-arm` | 必須指向重啟後仍保留的路徑，否則 latch 會隨容器消失 |
 | `HFT_HALT_CAUSE_DIR` | `.state/halt_causes` | 每個未解除的 HALT 原因各存成一個 JSON 檔，另有 `audit.jsonl`；重啟後全部恢復（`risk/halt_causes.py`） | 必須指向重啟後仍保留的路徑，否則 HALT 原因會隨容器消失 |
 | `HFT_STORMGUARD_HALT_COOLDOWN_S` | `60` | HALT 原因最後一次觸發後，開始計算健康檢查前（以及 HALT 降級前）的冷卻秒數 | 過短可能造成 flapping |
 | `HFT_HALT_AUTO_RELEASE_HEALTHY_TICKS` | `10` | 可自動解除的 HALT 原因在冷卻後需連續幾次健康檢查（約每秒一次）；非正整數用預設值 | 見 `docs/runbooks/README.md#halt-and-re-arm` |

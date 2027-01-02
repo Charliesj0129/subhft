@@ -443,6 +443,56 @@ def run_folders(tree: Path, paths: Sequence[str], settings: Settings, *extra: st
     )
 
 
+def _in_order(output: str) -> list[str]:
+    """The passed tests of one run in the order in which they ran."""
+    _, header, summary = output.rpartition(SUMMARY_HEADER)
+    return list(dict.fromkeys(OUTCOME.findall(summary))) if header else []
+
+
+def judge_order(
+    result: Judgement, trees: Trees, change: check.Change, before: Run, after: Run, settings: Settings
+) -> None:
+    """Question 3: a test of the change that needs another test to run first, or that breaks the one after it.
+
+    Each new test runs alone. Then the changed test files and the files that import a changed module run in one
+    process, forwards and backwards, so that of any two of their tests each one has run before the other. The full run
+    shares its tests out among workers and shows one order only, another one each time.
+    """
+    mine = sorted(t for t in after.passed if t.split("::")[0] in change.tests)
+    if not mine:
+        return
+    new = [t for t in mine if t not in before.passed]
+    for test in new:
+        run = pytest_run(trees.after, [test], settings)
+        if run.code != 0 or test not in run.passed:
+            why = "environment red" if run.unreachable else "it passed among the others and not alone"
+            result.add(3, UNVERIFIED, f"{test}: {why}")
+    files = sorted({t.split("::")[0] for t in after.passed if t in mine or change.related(t)})
+    forwards = pytest_run(trees.after, files, settings)
+    tests = [t for t in _in_order(forwards.output) if t in after.passed]
+    backwards = pytest_run(trees.after, tests[::-1], settings) if tests else forwards
+    for name, run in (("forwards", forwards), ("backwards", backwards)):
+        if not run.complete or run.unread:
+            result.add(3, UNVERIFIED, f"unsorted red: the tests next to the change, run {name}, cannot be read")
+            continue
+        red = [t for t in run.failed if t in after.passed]
+        old = [t for t in red if t in before.passed and t not in mine]
+        known: set[str] = set()
+        if old:
+            order = files if name == "forwards" else tests[::-1]
+            there = [t for t in order if (trees.before / t.split("::")[0]).is_file()]
+            there = [t for t in there if "::" not in t or t in before.passed]
+            known = set(pytest_run(trees.before, there, settings).failed)
+        for test in red:
+            if test in old and test in known:
+                result.notes.append(f"question 3: {test}: fails {name} without the change too")
+            else:
+                result.add(3, UNVERIFIED, f"{test}: it passed in the full run and fails {name} with its neighbours")
+    result.covered.append(
+        f"question 3 order: {len(new)} new tests alone; {len(tests)} tests of {len(files)} files forwards and backwards"
+    )
+
+
 def judge_tests(result: Judgement, trees: Trees, change: check.Change, config: Config, settings: Settings) -> None:
     """Question 3: the whole of each test path, before and after, never only the selected files."""
     paths = [p for p in config.test_paths if (trees.before / p).is_dir() or (trees.after / p).is_dir()]
@@ -502,6 +552,7 @@ def judge_tests(result: Judgement, trees: Trees, change: check.Change, config: C
         result.add(3, UNVERIFIED, f"{len(gone) - 20} more tests no longer run")
     if not after.passed:
         result.add(3, UNVERIFIED, "no test passed on the change")
+    judge_order(result, trees, change, before, after, settings)
 
 
 def judge_static(result: Judgement, trees: Trees, change: check.Change) -> None:

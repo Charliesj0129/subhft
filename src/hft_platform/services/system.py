@@ -2,6 +2,7 @@ import asyncio
 import collections
 import gc
 import os
+import threading
 import time
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
@@ -359,6 +360,8 @@ class HFTSystem:
     _adoption_started: str = ""
     # The daily-loss manual latch was written for the stop now latched.
     _daily_loss_latch_published: bool = False
+    _daily_loss_unknown: str = ""
+    _daily_loss_unknown_published: bool = False
     # Last document written to daily_loss_state; None before the first write.
     _daily_loss_state_written: dict[str, Any] | None = None
     # The operator flatten (``hft ops flatten``) this process is working on:
@@ -404,25 +407,37 @@ class HFTSystem:
     def _restore_daily_loss_state(self) -> None:
         """Load today's daily-loss state at boot, before anything can dispatch.
 
-        A document from another trading day is ignored (the roll would have
-        cleared it). An unreadable one is logged and ignored: the stops that
-        must survive a restart are the manual latch files, read next.
+        A document from an earlier trading day is ignored (the roll would have
+        cleared it). An unreadable one, or one from a later day than the clock
+        names, leaves today's loss unknown: that latches ``daily_loss_unknown``.
+        While that latch stands the saved loss is kept whatever day it is from.
         """
         validator = self._daily_loss_validator()
         if validator is None:
             return
+        validator.watch_clock()
+        try:
+            self._daily_loss_unknown = manual_latches.active().get(manual_latches.DAILY_LOSS_UNKNOWN, "")
+            self._daily_loss_unknown_published = bool(self._daily_loss_unknown)
+        except Exception as exc:  # noqa: BLE001 - run() holds HALT on the same error
+            logger.critical("manual_latch_dir_unreadable_at_boot", error=str(exc))
+            self._daily_loss_unknown = "LATCH_UNREADABLE"
         try:
             document = daily_loss_state.load()
             if document is None:
                 return
-            restored = validator.restore_state(document["validator"])
-        except Exception as exc:  # noqa: BLE001 - boot continues; the latch files carry the stops
+            if validator.state_is_from_a_later_day(document["validator"]):
+                self._hold_daily_loss_unknown("STATE_FROM_A_LATER_DAY")
+            restored = validator.restore_state(document["validator"], distrust_clock=bool(self._daily_loss_unknown))
+        except Exception as exc:  # noqa: BLE001 - boot continues, in HALT
             logger.critical(
                 "daily_loss_state_unreadable_at_boot",
                 path=str(daily_loss_state.state_path()),
                 error=str(exc),
-                consequence="today's realized loss starts from zero",
+                consequence="today's realized loss is unknown; HALT until `hft risk rearm daily_loss_unknown`",
             )
+            self._hold_daily_loss_unknown("STATE_UNREADABLE")
+            daily_loss_state.keep_unreadable()
             return
         restore_counted = getattr(getattr(self, "exec_service", None), "restore_counted_fills", None)
         if callable(restore_counted):
@@ -439,8 +454,35 @@ class HFTSystem:
         else:
             logger.info("daily_loss_state_from_previous_day_ignored")
 
+    def _hold_daily_loss_unknown(self, reason: str) -> None:
+        """Latch HALT until an operator vouches for today's loss. Blocking IO; retried every supervise tick."""
+        self._daily_loss_unknown = self._daily_loss_unknown or reason
+        if self._daily_loss_unknown_published:
+            return
+        try:
+            manual_latches.activate(manual_latches.DAILY_LOSS_UNKNOWN, self._daily_loss_unknown, actor="engine")
+            self._daily_loss_unknown_published = True
+        except Exception as exc:  # noqa: BLE001 - _with_daily_loss_unknown holds HALT without the file
+            logger.error("daily_loss_unknown_latch_write_failed", error=str(exc))
+
+    def _with_daily_loss_unknown(self, latches: Mapping[str, str]) -> Mapping[str, str]:
+        """Add the latch while its file could not be written; notice that an operator removed it."""
+        name = manual_latches.DAILY_LOSS_UNKNOWN
+        if not self._daily_loss_unknown or name in latches:
+            return latches
+        if not self._daily_loss_unknown_published:
+            return {**latches, name: self._daily_loss_unknown}
+        validator = self._daily_loss_validator()
+        if validator is not None:
+            validator.watch_clock()
+        logger.warning("daily_loss_unknown_released", reason=self._daily_loss_unknown)
+        self._daily_loss_unknown = ""
+        self._daily_loss_unknown_published = False
+        return latches
+
     def _apply_manual_latches(self, latches: Mapping[str, str]) -> None:
         """Hold HALT while any manual latch file is present; release when none is."""
+        latches = self._with_daily_loss_unknown(latches)
         self._manual_latches_active = MappingProxyType(dict(latches))
         if latches and self.storm_guard.state != StormGuardState.HALT:
             summary = ", ".join(f"{name}={reason}" for name, reason in sorted(latches.items()))
@@ -467,6 +509,8 @@ class HFTSystem:
         """
         validator = self._daily_loss_validator()
         if validator is not None:
+            if validator.clock_suspect or self._daily_loss_unknown:
+                await asyncio.to_thread(self._hold_daily_loss_unknown, "CLOCK_JUMPED")
             if not validator.halt_triggered:
                 self._daily_loss_latch_published = False
             elif validator.halt_reason == "DAILY_LOSS_LIMIT" and not self._daily_loss_latch_published:
@@ -654,6 +698,7 @@ class HFTSystem:
             ((getattr(risk_engine, "config", None) or {}).get("loss_exit", {}) or {}).get("enabled", True)
         )
         if not auto_enabled and not operator_symbols:
+            controller.forget_blind()
             return
         lob = getattr(self.md_service, "lob", None)
         if lob is None:
@@ -1104,6 +1149,9 @@ class HFTSystem:
         self._drift_burst_symbol = chosen_symbol
         return chosen_book
 
+    _logouts: dict[str, asyncio.Event] | None = None
+    _open_journal: AdmissionJournal | None = None
+
     def __init__(self, settings: Optional[Dict[str, Any]] = None):
         configure_logging()
         self.settings = settings or {}
@@ -1542,7 +1590,7 @@ class HFTSystem:
             startup_deals.clear()
 
             if orders_enabled:
-                journal = _admission_journal(self)
+                journal = self._open_journal = _admission_journal(self)
                 if journal is not None:
                     await journal.start()
                 await _boot_order_token_epoch(self.order_adapter)
@@ -1957,6 +2005,47 @@ class HFTSystem:
             except Exception as exc:
                 logger.warning("Broker logout failed", client=client_name, error=str(exc))
 
+    async def _close_quote_feed(self) -> None:
+        """Take no more quotes while the recorder drains. This stops local workers only; the logout comes last."""
+        close = getattr(getattr(self, "md_client", None), "close", None)
+        if close is not None:
+            try:
+                await asyncio.to_thread(close, logout=False)
+            except Exception as exc:
+                logger.warning("Quote feed close failed", error=str(exc))
+
+    def _logout_broker_client(self, client_name: str, loop: asyncio.AbstractEventLoop, done: asyncio.Event) -> None:
+        self._close_broker_client(client_name)
+        try:
+            loop.call_soon_threadsafe(done.set)
+        except RuntimeError:
+            logger.info("broker_logout_ended_after_loop_closed", client=client_name)
+
+    async def _logout_broker_clients(self) -> None:
+        """Log every broker client out, each on its own daemon thread, and wait for them.
+
+        Call it last. The SDK's logout can block for good while holding the GIL: no timeout in this process would
+        fire, and whatever was still queued behind it would be lost to SIGKILL.
+
+        Overlapping ``stop_async`` calls share the threads, so each client is logged out once. Daemon threads, not
+        ``asyncio.to_thread``: the interpreter joins executor threads at exit, so a stuck logout would block it.
+        The wait has no limit of its own; the launcher's shutdown budget cancels it.
+        """
+        if self._logouts is None:
+            self._logouts = {cn: asyncio.Event() for cn in ("md_client", "order_client")}
+            logger.info("broker_logout_started", clients=list(self._logouts))
+            loop = asyncio.get_running_loop()
+            for cn, done in self._logouts.items():
+                threading.Thread(
+                    target=self._logout_broker_client, args=(cn, loop, done), name=f"logout-{cn}", daemon=True
+                ).start()
+        try:
+            await asyncio.gather(*(done.wait() for done in self._logouts.values()))
+        except asyncio.CancelledError:
+            stuck = [cn for cn, done in self._logouts.items() if not done.is_set()]
+            logger.error("broker_logout_unfinished", clients=stuck, consequence="data was already written")
+            raise
+
     def _close_order_broker_pool(self) -> None:
         """Close the order adapter's broker call pool; blocks up to ``_BROKER_POOL_CLOSE_TIMEOUT_NS``.
 
@@ -2106,12 +2195,13 @@ class HFTSystem:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("wal_first_batch_writer_stop_failed", error=str(exc))
 
-    def _teardown_bootstrap(self) -> None:
+    def _teardown_bootstrap(self, *, close_clients: bool = True) -> None:
         if self._bootstrap_torn_down:
             return
         self._bootstrap_torn_down = True
-        for cn in ("md_client", "order_client"):
-            self._close_broker_client(cn)
+        if close_clients:
+            for cn in ("md_client", "order_client"):
+                self._close_broker_client(cn)
         try:
             self.bootstrapper.teardown()
         except Exception as exc:
@@ -3593,9 +3683,7 @@ class HFTSystem:
             except Exception as exc:
                 logger.warning("AuditWriter stop failed", error=str(exc))
 
-        # WU-01: Broker logout before task cancellation
-        for cn in ("md_client", "order_client"):
-            self._close_broker_client(cn)
+        await self._close_quote_feed()
 
         # Phase 1: Cancel recorder_bridge first so it stops enqueuing into recorder_queue.
         bridge_task = self.tasks.get("recorder_bridge")
@@ -3653,7 +3741,6 @@ class HFTSystem:
                     logger.error("Task cleanup error", task=name, error=str(e))
 
         self.tasks.clear()
-        self._teardown_bootstrap()
 
         # Opt-in: stop AutonomyMonitor first (it reacts to states, stop before governor)
         if self.autonomy_monitor is not None:
@@ -3681,6 +3768,15 @@ class HFTSystem:
         if not await stop_trace_sampler():
             logger.error("decision_trace_shutdown_incomplete")
         logger.info("System stopped and tasks cleaned up")
+
+        if self._open_journal is not None:
+            try:
+                await asyncio.to_thread(self._open_journal.close)
+            except Exception as exc:
+                logger.error("admission_journal_close_failed_shutdown", error=str(exc))
+
+        await self._logout_broker_clients()
+        self._teardown_bootstrap(close_clients=False)
 
     def stop(self):
         """Synchronous stop (schedules async cleanup if loop is running)."""

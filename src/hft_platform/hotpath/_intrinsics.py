@@ -137,6 +137,28 @@ def atomic_max(typingctx, arr, idx, val):
     return sig, codegen
 
 
+@intrinsic
+def mul_overflows(typingctx, a, b):
+    """True when the exact product a * b of two int64 does not fit an int64 (llvm.smul.with.overflow).
+
+    For positive a and b this is the same test as a > INT64_MAX // b, without the division (about 23 cycles).
+    """
+    if not isinstance(a, types.Integer) or not isinstance(b, types.Integer):
+        return None
+    sig = types.boolean(types.int64, types.int64)
+
+    def codegen(context, builder, signature, args):
+        i64 = ir.IntType(64)
+        x = context.cast(builder, args[0], signature.args[0], types.int64)
+        y = context.cast(builder, args[1], signature.args[1], types.int64)
+        fnty = ir.FunctionType(ir.LiteralStructType([i64, ir.IntType(1)]), [i64, i64])
+        fn = cgutils.get_or_insert_function(builder.module, fnty, "llvm.smul.with.overflow.i64")
+        res = builder.call(fn, [x, y])
+        return builder.extract_value(res, 1)
+
+    return sig, codegen
+
+
 def _fence(ordering: str) -> Any:
     @intrinsic
     def fence(typingctx):

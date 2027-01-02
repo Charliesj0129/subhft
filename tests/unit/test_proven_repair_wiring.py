@@ -77,6 +77,7 @@ def _router(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> ExecutionRouter:
 class _Validator:
     halt_triggered = False
     halt_reason = ""
+    clock_suspect = False
 
     def __init__(self, same_day: bool = True) -> None:
         self.same_day = same_day
@@ -84,8 +85,15 @@ class _Validator:
     def export_state(self) -> dict[str, Any]:
         return {"boundary_ns": 1, "accumulated": {}}
 
-    def restore_state(self, _state: dict[str, Any]) -> bool:
+    def restore_state(self, _state: dict[str, Any], *, distrust_clock: bool) -> bool:
+        assert not distrust_clock
         return self.same_day
+
+    def watch_clock(self) -> None:
+        return None
+
+    def state_is_from_a_later_day(self, _state: dict[str, Any]) -> bool:
+        return False
 
 
 @pytest.mark.asyncio

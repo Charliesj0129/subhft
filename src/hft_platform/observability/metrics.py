@@ -234,6 +234,7 @@ class MetricsRegistry:
                 _pn("halt_drain_safety_intent_lost_total"),
                 _pn("loss_exit_orders_total"),
                 _pn("loss_exit_unpriced_total"),
+                _pn("position_loss_exit_blind_seconds"),
                 _pn("startup_recon_status"),
                 _pn("startup_recon_positions_loaded"),
                 _pn("startup_recon_auto_corrected"),
@@ -257,6 +258,7 @@ class MetricsRegistry:
                 _pn("critical_fault_active"),
                 _pn("critical_fault_detection_bound_ms"),
                 _pn("critical_fault_check_gap_ms"),
+                _pn("event_loop_stalled_seconds"),
                 _pn("critical_fault_probe_errors_total"),
                 _pn("critical_fault_detector_running"),
                 _pn("order_actions_total"),
@@ -454,6 +456,7 @@ class MetricsRegistry:
                 _pn("risk_dlq_revalidation_rejected_total"),
                 _pn("risk_dlq_overflow_total"),
                 _pn("fill_dlq_overflow_total"),
+                _pn("orphaned_fills_pending"),
                 _pn("fill_dlq_persist_failed_total"),
                 _pn("deferred_terminal_overflow_total"),
                 _pn("audit_dropped_total"),
@@ -798,6 +801,12 @@ class MetricsRegistry:
             "Exit triggers that could not be priced (no two-sided book), by trigger",
             ["trigger"],
         )
+        self.position_loss_exit_blind_seconds = Gauge(
+            _pn("position_loss_exit_blind_seconds"),
+            "Seconds an open position has been outside the per-position loss limit for want of a price "
+            "or an entry price; no sample while it is protected or flat",
+            ["strategy", "symbol"],
+        )
         self.trace_buffer_dropped_total = Counter(
             _pn("trace_buffer_dropped_total"),
             "Diagnostic trace records dropped by the bounded buffer",
@@ -835,6 +844,10 @@ class MetricsRegistry:
             "Upper bound on the delay from fault onset to detection: time since the fault was last known absent (ms)",
             ["fault"],
             buckets=[5.0, 10.0, 20.0, 30.0, 40.0, 60.0, 80.0, 100.0, 150.0, 250.0, 1000.0, 5000.0],
+        )
+        self.event_loop_stalled_seconds = Gauge(
+            _pn("event_loop_stalled_seconds"),
+            "How long the event loop has not answered, while it is not answering (s); 0 once it answers",
         )
         self.critical_fault_check_gap_ms = Histogram(
             _pn("critical_fault_check_gap_ms"),
@@ -1324,7 +1337,7 @@ class MetricsRegistry:
         self.event_loop_probe_lag_ms = Histogram(
             _pn("event_loop_probe_lag_ms"),
             "Event loop scheduling overshoot measured by an idle probe task (ms)",
-            buckets=[0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0],
+            buckets=[0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0],
         )
         # Wall time of one supervisor tick body (excludes its 1 Hz sleep).
         self.supervisor_tick_duration_ms = Histogram(
@@ -2138,6 +2151,10 @@ class MetricsRegistry:
         self.fill_dlq_overflow_total = Counter(
             _pn("fill_dlq_overflow_total"),
             "Orphaned fill DLQ overflow evictions (oldest fill silently dropped)",
+        )
+        self.orphaned_fills_pending = Gauge(
+            _pn("orphaned_fills_pending"),
+            "Fills still waiting for an owner, including those a restart loaded from disk",
         )
         self.fill_dlq_persist_failed_total = Counter(
             _pn("fill_dlq_persist_failed_total"),

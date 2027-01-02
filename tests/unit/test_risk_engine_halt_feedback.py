@@ -238,7 +238,7 @@ async def test_halt_blocked_feedback_reason_code_and_context(risk_config):
     rejection_sink: asyncio.Queue[RiskFeedback] = asyncio.Queue()
     engine = _make_engine_with_race_halt(risk_config, rejection_sink)
 
-    intent = _make_intent(IntentType.NEW, intent_id=1, strategy_id="test_strat", symbol="TXFD6")
+    intent = _make_intent(IntentType.NEW, intent_id=1, strategy_id="test_strat", symbol="2317")
     engine.intent_queue.put_nowait(intent)
 
     task = asyncio.create_task(engine.run())
@@ -255,7 +255,7 @@ async def test_halt_blocked_feedback_reason_code_and_context(risk_config):
     feedback = rejection_sink.get_nowait()
     assert feedback.reason_code == "HALT_BLOCKED_POST_APPROVE"
     assert feedback.strategy_id == "test_strat"
-    assert feedback.symbol == "TXFD6"
+    assert feedback.symbol == "2317"
     assert feedback.intent_id == 1
 
 

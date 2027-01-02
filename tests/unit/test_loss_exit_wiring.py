@@ -28,6 +28,16 @@ SCALE = 10_000
 BID, ASK = 46_600 * SCALE, 46_602 * SCALE
 
 
+@pytest.fixture(autouse=True)
+def _expired_months_are_described(tmp_path, monkeypatch):
+    path = tmp_path / "described_symbols.yaml"
+    rows = [
+        f"  - {{code: {code}, exchange: FUT, product_type: future, point_value: 10}}" for code in ("TMFJ6", "TMFK6")
+    ]
+    path.write_text("symbols:\n" + "\n".join(rows))
+    monkeypatch.setenv("SYMBOLS_CONFIG", str(path))
+
+
 def _tpe(y: int, mo: int, d: int, h: int, mi: int) -> int:
     return int(dt.datetime(y, mo, d, h, mi, tzinfo=TPE).timestamp()) * 1_000_000_000
 
