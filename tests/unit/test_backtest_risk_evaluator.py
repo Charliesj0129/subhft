@@ -5,9 +5,19 @@ Tests are written FIRST (red phase) to drive implementation.
 
 from __future__ import annotations
 
+import pytest
 import yaml
 
 from hft_platform.contracts.strategy import TIF, IntentType, OrderIntent, Side
+
+
+@pytest.fixture(autouse=True)
+def _expired_months_are_described(tmp_path, monkeypatch):
+    path = tmp_path / "described_symbols.yaml"
+    rows = [f"  - {{code: {code}, exchange: FUT, product_type: future, point_value: 10}}" for code in ("TMFD6",)]
+    path.write_text("symbols:\n" + "\n".join(rows))
+    monkeypatch.setenv("SYMBOLS_CONFIG", str(path))
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -42,8 +52,8 @@ def _write_risk_yaml(tmp_path, overrides: dict | None = None) -> str:
             "max_price_cap": 5000.0,
             "max_price_cap_futures": 50000.0,
             "max_price_cap_TMFD6": 50000.0,
-            "max_notional": 500_000_000,
-            "per_symbol_max_notional": 5_000_000_000,
+            "max_notional": 5_000_000_000,
+            "per_symbol_max_notional": 50_000_000_000,
             "max_position_lots": 3,
             "max_daily_loss": 50_000_000,
         }

@@ -630,6 +630,7 @@ files = [
     "tests/unit/test_unit10_safety_storm_guard.py",
     "tests/unit/test_unit10_safety_validators.py",
     "tests/unit/test_unit10_safety_working_closes.py",
+    "tests/unit/test_unknown_contract_multiplier_refused.py",
     "tests/unit/test_wal_backpressure_and_health.py",
 ]
 

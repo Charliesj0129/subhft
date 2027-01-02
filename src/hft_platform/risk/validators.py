@@ -67,6 +67,7 @@ class RiskValidator:
         # SymbolMetadata that prices it. Not cached: the runtime universe overlay
         # can add a symbol after boot, and the lookup is one dict get.
         self._multiplier_fn: Any = getattr(getattr(provider, "metadata", None), "contract_multiplier", None)
+        self._lacks_point_value: Any = getattr(getattr(provider, "metadata", None), "lacks_point_value", None)
 
     def _derive_from_defaults(self) -> None:
         """Re-derive every config-dependent scalar from ``self.defaults``/``self.config``.
@@ -115,12 +116,14 @@ class RiskValidator:
         return value or 1
 
     def _contract_multiplier(self, symbol: str) -> int:
-        """Return the point value, or zero when configured metadata fails."""
+        """Return the point value, or zero when metadata fails or has none for a future or option."""
         fn = self._multiplier_fn
         if fn is None:
             return 1
         try:
             value = fn(symbol)
+            if value == 1 and self._lacks_point_value is not None and self._lacks_point_value(symbol) is True:
+                return 0
         except Exception as exc:
             logger.warning("contract_multiplier_unavailable", error_type=type(exc).__name__)
             return 0
