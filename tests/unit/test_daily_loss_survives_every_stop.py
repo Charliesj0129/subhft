@@ -8,7 +8,7 @@ import signal
 import subprocess
 import sys
 import textwrap
-import time
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -134,8 +134,9 @@ async def test_a_frozen_interpreter_does_not_use_up_the_time_a_stop_gives_the_sa
     validator.record_pnl("R47", -10_000)
     stop = asyncio.create_task(engine.stop_async())
     assert await asyncio.to_thread(disk.started.wait, WAIT_S)
-    await asyncio.sleep(0.05)
-    time.sleep(1.5)
+    call_returned = threading.Event()
+    threading.Timer(1.5, call_returned.set).start()
+    assert call_returned.wait(WAIT_S), "the event loop is frozen here, longer than the limit"
     asyncio.get_running_loop().call_later(0.05, disk.free.set)
     await asyncio.wait_for(stop, WAIT_S)
     assert [entry for entry in logs if entry["event"] == "daily_loss_state_not_saved_at_shutdown"] == []

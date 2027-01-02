@@ -366,7 +366,6 @@ class HFTSystem:
     _daily_loss_save: asyncio.Task[None] | None = None
     _daily_loss_save_started_s: float = 0.0
     _DAILY_LOSS_SAVE_OVERDUE_S: float = 10.0
-    # Boot has read the saved state. Before that, a save would put an empty day over today's loss.
     _daily_loss_restore_done: bool = False
     # The operator flatten (``hft ops flatten``) this process is working on:
     # symbol -> platform net qty when it was claimed, and when it gives up.
@@ -595,13 +594,16 @@ class HFTSystem:
 
         The dedup window and the position checkpoint already include those fills, so the next
         boot would drop a broker replay of them: a loss missing here never comes back.
+
+        Nothing is saved before boot has read the file: that would put an empty day over today's loss.
+
+        Ten short waits, not one long one: a broker call that holds the GIL can outlast the
+        whole limit, and then it uses up one of them instead of the time the disk was given.
         """
         validator = self._daily_loss_validator() if self._daily_loss_restore_done else None
         if validator is None:
             return
         saving = asyncio.create_task(self._save_daily_loss_state_in_order(validator))
-        # Ten short waits, not one long one: a broker call that holds the GIL can outlast the
-        # whole limit, and then it uses up one of them instead of the time the disk was given.
         for _ in range(10):
             done, _pending = await asyncio.wait({saving}, timeout=self._DAILY_LOSS_SAVE_OVERDUE_S / 10)
             if done:
