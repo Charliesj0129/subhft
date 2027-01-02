@@ -363,6 +363,9 @@ class HFTSystem:
     _daily_loss_unknown_published: bool = False
     # Last document written to daily_loss_state; None before the first write.
     _daily_loss_state_written: dict[str, Any] | None = None
+    _daily_loss_save: asyncio.Task[None] | None = None
+    _daily_loss_save_started_s: float = 0.0
+    _DAILY_LOSS_SAVE_OVERDUE_S: float = 10.0
     # The operator flatten (``hft ops flatten``) this process is working on:
     # symbol -> platform net qty when it was claimed, and when it gives up.
     _operator_flatten_initial: Mapping[str, int] = MappingProxyType({})
@@ -502,7 +505,8 @@ class HFTSystem:
 
         1. A daily stop latched on the hard limit becomes a manual latch file,
            once per stop.
-        2. The validator state is persisted when it changed.
+        2. The validator state is persisted when it changed
+           (``_persist_daily_loss_state`` says when this tick waits for it).
         3. The latch files present set the hold. A failed read keeps the last
            known set: an IO error is not an operator's release.
         """
@@ -528,11 +532,7 @@ class HFTSystem:
             if callable(counted_fills):
                 document["counted_fills"] = counted_fills()
             if document != self._daily_loss_state_written:
-                try:
-                    await asyncio.to_thread(daily_loss_state.save, document)
-                    self._daily_loss_state_written = document
-                except Exception as exc:  # noqa: BLE001 - retried next tick
-                    logger.error("daily_loss_state_write_failed", error=str(exc))
+                await self._persist_daily_loss_state(document)
             if not validator.halt_triggered and manual_latches.DAILY_LOSS in self._manual_latches_active:
                 await self._release_daily_loss_latch_after_roll(int(validator.export_state()["boundary_ns"]))
         try:
@@ -543,6 +543,49 @@ class HFTSystem:
         self._apply_manual_latches(latches)
         if manual_latches.RECONCILIATION_MISMATCH in latches:
             await self._start_approved_adoption()
+
+    async def _persist_daily_loss_state(self, document: dict[str, Any]) -> None:
+        """Save the document; wait for the disk only when more than the counted fills changed.
+
+        The position stop, the operator flatten, ``StormGuard.update`` and the kill-switch
+        check come later in the same tick. Every fill changes this document, and on THESHOW
+        (2026-12-17..31) the tick took over a second in 21% of the minutes with 15 or more
+        orders. Trading goes on during the write either way, so what a crash can lose is
+        the same. At most one save runs, so an older document never lands on a newer one;
+        a later change is compared again next tick. A latch, a day roll or a soft limit is
+        on disk before the tick goes on, as before.
+        """
+        loop = asyncio.get_running_loop()
+        in_order = not self._only_counted_fills_changed(self._daily_loss_state_written, document)
+        saving = self._daily_loss_save
+        if saving is not None and not saving.done():
+            if not in_order:
+                overdue_s = loop.time() - self._daily_loss_save_started_s
+                if overdue_s >= self._DAILY_LOSS_SAVE_OVERDUE_S:
+                    logger.error("daily_loss_state_write_overdue", waited_s=round(overdue_s, 1))
+                return
+            await asyncio.wait({saving})
+        self._daily_loss_save_started_s = loop.time()
+        self._daily_loss_save = asyncio.create_task(self._save_daily_loss_state(document))
+        if in_order:
+            await self._daily_loss_save
+
+    async def _save_daily_loss_state(self, document: dict[str, Any]) -> None:
+        try:
+            await asyncio.to_thread(daily_loss_state.save, document)
+            self._daily_loss_state_written = document
+        except Exception as exc:  # noqa: BLE001 - still different from the written one, so retried next tick
+            logger.error("daily_loss_state_write_failed", error=str(exc))
+
+    @staticmethod
+    def _only_counted_fills_changed(written: dict[str, Any] | None, document: dict[str, Any]) -> bool:
+        def rest(state: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+            return (
+                {key: value for key, value in state.items() if key not in ("validator", "counted_fills")},
+                {key: value for key, value in state["validator"].items() if key != "accumulated"},
+            )
+
+        return written is not None and rest(written) == rest(document)
 
     async def _start_approved_adoption(self) -> None:
         """Run the recovery sequence once when an operator approved the broker's positions.
