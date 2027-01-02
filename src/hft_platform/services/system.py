@@ -599,9 +599,15 @@ class HFTSystem:
         validator = self._daily_loss_validator() if self._daily_loss_restore_done else None
         if validator is None:
             return
-        try:
-            await asyncio.wait_for(self._save_daily_loss_state_in_order(validator), self._DAILY_LOSS_SAVE_OVERDUE_S)
-        except TimeoutError:
+        saving = asyncio.create_task(self._save_daily_loss_state_in_order(validator))
+        # Ten short waits, not one long one: a broker call that holds the GIL can outlast the
+        # whole limit, and then it uses up one of them instead of the time the disk was given.
+        for _ in range(10):
+            done, _pending = await asyncio.wait({saving}, timeout=self._DAILY_LOSS_SAVE_OVERDUE_S / 10)
+            if done:
+                break
+        else:
+            saving.cancel()
             logger.error("daily_loss_state_write_overdue", waited_s=self._DAILY_LOSS_SAVE_OVERDUE_S)
         document = self._daily_loss_document(validator)
         if document != self._daily_loss_state_written:

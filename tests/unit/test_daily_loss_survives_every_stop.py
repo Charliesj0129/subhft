@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -118,6 +119,27 @@ async def test_a_stop_that_cannot_write_says_so_and_ends(engine, validator, disk
     lost = [entry for entry in logs if entry["event"] == "daily_loss_state_not_saved_at_shutdown"]
     assert [entry["accumulated"] for entry in lost] == [{"R47": -10_000}]
     assert _saved()["accumulated"] == {}
+
+
+@pytest.mark.asyncio
+async def test_a_frozen_interpreter_does_not_use_up_the_time_a_stop_gives_the_save(
+    engine, validator, disk, module_log_sink
+):
+    """A full order listing holds the GIL for up to 21 s (THESHOW 2026-12-22), longer than the whole limit."""
+    logs = module_log_sink(system_module)
+    await _tick(engine)
+    engine._DAILY_LOSS_SAVE_OVERDUE_S = 1.0
+    disk.free.clear()
+    disk.started.clear()
+    validator.record_pnl("R47", -10_000)
+    stop = asyncio.create_task(engine.stop_async())
+    assert await asyncio.to_thread(disk.started.wait, WAIT_S)
+    await asyncio.sleep(0.05)
+    time.sleep(1.5)
+    asyncio.get_running_loop().call_later(0.05, disk.free.set)
+    await asyncio.wait_for(stop, WAIT_S)
+    assert [entry for entry in logs if entry["event"] == "daily_loss_state_not_saved_at_shutdown"] == []
+    assert _saved()["accumulated"] == {"R47": -10_000}
 
 
 @pytest.mark.asyncio
