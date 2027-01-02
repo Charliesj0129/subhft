@@ -258,6 +258,7 @@ class MetricsRegistry:
                 _pn("critical_fault_active"),
                 _pn("critical_fault_detection_bound_ms"),
                 _pn("critical_fault_check_gap_ms"),
+                _pn("event_loop_stalled_seconds"),
                 _pn("critical_fault_probe_errors_total"),
                 _pn("critical_fault_detector_running"),
                 _pn("order_actions_total"),
@@ -844,6 +845,10 @@ class MetricsRegistry:
             ["fault"],
             buckets=[5.0, 10.0, 20.0, 30.0, 40.0, 60.0, 80.0, 100.0, 150.0, 250.0, 1000.0, 5000.0],
         )
+        self.event_loop_stalled_seconds = Gauge(
+            _pn("event_loop_stalled_seconds"),
+            "How long the event loop has not answered, while it is not answering (s); 0 once it answers",
+        )
         self.critical_fault_check_gap_ms = Histogram(
             _pn("critical_fault_check_gap_ms"),
             "Time between consecutive checks of the critical fault detector (ms)",
@@ -1332,7 +1337,7 @@ class MetricsRegistry:
         self.event_loop_probe_lag_ms = Histogram(
             _pn("event_loop_probe_lag_ms"),
             "Event loop scheduling overshoot measured by an idle probe task (ms)",
-            buckets=[0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0],
+            buckets=[0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2000.0],
         )
         # Wall time of one supervisor tick body (excludes its 1 Hz sleep).
         self.supervisor_tick_duration_ms = Histogram(
