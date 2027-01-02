@@ -231,13 +231,20 @@ def r47_on_stats(st, fl, g, cf, cff, s, mid_x2, spread, imb, now_ns, ib):
     else:
         n = r47_generate(st, fl, g, cf, cff, s, mid_x2, spread, imb, now_ns, ib, n)
     log_every = cf[CF_LOG_INTERVAL]
-    # A literal divisor compiles to a multiply; a value read from cf costs a ~23-cycle idiv on every update.
     if log_every == LOG_INTERVAL:
         if g[G_STATS] % LOG_INTERVAL == 1:
             seed_local_pos(st, s)
     elif log_every > 0 and g[G_STATS] % log_every == 1:
         seed_local_pos(st, s)
     return n
+
+
+@njit(**BORROW, inline="always")
+def _round_outward(bid, ask, ps):
+    """Bid down and ask up to a multiple of ps; the literal divisor saves two ~23-cycle idivs."""
+    if ps == PRICE_SCALE:
+        return (bid // PRICE_SCALE) * PRICE_SCALE, -(-ask // PRICE_SCALE) * PRICE_SCALE
+    return (bid // ps) * ps, -(-ask // ps) * ps
 
 
 @njit(**BORROW, inline="always")
@@ -271,12 +278,7 @@ def r47_generate(st, fl, g, cf, cff, s, mid_x2, spread, imb, now_ns, ib, n):
     bid = (fair_x2 - (base_width + mfg_bid + qi_bid) * 2) // 2
     ask = (fair_x2 + (base_width + mfg_ask + qi_ask) * 2) // 2
     ps = cf[CF_PRICE_SCALE]
-    if ps == PRICE_SCALE:
-        bid = (bid // PRICE_SCALE) * PRICE_SCALE
-        ask = -(-ask // PRICE_SCALE) * PRICE_SCALE
-    else:
-        bid = (bid // ps) * ps
-        ask = -(-ask // ps) * ps
+    bid, ask = _round_outward(bid, ask, ps)
     if bid <= 0 or ask <= 0:
         g[G_NONPOS] += 1
         return n

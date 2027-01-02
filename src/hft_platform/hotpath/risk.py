@@ -35,7 +35,14 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from hft_platform.hotpath._intrinsics import BORROW, fence_acquire, fence_release, load_acquire, mul_overflows, store_release
+from hft_platform.hotpath._intrinsics import (
+    BORROW,
+    fence_acquire,
+    fence_release,
+    load_acquire,
+    mul_overflows,
+    store_release,
+)
 from hft_platform.hotpath.layout import SIDE_BUY, SIDE_SELL
 
 K_SG_STATE = 0

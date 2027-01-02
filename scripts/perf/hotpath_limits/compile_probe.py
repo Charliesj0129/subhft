@@ -67,7 +67,6 @@ def main() -> None:
     from hft_platform.hotpath import kernel as K
 
     imp_s = time.perf_counter() - t_imp
-    # build the engine without its own precompile, so the probe chooses what compiles
     E.HotPathEngine._precompile = lambda self: None
     eng, _ = make_engine(4, "prod")
     a = eng._args()
@@ -89,7 +88,6 @@ def main() -> None:
     wall = time.perf_counter() - t0
     stack.close()
     llvm_s = 0.0
-    # pair start/end events of the llvm lock
     starts: dict = {}
     for ts, ev in rec.buffer:
         if ev.is_start:

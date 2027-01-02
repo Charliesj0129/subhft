@@ -154,7 +154,6 @@ def build_profiler():
 
     @njit(**BORROW)
     def profile_batch(ring, ring_cur, ring_mask, fbr, fb_cur, fb_mask, books, imb, st, fl, pe_q, pe_dq, pe_cnt, pe_tab, g, cf, cff, ctl, rk, ib, cmds, cmd_cur, cmd_mask, clk, n_events, prof, base):
-        # feedback first, as drain_timed does, untimed
         K.drain_timed(ring, ring_cur, ring_mask, fbr, fb_cur, fb_mask, books, imb, st, fl, pe_q, pe_dq, pe_cnt, pe_tab, g, cf, cff, ctl, rk, ib, cmds, cmd_cur, cmd_mask, clk, 0, ib, ib, -1, 0)
         tail = ring_cur[TAIL]
         for i in range(n_events):

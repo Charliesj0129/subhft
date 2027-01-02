@@ -60,7 +60,6 @@ def main() -> None:
     qty = logu(1, n)
     mult = logu(1, n)
     mult[: n // 20] = rng.integers(-2, 1, n // 20)
-    # exact edges: price*mult and price*mult*qty at MAX//b and MAX//b + 1
     k = n // 4
     for i in range(n // 10, n // 10 + k):
         b = int(mult[i]) if mult[i] > 0 else 1

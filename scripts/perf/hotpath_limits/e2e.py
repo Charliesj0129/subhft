@@ -170,7 +170,6 @@ def main() -> None:
     rows, dt, wall0 = build_stream(args.events, args.symbols, args.seed)
     mono0 = 10**12
     if not manual:
-        # exchange and local stamps shifted to now, so nothing reads as stale against the real clock
         shift = time.time_ns() - wall0
         rows = rows.copy()
         for col in (L.EV_EXCH_TS, L.EV_LOCAL_TS):
@@ -198,14 +197,12 @@ def main() -> None:
     t_run = time.perf_counter()
     for b0 in range(0, args.events, args.batch):
         chunk = rows[b0 : b0 + args.batch]
-        # the manual clock is one value per drain: advance it to the batch's last event
         wall += int(dt[b0 : b0 + args.batch].sum())
         mono += int(dt[b0 : b0 + args.batch].sum())
         if manual:
             eng.set_clock(wall, mono)
             eng.ctl[R.K_PUBLISH_MONO] = mono
         else:
-            # the publisher ran about 1 ms ago, not this instant: a kernel clock a few ns behind must not read as "before the publish"
             eng.reanchor_clock()
             eng.ctl[R.K_PUBLISH_MONO] = time.monotonic_ns() - 1_000_000
         n_put = ring_put_many(ev.slots, ev.cursors, ev.mask, chunk)

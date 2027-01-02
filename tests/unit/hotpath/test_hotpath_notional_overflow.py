@@ -51,4 +51,10 @@ def test_notional_overflow_matches_division_form(compiled_kernels):
         got = (int(code), int(aux0), int(aux1), int(ctl[risk.K_P5_OVERFLOW_REJECTS]) - before)
         assert got == division_form(mult, max_notional, per_sym, price, qty), (price, qty, mult)
         seen.add(got[0])
-    assert seen == {risk.R_OK, risk.R_MULT_UNAVAILABLE, risk.R_OVERFLOW, risk.R_MAX_NOTIONAL, risk.R_PER_SYMBOL_NOTIONAL}
+    assert seen == {
+        risk.R_OK,
+        risk.R_MULT_UNAVAILABLE,
+        risk.R_OVERFLOW,
+        risk.R_MAX_NOTIONAL,
+        risk.R_PER_SYMBOL_NOTIONAL,
+    }
