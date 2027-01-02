@@ -1378,6 +1378,35 @@ groups:
         summary: "Critical fault active: {{ $labels.fault }}"
         description: "The in-process detector has seen {{ $labels.fault }} for >10s. The log line critical_fault_detected names the subject."
 
+  # The engine stopped for more than 2 s. On 2026-12-21/22 broker calls that held the GIL stopped it for about 10 s at a
+  # time, 3.6 h in total, and nothing paged: a failed scrape marks every engine series stale, which restarts the `for:`
+  # of CriticalFaultActive and EventLoopLagHigh, and HFTEngineDown needs 30 s without one good scrape.
+  # scrape_duration_seconds is written by Prometheus itself, so it exists while the engine cannot answer. A stopped
+  # container refuses the connection at once, so a restart does not match. The gauge covers a blocked loop whose metrics
+  # thread still answers. A stall is seen 5 to 15 s after it starts (scrape interval, scrape timeout, evaluation).
+  - alert: EngineStalled
+    expr: |
+      max_over_time(scrape_duration_seconds{job="hft-engine"}[1m]) > 2
+      or max_over_time(event_loop_stalled_seconds{job="hft-engine"}[1m]) > 2
+    for: 0s
+    labels:
+        severity: critical
+    annotations:
+        summary: "Engine stopped responding for more than 2 s"
+        description: "While it is stopped there is no stop-loss, cancel or risk check. Orders already sent stay at the broker. See shioaji_api_latency_ms by op for the call that held it."
+
+  # Stalls of 2 to 5 s can fall between two scrapes. The loop's own probe records each one once the loop runs again.
+  - alert: EngineStallRecorded
+    expr: |
+      increase(event_loop_probe_lag_ms_count{job="hft-engine"}[2m])
+      - ignoring(le) increase(event_loop_probe_lag_ms_bucket{job="hft-engine",le="2000.0"}[2m]) > 0.5
+    for: 0s
+    labels:
+        severity: warning
+    annotations:
+        summary: "The event loop was stopped for more than 2 s"
+        description: "The loop probe measured at least one pause over 2 s in the last 2 minutes. The pause is over."
+
   - alert: CriticalFaultDetectorStalled
     expr: rate(critical_fault_check_gap_ms_count[1m]) == 0 and on(job, instance) critical_fault_detector_running == 1
     for: 30s
