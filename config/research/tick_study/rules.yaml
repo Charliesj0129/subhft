@@ -1,0 +1,22 @@
+# Locked rules of `python -m research.tools.tick_study`: TXF second by second, from quotes and trades.
+# Why: docs/adr/012_bar_study_gate_levels.md. Never relax a number here to improve a result.
+
+days:                         # day sessions; both lie inside the held-out window of the bar study
+  discovery: [2026-01-26, 2026-08-31]
+  sealed: [2026-09-01, 2026-12-31]     # not exported; reading them needs the owner
+
+costs:                        # per side and contract, on top of half the quoted spread at the second of the fill
+  commission_pts: 0.5
+  tax_rate: 0.00002
+
+delay_seconds: 1              # an order decided on second i fills at the last quote of second i + 1
+lookahead_cuts: 12
+
+premise:
+  confidence: 0.95
+  worthwhile_sharpe: 0.5
+
+discovery_gate:
+  p_max: 0.04                 # what a Sharpe of 0.75 is worth over the 1375 days of the bar study
+  sharpe_cost_x1_5_min: 0.0
+  active_days_min: 30
