@@ -247,7 +247,7 @@ p0-completion-check: ## Fail if the inventory has outstanding local or productio
 p0-evidence-check: ## Verify P0 targets, status columns and command inputs
 	$(PY) scripts/check_p0_evidence.py
 
-harness-check: migration-check agent-docs-check suppressions-check p0-evidence-check p0-required-tests hotpath-profile-check ci-parity-check comment-ratchet-check workflow-pipefail-check research-fills-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), P0 evidence, CI-parity of pr-ready, comment ratchet, workflow pipefail
+harness-check: migration-check env-contract-check agent-docs-check suppressions-check p0-evidence-check p0-required-tests hotpath-profile-check ci-parity-check comment-ratchet-check workflow-pipefail-check research-fills-check ## Agent harness gate: agent docs, hook behavior, gate registry contract (scripts/gates.toml), P0 evidence, CI-parity of pr-ready, comment ratchet, workflow pipefail
 	tests=$$($(PY) scripts/harness_tests.py) && uv run pytest --no-cov -q -p no:cacheprovider $$tests
 
 broad-except-audit: ## Report-only inventory of broad excepts on the hot path
@@ -696,6 +696,12 @@ env-vars-guard: ## Verify runbook HFT_* vars are documented in env-vars referenc
 
 migration-check: ## Apply ClickHouse migrations to an in-memory schema model and report lost columns, TTL and types
 	$(PY) scripts/check_migrations.py $(if $(COLUMNS_TSV),--columns-tsv $(COLUMNS_TSV))
+
+env-contract-check: ## Every variable a service reads is classified, and compose provides the required ones (names only; HOST_NAMES=<file>)
+	$(PY) scripts/check_env_contract.py $(if $(HOST_NAMES),--host-names $(HOST_NAMES))
+
+config-removal-check: ## List what the tree removes from the deployed config (BASE=<deployed commit>) and fail if a component loses its data
+	$(PY) scripts/check_config_removals.py $(if $(BASE),--base $(BASE))
 
 docs-contract-check: ## Report doc claims the code/config do not back (hft commands, make targets, metrics, paths); STRICT=1 fails on any
 	$(PY) scripts/docs_contract_check.py --root . --output-dir outputs/docs_contract $(if $(filter 1,$(STRICT)),--strict,)

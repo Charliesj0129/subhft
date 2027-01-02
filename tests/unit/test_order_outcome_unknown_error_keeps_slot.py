@@ -228,6 +228,7 @@ async def test_synchronous_order_outcome_unknown_error_keeps_the_phantom_slot_wh
 async def test_order_outcome_unknown_error_is_never_retried_when_place_order_raised(tmp_config, message):
     place_order = MagicMock(side_effect=OrderOutcomeUnknownError(message))
     adapter = _adapter(tmp_config, place_order=place_order)
+    adapter._api_timeout_s = 20.0
 
     result = await adapter._call_api("place_order", place_order, intent=_intent(IntentType.NEW))
 
