@@ -27,7 +27,9 @@ Five years and a half of discovery days (1375) and 970 held-out days, independen
    - a rule that earns exactly its cost reaches forward testing in at most 0.2% of single tries;
    - were all 26 reads left spent on the best of 20 worthless variants each, at most 0.3 of them in total pass;
    - a rule whose real cost is half as large again as assumed, and which then loses, passes at most 5%;
-   - a rule that worked on discovery days and is dead afterwards passes at most 2%.
+   - a rule that worked on discovery days and is dead afterwards passes at most 2%;
+   - a rule with twenty trades, rare heavy losses and no edge passes at most 0.2%. *Added after a trial run with 4,000 draws: no
+     false family had few trades, so nothing could show whether a floor on active days is needed. The grid now tries 20, 30 and 60 days.*
 3. **The bar for anything beyond forward testing does not move:** the old held-out numbers stay, under the name `strong`.
 4. **Premise.** The answer `supported` may be wrong in at most 6% of draws without an effect, `refuted` in at most 6% of draws with
    an effect worth having.

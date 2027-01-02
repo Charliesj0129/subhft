@@ -1,10 +1,11 @@
-"""How often does a gate of the bar study let worthless rules through and stop good ones? Daily results with a known answer.
+"""How often does a gate of the bar study pass worthless rules and stop good ones? Daily results with a known answer.
 
 python -m research.tools.bar_gate_oc [--draws 20000] [--out FILE.json]
 
-A family is a shape of daily results; its true Sharpe after cost is given. TRUE families earn it in both periods. FALSE ones
-do not earn it where it counts. The measures are those of ``judge.measure``, for many draws at once. A rule reaches forward testing when
-it passes the discovery gate and, on other days, the held-out gate. The decision rule is in docs/adr/012_bar_study_gate_levels.md.
+A family is a shape of daily results; its true Sharpe after cost is given. TRUE families earn it in both periods. FALSE
+ones do not earn it where it counts. The measures are those of ``judge.measure``, for many draws at once. A rule reaches
+forward testing when it passes the discovery gate and, on other days, the held-out gate. The decision rule is in
+docs/adr/012_bar_study_gate_levels.md.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import itertools
 import json
 import sys
 from collections.abc import Callable, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -21,9 +23,15 @@ import numpy as np
 from scipy.stats import norm
 
 DISCOVERY, HELDOUT, YEAR = 1375, 970, 250
-READS_LEFT, VARIANTS = 26, 20
+READS_LEFT, VARIANTS, CHUNK = 26, 20, 1000
 SIZES = (0.0, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0)
-LIMITS = {"break_even": 0.002, "overfit": 0.3 / READS_LEFT, "cost_understated": 0.05, "dead_after": 0.02}
+LIMITS = {
+    "break_even": 0.002,
+    "overfit": 0.3 / READS_LEFT,
+    "cost_understated": 0.05,
+    "dead_after": 0.02,
+    "few_trades": 0.002,
+}
 Draw = tuple[np.ndarray, np.ndarray]
 Gate = dict[str, float]
 
@@ -45,6 +53,7 @@ TRUE = {
     "few_big_wins": Shape(0.3, noise="right"),
     "few_big_losses": Shape(0.6, noise="left"),
 }
+VERY_QUICK = {"very_quick": Shape(3.25)}
 OLD_DISCOVERY = {
     "sharpe": 1.0,
     "cost_2.0": 0.5,
@@ -110,16 +119,16 @@ def passes(found: dict[str, np.ndarray], gate: Gate) -> np.ndarray:
     return ok
 
 
-def overfit(rng: np.random.Generator, draws: int) -> Draw:
+def overfit(rng: np.random.Generator, draws: int, days: int) -> Draw:
     """The best of VARIANTS rules that earn exactly their cost, on the days used to choose it."""
-    gross, cost = draw(rng, TRUE["steady"], 0.0, draws * VARIANTS, DISCOVERY)
+    gross, cost = draw(rng, TRUE["steady"], 0.0, draws * VARIANTS, days)
     best = sharpe(gross - cost).reshape(draws, VARIANTS).argmax(axis=1) + np.arange(draws) * VARIANTS
     return gross[best], cost[best]
 
 
-def windfall(rng: np.random.Generator, draws: int) -> Draw:
-    gross, cost = draw(rng, TRUE["steady"], 0.0, draws, DISCOVERY)
-    gross[:, rng.choice(DISCOVERY, 4, replace=False)] += 40.0
+def windfall(rng: np.random.Generator, draws: int, days: int) -> Draw:
+    gross, cost = draw(rng, TRUE["steady"], 0.0, draws, days)
+    gross[:, rng.choice(days, 4, replace=False)] += 40.0
     return gross, cost
 
 
@@ -129,22 +138,49 @@ def crash_to_come(rng: np.random.Generator, draws: int, days: int) -> Draw:
     return gross - (rng.random((draws, days)) < 1e-3) * (1.5 / YEAR**0.5) * 1000, cost
 
 
-def false_families(rng: np.random.Generator, draws: int) -> dict[str, tuple[Draw, Draw]]:
-    """Discovery and held-out days of rules that should not reach forward testing."""
-    steady, costly = TRUE["steady"], Shape(3.25)
+def few_trades(rng: np.random.Generator, draws: int, days: int) -> Draw:
+    """Twenty trades in five years and a half, rare heavy losses, and nothing earned on average."""
+    return draw(rng, Shape(0.1, active=20 / DISCOVERY, noise="left"), 0.0, draws, days)
 
-    def nothing() -> Draw:
-        return draw(rng, steady, 0.0, draws, HELDOUT)
 
-    return {
-        "no_effect": tuple(draw(rng, steady, -steady.cost, draws, d) for d in (DISCOVERY, HELDOUT)),
-        "break_even": (draw(rng, steady, 0.0, draws, DISCOVERY), nothing()),
-        "overfit": (overfit(rng, draws // 10), nothing()),
-        "cost_understated": tuple(draw(rng, costly, 1.0, draws, d) for d in (DISCOVERY, HELDOUT)),
-        "dead_after": (draw(rng, steady, 2.0, draws, DISCOVERY), nothing()),
-        "windfall": (windfall(rng, draws), nothing()),
-        "crash_to_come": tuple(crash_to_come(rng, draws, d) for d in (DISCOVERY, HELDOUT)),
-    }
+def nothing(rng: np.random.Generator, draws: int, days: int) -> Draw:
+    return draw(rng, TRUE["steady"], 0.0, draws, days)
+
+
+def no_effect(rng: np.random.Generator, draws: int, days: int) -> Draw:
+    return draw(rng, TRUE["steady"], -TRUE["steady"].cost, draws, days)
+
+
+def cost_understated(rng: np.random.Generator, draws: int, days: int) -> Draw:
+    return draw(rng, Shape(3.25), 1.0, draws, days)
+
+
+def worked_once(rng: np.random.Generator, draws: int, days: int) -> Draw:
+    return draw(rng, TRUE["steady"], 2.0, draws, days)
+
+
+FALSE: dict[str, tuple[Callable[..., Draw], Callable[..., Draw]]] = {
+    "no_effect": (no_effect, no_effect),
+    "break_even": (nothing, nothing),
+    "overfit": (overfit, nothing),
+    "cost_understated": (cost_understated, cost_understated),
+    "dead_after": (worked_once, nothing),
+    "windfall": (windfall, nothing),
+    "few_trades": (few_trades, few_trades),
+    "crash_to_come": (crash_to_come, crash_to_come),
+}
+
+
+def measured(family: str, size: float | None, days: int, draws: int, seed: int) -> dict[str, np.ndarray]:
+    """One family in one period. ``size`` is the true Sharpe of a TRUE family, None for a FALSE one."""
+    rng = np.random.default_rng([seed, sum(map(ord, family)), days, int(100 * (size or 0))])
+    parts = []
+    for _ in range(max(1, draws // CHUNK)):
+        if size is None:
+            parts.append(measure(*FALSE[family][days == HELDOUT](rng, CHUNK, days)))
+        else:
+            parts.append(measure(*draw(rng, (TRUE | VERY_QUICK)[family], size, CHUNK, days)))
+    return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
 
 
 Measured = dict[str, tuple[dict[str, np.ndarray], dict[str, np.ndarray]]]
@@ -165,15 +201,19 @@ def at_80(sizes: Sequence[float], share: Sequence[float]) -> float:
 class Worlds:
     """Every family measured once, so that all gates see the same draws."""
 
-    def __init__(self, draws: int, seed: int = 20270103) -> None:
-        rng = np.random.default_rng(seed)
-        self.false: Measured = {k: (measure(*a), measure(*b)) for k, (a, b) in false_families(rng, draws).items()}
-        few = max(500, draws // 5)
-        self.true: dict[float, Measured] = {}
-        for size in SIZES:
-            self.true[size] = {
-                k: (measure(*draw(rng, s, size, few, DISCOVERY)), measure(*draw(rng, s, size, few, HELDOUT)))
-                for k, s in (TRUE | {"very_quick": Shape(3.25)}).items()
+    def __init__(self, draws: int, seed: int = 20270103, jobs: int = 4) -> None:
+        few = max(CHUNK, draws // 5)
+        periods = (DISCOVERY, HELDOUT)
+        with ProcessPoolExecutor(jobs) as pool:
+
+            def ask(family: str, size: float | None, n: int) -> list[Any]:
+                return [pool.submit(measured, family, size, d, n, seed) for d in periods]
+
+            false = {k: ask(k, None, max(CHUNK, draws // 10) if k == "overfit" else draws) for k in FALSE}
+            true = {s: {k: ask(k, s, few) for k in TRUE | VERY_QUICK} for s in SIZES}
+            self.false: Measured = {k: (a.result(), b.result()) for k, (a, b) in false.items()}
+            self.true: dict[float, Measured] = {
+                s: {k: (a.result(), b.result()) for k, (a, b) in w.items()} for s, w in true.items()
             }
 
     def score(self, discovery: Gate, heldout: Gate) -> dict[str, Any]:
@@ -191,10 +231,9 @@ class Worlds:
 
 def grid() -> list[tuple[Gate, Gate]]:
     stress: list[Gate] = [{"cost_2.0": 0.5}, {"cost_2.0": 0.0}, {"cost_1.5": 0.0}]
-    floors = itertools.product((0.5, 0.75, 1.0), stress)
-    first = [{"sharpe": s, **c, "active": 60} for s, c in floors]
-    second = [{"cost_1.5": 0.0, "active": 30, "p": p} for p in (0.05 / 40, 0.0025, 0.005, 0.01, 0.02)]
-    return list(itertools.product(first, second))
+    first = [{"sharpe": s, **c, "active": n} for s, c, n in itertools.product((0.5, 0.75, 1.0), stress, (20, 30, 60))]
+    second = [{"cost_1.5": 0.0, "p": p} for p in (0.05 / 40, 0.0025, 0.005, 0.01, 0.02)]
+    return [(a, {**b, "active": a["active"] / 2}) for a, b in itertools.product(first, second)]
 
 
 def report(draws: int, out: Callable[[str], Any]) -> dict[str, Any]:
