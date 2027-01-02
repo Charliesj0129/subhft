@@ -22,6 +22,7 @@ PRODUCER_DIRS = ("src", "scripts")
 
 EXTERNAL_SERIES = {
     "up": "Prometheus scrape status",
+    "scrape_duration_seconds": "Prometheus scrape status",
     "node_filesystem_avail_bytes": "node-exporter",
     "node_filesystem_size_bytes": "node-exporter",
     "node_textfile_mtime_seconds": "node-exporter textfile collector (docker-compose.yml sets --collector.textfile.directory)",

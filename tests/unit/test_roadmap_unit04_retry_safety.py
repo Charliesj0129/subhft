@@ -286,14 +286,14 @@ async def test_real_backfill_retries_only_after_mapping_changes(tmp_path, monkey
 
 def test_rotation_retains_and_rotates_unresolved_fills(tmp_path):
     dlq = OrphanedFillDLQ(max_size=300, persist_path=str(tmp_path / "dlq"))
-    fills = [SimpleNamespace(symbol="TEST", strategy_id="UNKNOWN", index=i) for i in range(260)]
+    fills = [_fill(str(i)) for i in range(260)]
     for fill in fills:
         dlq.add(fill)
     calls = []
 
     def resolver(fill):
-        calls.append(fill.index)
-        return "strategy" if fill.index == 259 else "UNKNOWN"
+        calls.append(fill.fill_id)
+        return "strategy" if fill.fill_id == "259" else "UNKNOWN"
 
     found, unresolved = dlq.retry(resolver)
     assert not found and len(calls) == 128
@@ -302,18 +302,18 @@ def test_rotation_retains_and_rotates_unresolved_fills(tmp_path):
     assert not found and len(calls) == 256
     assert unresolved == fills[256:] + fills[:256]
     found, unresolved = dlq.retry(resolver)
-    assert [fill.index for fill in found] == [259]
-    assert len(unresolved) == 259 and all(fill.index != 259 for fill in unresolved)
+    assert [fill.fill_id for fill in found] == ["259"]
+    assert len(unresolved) == 259 and all(fill.fill_id != "259" for fill in unresolved)
 
 
 def test_rotation_keeps_queue_if_resolver_raises(tmp_path):
     dlq = OrphanedFillDLQ(persist_path=str(tmp_path / "dlq"))
-    fills = [SimpleNamespace(symbol="TEST", strategy_id="UNKNOWN", index=i) for i in range(3)]
+    fills = [_fill(str(i)) for i in range(3)]
     for fill in fills:
         dlq.add(fill)
 
     def fail(fill):
-        if fill.index == 1:
+        if fill.fill_id == "1":
             raise ValueError("broken resolver")
         return "strategy"
 

@@ -165,6 +165,11 @@ class LoopStallProbe:
         remaining = self._sent_at + self._stall_s - self._clock()
         return remaining if remaining > 0 else None
 
+    def stalled_for(self) -> float:
+        """Seconds since the loop last answered while a ping is overdue, else 0."""
+        now = self._clock()
+        return now - self._alive_at if self._waiting and now - self._sent_at >= self._stall_s else 0.0
+
     def __call__(self) -> Subjects:
         now, called_at = self._clock(), self._called_at
         self._called_at = now
@@ -290,6 +295,7 @@ class CriticalFaultDetector:
         self._thread: threading.Thread | None = None
         self._sequence = 0
         self._failing: set[str] = set()
+        self._stall_shown = False
         self._metrics = MetricsRegistry.get()
 
     def active(self, fault: str) -> tuple[str, ...]:
@@ -334,6 +340,15 @@ class CriticalFaultDetector:
                 logger.error("critical_fault_check_failed", error_type=type(exc).__name__)
             self._stop.wait(wait_s)
 
+    def _publish_stall_age(self) -> None:
+        """Show a stall while it lasts; the metrics thread still answers when only the loop is blocked."""
+        probe = self._probes.get("event_loop_stall")
+        age = probe.stalled_for() if isinstance(probe, LoopStallProbe) else 0.0
+        if age or self._stall_shown:
+            self._stall_shown = age > 0
+            with metric_write:
+                self._metrics.event_loop_stalled_seconds.set(age)
+
     def _next_wait(self) -> float:
         stall_probe = self._probes.get("event_loop_stall")
         due = stall_probe.due_in() if isinstance(stall_probe, LoopStallProbe) else None
@@ -363,6 +378,7 @@ class CriticalFaultDetector:
             if subjects or known:
                 fresh.extend(self._update(fault, subjects, known))
             self._last_ok[fault] = probe_started
+        self._publish_stall_age()
         for detection in fresh:
             self._publish(detection)
             self._beat()

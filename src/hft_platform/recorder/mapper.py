@@ -103,6 +103,13 @@ def _book_to_arrays_scaled(
     if levels is None:
         return prices, vols
 
+    if type(levels) is np.ndarray and levels.ndim == 2 and levels.shape[1] == 2 and levels.dtype == np.int64:
+        for i in range(len(levels)):
+            price, vol = levels.item(i, 0), levels.item(i, 1)
+            prices.append(_to_ch_price_scaled(symbol, price, metadata, price_codec))
+            vols.append(vol)
+        return prices, vols
+
     for row in levels:
         if isinstance(row, dict):
             price = row.get("price")

@@ -403,6 +403,19 @@ def test_reanchored_clock_extrapolates_from_the_tsc_and_matches_the_compiled_clo
     assert kernel.clock_now(ctl, clk) == (11, 22)
 
 
+def test_clock_at_reads_the_given_tsc_the_way_clock_now_reads_its_own(interpreted, monkeypatch):
+    ctl = np.zeros(risk.K_WIDTH, np.int64)
+    clk = np.zeros(4, np.float64)
+    kernel.clock_reanchor(ctl, clk, 1_000, 5_000, 7_000, 0.372)
+    monkeypatch.setattr(interpreted.kernel, "rdtsc", lambda: 987_654)
+    expected = interpreted.kernel.clock_now(ctl, clk)
+    assert interpreted.kernel.clock_at(ctl, clk, 987_654) == kernel.clock_at(ctl, clk, 987_654) == expected
+    assert expected == (5_000 + int(986_654 * 0.372), 7_000 + int(986_654 * 0.372))
+    ctl[risk.K_CLOCK_MODE] = 1
+    ctl[risk.K_NOW_WALL], ctl[risk.K_NOW_MONO] = 11, 22
+    assert interpreted.kernel.clock_at(ctl, clk, 987_654) == kernel.clock_at(ctl, clk, 987_654) == (11, 22)
+
+
 def test_late_tick_is_ignored_by_the_book_and_matches_the_compiled_book(interpreted):
     books = []
     for module in (interpreted.lob, lob):

@@ -609,6 +609,11 @@ class PositionStore:
         with self._fill_lock:
             return self._applied_fill_log_locked()
 
+    def contains_fill(self, fill: FillEvent) -> bool:
+        """Whether this deal is known to be in the book, also through the checkpoint it was restored from."""
+        with self._fill_lock:
+            return fill_digest(fill) in self._applied_fills
+
     def begin_applied_fill_log(self, cut_ns: int) -> None:
         """Vouch for the book from *cut_ns* on, when it has just been shown equal to the broker's."""
         with self._fill_lock:

@@ -33,4 +33,5 @@ regexes = [
     '''sj-key-ZX81QPLMsentinel''',
     '''ch-pw-7Qm2sentinel-A''',
     '''ch-pw-7Qm2sentinel-B''',
+    '''abcdefgh12345678''',                       # made-up key in tests/unit/test_harness_submit.py at 313b26644 (history-only hit; reviewed 2027-01-02)
 ]
