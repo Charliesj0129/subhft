@@ -68,6 +68,8 @@ def main() -> None:
             b = run(args.b, args.script, extra)
             a = run(args.a, args.script, extra)
         runs.append((a, b))
+        if args.out:
+            Path(args.out + ".raw.jsonl").open("a", encoding="utf-8").write(json.dumps([a, b]) + "\n")
     rng = np.random.default_rng(0)
     fa = [flat(a) for a, _ in runs]
     fb = [flat(b) for _, b in runs]
@@ -75,7 +77,7 @@ def main() -> None:
     for key in fa[0]:
         if key not in fb[0] or "n" == key.split(".")[-1]:
             continue
-        r = np.array([y[key] / x[key] for x, y in zip(fa, fb) if x.get(key)])
+        r = np.array([y[key] / x[key] for x, y in zip(fa, fb) if x.get(key) and key in y])
         if not len(r):
             continue
         boots = np.median(rng.choice(r, (5000, len(r))), axis=1)

@@ -35,8 +35,32 @@ def main() -> None:
     sys.path.insert(0, args.src)
     from numba.core import event
 
-    rec = event.install_recorder("numba:llvm_lock")
-    rec_c = event.install_recorder("numba:compile")
+    import contextlib
+
+    stack = contextlib.ExitStack()
+    rec = stack.enter_context(event.install_recorder("numba:llvm_lock"))
+    rec_c = stack.enter_context(event.install_recorder("numba:compile"))
+    from numba.core import inline_closurecall as icc
+
+    inlined: dict[str, list] = {}
+    depth = [0]
+    orig = icc.InlineWorker.inline_function
+
+    def timed(self, caller_ir, block, i, function, arg_typs=None):
+        name = getattr(function, "__name__", str(function))
+        t = time.perf_counter()
+        depth[0] += 1
+        try:
+            return orig(self, caller_ir, block, i, function, arg_typs)
+        finally:
+            depth[0] -= 1
+            rec_ = inlined.setdefault(name, [0, 0.0, 0.0])
+            rec_[0] += 1
+            rec_[1] += time.perf_counter() - t
+            if depth[0] == 0:
+                rec_[2] += time.perf_counter() - t
+
+    icc.InlineWorker.inline_function = timed
     t_imp = time.perf_counter()
     from e2e import make_engine
     import hft_platform.hotpath.engine as E
@@ -63,6 +87,7 @@ def main() -> None:
     else:
         raise SystemExit(f"unknown entry {entry}")
     wall = time.perf_counter() - t0
+    stack.close()
     llvm_s = 0.0
     # pair start/end events of the llvm lock
     starts: dict = {}
@@ -88,6 +113,7 @@ def main() -> None:
                 "signatures": len(fn.signatures),
                 "sizes": sizes,
                 "dispatchers_compiled": compiles,
+                "inlined_count_inclusive_s_toplevel_s": {k: [v[0], round(v[1], 2), round(v[2], 2)] for k, v in sorted(inlined.items(), key=lambda kv: -kv[1][1])},
                 "mem": winenv.peak_mib(),
                 "env": env,
             }
