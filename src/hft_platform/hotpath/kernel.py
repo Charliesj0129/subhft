@@ -671,7 +671,7 @@ def capture_decisions(ev, s, n, ib, decisions, decision_cur, decision_mask, g, c
         store_release(decision_cur, HEAD, dh + n + 1)
 
 
-@njit(**BORROW, inline="always")
+@njit(**BORROW, forceinline=True)
 def process_event(
     ev,
     books,
