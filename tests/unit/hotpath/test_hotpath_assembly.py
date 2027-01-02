@@ -671,14 +671,16 @@ def test_shadow_consumer_never_calls_broker_client(tmp_path: Any, real_env: None
 
 
 def test_shutdown_leaves_no_live_hotpath_threads(tmp_path: Any, real_env: None) -> None:
+    before = set(threading.enumerate())
     client = MagicMock()
     assembly, resolver = _real_assembly(tmp_path, client)
     assembly.start()
     _bind(resolver, DEC, 1)
     assert _wait_for(lambda: assembly.stack is not None)
-    assert _live_hotpath_threads() == set(HOTPATH_THREADS)
+    own = [t for t in threading.enumerate() if t not in before and t.name in HOTPATH_THREADS]
+    assert sorted(t.name for t in own) == sorted(HOTPATH_THREADS)
     assembly.stop()
-    assert _live_hotpath_threads() == set()
+    assert [t.name for t in own if t.is_alive()] == []
     assert assembly.stack is None and assembly.journal is None
     assert client.mock_calls == []
 
