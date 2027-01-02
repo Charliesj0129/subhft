@@ -55,6 +55,10 @@ KNOWN_UNWIRED: dict[tuple[str, str], str] = {
     ),
     ("MaxNotionalValidator", "_pending_provider"): _PENDING,
     ("PerSymbolNotionalValidator", "_pending_provider"): _PENDING,
+    ("DailyLossLimitValidator", "_clock_offset_ns"): (
+        "not an input: the clock reading that later steps are measured from. Boot takes it when it restores the "
+        "day's loss, before any order can be sent; it is empty here because this system was built and not started"
+    ),
     ("PositionLimitValidator", "_pending_provider"): _PENDING,
     ("DailyLossLimitValidator", "_pending_provider"): _PENDING,
     ("ExpiringContractValidator", "_pending_provider"): _PENDING,
