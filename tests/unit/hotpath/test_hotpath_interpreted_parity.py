@@ -35,6 +35,7 @@ def _load_interpreted():
             loaded[short] = importlib.import_module(name)
         for module in (loaded["ring"], loaded["risk"], loaded["kernel"]):
             module.load_acquire = lambda a, i: a[i]
+            module.mul_overflows = lambda a, b: not -(2**63) <= int(a) * int(b) < 2**63
             module.store_release = lambda a, i, value: a.__setitem__(i, value)
             module.rdtsc = lambda: 1
             module.cpu_relax = lambda: None
