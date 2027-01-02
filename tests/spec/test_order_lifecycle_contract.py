@@ -269,7 +269,7 @@ class TestCoreFieldsPreserved:
         engine = _make_risk_engine(tmp_path)
         intent = _make_intent(
             strategy_id="alpha_v2",
-            symbol="TXFJ5",
+            symbol="2317",
             side=Side.SELL,
             price=1_500_000,
             qty=3,
@@ -279,7 +279,7 @@ class TestCoreFieldsPreserved:
         cmd = engine.create_command(decision.intent)
 
         assert cmd.intent.strategy_id == "alpha_v2"
-        assert cmd.intent.symbol == "TXFJ5"
+        assert cmd.intent.symbol == "2317"
         assert cmd.intent.side == Side.SELL
         assert cmd.intent.price == 1_500_000
         assert cmd.intent.qty == 3
